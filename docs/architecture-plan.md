@@ -615,6 +615,8 @@ GitHub 的 Intel macOS 執行器正逐步淘汰，若已無法使用，可改在
 
 ### 管線
 
+目前以本機檢查取代雲端 CI（ADR 0001，規格見 `docs/ci-spec.md`）；下列步驟 1–2 改在開發者電腦執行，步驟 3 發行前再決定。
+
 1. **每次推送**：Python（ruff、mypy、pytest）與前端（eslint、tsc、vitest）在三平台矩陣執行；檢查 RPC schema 與自動產生的 TypeScript 型別一致。
 2. **每次合併至主幹**：整合測試、黃金影像測試、效能基準、`license_audit.py`（發現與 AGPL-3.0 不相容的授權即失敗）、端對端截圖測試、產生未簽章的測試安裝檔。
 3. **發行標籤**：PyInstaller 建置 sidecar → 簽章 sidecar → `tauri build` → 簽章與公證 → 乾淨虛擬機安裝冒煙測試（開啟、修改、匯出一份樣本）→ 產生 SBOM（CycloneDX）與第三方授權清單 → 發布到 GitHub Releases，附對應的原始碼壓縮檔（AGPL 要求）。
