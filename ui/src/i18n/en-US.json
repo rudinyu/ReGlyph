@@ -1,0 +1,1 @@
+{ "open": "Open", "pathPlaceholder": "Path to a PDF file", "pages": "{n} pages", "loading": "Loading…", "coreStarting": "Starting core…", "error": "Error: {msg}", "signedWarning": "This document is digitally signed; editing will invalidate the signature." }

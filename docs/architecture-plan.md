@@ -1,0 +1,691 @@
+# 智慧型 PDF 與圖片文字編輯器：第一階段技術審查與架構設計
+
+Dec 1, 2026 · @rudin yu
+
+## 執行摘要
+
+**結論：可以做，但原生 PDF 編輯與圖片/掃描檔編輯其實是兩個不同的產品難度。** 原生 PDF 的文字與數字修改在 5–6 個月內可達商用品質；圖片與掃描檔的「看不出修改痕跡」只能在單色或淡紋理背景、解析度 ≥ 200 dpi 的條件下穩定做到，複雜背景與中文字型精準辨識仍屬「盡力而為」。
+
+**推薦架構（AGPL-3.0 開源）：** 介面用 Tauri 2 + React，核心是 Python 3.12 獨立 process，兩者以 JSON-RPC 溝通。PDF 以 PyMuPDF（MuPDF）渲染與改寫；圖片與掃描檔的新文字由**自建的 FreeType + HarfBuzz 管線**渲染，預覽與匯出共用。OCR 以 PaddleOCR PP-OCRv5 匯出 ONNX 後在 ONNX Runtime 執行。效能熱點在量測後才以 Rust 重寫，放進 Tauri 的 Rust 層。
+
+### 需求中必須修正的 10 點
+
+1. **採 AGPL 開源後，可以直接用 PyMuPDF。** MuPDF 已具備內容串流存取、文字塗銷與字型嵌入，可省下約 3–4 人月的自建 PDF 編輯層。代價是日後若要閉源商用，必須持有全部程式碼的著作權（貢獻者簽 CLA），並另購 Artifex 商業授權。
+2. **預覽不能用 GUI 框架或瀏覽器的文字渲染。** Qt 與 WebView 在 macOS 走 Core Text、Windows 走 DirectWrite，字形、hinting、抗鋸齒都不同。所見即所得的前提是預覽與匯出走同一條 FreeType + HarfBuzz 管線。
+3. **不要把 PaddlePaddle 框架打包進安裝檔。** 框架體積大且在 Apple Silicon 無 GPU 加速。應將 PP-OCRv5 模型轉成 ONNX，只帶 ONNX Runtime。
+4. **Inverse Rendering 15 個參數一起做黑箱最佳化不可行。** 多數參數（基線、旋轉、顏色、模糊）可直接量測，只剩 3–5 個參數需要最佳化，詳見第 7 節。
+5. **「修改 PDF 文字」不等於改字串。** 原生 PDF 沒有段落與行的概念，只有字形繪製指令。正確作法是移除原字形指令、以同字型（或補字子集）寫入新的文字物件，多行重排只能啟發式處理。
+6. **字型子集缺字時，不能把字「補進」原子集。** 原子集只含已用字形；應保留舊子集給未修改文字，另嵌入一個新子集（來自本機完整字型）給新文字。
+7. **掃描檔的最佳字型來源往往是文件本身。** 同一文件中已出現的同字型字元（例如另一處的「8」）比任何系統字型都像，應建立「文件內字形庫」作為第一優先候選。
+8. **HEIC 不要用 pillow-heif 打包解碼器。** 其內含的編碼器涉及 GPL 與 HEVC 專利；改用 macOS ImageIO 與 Windows WIC 系統解碼器。
+9. **LaMa 模型權重有授權疑慮。** 程式碼為 Apache-2.0，但預訓練權重使用的 Places 資料集條款偏研究用途，商用前須法務確認；文件背景多為單色或紙紋，傳統修補演算法通常已足夠。
+10. **Windows ARM64 先不原生支援。** 先以 x64 版本在 Prism 模擬下執行，待 PyMuPDF、OpenCV、ONNX Runtime 的 ARM64 套件全部驗證後再出原生版。
+
+## 1. 技術可行性分析
+
+下表 17 項功能中，8 項可達商用品質，7 項只在限定條件下可靠，2 項目前技術無法保證。可行度定義：**高** = 已有成熟元件、主要是工程整合；**中** = 可做但需大量調校與資料集，並有已知失敗情境；**低** = 研究級問題，只能做輔助功能。
+
+| 功能 | 可行度 | 關鍵依據與風險 |
+| --- | --- | --- |
+| 開啟與渲染 PDF／圖片 | 高 | PDFium、Pillow、系統影像解碼器皆成熟 |
+| 文件類型偵測（以區域為單位） | 高 | 由內容串流判斷：文字指令、圖片 XObject、向量路徑；不需 AI |
+| 原生 PDF 點擊選字 | 高 | 取 Tj/TJ 指令的字形位置；缺 ToUnicode 時以 OCR 補正 |
+| 原生 PDF 改字（字型內有字） | 高 | 沿用原字型與文字矩陣，品質可與原檔無差異 |
+| 原生 PDF 改字（子集缺字） | 中 | 需在本機找到同 PostScript 名稱的完整字型；找不到就只能替代字型 |
+| 數字編輯模式與格式保留 | 高 | 規則式解析（ICU 數字格式）＋小數點對齊 |
+| 繁簡中文＋英文 OCR | 高 | PP-OCRv5 單一模型涵蓋繁簡英；低解析度與直排準確率會下降 |
+| 直排中文編輯 | 中 | 需 HarfBuzz vert/vrt2 特性與直排標點處理，測試成本高 |
+| 拉丁字型視覺匹配 | 中 | 常見字型可達 Top-5 高命中；Arial 與 Helvetica 等近似字型無法可靠區分 |
+| 中文字型視覺匹配 | 中／低 | 選取字數少時資訊量不足；黑體家族之間差異極小 |
+| 文件內字形庫（同文件借字） | 高 | 掃描文件換數字的最佳方法，比系統字型更像原文 |
+| Inverse Rendering | 中 | 分段估計可行；全參數聯合最佳化不可行 |
+| 單色／漸層背景修復 | 高 | OpenCV 傳統修補即可 |
+| 紋理、照片、防偽底紋背景修復 | 低 | 生成式修補會產生可見瑕疵，且結果不穩定 |
+| 表格儲存格編輯 | 中 | 需表格線偵測，保護線條不被修補覆蓋 |
+| 段落自動重排 | 中 | PDF 無段落結構，只能依行距、縮排啟發式推斷 |
+| 數位簽章保留 | 低 | 任何修改都會讓原簽章失效，只能警告與使用增量儲存 |
+
+效能面沒有阻礙：單頁渲染 < 200 ms、單次區域 OCR < 300 ms（CPU）、候選字型粗篩 < 100 ms 都在可達範圍，前提是 OCR 與字型搜尋在背景 process 執行。
+
+## 2. 推薦的跨平台架構
+
+**五層架構，關鍵是三個邊界：介面不碰引擎、文件文字不由瀏覽器渲染、重運算不在介面 process。** 這三個邊界分別解決了可測試性、所見即所得，以及介面不卡頓。介面與核心分屬兩個 process，以 JSON-RPC 溝通。
+
+&#91;embedded content: 系統分層架構 · 5 層、8 個引擎\]
+
+- **IME 的處理方式**：編輯時在頁面圖片上疊一個 HTML 輸入框，由作業系統與 WebView 處理注音、倉頡、拼音組字（`compositionend` 事件後）才把文字送給 `preview`。瀏覽器的輸入法支援比自行在畫布上實作成熟得多。
+- **渲染路徑**：原生 PDF 的預覽是把修改套用到記憶體中的文件副本，再由 MuPDF 重繪該區域，所以預覽就是匯出結果。圖片與掃描檔的新文字由自建 FreeType + HarfBuzz 渲染器疊加，匯出時使用同一個渲染器。
+- **頁面圖片傳輸**：大圖不放進 JSON。核心把頁面磚塊寫進本機快取，透過 Tauri 的自訂協定（如 `tile://`）讓前端載入；JSON-RPC 只傳座標、文字與狀態。前端以 `view.set_visible` 回報可見頁範圍，核心依「與可見範圍的距離」排序磚塊工作，並丟棄已離開範圍的工作；被丟棄的請求由 `tile://` 回傳 HTTP 410，前端只要磚塊仍掛載就重試。每頁先以低解析度縮圖墊底，再疊上 1024 px 的清晰磚塊，縮放比例量化為 0.25 的倍數以提高快取命中（Spike B）。
+- **行程模型**：介面（Tauri）與 Python 核心各一個 process；核心內再有兩個工作 process 池：渲染池（約 4 個 process，Spike B 顯示再多只會增加記憶體）與 OCR／字型匹配池（常駐載入 OCR 模型與字型快取），讓背景 OCR 不會拖慢捲動。核心當機時介面可自動重啟它，並從專案檔恢復。
+- **快取**：頁面磚塊（依頁碼、縮放、編輯版本為鍵）、OCR 結果（依影像雜湊）、字型匹配結果（依文字列）三級快取，存在使用者快取目錄。磚塊快取要有容量上限並以 LRU 清理：Spike B 中一份 300 頁文件就用了約 235 MB。
+
+## 3. 技術方案比較
+
+**採用方案 E：Tauri 2 介面 + Python 核心，熱點再下放 Rust。** 它是方案 C（Tauri）與 D（Python + Rust 熱點）的組合：介面用網頁技術做得快、輸入法成熟，核心保留 Python 的 CV／OCR 生態。原先對 Tauri 的主要疑慮是 WebView 文字渲染各平台不同；但文件文字一律由核心渲染成圖片，這個問題就不存在。專案採 AGPL-3.0，所以 Qt 的 LGPL 本來也沒有授權障礙；不用 Qt 的理由是開發速度、安裝檔大小與貢獻者門檻。
+
+### 為什麼選 Tauri：使用者體驗與 AI 開發
+
+開發由 Codex 與 Claude 等 AI 代理完成，所以「兩種語言、人力較多」不再是主要成本，選擇以使用者體驗為準。
+
+| 體驗項目 | PySide6／Qt | Tauri 2 + React |
+| --- | --- | --- |
+| 中文輸入法 | 好，需用疊加的輸入元件 | 最好，就是瀏覽器的輸入框 |
+| 介面視覺與動畫 | 偏傳統桌面軟體，要做得現代需大量自訂 | 現代介面元件庫豐富，深淺色、動畫容易做好 |
+| 安裝檔下載 | 約 200–300 MB | 約 150–250 MB |
+| 大型 PDF 捲動與縮放 | 最流暢（原生繪圖） | 流暢，需磚塊懶載入與虛擬化清單 |
+| 原生選單、檔案對話框、拖放 | 有 | 有（Tauri 提供） |
+
+AI 代理的角度也站在 Tauri 這邊：React 是 AI 最熟悉的介面技術，而且前端可以單獨在瀏覽器打開，讓代理用 Playwright 截圖自行檢查畫面。唯一需要注意的體驗風險是大型 PDF 的捲動，已列入第 1 階段驗收。另外 Python 核心冷啟動約 1–2 秒，介面應先顯示、核心在背景啟動。
+
+### 完整方案比較
+
+評分 1–5，5 為最佳。
+
+| 比較項目 | A. Python + PySide6 | B. C++ + Qt 6 | C. 全 Rust + Tauri | E. Tauri 2 + Python 核心（採用） |
+| --- | --- | --- | --- | --- |
+| 開發速度 | 5 | 2 | 3 | 4 |
+| 跨平台相容性 | 4 | 5 | 4 | 4 |
+| 中文輸入法 | 4 | 5 | 5 | 5 |
+| 字型渲染一致性 | 4（自建管線） | 5 | 4（核心渲染） | 4（核心渲染） |
+| PDF 編輯能力 | 5（PyMuPDF） | 5（MuPDF） | 4（MuPDF 綁定較不成熟） | 5（PyMuPDF） |
+| 執行效能 | 3 | 5 | 5 | 4 |
+| 記憶體使用量 | 3 | 5 | 5 | 3 |
+| 安裝檔大小 | 2（200–300 MB） | 4（80–150 MB） | 5（60–100 MB） | 3（150–250 MB） |
+| AGPL 相容性 | 5 | 5 | 5 | 5 |
+| 開源貢獻者門檻 | 4 | 2 | 2 | 4 |
+| CV／ML 生態 | 5 | 3 | 2 | 5 |
+
+- **E 的主要風險**是兩種語言（TypeScript、Python）加上 process 間通訊。緩解方式是核心只暴露一個 `EditSession` 的 JSON-RPC 介面（第 10 節），並以 JSON Schema 自動產生 TypeScript 型別。
+- **A** 仍是可行的備案，而且核心完全相同。若 Tauri 原型在大型 PDF 的捲動流暢度上遇到問題，可以改回 PySide6 而不重寫引擎。
+- **C** 最輕、效能最好，但 Rust 的 OCR 後處理、影像演算法與字型工具生態遠不如 Python，演算法試錯會慢很多。適合在 1.0 之後逐步把熱點搬過去，而不是一開始就全部用 Rust。
+- **B** 效能與一致性最佳，但 C++ 對開源貢獻者門檻最高，CV 演算法開發也最慢。
+
+## 4. PDF 編輯引擎選擇及授權分析
+
+**採用 PyMuPDF（MuPDF，AGPL-3.0）作為唯一的 PDF 引擎，搭配 fontTools 處理字型。** 專案採 AGPL 後，MuPDF 是開源世界中編輯能力最完整的選擇：渲染、字元級座標、內容串流讀寫、文字塗銷、字型嵌入與子集化、增量儲存都在同一個函式庫內。「精準地只替換幾個字形、其他不動」這一層仍需自己寫，但工作量比自建在 qpdf 上少很多。
+
+| 函式庫 | 授權 | 本專案用途 | 與 AGPL 專案相容 |
+| --- | --- | --- | --- |
+| PyMuPDF（MuPDF） | AGPL-3.0 | 渲染、字元座標、內容串流改寫、塗銷、字型嵌入、增量儲存、簽章欄位讀取 | 是 |
+| fontTools | MIT | 字型索引、讀取 cmap／OS2／fsType、變形字型實例化 | 是 |
+| pikepdf（備用） | MPL-2.0 | MuPDF 修復不了的損毀檔、少數低階物件操作 | 是 |
+| pypdfium2（交叉驗證） | Apache-2.0 / BSD-3 | 測試時以第二個渲染器檢查匯出檔，不隨產品發行 | 是 |
+| Poppler | GPL | 不使用，功能與 MuPDF 重疊 | 不需要，略過評估 |
+
+### 原生 PDF 改字流程
+
+1. MuPDF 的 `get_texttrace()` 取得被點擊位置的字元、字形 ID、字型、顏色、字級與所屬文字段。
+2. 以自建的內容串流直譯器解析該頁內容，定位對應的 `BT…ET` 區塊與 `Tj`／`TJ` 運算元，記錄文字矩陣、字型資源、`Tc`／`Tw`／`Tz`／`Ts` 狀態與填色。直譯器須遞迴進入 Form XObject；texttrace 與內容串流的字元數對不上時拒絕編輯，不猜測（Spike A 發現 7）。
+3. 判斷原字型能否編碼新文字，「字形存在」須同時滿足三項：ToUnicode 或 cmap 可反查出編碼、字型程式中有該字形槽位、且該字形有外框。子集字型常保留空的字形槽位，只看 cmap 會誤判（Spike A 發現 4）。字形存在就直接改寫字串位元組。
+4. 字形不存在時：以 PostScript 名稱（去掉 `ABCDEF+` 前綴）在本機字型索引找完整字型，加入為新字型資源，匯出時只子集化新字型，舊子集保持原樣。**新子集一律用 fontTools 產生，不依賴 MuPDF 的 `subset_fonts()`**：MuPDF 1.28.6 子集化思源黑體 TC 失敗時不報錯、直接嵌入完整字型。嵌入後檢查 BaseFont 子集前綴、檔案大小，以及 CID 字型的 /W 陣列是否與內容串流使用同一套編號（CID 而非 GID；可用 `retain_gids` 或自行寫出 /W）（Spike A 發現 1、2）。
+5. 將原文字段切成「修改前／修改後／被替換」三段，保留未修改部分的原始指令，僅替換中間段。新舊字寬不同時，在 `TJ` 陣列中修改後的字形之後插入補償值（−Δ寬 × 1000 ÷ 字級），讓同一運算元內後續字形維持原位；這也是「保留字級」排版模式的基礎（Spike A 發現 6）。**不用 MuPDF 的塗銷（redaction）來刪字**：塗銷會整個重寫頁面內容，可能改動鄰近圖片與向量物件。塗銷只用在使用者明確要「刪除並蓋住」的情況。
+6. 依排版模式計算新寬度；超出原框時回報介面而非直接覆蓋鄰字。
+7. 預設全量寫出新檔（開啟 garbage collection 與字型子集化）；已簽章文件改用增量儲存並警告。
+
+### 要特別處理的 PDF 情況
+
+- **Identity-H 編碼且缺 ToUnicode**：中文公文 PDF 常見，抽出的文字是亂碼。改用局部渲染＋OCR 取得文字，再以字形 ID 對應。
+- **Type 3 字型**：字形本身是繪圖指令，無法以系統字型替換，改走「向量外框文字」流程。
+- **向量外框文字**：以區域內路徑物件的邊界框聚合成字元，刪除後插入新路徑或文字物件。
+- **特別色（Separation／DeviceN）與 CMYK**：新文字必須沿用原色彩空間，不可轉成 RGB。
+- **Tagged PDF**：修改後結構樹的實際內容（ActualText）要同步更新，否則可搜尋文字與無障礙朗讀會與畫面不一致。
+
+## 5. 繁簡中文 OCR 模型選擇
+
+**主引擎：PaddleOCR PP-OCRv5（偵測＋辨識）轉成 ONNX，在 ONNX Runtime 執行。** PP-OCRv5 以單一辨識模型同時涵蓋簡體、繁體與英文，輸出保留原字形，不會強制轉簡；授權為 Apache-2.0。版本與準確率仍應在自建測試集上驗證後定版。
+
+| 引擎 | 繁簡中文 | 部署 | 角色 |
+| --- | --- | --- | --- |
+| PP-OCRv5 → ONNX | 同一模型支援繁簡英 | ONNX Runtime；Core ML／DirectML／CUDA 執行器 | 預設主引擎：行動版偵測（4.8 MB）＋伺服器版辨識（84.5 MB），共約 89 MB；低規格電腦可改用行動版辨識（16.6 MB）（Spike C） |
+| PP-Structure（表格） | 同上 | ONNX | 表格儲存格結構，第 2 版再加 |
+| Apple Vision | zh-Hant、zh-Hans | macOS 系統內建，零體積 | macOS 可選後端與交叉驗證 |
+| Windows.Media.Ocr | 需安裝對應語言包 | Windows 內建 | 僅作備援，中文品質不如 PP-OCR |
+| Tesseract 5 | chi\_tra、chi\_sim | 可離線 | 不建議，中文與低解析度表現較差 |
+
+### 設計要點
+
+- **不帶 PaddlePaddle 框架**：以 paddle2onnx 在建置時轉檔，安裝檔只帶 .onnx 檔。開源專案 RapidOCR 已提供同系列的 ONNX 版本可參考。
+- **原生 PDF 不跑 OCR**：有正確 ToUnicode 的文字直接讀文字層；OCR 只用在掃描區域、圖片與編碼損壞的文字。
+- **按需辨識**：點擊時只辨識點擊附近區域；全頁 OCR 在背景佇列執行並快取。
+- **直排與旋轉**：偵測模型可得到任意方向多邊形；直排列先旋轉 90 度或逐字切割再辨識，需專門測試集。
+- **繁簡詞彙修正**：對信心度低的字元，依文件判定的語言（繁／簡）提供候選字清單，而不是自動替換。
+- **字形一致性檢查**：模型本身會把外觀相近的繁簡字看錯（Spike C 約 0.05% 字元，如「營」→「营」、「戶」→「户」），這不是程式轉換，但結果一樣違反「繁簡不可靜默互換」。因此先判定文件或區域的書寫系統，辨識結果中屬於另一個書寫系統的字一律標為低信心，並在介面列出兩種候選字，不直接寫入文件。
+- **執行器白名單**：只允許 CPU 與各平台的 GPU 加速執行器（macOS 為 Core ML），由程式明確指定並拒絕其他執行器。ONNX Runtime 的 macOS 套件內含會連線雲端的 `AzureExecutionProvider`，違反離線規則（Spike C）。
+- **Core ML 使用時機**：只對伺服器版模型啟用（辨識快約 1.9 倍、偵測快約 3.6 倍）；首次載入加編譯約 1.7 秒，需在背景預熱。行動版模型在 Core ML 上反而較慢，維持 CPU。
+- **繁簡轉換**：OpenCC（Apache-2.0）預設關閉；台灣用詞使用 s2twp／ tw2sp 等含詞彙的設定檔。轉換後字元數可能改變（如「軟體」↔「软件」），必須進入排版模式檢查。
+- **統一介面**：所有引擎輸出相同的 `OcrResult`（第 9 節），含每字元的多邊形與信心度，字型匹配依賴逐字元切割。
+
+## 6. 中英文字型匹配演算法
+
+**採用四級漏斗：先用便宜的結構特徵把數百個字型篩到 20 個，再用渲染比對排出前 5 名，最後只對前 3 名做參數最佳化。** 全部字型都做渲染比對，單次就需數秒，無法即時。
+
+### 第 0 級：文件內的確定資訊（優先於一切猜測）
+
+- 原生 PDF：嵌入字型的 PostScript 名稱、FontDescriptor（StemV、CapHeight、Flags）直接決定字型，無需視覺比對。
+- 掃描檔：同一頁已辨識的字元形成「文件內字形庫」。新文字中的字元若已在同一字型的文字列中出現，直接以該字形的影像為素材。數字表格的 10 個數字幾乎總是都找得到。
+
+### 第 1 級：硬條件篩選（約 1 ms）
+
+- 字元覆蓋：字型必須包含新舊文字的全部 Unicode 碼位（SQLite 索引中的 cmap 位元圖）。
+- 語言地區：繁中文字只考慮有 TC／HK 字形的字型，或支援 OpenType `locl` 語言標籤 `ZHT` 的多地區字型（如 OTC 格式的思源）。
+- 嵌入權限：匯出為 PDF 時排除 OS/2 fsType 為「限制授權」的字型。
+
+### 第 2 級：結構特徵粗篩（< 50 ms）
+
+從影像量測、與索引中預先計算的值比對：
+
+- 拉丁／數字：x 高度與大寫高度比、筆畫粗細與字高比、粗細對比（襲線體／無襲線）、字寬比例、數字是否等寬（tabular figures）。
+- 中文：橫竪筆畫寬度比（宋體類 ≫ 1、黑體類 ≈ 1）、筆畫末端形狀（楷體類較不規則）、字面大小佔字身比例、重心高度。
+- 以這些特徵計算加權距離，取前 20 名。
+
+### 第 3 級：渲染比對（約 100–300 ms）
+
+1. 用 FreeType＋HarfBuzz 把 OCR 結果以候選字型渲染，字高與基線先依影像量測值對齊。
+2. 逐字元對齊（以 OCR 切割框對齊質心），避免字距誤差放大成整列不匹配。
+3. 計算兩種互補分數，組合成排名：
+
+```latex
+S = w_1 \cdot \mathrm{SSIM}(I, R) + w_2 \cdot \left(1 - \frac{\mathrm{Chamfer}(E_I, E_R)}{d_{\max}}\right)
+```
+
+其中 I 為二值化的原圖、R 為候選渲染、E 為邊緣。預設 w1 = 0.4、w2 = 0.6，以測試集調校。
+
+| 方法 | 準確度 | 運算成本 | 建議 |
+| --- | --- | --- | --- |
+| SSIM | 中，對對位誤差敏感 | 低 | 主分數之一 |
+| 正規化互相關 NCC | 中，對光照較穩 | 低 | 做對位搜尋，不做排名 |
+| Chamfer／距離轉換 | 高，對小偏移與筆寬容忍 | 中 | 主分數之一 |
+| 邊緣相似度 | 中 | 低 | 已含於 Chamfer |
+| 字形輪廓相似度 | 高，但依賴乾淨切割 | 高 | 只用在高解析度原生向量文字 |
+| 特徵嵌入（CNN） | 拉丁高、中文待驗證 | 訓練高、推論低 | 第 2 版，以合成資料訓練 |
+
+### 第 4 級：前 3 名做 Inverse Rendering（第 7 節）
+
+最佳化後的殘差重新排名，信心度取第 1 名與第 2 名分數的差距而非絕對值：差距小代表「幾個字型一樣像」，UI 應顯示「接近」而非假裝確定。
+
+### 中文字型的實際限制
+
+中文不應追求「辨識出是哪一個字型」，而是「渲染結果與原圖沒有可見差異」。微軟正黑體、蘋方、思源黑體在 12 pt 掃描檔上往往無法區分，只要字重與字面大小對，選哪個都一樣。所以 Top-1 準確率不是好的中文指標，應以「渲染相似度達標率」衡量（第 14 節）。
+
+## 7. Inverse Rendering 實作方案
+
+**15 個參數中有 10 個可直接量測，只有 5 個需要最佳化，且分兩個階段各自最佳化。** 這樣單一候選字型的調校可在 100–200 ms 內完成；15 維聯合搜尋則容易陷入局部最佳解、耗時數秒。
+
+| 參數 | 估計方式 | 階段 |
+| --- | --- | --- |
+| 旋轉 | OCR 多邊形方向＋文字列底部點的穩健直線擬合 | 量測 |
+| 傾斜（skew） | 垂直筆畫方向直方圖 | 量測 |
+| 基線 | 非下伸字元底部的中位數 | 量測 |
+| 文字顏色 | 前景像素去除邊緣後的中位數（Lab 色彩空間） | 量測 |
+| 背景顏色 | 選取框外圍環帶的中位數 | 量測 |
+| 不透明度 | 前景、背景色差與筆畫中心亮度反推 | 量測 |
+| 模糊（點擴散） | 邊緣切線剖面的寬度 | 量測 |
+| Gamma／抗鋸齒 | 即時以 4 倍解析度渲染＋上列模糊＋縮小，不單獨估計 | 量測 |
+| 垂直縮放 | 來自字高，通常等於 1 | 量測 |
+| 子像素位置 | NCC 對位的二次曲面插值 | 量測 |
+| 字級大小 | 初值取自字高，再最佳化 | 第 1 階段 |
+| 水平縮放 | 初值 1.0 | 第 1 階段 |
+| 字元間距 | 初值 0 | 第 1 階段 |
+| 字重 | 變形字型調 wght 軸；非變形字型在同家族字重之間選擇 | 第 2 階段 |
+| Kerning | 先用字型內建的 kern／GPOS；只對殘差大的字對微調 | 第 2 階段 |
+
+### 最佳化策略
+
+1. **目標函數**：影像前景遮罩與渲染結果的距離轉換殘差（比像素 L2 平滑，對小偏移有梯度）。
+2. **第 1 階段**（3 維：字級、水平縮放、字距）：先在 1/2 解析度做粗網格（約 5×5×5），再用 Nelder-Mead 或有界 BOBYQA 在全解析度精修。三維問題不需要 SciPy 的大型工具箱，自寫約 100 行，可省下 SciPy 約 40 MB 的安裝體積。
+3. **第 2 階段**（離散＋低維）：字重候選逐一評估；kerning 只修正殘差超過閾值的字對。
+4. **參數重用**：同一文字列、同一段落的後續修改直接繼承已估計的參數，結果存入專案檔；這也是「不要每次都重新搜尋全部字型」的實作方式。
+
+### 未來選項：可微分渲染
+
+以字形 SDF（符號距離場）寫一個可微分渲染器，可對所有連續參數做梯度下降。它的精度上限較高，但需要 PyTorch 等大型依賴，且 SDF 渲染與 FreeType 的 hinting 結果不完全一致。建議在 1.0 後作為研究項目評估。
+
+## 8. GUI Wireframe
+
+**編輯發生在文件上的原位，而不是在右側面板。** 使用者點擊數字後，選取框標出原文字，內嵌編輯框緊貼在其下方，預覽在使用者輸入時直接疊在頁面上。
+
+&#91;embedded content: 主畫面 wireframe · 簡易模式，編輯一個金額欄位\]
+
+- **五區配置**照需求：上方工具列、左側縮圖、中間畫布、右側屬性、下方狀態列。簡易模式工具列只有 8 個按鈕。
+- **確認方式**：Enter 提交、Esc 取消；提交前都只是預覽，不進入修改歷史。
+- **超出原框時**：編輯框下方出現黃色提示與三個選項（縮小字級、壓縮字寬、向左延伸），由使用者選擇。
+- **信心度的呈現**：簡易模式只用「高／中／低」三級文字；「低」時自動展開候選字型，讓使用者直接點選。
+- **批次取代**以對話框列出每一處的頁碼、前後文與縮圖，預設全部勾選、可逐項取消。
+
+## 9. 核心資料結構
+
+**所有座標以 PDF 使用者空間（pt，原點左下）為準，影像座標只在影像子系統內部使用。** 這條規則避免縮放、旋轉頁面與 Retina 倍率造成的換算錯誤，是此類軟體最常見的錯誤來源。所有結構皆為不可變（frozen），編輯以新物件取代舊物件，Undo 因此只需保存參照。
+
+```python
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Literal
+
+class RegionKind(Enum):
+    NATIVE_TEXT = "native_text"        # 有可用文字物件
+    BROKEN_TEXT = "broken_text"        # 文字物件存在但缺 ToUnicode
+    VECTOR_OUTLINE = "vector_outline"  # 文字已轉外框路徑或 Type 3
+    RASTER = "raster"                  # 掃描或圖片中的文字
+
+@dataclass(frozen=True)
+class Quad:                     # 任意方向四邊形，支援旋轉與直排
+    pts: tuple[tuple[float, float], ...]  # 4 點，使用者空間 pt
+
+@dataclass(frozen=True)
+class FontRef:
+    source: Literal["embedded", "system", "bundled", "doc_glyph_bank"]
+    postscript_name: str
+    file_hash: str | None       # 系統或內附字型的 SHA-256
+    collection_index: int = 0   # TTC/OTC 子字型
+    variation: tuple[tuple[str, float], ...] = ()  # 如 (("wght", 550.0),)
+    pdf_resource: str | None = None  # 原 PDF 中的 /F1 等資源名稱
+
+@dataclass(frozen=True)
+class TextStyle:
+    font: FontRef
+    size_pt: float
+    fill: tuple[str, tuple[float, ...]]  # (色彩空間名稱, 分量)，保留 CMYK/Separation
+    char_spacing: float = 0.0   # Tc
+    word_spacing: float = 0.0   # Tw
+    h_scale: float = 1.0        # Tz/100
+    rise: float = 0.0           # Ts
+    matrix: tuple[float, ...] = (1, 0, 0, 1, 0, 0)
+    vertical: bool = False
+    language: Literal["zh-Hant", "zh-Hans", "en", "und"] = "und"
+
+@dataclass(frozen=True)
+class Glyph:
+    char: str                   # 已正規化（NFC）的字元
+    glyph_id: int | None
+    quad: Quad
+    confidence: float = 1.0     # 原生文字為 1.0
+
+@dataclass(frozen=True)
+class TextRun:                  # 同一樣式的連續字元
+    id: str
+    page: int
+    region_kind: RegionKind
+    glyphs: tuple[Glyph, ...]
+    style: TextStyle
+    baseline: tuple[tuple[float, float], tuple[float, float]]
+    content_ref: tuple[int, int] | None = None  # 內容串流中運算元位置
+
+@dataclass(frozen=True)
+class OcrResult:
+    text: str
+    quad: Quad
+    glyphs: tuple[Glyph, ...]
+    confidence: float
+    language: str
+    orientation: Literal[0, 90, 180, 270]
+    reading_order: int
+
+@dataclass(frozen=True)
+class FontCandidate:
+    font: FontRef
+    score: float
+    margin_to_next: float       # 與下一名的分差，用作信心度
+    render_params: "RenderParams"
+
+@dataclass(frozen=True)
+class RenderParams:
+    size_pt: float
+    h_scale: float
+    char_spacing: float
+    rotation_deg: float
+    skew_deg: float
+    color_rgba: tuple[float, float, float, float]
+    blur_sigma_px: float
+    variation: tuple[tuple[str, float], ...] = ()
+
+class LayoutMode(Enum):
+    PRESERVE_SIZE = "preserve_size"
+    FIT_BOX = "fit_box"
+    ALIGN_LEFT = "align_left"
+    ALIGN_RIGHT = "align_right"
+    ALIGN_CENTER = "align_center"
+    ALIGN_DECIMAL = "align_decimal"
+    EXPAND = "expand"
+    WRAP = "wrap"
+
+@dataclass(frozen=True)
+class EditOp:                   # 一次使用者修改 = 一筆紀錄
+    id: str
+    timestamp: str              # ISO 8601
+    page: int
+    target_run: str
+    char_range: tuple[int, int]
+    old_text: str
+    new_text: str
+    style: TextStyle
+    layout: LayoutMode
+    engine: Literal["pdf_text", "pdf_vector", "raster"]
+    mask: Quad | None = None    # 影像修復的允許範圍
+    enabled: bool = True        # 逐項取消修改
+
+@dataclass
+class Project:
+    format_version: int
+    source_path: str
+    source_sha256: str          # 開啟時驗證原檔未被改動
+    edits: list[EditOp] = field(default_factory=list)
+    signature_warning_acknowledged: bool = False
+```
+
+**專案檔格式**：一個 ZIP 容器（副檔名自訂），內含 `manifest.json`、`edits.jsonl`（每行一筆 EditOp，便於差異比較）、`cache/`（OCR 與字型匹配結果，可刪除重建）、可選的原檔副本。不使用 SQLite 作為專案檔，SQLite 只用於本機字型索引。
+
+## 10. API Interface Design
+
+**核心引擎對 GUI 只暴露一個 `EditSession` 門面；各引擎以 `typing.Protocol` 定義，可個別替換與單獨測試。** 耗時操作一律回傳 `Job`（可取消、可回報進度），在背景 process 執行，GUI 主執行緒不會被阻塞。核心層不引用任何 Qt 模組，可以無 GUI 執行測試與命令列批次。
+
+```python
+from typing import Protocol, Iterable
+import numpy as np
+
+class Job[T](Protocol):
+    def result(self, timeout: float | None = None) -> T: ...
+    def cancel(self) -> None: ...
+    def on_progress(self, cb: "Callable[[float], None]") -> None: ...
+
+class DocumentBackend(Protocol):          # PDFium+qpdf 實作；圖片另有實作
+    def page_count(self) -> int: ...
+    def page_size(self, page: int) -> tuple[float, float]: ...
+    def render_tile(self, page: int, rect: tuple[float, float, float, float],
+                    scale: float) -> np.ndarray: ...
+    def classify_regions(self, page: int) -> list["Region"]: ...
+    def text_runs(self, page: int) -> list[TextRun]: ...
+    def hit_test(self, page: int, x: float, y: float,
+                 mode: "SelectionMode") -> TextRun | None: ...
+    def signature_info(self) -> list["SignatureInfo"]: ...
+
+class OcrEngine(Protocol):
+    name: str
+    def recognize(self, image: np.ndarray,
+                  langs: Iterable[str]) -> list[OcrResult]: ...
+
+class FontIndex(Protocol):
+    def rebuild(self, dirs: Iterable[str]) -> Job[int]: ...  # 增量，以檔案雜湊跳過未變字型
+    def covering(self, text: str, lang: str) -> list[FontRef]: ...
+    def by_postscript_name(self, name: str) -> FontRef | None: ...
+    def embedding_allowed(self, font: FontRef) -> bool: ...
+
+class TextRenderer(Protocol):            # 唯一的文字渲染入口，預覽與匯出共用
+    def shape(self, text: str, style: TextStyle) -> "ShapedText": ...
+    def rasterize(self, shaped: "ShapedText", params: RenderParams,
+                  supersample: int = 4) -> np.ndarray: ...
+
+class FontMatcher(Protocol):
+    def match(self, crop: np.ndarray, ocr: OcrResult,
+              hint: FontRef | None, top_k: int = 5) -> Job[list[FontCandidate]]: ...
+
+class InverseRenderer(Protocol):
+    def fit(self, crop: np.ndarray, ocr: OcrResult, font: FontRef,
+            init: RenderParams | None) -> RenderParams: ...
+
+class Inpainter(Protocol):
+    def restore(self, image: np.ndarray, mask: np.ndarray,
+                protect: np.ndarray) -> np.ndarray: ...  # protect = 表格線、鄰字
+
+class LayoutEngine(Protocol):
+    def fit(self, new_text: str, run: TextRun, mode: LayoutMode) -> "LayoutResult": ...
+    # LayoutResult 含 overflow: bool 與建議方案，不會自動覆蓋鄰字
+
+class EditSession(Protocol):             # GUI 唯一使用的入口
+    def open(self, path: str) -> Job["DocumentInfo"]: ...
+    def select(self, page: int, x: float, y: float, mode: "SelectionMode") -> Job["Selection"]: ...
+    def preview(self, sel: "Selection", new_text: str,
+                overrides: dict | None = None) -> Job["PreviewImage"]: ...
+    def commit(self, sel: "Selection", new_text: str, layout: LayoutMode) -> EditOp: ...
+    def undo(self) -> None: ...
+    def redo(self) -> None: ...
+    def set_enabled(self, edit_id: str, enabled: bool) -> None: ...
+    def find(self, query: str, regex: bool = False,
+             scope: "Scope" = ...) -> Job[list["Match"]]: ...
+    def replace_all(self, matches: list["Match"], new_text: str) -> list[EditOp]: ...
+    def save_project(self, path: str) -> None: ...
+    def export(self, path: str, fmt: "ExportFormat",
+               incremental: bool = False) -> Job["ExportReport"]: ...
+```
+
+- **傳輸層**：`EditSession` 的每個方法對應一個 JSON-RPC 2.0 方法，經 Tauri sidecar 的 stdin／stdout 傳送；`Job` 的進度與結果以通知（notification）推給前端。頁面磚塊不走 RPC，由核心寫入快取後以 `tile://` 協定載入。
+- **型別同步**：第 9 節的 dataclass 以 Pydantic 匯出 JSON Schema，再自動產生 TypeScript 型別，前後端不會各寫一份。
+- **預覽延遲預算**：使用者每打一個字就呼叫 `preview`，舊的預覽 Job 自動取消；原生 PDF 目標 < 50 ms，影像模式 < 150 ms（字型與參數已在選取時完成）。RPC 來回本身約 1–2 ms，不是瓶頸。
+- **匯出報告** `ExportReport` 列出使用替代字型的位置、超出框的修改、失效的簽章，讓使用者在匯出後確認。
+- **搜尋比對的正規化**：`find` 比對前先把相容字元正規化（如 U+00A0 → 空格、U+2011 → 連字號、全形與半形數字），只用於比對，不改變儲存與寫回的文字。ToUnicode 常把同一字形對應到這類碼位（Spike A 發現 3）。
+- **命令列介面**：同一個核心可無介面執行（`pte edit in.pdf --find ... --replace ...`），方便測試，也是開源社群常見的需求。
+
+## 11. Repository Directory Structure
+
+**單一 monorepo：Python 核心、React 前端、Tauri 外殼三個子專案，核心不得 import 任何介面模組。** 以 AGPL-3.0 發布，根目錄附 `LICENSE` 與 CLA 說明。
+
+```
+pdftexteditor/
+├── LICENSE                     # AGPL-3.0 全文
+├── CONTRIBUTING.md             # 含 CLA 說明
+├── THIRD_PARTY_LICENSES/       # 建置時自動整理
+├── core/                       # Python 核心（uv 管理）
+│   ├── pyproject.toml
+│   └── src/pte_core/
+│       ├── model/              # 第 9 節資料結構（Pydantic）
+│       ├── document/
+│       │   ├── pdf/            # mupdf_backend.py, content_stream.py, font_embed.py, signature.py
+│       │   ├── image/          # loaders（ImageIO/WIC 橋接）, exporters
+│       │   └── classify.py
+│       ├── ocr/                # base.py, ppocr_onnx.py, apple_vision.py
+│       ├── fonts/              # index/, match/, glyph_bank.py, locale.py
+│       ├── render/             # FreeType + HarfBuzz 渲染器
+│       ├── inverse/
+│       ├── inpaint/
+│       ├── layout/
+│       ├── text/               # Unicode 正規化、全半形、OpenCC
+│       ├── session/            # EditSession、Undo/Redo、專案檔
+│       ├── workers/            # process pool、Job、快取
+│       ├── rpc/                # JSON-RPC 伺服、schema 匯出
+│       └── cli.py              # 命令列介面
+├── ui/                         # React + TypeScript 前端（pnpm）
+│   ├── src/
+│   │   ├── canvas/             # 頁面磚塊檢視、選取、內嵌編輯框
+│   │   ├── panels/             # 縮圖、屬性、歷史、搜尋取代
+│   │   ├── rpc/                # 自動產生的型別與用戶端
+│   │   └── i18n/               # zh-TW.json, zh-CN.json, en-US.json
+│   └── tests/                  # 前端單元測試
+├── src-tauri/                  # Tauri 2 外殼（Rust）
+│   ├── tauri.conf.json         # sidecar、權限、安裝檔設定
+│   └── src/                    # sidecar 管理、tile:// 協定、日後的 Rust 熱點
+├── models/                     # 模型清單（URL、SHA-256、授權）
+├── fonts/                      # 可散布的 OFL 字型清單
+├── tools/
+│   ├── convert_models.py       # paddle → onnx
+│   ├── gen_testset/            # 合成測試文件產生器
+│   └── license_audit.py        # 檢查相依授權與 AGPL 相容性
+├── tests/
+│   ├── unit/  integration/  golden/  bench/
+│   └── e2e/                    # 驅動 Tauri 的端對端與截圖測試
+├── packaging/                  # PyInstaller .spec、macOS entitlements
+├── docs/                       # ADR、開發者指南、RPC 文件
+└── .github/workflows/          # ci.yml, release.yml, testset.yml
+```
+
+## 12. MVP 功能範圍
+
+**MVP 的主角是原生 PDF；圖片與掃描檔只做「單行、單色背景」的修改。** 原生 PDF 是使用者最常見的需求，也是能在第一版就做到「看不出修改」的部分；把圖片模式做滿會讓 MVP 延後約一倍時間。
+
+### 納入 MVP
+
+- macOS（Apple Silicon、Intel）與 Windows 10/11 x64
+- 開啟 PDF、PNG、JPEG、TIFF、WebP；匯出 PDF、PNG、JPEG
+- 原生 PDF：點擊／雙擊編輯、字元／字詞／整行選取、中英文與數字、原嵌入字型優先、子集缺字時本機字型補位
+- 數字編輯模式：千分位、小數位、貨幣符號、百分比、負數、右對齊與小數點對齊
+- 繁簡英 OCR（PP-OCRv5，CPU），用於掃描區域與缺 ToUnicode 的 PDF
+- 圖片／掃描檔：單行文字、單色或漸層背景、文件內字形庫、前 5 名候選字型、第 1 階段 Inverse Rendering
+- 排版模式：保留字級、套入原框、左／右／中對齊；超出時警告
+- 單頁與全文件搜尋取代（僅原生文字），含批次預覽
+- 多層 Undo／Redo、修改歷史、逐項取消、專案檔、預設另存新檔
+- 數位簽章偵測與警告
+- Simple Mode 完整；Advanced Mode 只提供字型、字級、顏色、字距、候選字型與信心度
+- 繁中、簡中、英文介面，深淺色，High DPI
+
+### 第 2 版以後
+
+- 直排中文、旋轉文字、段落重排與自動換行
+- 表格儲存格模式、PP-Structure
+- 紋理與複雜背景修復、LaMa（授權確認後）
+- 第 2 階段 Inverse Rendering、特徵嵌入字型辨識
+- 向量外框文字與 Type 3 字型編輯
+- GPU 加速（Core ML、DirectML、CUDA）
+- Windows ARM64 原生版、HEIC、TIFF／WebP 匯出的進階選項
+- 繁簡轉換、正規表示式搜尋、修改前後對照檢視
+
+## 13. 開發時間及技術難度估算
+
+**以 4 人團隊估算：MVP 約 20 人月，約 5–6 個月；1.0 正式版約 44 人月，約 12–14 個月（含約 10% 緩衝）。** 改用 PyMuPDF 後，第 2 階段從 7 人月降到 4.5 人月。團隊組成假設：PDF／字型工程師 1、電腦視覺工程師 1、前端（React + Tauri）工程師 1、測試與 DevOps 1。開源社群貢獻不計入估算。
+
+與需求中的時程相比有兩項調整：Undo／Redo 與專案檔必須在第 2 階段就以指令模式建立，事後加入等於重寫編輯層；安裝檔、簽章與公證應從第 1 階段就放進 CI，而非到第 9 階段才做。
+
+| 階段 | 內容 | 人月 | 難度 | 主要風險 | MVP |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Tauri 外殼、Python sidecar、JSON-RPC、頁面磚塊渲染、打包與簽章流程 | 3 | 中 | 大型 PDF 捲動流暢度、sidecar 簽章 | 是 |
+| 2 | 原生 PDF 文字與數字編輯（PyMuPDF）、Undo/Redo、專案檔 | 4.5 | 高 | 內容串流邊界情況、字型子集 | 是 |
+| 3 | 繁簡英 OCR（ONNX） | 2 | 中 | 低解析度準確率 | 是 |
+| 4 | 字型索引與自動匹配 | 4 | 高 | 中文候選可區分度低 | 是（簡化版） |
+| 5 | Inverse Rendering、排版模式 | 3 | 高 | 參數不收斂 | 第 1 階段 |
+| 6 | 圖片文字編輯、背景修復 | 4 | 高 | 紋理背景瑕疵 | 單色背景 |
+| 7 | 搜尋取代、批次預覽、命令列介面 | 1.5 | 低 | — | 是 |
+| — | 第 2 版功能：直排、表格、向量文字、複雜背景 | 10 | 高 | 測試資料集不足 | 否 |
+| 8 | 效能最佳化、GPU、Rust 熱點 | 3 | 中 | 各平台執行器相容性 | 否 |
+| 9 | 安裝程式完善、自動更新 | 1.5 | 中 | macOS 公證、防毒軟體誤判 | 基本版 |
+| 10 | 測試資料集、授權審查、發行 | 4 | 中 | 字型授權問題 | 部分 |
+| — | 緩衝 | 3–4 | — | — | — |
+
+## 14. 測試計畫
+
+**測試資料集以程式合成為主：每份文件都帶有已知的字型、字級、位置與文字，才能自動計算準確率。** 真實掃描檔只用來做少量的端對端驗收，且必須是自行製作或取得授權的文件。
+
+### 合成資料產生器（`tools/gen_testset`）
+
+1. 以 ReportLab（BSD）或自建渲染器產生 PDF，涵蓋：繁簡英混排、字型子集、缺 ToUnicode、向量外框、旋轉、直排、表格、全半形、變形字型、CMYK、已簽章。
+2. 將同一批 PDF 以 72–600 dpi 點陣化，加入模糊、雜訊、傾斜、0.5–2 度旋轉、JPEG 品質 50–95，模擬掃描與翻拍。
+3. 每個樣本輸出一份 JSON 標註：文字、字型、字級、顏色、每個字元的四邊形。
+4. 字型以 OFL／Apache 字型為主；系統字型只在對應平台的 CI 執行器上產生，結果不提交至版本庫。
+5. 台灣公文、戶政與地政用字專用測試集（謄、戶、籍、繳、釐等）。Spike C 中伺服器版辨識的錯誤有 44% 來自「謄」一個字。比對時另行統計全形與半形標點、拉丁大小寫的差異，避免它們掩蓋真正的錯字。
+
+### 指標與驗收門檻
+
+以下門檻為初始目標，在第 4 階段結束時依實測資料重新校正。
+
+| 指標 | 計算方式 | MVP 門檻 |
+| --- | --- | --- |
+| OCR 字元錯誤率 CER（300 dpi） | 編輯距離 ÷ 總字數 | 繁中 ≤ 2%、簡中 ≤ 2%、英數 ≤ 1% |
+| OCR 字元錯誤率（150 dpi） | 同上 | ≤ 6% |
+| 拉丁字型 Top-1／Top-5 | 合成樣本，近似字型組視為同一類 | ≥ 70%／≥ 92% |
+| 中文渲染相似度達標率 | 最佳候選的 SSIM ≥ 0.9 的樣本比例 | ≥ 85% |
+| 邊界框準確度 | 與標註的 IoU | 平均 ≥ 0.9 |
+| 版面保留 | 未修改區域匯出前後的像素差異 | 0 個像素變動 |
+| 原生 PDF 物件保留 | 書籤、連結、圖片串流位元組比對 | 100% |
+| 預覽延遲（P95） | 按鍵到畫面更新 | 原生 < 80 ms、影像 < 200 ms |
+| 點擊到可編輯（P95） | 點擊到編輯框出現 | 原生 < 150 ms、影像 < 1.5 s |
+| 記憶體 | 300 頁文件開啟後的常駐量 | < 1.5 GB |
+| 捲動流暢度（300 頁） | 閱讀與瀏覽速度下的畫格時間；空白頁畫格比例 | p95 ≤ 20 ms；空白 0% |
+| 跳頁後變清晰（P95） | 跳到任意頁到清晰磚塊顯示 | < 300 ms |
+| OCR 繁簡互換 | 辨識結果中被換成另一書寫系統的字元，且未被字形一致性檢查攔下 | 0 |
+| 跨平台渲染一致性 | 同一編輯在 macOS、Windows 匯出的像素差異 | 文字渲染位元相同；影像修復區每像素差 ≤ 1 灰階 |
+
+### 測試層級
+
+- **單元測試**（pytest）：內容串流解析與改寫、數字格式、Unicode 正規化、字型索引。核心層覆蓋率 ≥ 80%。
+- **整合測試**：「開啟→選取→修改→匯出→重新開啟→抽出文字」，驗證新文字可搜尋、舊文字已消失。
+- **黃金影像測試**：匯出結果與預期影像比對。因為渲染器是內附的 FreeType，要求跨平台位元相同，而不是「容許誤差」。
+- **視覺回歸測試**（WebdriverIO 或 Playwright 驅動 Tauri）：主要畫面在 1×、2× 縮放、深淺色下的截圖，允許小幅差異。
+- **模糊測試**：以損毀、異常的 PDF 樣本測試解析器不會當機或無限迴圈。
+- **效能基準**：每次合併記錄上表延遲與記憶體，退步超過 15% 即報警。
+
+## 15. 安裝程式與跨平台 CI/CD
+
+**Tauri 的打包工具負責安裝檔與簽章，Python 核心先用 PyInstaller（onedir）打包成 sidecar 再放進去。macOS 分別建置 arm64 與 x86\_64 兩個安裝檔，而非 universal2。** onedir 啟動快、不會在暫存目錄解壓，防毒軟體誤判較少。sidecar 內的每個可執行檔與動態函式庫都必須先簽章，否則 macOS 公證會失敗，這是此架構最容易卡住的一步，應在第 1 階段就打通。
+
+| 建置目標 | GitHub Actions 執行器 | 安裝檔 | 簽章 |
+| --- | --- | --- | --- |
+| macOS arm64 | macos-14 或更新（Apple Silicon） | DMG | Developer ID（含 sidecar 內所有二進位檔）+ notarytool 公證 |
+| macOS x86\_64 | Intel 執行器（需確認仍提供） | DMG | 同上 |
+| Windows x64 | windows-latest | MSI（WiX）與 EXE（NSIS），皆由 Tauri 產生 | Authenticode（開源專案可申請 SignPath 等免費簽章服務，或使用 Azure Trusted Signing） |
+| Windows ARM64 | 第 2 版 | — | — |
+| Linux（開源加碼） | ubuntu-latest | AppImage、deb | 第 2 版評估 |
+
+GitHub 的 Intel macOS 執行器正逐步淘汰，若已無法使用，可改在 Apple Silicon 上以 Rosetta 建置，或自架一台 Intel Mac 執行器。
+
+### 管線
+
+1. **每次推送**：Python（ruff、mypy、pytest）與前端（eslint、tsc、vitest）在三平台矩陣執行；檢查 RPC schema 與自動產生的 TypeScript 型別一致。
+2. **每次合併至主幹**：整合測試、黃金影像測試、效能基準、`license_audit.py`（發現與 AGPL-3.0 不相容的授權即失敗）、端對端截圖測試、產生未簽章的測試安裝檔。
+3. **發行標籤**：PyInstaller 建置 sidecar → 簽章 sidecar → `tauri build` → 簽章與公證 → 乾淨虛擬機安裝冒煙測試（開啟、修改、匯出一份樣本）→ 產生 SBOM（CycloneDX）與第三方授權清單 → 發布到 GitHub Releases，附對應的原始碼壓縮檔（AGPL 要求）。
+4. **模型與字型**：模型轉換在獨立環境（`tools/convert_models/`）執行，鎖定所有相依（含 onnx-graphsurgeon、sympy），並設定 `POLYGRAPHY_AUTOINSTALL_DEPS=0`；否則 paddle2onnx 與 Polygraphy 會在缺少套件時於執行中用 pip 上網安裝（Spike C）。OCR 模型預設內附於安裝檔（約 89 MB），滿足離線要求；Noto CJK 字型包以可選下載或離線擴充包提供。所有下載以 SHA-256 驗證。
+5. **自動更新**：用 Tauri 的 updater 外掛（更新包有簽章驗證）；更新檢查只傳送版本號，可關閉。
+
+### 安裝檔體積預估
+
+Tauri 外殼與前端約 10–15 MB（使用系統 WebView，Windows 10/11 已內建 WebView2）、Python 執行環境約 15 MB、PyMuPDF 約 20–30 MB（壓縮後；PyMuPDF 2.x 必定帶入 onnxruntime，與 OCR 共用同一份，兩者版本須一起鎖定）、OpenCV headless 約 40–60 MB、ONNX Runtime 約 20–60 MB、OCR 模型約 89 MB（行動版偵測＋伺服器版辨識；fp16 可望降到約 45 MB，尚未驗證準確率）。壓縮後安裝檔約 150–250 MB。再瘦身的方向是不帶 SciPy、用 OpenCV 的 headless 版本，以及把較大的 OCR 模型改為首次使用時下載（仍保留離線安裝包）。
+
+## 16. 開源發行及第三方授權風險
+
+**建議的元件都可以併入 AGPL-3.0 專案；要注意的只有三件事：FreeType 要選 GPL 授權選項、不引入只限 GPL-2.0 的元件、不上架 Mac App Store。** 以下是工程面的授權判讀，不是法律意見；正式發行前應由熟悉開源授權的律師複核。
+
+### 各授權與 AGPL-3.0 的相容性
+
+| 授權 | 可否併入 AGPL-3.0 專案 | 本專案中的元件 |
+| --- | --- | --- |
+| AGPL-3.0 | 可 | PyMuPDF（MuPDF） |
+| GPL-3.0（含「或更新版本」） | 可，GPLv3 第 13 條允許與 AGPLv3 結合 | FreeType（選 GPL-2.0-or-later 選項，即可升級為 GPLv3） |
+| 只限 GPL-2.0 | 不可 | 避免引入；`license_audit.py` 應攞截 |
+| LGPL-2.1+／3.0 | 可 | libheif 等（若日後使用） |
+| MPL-2.0 | 可 | pikepdf |
+| Apache-2.0 | 可（與 GPLv3 系列相容，但與 GPLv2 不相容） | PaddleOCR、OpenCV、OpenCC、Tauri（雙授權） |
+| MIT／BSD | 可 | React、fontTools、ONNX Runtime、NumPy、HarfBuzz |
+| SIL OFL 1.1 | 可內附，字型維持自己的 OFL 授權 | 思源／Noto CJK、Inter、Liberation |
+| GPL + 例外條款 | 可 | PyInstaller 啟動程式 |
+
+### 字型授權
+
+- **系統字型不可打包**：微軟正黑體、新細明體、蘋方、Helvetica、Calibri、Aptos 等皆隨作業系統授權，只能讀取使用者電腦上已安裝的版本。需求中已寫明，這點正確。
+- **DIN 系列通常是商業字型**，不在系統中；只能在使用者自行安裝時使用。
+- **嵌入權限**：匯出 PDF 前檢查 OS/2 fsType。「限制授權」的字型不嵌入，改用最接近的可嵌入字型並在匯出報告中說明。
+- **蘋方等 Apple 字型**的授權條款限定在 Apple 平台使用，嵌入到將在 Windows 上開啟的 PDF 是否合規需法務確認。
+- **PDF 內原有的嵌入字型**只在同一份文件中重用，不抽出存入本機字型庫，也不在其他文件中使用。
+
+### 其他發行風險
+
+- **日後的商業選項取決於 CLA**：專案若從第一天就要求貢獻者簽 CLA（或採 DCO 加著作權讓與），日後仍可以推出商業授權版本；但閉源版本還是要另向 Artifex 購買 MuPDF 授權。沒有 CLA 的話，專案將永久只能是 AGPL。
+- **AGPL 的義務**：發行安裝檔時要同時提供對應版本的完整原始碼（包括建置腳本）。桌面軟體不涉及 AGPL 的「網路服務」條款，但若日後做線上版本，該版本也必須公開原始碼。
+- **Mac App Store**：App Store 的使用條款與 GPL／AGPL 已知有衝突，建議只以 DMG 與 GitHub Releases 發行。
+- **HEVC 專利**：自行打包 HEIC 解碼器會產生專利問題，使用系統解碼器則由作業系統廠商處理。
+- **模型權重**：每個內附的 OCR／修補模型都要在 `models/` 清單記錄來源、授權與訓練資料條款。PP-OCR 模型為 Apache-2.0；LaMa 預訓練權重的訓練資料條款仍需確認。
+- **文件偽造的濾用風險**：開源後任何人都能拿掉內建的保護措施，所以程式碼層面的限制不具強制力。仍建議預設在匯出檔寫入修改紀錄（PDF 的 XMP 中繼資料、圖片可選 C2PA），並在 README 與使用說明中明定專案用途，這也有助於程式託管平台與簽章服務的審核。
+
+## 17. 目前無法可靠實現的功能與限制
+
+**「像改 Word 一樣簡單」可以做到操作層面，但不能保證每一份文件的結果都看不出修改。** 產品要在無法做好時誠實告知（信心度、匯出報告），而非輸出一個看似成功但有瑕疵的結果。
+
+- **中文字型精準辨識**：少於 5 個字、或掃描解析度低於 200 dpi 時，同類黑體或宋體字型無法區分。
+- **原字型不在本機時的完美匹配**：替代字型對數字與英文通常可接受，對中文的字面大小與筆畫風格往往可見不同。
+- **複雜背景**：照片、防偽底紋、網點印刷、浮水印上的文字，修復後通常仍有可見痕跡。
+- **低解析度與重壓縮圖片**：低於 150 dpi 或 JPEG 品質低於 60 時，新文字的壓縮雜訊特徵與周圍不一致。
+- **手寫文字與簽名**：不在範圍內。
+- **數位簽章**：任何修改都會使原簽章對新版本失效，這是簽章的設計目的，無法也不應繞過。
+- **段落重排**：PDF 沒有段落結構，跨行、跨欄、兩端對齊段落的重排只能啟發式，遇到複雜版面會失敗。
+- **加密與權限限制的 PDF**：無開啟密碼無法開啟；設有「禁止修改」權限的文件應預設尊重，不提供破解。
+- **XFA 動態表單**：PDFium 與 qpdf 皆無完整支援，只能顯示靜態層。
+- **直排中文的標點與橫向數字（縱中橫）**：可做但邊界情況多，第一版不承諾。
+- **Windows 內建 OCR 的中文品質**：取決於使用者安裝的語言包，不可作為主引擎。
+- **完全一致的跨平台 GPU 結果**：Core ML、DirectML、CUDA 的浮點誤差會讓 OCR 結果在極少數情況下不同，CPU 是結果一致的基準。
+
+## 18. 待決策事項與下一步
+
+已定案：AGPL-3.0 開源、PyMuPDF 為 PDF 引擎、Tauri 2 + React 介面、Python 核心、由 Codex 與 Claude 等 AI 代理開發。以下 4 項仍待決定。
+
+- [ ] 是否從第一天就要求貢獻者簽 CLA？這決定日後能否推出商業授權版本。
+- [ ] 圖片／掃描檔編輯在 MVP 中是否只做單行、單色背景？
+- [ ] 匯出檔的修改紀錄（XMP／C2PA）是否預設開啟？
+- [ ] 目標使用者以台灣為主還是兼顧中國大陸？會影響預設語言、字型優先順序與測試文件配比。
+
+**下一步是 2–3 週的技術驗證（spike）**：用 PyMuPDF 在 20 份真實中文 PDF 上完成「點擊一個數字→改值→匯出」的最短路徑；用 Tauri + React 做出可捲動 300 頁 PDF 的頁面檢視，並打通 Python sidecar 的簽章與公證；把 PP-OCRv5 ONNX 跑在 M 系列 Mac 與一台無 GPU 的 Windows 筆電上。
+
+**技術驗證進度（2026-12-01，M 系列 Mac）**：三項 spike 的報告在 `docs/spikes/`，結論都是架構可行，修正已併入第 2、4、5、10、14、15 節。尚未完成的部分：20 份真實中文 PDF（Spike A 只用合成檔）、sidecar 的 PyInstaller 打包與簽章公證（Spike B）、無 GPU 的 Windows 筆電量測與真實掃描檔驗收（Spike C）、OCR 偵測後處理與字形一致性檢查的實作。
