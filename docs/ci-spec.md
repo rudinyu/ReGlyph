@@ -1,6 +1,6 @@
 # 本機檢查規格：第一版（給實作者）
 
-狀態：待實作。依 AGENTS.md，腳本須由 GPT-6 Luna Max 撰寫；本文件只描述要做什麼，不含程式碼。
+狀態：已實作於 `tools/check.sh`（2026-12-01）。這支腳本由 Claude 撰寫，依使用者對 AGENTS.md 模型規則的明確覆寫，範圍僅限此腳本；之後的修改回到 AGENTS.md 的規則。
 
 ## 決定
 
@@ -27,7 +27,7 @@
 
 1. **環境前置檢查**：確認 uv、pnpm、Node、cargo（rustup 路徑 `/opt/homebrew/opt/rustup/bin`）存在且版本符合鎖定；確認測試字型（`REGLYPH_TEST_FONT_DIR`，預設 `~/Library/Fonts`）與 `models/` 下的模型與字典存在。模型存在時比對 `models/manifest.json` 的 SHA-256。缺任何一項就失敗並列出補救指令。
 2. **core**：`uv sync --locked`；`uv run pytest -q`，有任何 skip 即失敗（例如以環境變數讓 conftest 與 `test_ocr.py` 改為 `pytest.fail`，或解析 `-rs` 輸出）。預期 49 passed。
-3. **ui**：`pnpm install --frozen-lockfile --offline`（快取不足時提示改用一般安裝）、`pnpm typecheck`、`pnpm build`。
+3. **ui**：`node_modules/.pnpm/lock.yaml` 與 `pnpm-lock.yaml` 相同時略過安裝；否則 `pnpm install --frozen-lockfile --offline`（pnpm 12 的供應鏈檢查在離線且快取不足時會失敗，此時提示改用一般安裝）、`pnpm typecheck`、`pnpm build`。
 4. **tauri**：`cargo check --locked`（需要步驟 3 產生的 `ui/dist`）；`cargo clippy --locked -- -D warnings` 若現有程式碼有警告，先只跑 check，另開議題清除。不執行 `tauri build`、不啟動 App。
 
 5. **回報到 GitHub**：見下節。
