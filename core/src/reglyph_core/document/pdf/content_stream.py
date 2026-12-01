@@ -1,0 +1,218 @@
+"""Minimal PDF content-stream tokenizer for locating text-show operands.
+
+Only what Spike A needs: find every string operand of ``Tj``, ``'``, ``"``
+and ``TJ`` together with its exact byte span in the (decompressed) stream and
+the font resource selected by the active ``Tf``. Spans let the editor
+rewrite a few bytes and leave every other byte of the stream untouched.
+
+Not handled (reported by the caller as unsupported): text inside Form
+XObjects, Type 3 fonts and non-Identity CMaps.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterator
+
+WS = b"\x00\t\n\x0c\r "
+DELIM = b"()<>[]{}/%"
+
+
+@dataclass(frozen=True)
+class Token:
+    kind: str  # num | name | str | hexstr | op | [ | ] | << | >> | inline_image
+    start: int  # byte offset in the stream (inclusive)
+    end: int  # byte offset (exclusive)
+    value: bytes  # decoded bytes for strings, raw text otherwise
+
+
+@dataclass(frozen=True)
+class ShowString:
+    """One string operand of a text-show operator."""
+
+    stream_index: int  # index into the page's content streams
+    token: Token
+    font_resource: str | None  # resource name without the leading slash
+    operator: str
+
+
+def _read_literal(data: bytes, i: int) -> tuple[bytes, int]:
+    """Decode a literal string starting after '('. Returns (value, end_index)."""
+    out = bytearray()
+    depth = 1
+    n = len(data)
+    while i < n:
+        c = data[i]
+        if c == 0x5C:  # backslash
+            i += 1
+            if i >= n:
+                break
+            e = data[i]
+            simple = {0x6E: 0x0A, 0x72: 0x0D, 0x74: 0x09, 0x62: 0x08, 0x66: 0x0C,
+                      0x28: 0x28, 0x29: 0x29, 0x5C: 0x5C}
+            if e in simple:
+                out.append(simple[e])
+                i += 1
+            elif 0x30 <= e <= 0x37:
+                j = i
+                while j < n and j - i < 3 and 0x30 <= data[j] <= 0x37:
+                    j += 1
+                out.append(int(data[i:j], 8) & 0xFF)
+                i = j
+            elif e == 0x0D:  # line continuation
+                i += 1
+                if i < n and data[i] == 0x0A:
+                    i += 1
+            elif e == 0x0A:
+                i += 1
+            else:
+                out.append(e)
+                i += 1
+            continue
+        if c == 0x28:
+            depth += 1
+        elif c == 0x29:
+            depth -= 1
+            if depth == 0:
+                return bytes(out), i + 1
+        out.append(c)
+        i += 1
+    raise ValueError("unterminated literal string")
+
+
+def tokenize(data: bytes) -> Iterator[Token]:
+    i, n = 0, len(data)
+    while i < n:
+        c = data[i]
+        if c in WS:
+            i += 1
+            continue
+        if c == 0x25:  # % comment
+            while i < n and data[i] not in b"\r\n":
+                i += 1
+            continue
+        start = i
+        if c == 0x28:
+            val, i = _read_literal(data, i + 1)
+            yield Token("str", start, i, val)
+        elif c == 0x3C:
+            if i + 1 < n and data[i + 1] == 0x3C:
+                i += 2
+                yield Token("<<", start, i, b"<<")
+            else:
+                j = data.index(b">", i)
+                hexs = bytes(b for b in data[i + 1:j] if b not in WS)
+                if len(hexs) % 2:
+                    hexs += b"0"
+                i = j + 1
+                yield Token("hexstr", start, i, bytes.fromhex(hexs.decode("ascii")))
+        elif c == 0x3E:
+            if i + 1 < n and data[i + 1] == 0x3E:
+                i += 2
+                yield Token(">>", start, i, b">>")
+            else:
+                raise ValueError(f"stray '>' at {i}")
+        elif c in b"[]{}":
+            i += 1
+            yield Token(chr(c), start, i, bytes([c]))
+        elif c == 0x2F:
+            i += 1
+            while i < n and data[i] not in WS and data[i] not in DELIM:
+                i += 1
+            yield Token("name", start, i, data[start + 1:i])
+        else:
+            while i < n and data[i] not in WS and data[i] not in DELIM:
+                i += 1
+            word = data[start:i]
+            try:
+                float(word)
+                yield Token("num", start, i, word)
+            except ValueError:
+                yield Token("op", start, i, word)
+                if word == b"ID":
+                    # Inline image data: skip one whitespace byte, then scan
+                    # for whitespace + "EI" + (whitespace | EOF).
+                    j = i + 1
+                    while True:
+                        k = data.find(b"EI", j)
+                        if k < 0:
+                            raise ValueError("unterminated inline image")
+                        before_ok = data[k - 1] in WS
+                        after_ok = k + 2 >= n or data[k + 2] in WS
+                        if before_ok and after_ok:
+                            yield Token("inline_image", i + 1, k, b"")
+                            yield Token("op", k, k + 2, b"EI")
+                            i = k + 2
+                            break
+                        j = k + 2
+
+
+TEXT_SHOW = {b"Tj", b"'", b'"', b"TJ"}
+
+
+def show_strings(streams: list[bytes]) -> tuple[list[ShowString], list[str]]:
+    """Walk the page's content streams (logically concatenated) and return all
+    text-show string operands in drawing order, plus a list of notes about
+    constructs the spike does not follow (e.g. Form XObjects)."""
+    result: list[ShowString] = []
+    notes: list[str] = []
+    font: str | None = None
+    font_stack: list[str | None] = []
+    for si, data in enumerate(streams):
+        # operands are Tokens, or lists of Tokens for arrays
+        operands: list[Token | list[Token]] = []
+        array_stack: list[list[Token]] = []
+        for tok in tokenize(data):
+            if tok.kind == "[":
+                array_stack.append([])
+                continue
+            if tok.kind == "]":
+                arr = array_stack.pop()
+                if array_stack:
+                    array_stack[-1].extend(arr)  # nested arrays: flatten (not used by TJ)
+                else:
+                    operands.append(arr)
+                continue
+            if array_stack:
+                array_stack[-1].append(tok)
+                continue
+            if tok.kind != "op":
+                operands.append(tok)
+                continue
+            op = tok.value
+            last = operands[-1] if operands else None
+            if op == b"q":
+                font_stack.append(font)
+            elif op == b"Q":
+                font = font_stack.pop() if font_stack else None
+            elif op == b"Tf" and len(operands) >= 2 and isinstance(operands[-2], Token) \
+                    and operands[-2].kind == "name":
+                font = operands[-2].value.decode("latin-1")
+            elif op in TEXT_SHOW:
+                if op == b"TJ":
+                    members = last if isinstance(last, list) else []
+                else:
+                    members = [last] if isinstance(last, Token) else []
+                for s in members:
+                    if s.kind in ("str", "hexstr"):
+                        result.append(ShowString(si, s, font, op.decode()))
+            elif op == b"Do" and isinstance(last, Token):
+                notes.append("Do /" + last.value.decode("latin-1"))
+            operands.clear()
+    return result, notes
+
+
+def encode_string_token(original: Token, raw: bytes) -> bytes:
+    """Serialize ``raw`` in the same syntax (literal or hex) as ``original``."""
+    if original.kind == "hexstr":
+        return b"<" + raw.hex().encode("ascii") + b">"
+    out = bytearray(b"(")
+    for b in raw:
+        if b in b"()\\":
+            out += b"\\" + bytes([b])
+        elif 0x20 <= b < 0x7F:
+            out.append(b)
+        else:
+            out += b"\\%03o" % b
+    out += b")"
+    return bytes(out)

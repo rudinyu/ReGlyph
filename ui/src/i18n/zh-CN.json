@@ -1,0 +1,1 @@
+{ "open": "打开", "pathPlaceholder": "PDF 文件路径", "pages": "{n} 页", "loading": "加载中…", "coreStarting": "核心启动中…", "error": "错误：{msg}", "signedWarning": "此文档已数字签名，修改后签名将失效。" }
