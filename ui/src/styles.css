@@ -1,0 +1,23 @@
+:root {
+  --bg: #e9eaee;
+  --chrome: #f7f7f9;
+  --border: #d0d2d8;
+  --text: #1d1f24;
+  --page-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  color-scheme: light dark;
+  font-family: system-ui, -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #26272b; --chrome: #1d1e21; --border: #3a3c42; --text: #e8e9ec; --page-shadow: 0 1px 4px rgba(0,0,0,.6); }
+}
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
+.app { display: flex; flex-direction: column; height: 100%; }
+.toolbar { display: flex; gap: 8px; align-items: center; padding: 6px 10px; background: var(--chrome); border-bottom: 1px solid var(--border); font-size: 13px; }
+.toolbar input { flex: 1; min-width: 0; padding: 4px 6px; }
+.status { margin-left: auto; opacity: .7; white-space: nowrap; }
+.warn { padding: 4px 10px; background: #fff3c4; color: #5a4500; font-size: 12px; }
+.scroller { flex: 1; overflow: auto; position: relative; }
+.page { position: absolute; left: 50%; background: #fff; box-shadow: var(--page-shadow); overflow: hidden; }
+.page img { position: absolute; display: block; user-select: none; -webkit-user-drag: none; }
+.page img.thumb { inset: 0; width: 100%; height: 100%; }
