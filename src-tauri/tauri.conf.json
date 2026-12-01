@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ReGlyph",
+  "version": "0.0.1",
+  "identifier": "org.reglyph.app",
+  "build": {
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "../ui/dist",
+    "beforeDevCommand": { "script": "pnpm dev", "cwd": "../ui", "wait": false },
+    "beforeBuildCommand": { "script": "pnpm build", "cwd": "../ui" }
+  },
+  "app": {
+    "windows": [{ "label": "main", "title": "ReGlyph", "width": 1100, "height": 900 }],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' tile: http://tile.localhost data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.png"] }
+}
