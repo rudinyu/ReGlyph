@@ -1,0 +1,1 @@
+{ "open": "開啟", "pathPlaceholder": "PDF 檔案路徑", "pages": "{n} 頁", "loading": "載入中…", "coreStarting": "核心啟動中…", "error": "錯誤：{msg}", "signedWarning": "此文件已數位簽章，修改後簽章將失效。" }

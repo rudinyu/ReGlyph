@@ -1,0 +1,94 @@
+# 第三方相依套件與授權
+
+本專案採 AGPL-3.0-or-later。每新增一個相依套件，都要在這裡記錄版本、授權與用途；與 AGPL-3.0 不相容（例如只限 GPL-2.0）的套件不得引入。
+
+最後更新：2026-12-01（Spike A、B、C）
+
+## core/（Python 3.12，uv 管理）
+
+### 執行期相依（會隨產品發行）
+
+| 套件 | 版本 | 授權 | 用途 | 引入方式 |
+| --- | --- | --- | --- | --- |
+| pymupdf | 2.2（MuPDF 1.28.6） | AGPL-3.0 或 Artifex 商業授權 | PDF 渲染、texttrace、內容串流讀寫、存檔 | 直接 |
+| fonttools | 4.69.1 | MIT | 讀取嵌入字型程式、檢查字形外框；產生器中做子集化 | 直接 |
+| numpy | 2.5.5 | BSD-3-Clause（含 0BSD、MIT、Zlib、CC0-1.0 元件） | 影像陣列 | 直接 |
+| onnxruntime | 1.32.0 | MIT | PP-OCRv5 推論（只允許 CPU 與 Core ML 執行器，不使用內含的 Azure 雲端執行器）；PyMuPDF 2.x 也依賴它 | 直接（Spike C 起） |
+| opencv-python-headless | 5.1.0.95 | Apache-2.0 | OCR 影像前處理；之後的影像修補 | 直接 |
+| networkx | 3.7 | BSD-3-Clause | PyMuPDF 2.x 的相依 | 間接 |
+| psutil | 7.2.2 | BSD-3-Clause | PyMuPDF 2.x 的相依；效能量測腳本也用它量記憶體 | 間接 |
+| pyyaml | 6.0.4 | MIT | PyMuPDF 2.x 的相依 | 間接 |
+| tabulate | 0.10.0 | MIT | PyMuPDF 2.x 的相依 | 間接 |
+| protobuf | 7.36.2 | BSD-3-Clause | onnxruntime 的相依 | 間接 |
+| flatbuffers | 25.12.19 | Apache-2.0 | onnxruntime 的相依 | 間接 |
+| packaging | 26.4 | Apache-2.0 或 BSD-2-Clause | onnxruntime 的相依 | 間接 |
+| pymupdf-layout、pymupdf4llm | 2.2 | 空殼套件 | PyMuPDF 2.x 為了避免 pip 升級問題而保留，2.x 起不含程式碼 | 間接 |
+
+### 開發與測試用（不隨產品發行）
+
+| 套件 | 版本 | 授權 | 用途 |
+| --- | --- | --- | --- |
+| pytest | 9.2.0 | MIT | 測試 |
+| reportlab | 5.1.2 | BSD | `tools/gen_testset` 產生 TrueType 子集 PDF |
+| pillow | 13.0.0 | MIT-CMU | ReportLab 的相依；產生器用來產生測試圖片 |
+| pypdfium2 | 5.15.2 | Apache-2.0 / BSD-3-Clause | 用第二個渲染器與文字抽取器交叉驗證匯出檔 |
+| charset-normalizer、iniconfig、pluggy、pygments | — | MIT / MIT / MIT / BSD-2-Clause | pytest 與 ReportLab 的相依 |
+| opencc | 1.4.2 | Apache-2.0 | 只用於 `tools/gen_testset` 產生平行的簡體測試文字與量測繁簡互換；產品中的 OpenCC 轉換是預設關閉的選用功能 |
+
+## ui/（React + TypeScript，pnpm 管理）
+
+| 套件 | 版本 | 授權 | 用途 | 類型 |
+| --- | --- | --- | --- | --- |
+| react、react-dom | 19.3.1 | MIT | 介面框架 | 執行期 |
+| @tanstack/react-virtual | 3.14.31 | MIT | 虛擬化頁面清單 | 執行期 |
+| @tauri-apps/api | 2.13.0 | Apache-2.0 或 MIT | 呼叫 Rust 指令 | 執行期 |
+| vite | 8.4.0 | MIT | 開發伺服器與打包 | 開發 |
+| @vitejs/plugin-react | 6.3.0 | MIT | Vite 的 React 外掛 | 開發 |
+| typescript | 7.0.2 | Apache-2.0 | 型別檢查 | 開發 |
+| @types/react、@types/react-dom | 19.3.x | MIT | 型別定義 | 開發 |
+| @tauri-apps/cli | 2.13.0 | Apache-2.0 或 MIT | Tauri 命令列工具 | 開發 |
+
+間接相依的完整授權清單會在第 15 節的 `license_audit.py` 中自動產生，目前尚未做。
+
+## src-tauri/（Rust，cargo 管理）
+
+| crate | 版本 | 授權 | 用途 |
+| --- | --- | --- | --- |
+| tauri | 2.13.0 | Apache-2.0 或 MIT | 桌面外殼、WebView、自訂協定 |
+| tauri-build | 2.x | Apache-2.0 或 MIT | 建置腳本 |
+| serde、serde_json | 1.0.229、1.0.154 | Apache-2.0 或 MIT | JSON-RPC 訊息 |
+
+## tools/convert_models/（只在建置時使用，不隨產品發行）
+
+| 套件 | 版本 | 授權 | 用途 |
+| --- | --- | --- | --- |
+| paddlepaddle | 3.3.1 | Apache-2.0 | 載入 Paddle 推論模型（只在轉檔時使用） |
+| paddle2onnx | 2.1.0 | Apache-2.0 | Paddle → ONNX 轉換 |
+| onnx | 1.17.0 | Apache-2.0 | paddle2onnx 2.1.0 要求的版本範圍是 1.16.1–1.17.0 |
+| onnxruntime | 1.32.0 | MIT | 轉檔時的常數折疊與 `verify.py` 比對 |
+| onnx-graphsurgeon | 0.6.1 | Apache-2.0 | paddle2onnx／Polygraphy 的最佳化步驟 |
+| sympy | 1.14.0 | BSD-3-Clause | 同上 |
+| pyyaml、packaging | — | MIT、Apache-2.0 或 BSD-2-Clause | 讀取模型設定；paddle2onnx 沒有宣告卻會用到的相依 |
+
+## 模型（`models/`，不提交；來源、版本、SHA-256 記錄在 `models/manifest.json`）
+
+| 模型 | 授權 | 來源 |
+| --- | --- | --- |
+| PP-OCRv5_server_rec、PP-OCRv5_mobile_rec | Apache-2.0 | huggingface.co/PaddlePaddle |
+| PP-OCRv5_server_det、PP-OCRv5_mobile_det | Apache-2.0 | huggingface.co/PaddlePaddle |
+
+## 測試字型（只在本機讀取，不提交、不打包）
+
+| 字型 | 授權 | 用途 |
+| --- | --- | --- |
+| 思源黑體 TC／SC（Source Han Sans） | SIL OFL 1.1 | CID-keyed CFF／Identity-H 測試文件 |
+| TW-Sung、TW-Kai（全字庫宋體、楷體） | 授權條款尚未確認，所以只在本機產生測試檔，不散布 | TrueType 子集測試文件、OCR 測試行 |
+| 黑體 TC／SC、冬青黑體簡體中文（Heiti、Hiragino Sans GB） | Apple 系統字型，不可散布 | 只在本機產生 OCR 測試行 |
+
+## 開發工具
+
+| 工具 | 授權 | 備註 |
+| --- | --- | --- |
+| uv | Apache-2.0 / MIT | 以 Homebrew 安裝，不隨產品發行 |
+| rustup、Rust 1.100.1 | Apache-2.0 / MIT | 以 Homebrew 的 rustup 安裝，未修改 shell 設定檔 |
+| pnpm 12.23.0 | MIT | 以 Homebrew 安裝 |

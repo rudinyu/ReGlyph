@@ -1,0 +1,234 @@
+{
+ "models": {
+  "PP-OCRv5_server_rec": {
+   "source": "https://huggingface.co/PaddlePaddle/PP-OCRv5_server_rec",
+   "revision": "b26c3587fda8da3c8ec0ce357214b4d661ff1558",
+   "license": "Apache-2.0",
+   "converted_with": "paddle2onnx (opset 14)",
+   "inputs_sha256": {
+    "inference.json": "8e6e12e5d42531840310977fffb58165bf889fc5061408c5a8afdb6985f47fcb",
+    "inference.pdiparams": "63853f062a5f4089befc16f565a68277618e0da5cb45468b49d11079de0ada77",
+    "inference.yml": "2c719dba044c4e2228aef8ff92f5f575394d75d24c16de096a33b7cfd902f66d",
+    "config.json": "6a780e213d7a830058ae1b6899c62cc13ca9c1f0f04ae39a27ebb2610fae7c51"
+   },
+   "onnx": "PP-OCRv5_server_rec.onnx",
+   "onnx_sha256": "64abc05e8414c357ea0c275c3cc742f702521cfb609a33454b63efa945953209",
+   "onnx_bytes": 84505522,
+   "dict": "PP-OCRv5_server_rec.dict.txt",
+   "dict_size": 18383,
+   "dict_sha256": "d1979e9f794c464c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b",
+   "preprocess": {
+    "transform_ops": [
+     {
+      "DecodeImage": {
+       "channel_first": false,
+       "img_mode": "BGR"
+      }
+     },
+     {
+      "MultiLabelEncode": {
+       "gtc_encode": "NRTRLabelEncode"
+      }
+     },
+     {
+      "RecResizeImg": {
+       "image_shape": [
+        3,
+        48,
+        320
+       ]
+      }
+     },
+     {
+      "KeepKeys": {
+       "keep_keys": [
+        "image",
+        "label_ctc",
+        "label_gtc",
+        "length",
+        "valid_ratio"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "PP-OCRv5_mobile_rec": {
+   "source": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec",
+   "revision": "682f20538d8c086cb2128e5cfac775e6c4904e85",
+   "license": "Apache-2.0",
+   "converted_with": "paddle2onnx (opset 14)",
+   "inputs_sha256": {
+    "inference.json": "24587345250c7332d0fc6f9a44e794d078cdaeb64c302fef906f325619de2569",
+    "inference.pdiparams": "2460da90875937c94db97eba74ae3d9e5d4c4c57c42f1f41531c09a26bcc771a",
+    "inference.yml": "5dfeb2777f6d0db8177d8128a8acfcf6e6276dc4ac73ea3bf0dc06d6a5e85d8e",
+    "config.json": "6df1587ae056f0b987125fc894b17f62ae3a12644fa2488d108f19377da9c1a8"
+   },
+   "onnx": "PP-OCRv5_mobile_rec.onnx",
+   "onnx_sha256": "0030c6b05fbe29b07a93701503938d637efe7423325e2efb2bd7c8f220d40a8d",
+   "onnx_bytes": 16557298,
+   "dict": "PP-OCRv5_mobile_rec.dict.txt",
+   "dict_size": 18383,
+   "dict_sha256": "d1979e9f794c464c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b",
+   "preprocess": {
+    "transform_ops": [
+     {
+      "DecodeImage": {
+       "channel_first": false,
+       "img_mode": "BGR"
+      }
+     },
+     {
+      "MultiLabelEncode": {
+       "gtc_encode": "NRTRLabelEncode"
+      }
+     },
+     {
+      "RecResizeImg": {
+       "image_shape": [
+        3,
+        48,
+        320
+       ]
+      }
+     },
+     {
+      "KeepKeys": {
+       "keep_keys": [
+        "image",
+        "label_ctc",
+        "label_gtc",
+        "length",
+        "valid_ratio"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "PP-OCRv5_server_det": {
+   "source": "https://huggingface.co/PaddlePaddle/PP-OCRv5_server_det",
+   "revision": "ca867c897ecbca8873081573a802ad70d499cb94",
+   "license": "Apache-2.0",
+   "converted_with": "paddle2onnx (opset 14)",
+   "inputs_sha256": {
+    "inference.json": "af5876933d8806a1b50d895867e0781e135cd92ff37381992828fc8d1b842d28",
+    "inference.pdiparams": "183146fe9d9910352f68482f623bcbbb9fa7b9e8fa1463b9ad288cef00524d2d",
+    "inference.yml": "28fb721efc3634fc8aa677e474b9602cb815a91cf569ef357a7a553d7b3ce685",
+    "config.json": "436bf19010fe3879477e8599a870a0ec8ccd14ca39056805ec4ed20ab318ec04"
+   },
+   "onnx": "PP-OCRv5_server_det.onnx",
+   "onnx_sha256": "ce29b6081118e0bffacd1ba48286dbe51373ad2b3fc6aba9f17df6baeebf4620",
+   "onnx_bytes": 88118705,
+   "preprocess": {
+    "transform_ops": [
+     {
+      "DecodeImage": {
+       "channel_first": false,
+       "img_mode": "BGR"
+      }
+     },
+     {
+      "DetLabelEncode": null
+     },
+     {
+      "DetResizeForTest": {
+       "resize_long": 960
+      }
+     },
+     {
+      "NormalizeImage": {
+       "mean": [
+        0.485,
+        0.456,
+        0.406
+       ],
+       "order": "hwc",
+       "scale": "1./255.",
+       "std": [
+        0.229,
+        0.224,
+        0.225
+       ]
+      }
+     },
+     {
+      "ToCHWImage": null
+     },
+     {
+      "KeepKeys": {
+       "keep_keys": [
+        "image",
+        "shape",
+        "polys",
+        "ignore_tags"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "PP-OCRv5_mobile_det": {
+   "source": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det",
+   "revision": "0d63e78e2b680928f6b1747d76a08db6e645efb7",
+   "license": "Apache-2.0",
+   "converted_with": "paddle2onnx (opset 14)",
+   "inputs_sha256": {
+    "inference.json": "05feef1acb00aa4cd7362b15f7f501fc4f99d7b1fa73c1c871e0c7b1504b0f5c",
+    "inference.pdiparams": "afa1820cb16c1fd0dad589d0f8b389139061c1ef6d68019685fd07be997dda5b",
+    "inference.yml": "98069072e1b6b37d727fd9d9f11725faa46d6ea0de012f2ed26caea011c37699",
+    "config.json": "7ac1c33f377ba58561f4b89d3180b6add2b7c5c60a4edac90fa4e0ceccdc6665"
+   },
+   "onnx": "PP-OCRv5_mobile_det.onnx",
+   "onnx_sha256": "d5de5df358366210d16419b9636a2fc1efa5d7a20688f38a7869ec7b1a4f4f7d",
+   "onnx_bytes": 4819576,
+   "preprocess": {
+    "transform_ops": [
+     {
+      "DecodeImage": {
+       "channel_first": false,
+       "img_mode": "BGR"
+      }
+     },
+     {
+      "DetLabelEncode": null
+     },
+     {
+      "DetResizeForTest": {
+       "resize_long": 960
+      }
+     },
+     {
+      "NormalizeImage": {
+       "mean": [
+        0.485,
+        0.456,
+        0.406
+       ],
+       "order": "hwc",
+       "scale": "1./255.",
+       "std": [
+        0.229,
+        0.224,
+        0.225
+       ]
+      }
+     },
+     {
+      "ToCHWImage": null
+     },
+     {
+      "KeepKeys": {
+       "keep_keys": [
+        "image",
+        "shape",
+        "polys",
+        "ignore_tags"
+       ]
+      }
+     }
+    ]
+   }
+  }
+ }
+}

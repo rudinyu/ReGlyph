@@ -1,0 +1,77 @@
+"""Tile rendering in worker processes.
+
+PyMuPDF is not thread-safe, so every worker process opens its own copy of
+each document and renders independently. Tiles are written to the cache
+directory; only the file path travels back over JSON-RPC (architecture plan
+section 2: large images never go into JSON).
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+_docs: dict[str, object] = {}
+
+
+@dataclass(frozen=True)
+class TileSpec:
+    path: str  # source PDF
+    doc_key: str  # stable cache key for the document (sha prefix)
+    page: int
+    scale: float  # device pixels per PDF point
+    tx: int  # tile column; -1 = whole page (thumbnail)
+    ty: int
+    tile_px: int
+    fmt: str  # "png" | "jpeg"
+
+    def file_name(self) -> str:
+        s = int(round(self.scale * 1000))
+        return f"{self.doc_key}/p{self.page:05d}_s{s}_t{self.tx}_{self.ty}_{self.tile_px}.{self.fmt}"
+
+
+def _doc(path: str):
+    import pymupdf
+
+    d = _docs.get(path)
+    if d is None:
+        d = pymupdf.open(path)
+        _docs[path] = d
+    return d
+
+
+def warm(path: str) -> int:
+    """Open the document in this worker ahead of time; returns worker pid."""
+    _doc(path)
+    return os.getpid()
+
+
+def render_tile(spec: TileSpec, cache_dir: str) -> dict:
+    import time
+
+    import pymupdf
+
+    out = Path(cache_dir) / spec.file_name()
+    if out.exists():
+        return {"file": str(out), "cached": True, "ms": 0.0}
+    t0 = time.perf_counter()
+    page = _doc(spec.path)[spec.page]
+    m = pymupdf.Matrix(spec.scale, spec.scale)
+    if spec.tx < 0:
+        pix = page.get_pixmap(matrix=m, alpha=False)
+    else:
+        r = page.rect
+        t = spec.tile_px / spec.scale  # tile edge in points
+        clip = pymupdf.Rect(r.x0 + spec.tx * t, r.y0 + spec.ty * t,
+                            r.x0 + (spec.tx + 1) * t, r.y0 + (spec.ty + 1) * t) & r
+        pix = page.get_pixmap(matrix=m, clip=clip, alpha=False)
+    t1 = time.perf_counter()
+    data = pix.tobytes("jpeg", jpg_quality=80) if spec.fmt == "jpeg" else pix.tobytes("png")
+    t2 = time.perf_counter()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(out.suffix + f".{os.getpid()}.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, out)  # atomic: readers never see half-written tiles
+    return {"file": str(out), "cached": False, "w": pix.width, "h": pix.height,
+            "render_ms": (t1 - t0) * 1000, "encode_ms": (t2 - t1) * 1000, "bytes": len(data)}
