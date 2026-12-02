@@ -135,6 +135,9 @@ class _Objective:
         self.ink_f = (m.ink > 0).astype(np.float32)
         self.evals = 0
         self.cache: dict[tuple, tuple[float, tuple[float, float]]] = {}
+        self._big = None
+        self._big_pad = (0, 0)
+        self._last: tuple[int, int] | None = None
 
     def __call__(self, size: float, h_scale: float, tracking: float) -> tuple[float, tuple[float, float]]:
         key = (round(size, 3), round(h_scale, 4), round(tracking, 3))
@@ -153,8 +156,43 @@ class _Objective:
         h, w = mask.shape
         # pad the image so the rendering can slide over it, then align by correlation
         py, px = h + 4, w + 4
-        big = cv2.copyMakeBorder(self.ink_f, py, py, px, px, cv2.BORDER_CONSTANT, value=0)
-        res = cv2.matchTemplate(big, mask, cv2.TM_CCORR_NORMED)
+        if self._big is None or self._big_pad[0] < py or self._big_pad[1] < px:
+            # padding grows with the rendering; keep one padded copy per size class
+            self._big_pad = (py + 16, px + 64)
+            self._big = cv2.copyMakeBorder(self.ink_f, *(self._big_pad[0],) * 2, *(self._big_pad[1],) * 2,
+                                           cv2.BORDER_CONSTANT, value=0)
+        bpy, bpx = self._big_pad
+        big = self._big
+        # After the first trial the placement is known within a few pixels: search
+        # only around it (correlating over the whole image was most of the cost).
+        if self._last is not None:
+            lx, ly = self._last
+            rad = max(8, int(0.3 * h))
+            cx0 = max(0, lx + bpx - rad)
+            cy0 = max(0, ly + bpy - rad)
+            cx1 = min(big.shape[1], lx + bpx + w + rad)
+            cy1 = min(big.shape[0], ly + bpy + h + rad)
+            window = big[cy0:cy1, cx0:cx1]
+        else:
+            cx0 = cy0 = 0
+            window = big
+        if window.shape[0] < h or window.shape[1] < w:
+            cx0 = cy0 = 0
+            window = big
+        if self._last is not None and min(h, w) >= 16:
+            # coarse to fine: find the peak at half resolution, then refine it at
+            # full resolution in a small neighbourhood (≈ 15× fewer operations)
+            half = cv2.matchTemplate(cv2.resize(window, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA),
+                                     cv2.resize(mask, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA),
+                                     cv2.TM_CCORR_NORMED)
+            _, _, _, (hx, hy) = cv2.minMaxLoc(half)
+            r_ = 3
+            sx0, sy0 = max(0, 2 * hx - r_), max(0, 2 * hy - r_)
+            sx1 = min(window.shape[1], 2 * hx + r_ + w)
+            sy1 = min(window.shape[0], 2 * hy + r_ + h)
+            window = window[sy0:sy1, sx0:sx1]
+            cx0, cy0 = cx0 + sx0, cy0 + sy0
+        res = cv2.matchTemplate(window, mask, cv2.TM_CCORR_NORMED)
         _, _, _, (bx, by) = cv2.minMaxLoc(res)
         # sub-pixel: quadratic fit around the peak (plan section 7)
         fx, fy = float(bx), float(by)
@@ -166,7 +204,11 @@ class _Objective:
             u, c, dn = res[by - 1, bx], res[by, bx], res[by + 1, bx]
             d = u - 2 * c + dn
             fy += 0.5 * (u - dn) / d if d else 0.0
+        bx, by = bx + cx0, by + cy0
+        fx, fy = fx + cx0, fy + cy0
+        px, py = bpx, bpy
         ox, oy = bx - px, by - py  # top-left of the rendering in image coordinates (integer)
+        self._last = (ox, oy)
         placed = np.zeros((H, W), np.uint8)
         x0, y0 = max(0, ox), max(0, oy)
         x1, y1 = min(W, ox + w), min(H, oy + h)

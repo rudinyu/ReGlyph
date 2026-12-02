@@ -52,6 +52,19 @@ def test_edit_flow(client, testset, tmp_path):
     t = ok(client.call("page.render_tile", doc_id=doc, page=0, scale=1.0, rev=1))
     assert "_r1_" in t["file"]
 
+    # a new run restarts revisions at 1: it must not be served the tiles of this run's edit
+    other = Client(tmp_path / "cache" / "tiles")
+    try:
+        other.wait(lambda m: m.get("method") == "core.ready")
+        doc2 = ok(other.call("session.open", path=str(path)))["doc_id"]
+        sel2 = ok(other.call("edit.select", doc_id=doc2, page=0, x=x, y=y, mode="word"))["selection"]
+        assert ok(other.call("edit.commit", doc_id=doc2, selection=sel2, text="3,000"))["changes"]["page_revs"] == {"0": 1}
+        other.call("view.set_visible", doc_id=doc2, first=0, last=0)
+        t2 = ok(other.call("page.render_tile", doc_id=doc2, page=0, scale=1.0, rev=1))
+        assert t2["file"] != t["file"] and not t2.get("cached")
+    finally:
+        other.close()
+
     out = tmp_path / "out.pdf"
     rep = ok(client.call("session.save_as", doc_id=doc, path=str(out)))
     assert rep["edits"] == 1 and rep["xmp"]

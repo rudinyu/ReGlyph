@@ -172,3 +172,32 @@ def test_raster_edits_round_trip_through_a_project(client, tmp_path):
     ok(client.call("edit.undo", doc_id=doc))
     opened = ok(client.call("project.open", path=proj, timeout=180))
     assert [e["new_text"] for e in opened["changes"]["history"]["edits"]] == [new]
+
+
+def test_font_match_on_a_ruled_scan_finds_the_font(tmp_path):
+    """OCR boxes on a scan with a table rule under the line: the rule must not
+    hide the gaps between characters, and digits must not be cut across."""
+    from reglyph_core.fonts.index import FontIndex
+    from reglyph_core.fonts.match import CharBox, _snap_to_gaps, _binarize, match
+    from reglyph_core.ocr.pipeline import OcrPipeline
+
+    img = scene()
+    line = OcrPipeline(find_models()).run(img)[0]
+    assert line.text == OLD
+    chars = [CharBox(c.char, (min(p[0] for p in c.quad), min(p[1] for p in c.quad),
+                              max(p[0] for p in c.quad), max(p[1] for p in c.quad))) for c in line.chars]
+    gray = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (3, 3), 0)
+    boxes = dict(zip((c.char for c in chars), _snap_to_gaps(_binarize(gray), chars)))
+    dot = boxes["."]
+    assert dot[2] - dot[0] < 12  # the period alone, not half a digit
+
+    d = tmp_path / "fonts"
+    d.mkdir()
+    for f in (SANS, FONTS / "TW-Sung-98_1.ttf"):
+        (d / f.name).symlink_to(f)
+    idx = FontIndex(tmp_path / "f.sqlite", [d])
+    idx.rebuild()
+    r = match(idx, gray, chars, "zh-Hant", snap_boxes=True)
+    assert r.candidates[0].face.postscript_name == "SourceHanSansTC-Regular"
+    assert r.candidates[0].score - r.candidates[1].score > 0.1
+    assert abs(r.px_per_em - 46) / 46 < 0.05

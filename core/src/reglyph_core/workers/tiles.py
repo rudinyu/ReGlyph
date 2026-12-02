@@ -26,10 +26,11 @@ class TileSpec:
     tile_px: int
     fmt: str  # "png" | "jpeg"
     rev: int = 0  # page revision; bumped whenever an edit changes the page
+    session: str = ""  # edit session token; revisions are only unique within one session
 
     def file_name(self) -> str:
         s = int(round(self.scale * 1000))
-        r = f"_r{self.rev}" if self.rev else ""
+        r = f"_r{self.rev}" + (f"_{self.session}" if self.session else "") if self.rev else ""
         return f"{self.doc_key}/p{self.page:05d}{r}_s{s}_t{self.tx}_{self.ty}_{self.tile_px}.{self.fmt}"
 
 
@@ -54,6 +55,22 @@ def warm(path: str) -> int:
     return os.getpid()
 
 
+def encode_png(pix) -> bytes:
+    """Lossless PNG. Most document tiles are pure gray (black text on white,
+    anti-aliased); those are written as 8-bit gray, which is about three times
+    faster to encode and smaller. Anything with colour keeps RGB."""
+    import cv2
+    import numpy as np
+
+    arr = np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w, pix.n)
+    if pix.n == 3 and (arr[:, :, 0] == arr[:, :, 1]).all() and (arr[:, :, 1] == arr[:, :, 2]).all():
+        ok, buf = cv2.imencode(".png", arr[:, :, 0], [cv2.IMWRITE_PNG_COMPRESSION, 1,
+                                                      cv2.IMWRITE_PNG_STRATEGY, cv2.IMWRITE_PNG_STRATEGY_RLE])
+        if ok:
+            return buf.tobytes()
+    return pix.tobytes("png")
+
+
 def render_tile(spec: TileSpec, cache_dir: str) -> dict:
     import time
 
@@ -74,7 +91,7 @@ def render_tile(spec: TileSpec, cache_dir: str) -> dict:
                             r.x0 + (spec.tx + 1) * t, r.y0 + (spec.ty + 1) * t) & r
         pix = page.get_pixmap(matrix=m, clip=clip, alpha=False)
     t1 = time.perf_counter()
-    data = pix.tobytes("jpeg", jpg_quality=80) if spec.fmt == "jpeg" else pix.tobytes("png")
+    data = pix.tobytes("jpeg", jpg_quality=80) if spec.fmt == "jpeg" else encode_png(pix)
     t2 = time.perf_counter()
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(out.suffix + f".{os.getpid()}.tmp")

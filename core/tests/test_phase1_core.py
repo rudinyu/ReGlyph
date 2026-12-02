@@ -256,3 +256,25 @@ def test_core_exits_cleanly_when_stdin_closes(tmp_path):
     while time.time() < deadline and any(_alive(k) for k in kids):
         time.sleep(0.1)
     assert not [k for k in kids if _alive(k)]
+
+
+def test_tile_png_is_lossless_gray_and_color():
+    import numpy as np
+    import pymupdf
+
+    from reglyph_core.workers.tiles import encode_png
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=200, height=100)
+    page.insert_text((10, 40), "Gray text 123", fontsize=18)
+    gray = page.get_pixmap(alpha=False)
+    data = encode_png(gray)
+    back = pymupdf.Pixmap(data)
+    assert back.n == 1  # written as 8-bit gray
+    a = np.frombuffer(gray.samples, np.uint8).reshape(gray.h, gray.w, 3)[:, :, 0]
+    assert np.array_equal(np.frombuffer(back.samples, np.uint8).reshape(back.h, back.w), a)
+
+    page.draw_rect(pymupdf.Rect(150, 10, 190, 50), color=(1, 0, 0), fill=(1, 0, 0))
+    color = page.get_pixmap(alpha=False)
+    back = pymupdf.Pixmap(encode_png(color))
+    assert back.n == 3 and back.samples == color.samples
