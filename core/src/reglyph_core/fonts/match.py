@@ -93,30 +93,99 @@ def _chamfer(a: np.ndarray, b: np.ndarray) -> float:
     return float((db[ea > 0].mean() + da[eb > 0].mean()) / 2)
 
 
+def _line_height(chars: list[CharBox]) -> float:
+    hs = [c.box[3] - c.box[1] for c in chars if not c.char.isspace()]
+    return float(np.median(hs)) if hs else 1.0
+
+
+def strip_rules(b: np.ndarray, line_h: float) -> np.ndarray:
+    """Remove long horizontal and vertical strokes (table rules, underlines)
+    from a binarized line image: they are not glyphs, and a rule under the
+    line would leave no blank column between characters."""
+    n = max(15, int(line_h * 3))
+    horiz = cv2.morphologyEx(b, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (n, 1)))
+    vert = cv2.morphologyEx(b, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, n)))
+    return cv2.bitwise_and(b, cv2.bitwise_not(cv2.dilate(horiz | vert, np.ones((3, 3), np.uint8))))
+
+
 def _snap_to_gaps(b: np.ndarray, chars: list[CharBox]) -> list[tuple[float, float, float, float]]:
-    """OCR character boxes come from CTC frames and are only roughly placed
-    horizontally. Move each edge to the blank column (no ink) nearest to where
-    the edge should be, so a crop holds exactly one glyph. Characters with
-    internal gaps (川, 儿) stay whole because the search window is centred on
-    the expected edge, not on the character's middle."""
-    ink_cols = (b > 0).any(axis=0)
+    """OCR character boxes come from CTC frames: their centres are roughly
+    right, their widths are not. Each character gets an expected extent
+    (one em for CJK, the room up to its neighbours for the rest), and each
+    edge moves to the blank column nearest to where it should be, so a crop
+    holds exactly one glyph. Characters with internal gaps (川, 儿) stay whole
+    because the search window is centred on the expected edge, not on the
+    character's middle. Rules are ignored, and only the line's own rows count."""
     h, w = b.shape
-    ys = np.nonzero((b > 0).any(axis=1))[0]
-    line_h = (ys.max() - ys.min() + 1) if len(ys) else h
+    line_h = _line_height(chars)
+    clean = strip_rules(b, line_h)
+    y_lo = max(0, int(min(c.box[1] for c in chars)))
+    y_hi = min(h, int(np.ceil(max(c.box[3] for c in chars))))
+    ink_cols = (clean[y_lo:y_hi] > 0).any(axis=0) if y_hi > y_lo else (clean > 0).any(axis=0)
+    centres = [(c.box[0] + c.box[2]) / 2 for c in chars]
+    solid = [i for i, c in enumerate(chars) if not c.char.isspace()]
     out = []
-    for c in chars:
+    for i, c in enumerate(chars):
         x0, y0, x1, y1 = c.box
-        cx = (x0 + x1) / 2
-        is_wide = _is_han(c.char) or unicodedata_east_asian_wide(c.char)
-        half = (0.5 * line_h) if is_wide else max(1.0, (x1 - x0) / 2)
+        cx = centres[i]
+        if _is_han(c.char) or unicodedata_east_asian_wide(c.char):
+            half = 0.5 * line_h
+        else:
+            others = [abs(centres[j] - cx) for j in solid if j != i]
+            room = min(others) if others else line_h
+            half = float(np.clip(0.5 * room, 0.12 * line_h, 0.5 * line_h))
 
         def edge(target: float) -> float:
-            lo, hi = int(max(0, target - 0.35 * half * 2)), int(min(w - 1, target + 0.35 * half * 2))
+            lo, hi = int(max(0, target - 0.7 * half)), int(min(w - 1, target + 0.7 * half))
             gaps = [x for x in range(lo, hi + 1) if not ink_cols[x]]
             return float(min(gaps, key=lambda x: abs(x - target))) if gaps else target
 
         out.append((edge(cx - half), y0, edge(cx + half) + 1, y1))
+    _assign_runs(ink_cols, chars, centres, out)
     return out
+
+
+def _segments(ink_cols: np.ndarray, lo: float, hi: float) -> list[tuple[int, int]]:
+    """Runs of ink columns whose centre lies in [lo, hi)."""
+    segs, start = [], None
+    for x, ink in enumerate(np.append(ink_cols, False)):
+        if ink and start is None:
+            start = x
+        elif not ink and start is not None:
+            if lo <= (start + x) / 2 < hi:
+                segs.append((start, x))
+            start = None
+    return segs
+
+
+def _assign_runs(ink_cols: np.ndarray, chars: list[CharBox], centres: list[float], out: list) -> None:
+    """Latin letters and digits are usually separated by blank columns, while
+    OCR centres drift along a run of them. For each run of narrow characters,
+    if the ink between its neighbours splits into exactly one piece per
+    character, take those pieces in order (in place; otherwise keep ``out``)."""
+    def wide(c: str) -> bool:
+        return _is_han(c) or unicodedata_east_asian_wide(c)
+
+    solid = [i for i, c in enumerate(chars) if not c.char.isspace()]
+    k = 0
+    while k < len(solid):
+        if wide(chars[solid[k]].char):
+            k += 1
+            continue
+        j = k
+        while j + 1 < len(solid) and not wide(chars[solid[j + 1]].char) and solid[j + 1] == solid[j] + 1:
+            j += 1
+        run = solid[k:j + 1]
+        prev = solid[k - 1] if k > 0 else None
+        nxt = solid[j + 1] if j + 1 < len(solid) else None
+        lo = (out[prev][2] if wide(chars[prev].char) else (centres[prev] + centres[run[0]]) / 2) if prev is not None else 0
+        hi = (out[nxt][0] if wide(chars[nxt].char) else (centres[nxt] + centres[run[-1]]) / 2) if nxt is not None \
+            else len(ink_cols)
+        segs = _segments(ink_cols, lo, hi)
+        if len(segs) == len(run):
+            for i, (x0, x1) in zip(run, segs):
+                out[i] = (float(x0), out[i][1], float(x1), out[i][3])
+        k = j + 1
 
 
 def unicodedata_east_asian_wide(c: str) -> bool:
@@ -130,6 +199,8 @@ class _Target:
 
     def __init__(self, gray: np.ndarray, chars: list[CharBox], snap: bool = False):
         b = _binarize(gray)
+        if chars:
+            b = strip_rules(b, _line_height(chars))
         self.items = []
         h, w = b.shape
         boxes = _snap_to_gaps(b, chars) if snap else [tuple(c.box) for c in chars]
