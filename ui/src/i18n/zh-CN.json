@@ -83,5 +83,15 @@
  "fontsNone": "没有本机字体涵盖这些字",
  "fontsClose": "前几名看起来几乎一样",
  "fontsSize": "字号约 {pt} pt",
- "notEmbeddable": "授权不允许嵌入 PDF"
+ "notEmbeddable": "授权不允许嵌入 PDF",
+ "reproduce": "重现这一行",
+ "reproducing": "正在比对字号、字距与颜色…",
+ "reproduceFailed": "无法重现这一行。",
+ "reproduced": "重现结果：{quality}",
+ "fit_good": "非常接近",
+ "fit_fair": "接近",
+ "fit_poor": "粗略",
+ "showReproduction": "叠在原图上显示",
+ "hScale": "字宽",
+ "tracking": "字距"
 }

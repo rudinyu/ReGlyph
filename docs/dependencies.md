@@ -2,7 +2,7 @@
 
 本專案採 AGPL-3.0-or-later。每新增一個相依套件，都要在這裡記錄版本、授權與用途；與 AGPL-3.0 不相容（例如只限 GPL-2.0）的套件不得引入。
 
-最後更新：2026-12-02（第 4 階段；未新增套件：字型索引用 Python 內建的 sqlite3，子集化與輪廓用既有的 fontTools）
+最後更新：2026-12-02（第 5 階段）
 
 ## core/（Python 3.12，uv 管理）
 
@@ -27,6 +27,10 @@
 | pydantic-core | 2.50.5 | MIT | pydantic 的核心 | 間接 |
 | annotated-types、typing-inspection | 0.8.0、0.4.5 | MIT | pydantic 的相依 | 間接 |
 | typing-extensions | 4.16.0 | PSF-2.0 | pydantic 的相依 | 間接 |
+| uharfbuzz | 0.57.0 | Apache-2.0（內含 HarfBuzz，Old MIT） | 圖片文字的排字（第 5 階段渲染器） | 直接 |
+| freetype-py | 2.5.1 | BSD-3-Clause（內含 FreeType 2.13.2，採 FTL 授權） | 圖片文字的光柵化（第 5 階段渲染器）。FreeType 為 FTL／GPLv2 雙授權，本專案採 FTL；FSF 認定 FTL 與 GPLv3（因此與 AGPLv3）相容。FTL 要求在文件中致謝，見 `THIRD_PARTY_NOTICES.md` | 直接 |
+
+字型索引使用 Python 內建的 sqlite3；字型子集化與輪廓讀取使用既有的 fontTools。
 
 **sidecar 實際打包的內容**（`packaging/reglyph-core.spec`）：只收進核心實際 import 的模組，加上 OCR 模型（行動版偵測、伺服器版辨識與字典）與繁簡字表。排除 PIL、pyyaml、psutil，以及 PyMuPDF wheel 內附的 `pymupdf/layout`（約 49 MB 的版面分析模型）與 `mupdf-devel` 標頭檔。
 
