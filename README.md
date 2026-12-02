@@ -4,7 +4,7 @@
 
 > **Open → Click → Edit → Preview → Save**
 
-目前狀態：**規劃完成，尚未開始實作。** 完整技術審查與架構設計見 [`docs/architecture-plan.md`](docs/architecture-plan.md)。
+目前狀態：**技術驗證完成（`docs/spikes/`），進行第 1 階段開發。** 完整技術審查與架構設計見 [`docs/architecture-plan.md`](docs/architecture-plan.md)。
 
 ## 已定案的技術方向
 
