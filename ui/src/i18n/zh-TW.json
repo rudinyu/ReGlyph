@@ -83,5 +83,15 @@
  "fontsNone": "沒有本機字型涵蓋這些字",
  "fontsClose": "前幾名看起來幾乎一樣",
  "fontsSize": "字級約 {pt} pt",
- "notEmbeddable": "授權不允許嵌入 PDF"
+ "notEmbeddable": "授權不允許嵌入 PDF",
+ "reproduce": "重現這一行",
+ "reproducing": "正在比對字級、字距與顏色…",
+ "reproduceFailed": "無法重現這一行。",
+ "reproduced": "重現結果：{quality}",
+ "fit_good": "非常接近",
+ "fit_fair": "接近",
+ "fit_poor": "粗略",
+ "showReproduction": "疊在原圖上顯示",
+ "hScale": "字寬",
+ "tracking": "字距"
 }

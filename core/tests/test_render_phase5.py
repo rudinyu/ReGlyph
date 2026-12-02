@@ -1,0 +1,138 @@
+"""Phase 5: text renderer, inverse rendering, layout placement, level-4 re-ranking."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from reglyph_core.render.inverse import fit, rerank
+from reglyph_core.render.layout import place
+from reglyph_core.render.text_renderer import FaceRef, RenderParams, composite, render
+
+FONTS = Path(os.environ.get("REGLYPH_TEST_FONT_DIR", Path.home() / "Library" / "Fonts"))
+SANS, KAI = FONTS / "SourceHanSansTC-Regular.otf", FONTS / "TW-Kai-98_1.ttf"
+pytestmark = pytest.mark.skipif(not SANS.exists() or not KAI.exists(), reason="test fonts not installed")
+TEXT = "合計金額 NT$ 12,345.67 元"
+
+
+def face(p=SANS):
+    return FaceRef(str(p))
+
+
+# ---------------------------------------------------------------- renderer
+
+
+def test_rendering_is_deterministic_and_scales():
+    p = RenderParams(face(), 40)
+    a, b = render(TEXT, p), render(TEXT, p)
+    assert np.array_equal(a.coverage, b.coverage) and a.origin == b.origin
+    big = render(TEXT, p.with_(size_px=80))
+    assert abs(big.advance - 2 * a.advance) < 1.0
+    assert abs(render(TEXT, p.with_(h_scale=0.8)).advance - 0.8 * a.advance) < 1.0
+    tracked = render(TEXT, p.with_(tracking_px=3))
+    assert abs(tracked.advance - (a.advance + 3 * len(TEXT))) < 1.0
+    assert all(x0 < x1 for x0, x1 in zip(a.char_x, a.char_x[1:]))
+
+
+def test_rotation_and_blur_keep_the_ink():
+    p = RenderParams(face(), 40)
+    ink = render(TEXT, p).coverage.sum()
+    assert abs(render(TEXT, p.with_(rotation_deg=5)).coverage.sum() - ink) / ink < 0.03
+    assert abs(render(TEXT, p.with_(blur_sigma=1.2)).coverage.sum() - ink) / ink < 0.03
+
+
+# ---------------------------------------------------------------- inverse rendering
+
+
+def _scene(truth: RenderParams, at=(30.3, 72.6), noise=4.0, seed=1):
+    bg = np.full((110, 760, 3), (235, 240, 245), np.uint8)
+    r = render(TEXT, truth)
+    img = composite(bg, r, truth, at)
+    img = np.clip(img + np.random.default_rng(seed).normal(0, noise, img.shape), 0, 255).astype(np.uint8)
+    chars = [(ch, (at[0] + r.char_x[i], 10, at[0] + (r.char_x[i + 1] if i + 1 < len(TEXT) else r.advance), 100))
+             for i, ch in enumerate(TEXT)]
+    return img, chars
+
+
+@pytest.mark.parametrize("truth", [
+    RenderParams(face(), 40, color=(60, 40, 20)),
+    RenderParams(face(), 46, h_scale=0.9, tracking_px=2.5, rotation_deg=1.2, blur_sigma=0.9, color=(30, 30, 140)),
+])
+def test_inverse_rendering_recovers_the_parameters(truth):
+    img, chars = _scene(truth)
+    r = fit(img, TEXT, chars, truth.face)
+    p = r.params
+    assert abs(p.size_px - truth.size_px) / truth.size_px < 0.03
+    assert abs(p.h_scale - truth.h_scale) < 0.03
+    assert abs(p.tracking_px - truth.tracking_px) < 1.0
+    assert abs(p.rotation_deg - truth.rotation_deg) < 0.3
+    assert abs(p.blur_sigma - truth.blur_sigma) < 0.5
+    assert all(abs(a - b) <= 25 for a, b in zip(p.color, truth.color))
+    assert abs(r.origin[0] - 30.3) < 1.0 and abs(r.origin[1] - 72.6) < 1.0
+    assert r.residual < 0.15
+
+
+def test_level4_rerank_prefers_the_true_font(tmp_path):
+    from reglyph_core.fonts.index import FontIndex
+
+    d = tmp_path / "fonts"
+    d.mkdir()
+    for f in (SANS, KAI):
+        (d / f.name).symlink_to(f)
+    idx = FontIndex(tmp_path / "f.sqlite", [d])
+    idx.rebuild()
+    img, chars = _scene(RenderParams(face(KAI), 42, color=(20, 20, 20)))
+    cands = sorted(idx.faces(), key=lambda f: f.postscript_name != "SourceHanSansTC-Regular")  # wrong one first
+    ranked = rerank(img, TEXT, chars, cands, idx)
+    assert Path(next(f for f in idx.faces() if f.id == ranked[0].face_id).path).name == KAI.name
+    assert ranked[0].result.residual < ranked[1].result.residual
+
+
+# ---------------------------------------------------------------- layout
+
+
+def test_layout_modes():
+    p = RenderParams(face(), 40)
+    left = place("12,345.67", "99,999,999.00", p, (100, 50), "align_left")
+    right = place("12,345.67", "99,999,999.00", p, (100, 50), "align_right")
+    old_w = render("12,345.67", p).advance
+    assert left.origin == (100, 50) and abs(right.origin[0] + right.width - (100 + old_w)) < 0.5
+    dec = place("12,345.67", "9.5", p, (100, 50), "align_decimal")
+    old_dot = render("12,345.67", p).char_x[6]
+    new_dot = render("9.5", p).char_x[1]
+    assert abs(dec.origin[0] + new_dot - (100 + old_dot)) < 0.5
+    fitb = place("12,345.67", "99,999,999.00", p, (100, 50), "fit_box")
+    assert abs(fitb.width - old_w) < 1.0 and fitb.params.h_scale >= 0.85 - 1e-9
+    tight = place("12,345.67", "99,999,999.00", p, (100, 50), "align_left", free_right=5)
+    assert tight.overflow_px > 0
+
+
+# ---------------------------------------------------------------- over JSON-RPC
+
+
+def test_render_fit_rpc_reproduces_a_scanned_line(tmp_path):
+    from .test_ocr_phase3 import _scanned_pdf
+    from .test_rpc import Client
+
+    d = tmp_path / "fonts"
+    d.mkdir()
+    for f in (SANS, KAI):
+        (d / f.name).symlink_to(f)
+    c = Client(tmp_path / "cache" / "tiles", {"REGLYPH_FONT_DIRS": str(d)})
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        c.call("fonts.rebuild", timeout=120)
+        doc = c.call("session.open", path=str(_scanned_pdf(tmp_path, ["臺灣營業收入報告書"])))["result"]["doc_id"]
+        line = c.call("ocr.page", doc_id=doc, page=0, timeout=120)["result"]["lines"][0]
+        m = c.call("render.fit", doc_id=doc, page=0, line=line,
+                   fonts=["TW-Kai-98_1", "SourceHanSansTC-Regular"], timeout=120)
+        r = m["result"]
+        assert r["font"] == "SourceHanSansTC-Regular"  # re-ranking corrects the order given
+        assert r["quality"] in ("good", "fair") and Path(r["file"]).exists()
+        assert 10 < r["size_pt"] < 12.5  # 46 px at 300 dpi = 11 pt
+        assert r["color"].startswith("#0") or r["color"] == "#000000" or int(r["color"][1:3], 16) < 60
+    finally:
+        c.close()

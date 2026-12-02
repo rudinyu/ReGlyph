@@ -328,6 +328,40 @@ export interface ProjectSaveParams {
   path: string;
 }
 
+export interface RankedFont {
+  postscript_name: string;
+  residual: number;
+}
+
+export interface RenderFitParams {
+  doc_id: string;
+  page: number;
+  line: OcrLineInput;
+  /** PostScript names to try, best first (from fonts.match) */
+  fonts: string[];
+}
+
+export interface RenderFitResult {
+  /** the line re-rendered with the fitted parameters over the background */
+  file: string;
+  /** PDF user space area the image covers */
+  rect: number[];
+  w: number;
+  h: number;
+  font: string;
+  size_pt: number;
+  h_scale: number;
+  tracking_pt: number;
+  rotation_deg: number;
+  blur_px: number;
+  /** #rrggbb */
+  color: string;
+  residual: number;
+  quality: "good" | "fair" | "poor";
+  ranked: RankedFont[];
+  ms: number;
+}
+
 export interface SaveAsParams {
   doc_id: string;
   path: string;
@@ -466,6 +500,8 @@ export interface Methods {
   "fonts.rebuild": { params: Empty; result: FontsRebuilt };
   /** installed fonts that look like an OCR line */
   "fonts.match": { params: FontMatchParams; result: FontMatchResult };
+  /** inverse-render an OCR line (plan section 7) */
+  "render.fit": { params: RenderFitParams; result: RenderFitResult };
   /** recognise the text line under a point */
   "ocr.at": { params: OcrAtParams; result: OcrAtResult };
   /** recognise a whole page (cached) */
