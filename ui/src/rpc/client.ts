@@ -80,3 +80,16 @@ export const core = {
 export const launchConfig = () => invoke<LaunchConfig>("launch_config");
 export const exitApp = () => invoke<void>("exit_app");
 export const setUnsaved = (unsaved: boolean) => invoke<void>("set_unsaved", { unsaved });
+
+/** Files the OS asked us to open before the UI was listening (later ones arrive as `app://open-file`). */
+export const takeOpenRequests = () => invoke<string[]>("take_open_requests");
+export const setMenuLocale = (locale: string) => invoke<void>("set_menu_locale", { locale });
+
+export interface UpdateStatus { configured: boolean; auto: boolean; auto_due: boolean; current_version: string }
+export interface UpdateCheck { configured: boolean; available: boolean; version?: string; notes?: string | null }
+export const updates = {
+  status: () => invoke<UpdateStatus>("update_status"),
+  setAuto: (enabled: boolean) => invoke<void>("set_auto_update", { enabled }),
+  check: () => invoke<UpdateCheck>("check_update"),
+  install: () => invoke<void>("install_update"),
+};
