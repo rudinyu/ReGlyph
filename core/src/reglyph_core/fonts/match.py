@@ -8,7 +8,7 @@ small gap means "several fonts look the same", plan section 6).
 Level 1  hard filters: covers every character; script-appropriate family
          (a Traditional line never gets a font made for Simplified, Japanese
          or Korean); hidden system UI fonts excluded.
-Level 2  quick look: two representative characters rendered at the measured
+Level 2  quick look: a few representative characters (two CJK, five Latin) at the measured
          size and compared; the best 20 faces go on.
 Level 3  every character rendered, centroid-aligned to its OCR box, and
          scored S = 0.4 * SSIM + 0.6 * (1 - Chamfer / d_max).
@@ -298,7 +298,7 @@ def _sample(items: list[tuple[str, np.ndarray]]) -> list[int]:
     han = [i for i, (c, _) in enumerate(items) if _is_han(c)]
     latin = [i for i, (c, _) in enumerate(items) if c.isalnum() and not _is_han(c) and c not in _LATIN_POOR]
     latin.sort(key=lambda i: _LATIN_PREF.find(items[i][0]) if items[i][0] in _LATIN_PREF else 99)
-    picked = han[:2] + latin[:3]
+    picked = han[:2] + latin[:5]  # 5, not 3: phase 10 dataset, Latin top-5 87 % -> 93 %
     return picked or list(range(min(3, len(items))))
 
 
