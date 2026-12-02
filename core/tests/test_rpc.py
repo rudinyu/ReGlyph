@@ -13,9 +13,9 @@ import pytest
 
 
 class Client:
-    def __init__(self, cache_dir: Path):
+    def __init__(self, cache_dir: Path, extra_env: dict | None = None):
         env = {"REGLYPH_CACHE_DIR": str(cache_dir), "REGLYPH_WORKERS": "2",
-               "PATH": "/usr/bin:/bin"}
+               "PATH": "/usr/bin:/bin", "REGLYPH_FONT_SCAN": "0", **(extra_env or {})}
         self.p = subprocess.Popen([sys.executable, "-m", "reglyph_core.rpc"], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                                   text=True, encoding="utf-8", bufsize=1)
