@@ -404,6 +404,36 @@ class FontMatchResult(Model):
     ms: float
 
 
+class RenderFitParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+    line: OcrLine
+    fonts: list[str] = Field(description="PostScript names to try, best first (from fonts.match)")
+
+
+class RankedFont(Model):
+    postscript_name: str
+    residual: float
+
+
+class RenderFitResult(Model):
+    file: str = Field(description="the line re-rendered with the fitted parameters over the background")
+    rect: list[float] = Field(description="PDF user space area the image covers")
+    w: int
+    h: int
+    font: str
+    size_pt: float
+    h_scale: float
+    tracking_pt: float
+    rotation_deg: float
+    blur_px: float
+    color: str = Field(description="#rrggbb")
+    residual: float
+    quality: Literal["good", "fair", "poor"]
+    ranked: list[RankedFont]
+    ms: float
+
+
 class OcrStatus(Model):
     available: bool
     models: str
@@ -459,6 +489,7 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("fonts.status", Empty, FontsStatus, "inline", "local font index"),
     Method("fonts.rebuild", Empty, FontsRebuilt, "thread", "rescan installed fonts (incremental)"),
     Method("fonts.match", FontMatchParams, FontMatchResult, "thread", "installed fonts that look like an OCR line"),
+    Method("render.fit", RenderFitParams, RenderFitResult, "thread", "inverse-render an OCR line (plan section 7)"),
     Method("ocr.at", OcrAtParams, OcrAtResult, "thread", "recognise the text line under a point"),
     Method("ocr.page", OcrPageParams, OcrPageResult, "thread", "recognise a whole page (cached)"),
 ]}

@@ -11,6 +11,8 @@ dependencies = [
     "onnxruntime==1.32.0",
     "opencv-python-headless==5.1.0.95",
     "pydantic>=2.10,<3",
+    "uharfbuzz>=0.40",
+    "freetype-py>=2.5",
 ]
 
 [dependency-groups]
