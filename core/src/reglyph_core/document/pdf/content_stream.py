@@ -216,3 +216,108 @@ def encode_string_token(original: Token, raw: bytes) -> bytes:
             out += b"\\%03o" % b
     out += b")"
     return bytes(out)
+
+
+# ---------------------------------------------------------------- phase 2: whole operators
+
+
+@dataclass(frozen=True)
+class TextState:
+    """Text state parameters that affect glyph advances (PDF 32000-1 §9.3)."""
+
+    font: str | None = None  # resource name without the slash
+    size: float = 0.0  # Tfs
+    char_spacing: float = 0.0  # Tc, unscaled text space units
+    word_spacing: float = 0.0  # Tw
+    h_scale: float = 1.0  # Tz / 100
+
+
+@dataclass(frozen=True)
+class TextOp:
+    """One text-show operator with the byte spans needed to rewrite it."""
+
+    ordinal: int  # index among the page's text-show operators, in drawing order
+    stream_index: int
+    operator: str  # "Tj" | "TJ" | "'" | '"'
+    operand_span: tuple[int, int]  # bytes of the string, or of the whole [ ... ] array
+    operator_span: tuple[int, int]  # bytes of the operator keyword
+    members: tuple[Token, ...]  # strings and (for TJ) numbers, in order
+    state: TextState
+
+    @property
+    def strings(self) -> list[Token]:
+        return [m for m in self.members if m.kind in ("str", "hexstr")]
+
+
+def _num(tok) -> float | None:
+    if isinstance(tok, Token) and tok.kind == "num":
+        try:
+            return float(tok.value)
+        except ValueError:
+            return None
+    return None
+
+
+def text_ops(streams: list[bytes]) -> tuple[list[TextOp], list[str]]:
+    """Every text-show operator of a page (streams logically concatenated), in
+    drawing order, with its text state. Notes list constructs not followed
+    (Form XObjects via ``Do``)."""
+    ops: list[TextOp] = []
+    notes: list[str] = []
+    st = TextState()
+    stack: list[TextState] = []
+    for si, data in enumerate(streams):
+        operands: list = []  # Token, or ("array", start, end, [Token...])
+        arr_start: list[tuple[int, list[Token]]] = []
+        for tok in tokenize(data):
+            if tok.kind == "[":
+                arr_start.append((tok.start, []))
+                continue
+            if tok.kind == "]":
+                start, items = arr_start.pop()
+                if arr_start:
+                    arr_start[-1][1].extend(items)
+                else:
+                    operands.append(("array", start, tok.end, items))
+                continue
+            if arr_start:
+                arr_start[-1][1].append(tok)
+                continue
+            if tok.kind != "op":
+                operands.append(tok)
+                continue
+            op = tok.value
+            if op == b"q":
+                stack.append(st)
+            elif op == b"Q":
+                st = stack.pop() if stack else TextState()
+            elif op == b"Tf" and len(operands) >= 2 and isinstance(operands[-2], Token) \
+                    and operands[-2].kind == "name":
+                size = _num(operands[-1])
+                st = TextState(operands[-2].value.decode("latin-1"), size if size is not None else st.size,
+                               st.char_spacing, st.word_spacing, st.h_scale)
+            elif op == b"Tc" and operands and _num(operands[-1]) is not None:
+                st = TextState(st.font, st.size, _num(operands[-1]), st.word_spacing, st.h_scale)
+            elif op == b"Tw" and operands and _num(operands[-1]) is not None:
+                st = TextState(st.font, st.size, st.char_spacing, _num(operands[-1]), st.h_scale)
+            elif op == b"Tz" and operands and _num(operands[-1]) is not None:
+                st = TextState(st.font, st.size, st.char_spacing, st.word_spacing, _num(operands[-1]) / 100)
+            elif op in TEXT_SHOW:
+                name = op.decode()
+                last = operands[-1] if operands else None
+                if op == b'"' and len(operands) >= 3:
+                    # aw ac string " : sets Tw and Tc, then shows
+                    aw, ac = _num(operands[-3]), _num(operands[-2])
+                    st = TextState(st.font, st.size, ac if ac is not None else st.char_spacing,
+                                   aw if aw is not None else st.word_spacing, st.h_scale)
+                if op == b"TJ" and isinstance(last, tuple):
+                    _, a, b, items = last
+                    members = tuple(t for t in items if t.kind in ("str", "hexstr", "num"))
+                    ops.append(TextOp(len(ops), si, name, (a, b), (tok.start, tok.end), members, st))
+                elif op != b"TJ" and isinstance(last, Token) and last.kind in ("str", "hexstr"):
+                    ops.append(TextOp(len(ops), si, name, (last.start, last.end), (tok.start, tok.end),
+                                      (last,), st))
+            elif op == b"Do" and operands and isinstance(operands[-1], Token):
+                notes.append("Do /" + operands[-1].value.decode("latin-1"))
+            operands.clear()
+    return ops, notes

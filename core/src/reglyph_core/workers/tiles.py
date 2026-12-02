@@ -25,10 +25,12 @@ class TileSpec:
     ty: int
     tile_px: int
     fmt: str  # "png" | "jpeg"
+    rev: int = 0  # page revision; bumped whenever an edit changes the page
 
     def file_name(self) -> str:
         s = int(round(self.scale * 1000))
-        return f"{self.doc_key}/p{self.page:05d}_s{s}_t{self.tx}_{self.ty}_{self.tile_px}.{self.fmt}"
+        r = f"_r{self.rev}" if self.rev else ""
+        return f"{self.doc_key}/p{self.page:05d}{r}_s{s}_t{self.tx}_{self.ty}_{self.tile_px}.{self.fmt}"
 
 
 MAX_OPEN_DOCS = 4  # per worker; older documents are closed first

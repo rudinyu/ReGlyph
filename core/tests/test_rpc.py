@@ -81,7 +81,8 @@ def test_ping_and_errors(client):
 
 def test_open_and_render_tile_to_cache_file(client, pdf):
     info = client.call("session.open", path=pdf)["result"]
-    assert info["page_count"] == 3 and info["pages"][0] == {"w": 595.0, "h": 842.0}
+    assert info["page_count"] == 3 and (info["pages"][0]["w"], info["pages"][0]["h"]) == (595.0, 842.0)
+    assert info["pages"][0]["to_user"] == [1.0, 0.0, 0.0, -1.0, 0.0, 842.0]  # view (top-left) -> user (bottom-left)
     doc = info["doc_id"]
     client.call("view.set_visible", doc_id=doc, first=0, last=0)
     r = client.call("page.render_tile", doc_id=doc, page=0, scale=2.0, tx=0, ty=0)["result"]
