@@ -132,6 +132,59 @@ export interface LogParams {
   level?: "debug" | "info" | "warn" | "error";
 }
 
+export interface OcrAtParams {
+  doc_id: string;
+  page: number;
+  /** PDF user space */
+  x: number;
+  y: number;
+}
+
+export interface OcrAtResult {
+  line: OcrLine | null;
+  reason: "ok" | "no_text" | "native_text" | "models_missing";
+  script: "zh-Hant" | "zh-Hans" | "und";
+  cached: boolean;
+  ms: number;
+}
+
+export interface OcrChar {
+  char: string;
+  quad: number[][];
+  confidence: number;
+  flags: ("low_confidence" | "cross_script")[];
+  /** candidates, e.g. the other script's form */
+  alternatives: string[];
+}
+
+export interface OcrLine {
+  text: string;
+  quad: number[][];
+  confidence: number;
+  chars: OcrChar[];
+  orientation: 0 | 90;
+  reading_order: number;
+}
+
+export interface OcrPageParams {
+  doc_id: string;
+  page: number;
+}
+
+export interface OcrPageResult {
+  lines: OcrLine[];
+  script: "zh-Hant" | "zh-Hans" | "und";
+  cached: boolean;
+  ms: number;
+}
+
+export interface OcrStatus {
+  available: boolean;
+  models: string;
+  providers: string[];
+  warm: boolean;
+}
+
 export interface Ok {
   ok: boolean;
 }
@@ -336,6 +389,12 @@ export interface Methods {
   "project.save": { params: ProjectSaveParams; result: PathResult };
   /** open a .reglyph project */
   "project.open": { params: ProjectOpenParams; result: ProjectOpened };
+  /** OCR models and execution provider */
+  "ocr.status": { params: Empty; result: OcrStatus };
+  /** recognise the text line under a point */
+  "ocr.at": { params: OcrAtParams; result: OcrAtResult };
+  /** recognise a whole page (cached) */
+  "ocr.page": { params: OcrPageParams; result: OcrPageResult };
 }
 
 /** Notifications pushed by the core (no id). */
