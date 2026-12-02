@@ -2,12 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ask, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
 import { DocumentView, type DocumentViewHandle } from "./canvas/DocumentView";
 import { stepZoom, type ZoomMode } from "./canvas/zoom";
 import type { PickMode } from "./canvas/PageView";
 import { quantiseScale } from "./canvas/tiles";
 import {
-  call, core, ErrorCode, exitApp, launchConfig, onCoreFailed, onCoreRestarted, RpcError, type DocumentInfo,
+  call, core, ErrorCode, exitApp, launchConfig, onCoreFailed, onCoreRestarted, RpcError, setUnsaved, type DocumentInfo,
 } from "./rpc/client";
 import type { Changes, History, Selection } from "./rpc/protocol.gen";
 import { EditPopover } from "./edit/EditPopover";
@@ -239,6 +240,13 @@ export function App() {
   // Ask before closing the window with unsaved edits.
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
+  useEffect(() => { void setUnsaved(dirty).catch(() => undefined); }, [dirty]);
+  useEffect(() => {
+    const sub = listen("app://quit-requested", async () => {
+      if (await ask(t("unsavedClose"), { title: t("unsavedTitle"), kind: "warning" })) await exitApp();
+    });
+    return () => { void sub.then((u) => u()); };
+  }, []);
   useEffect(() => {
     const win = getCurrentWindow();
     const sub = win.onCloseRequested(async (ev) => {
