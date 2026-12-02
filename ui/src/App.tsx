@@ -1,15 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { ask, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { DocumentView, type DocumentViewHandle } from "./canvas/DocumentView";
 import { stepZoom, type ZoomMode } from "./canvas/zoom";
+import type { PickMode } from "./canvas/PageView";
+import { quantiseScale } from "./canvas/tiles";
 import {
-  core, ErrorCode, exitApp, launchConfig, onCoreFailed, onCoreRestarted, RpcError, type DocumentInfo,
+  call, core, ErrorCode, exitApp, launchConfig, onCoreFailed, onCoreRestarted, RpcError, type DocumentInfo,
 } from "./rpc/client";
+import type { Changes, History, Selection } from "./rpc/protocol.gen";
+import { EditPopover } from "./edit/EditPopover";
+import { HistoryPanel } from "./edit/HistoryPanel";
+import { viewToUser } from "./edit/geometry";
 import { runBench } from "./bench";
 import { t } from "./i18n";
 
 const EXTENSIONS = ["pdf", "png", "jpg", "jpeg", "tif", "tiff", "webp", "bmp"];
+const PROJECT_EXT = "reglyph";
+const EMPTY_HISTORY: History = { edits: [], can_undo: false, can_redo: false };
 const isMac = navigator.userAgent.includes("Mac");
 const MOD = isMac ? "⌘" : "Ctrl+";
 
@@ -23,6 +32,7 @@ function describe(e: unknown, name: string): string {
     if (e.code === ErrorCode.NOT_FOUND) return t("errNotFound", { name });
     if (e.code === ErrorCode.UNSUPPORTED) return t("errUnsupported", { name });
     if (e.code === ErrorCode.NEEDS_PASSWORD) return t("errPassword", { name });
+    if (e.code === ErrorCode.SOURCE_CHANGED) return t("errSourceChanged", { name });
     return t("error", { msg: e.message });
   }
   return t("error", { msg: String(e) });
@@ -40,6 +50,11 @@ export function App() {
   const [epoch, setEpoch] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [benchOut, setBenchOut] = useState<string | null>(null);
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [history, setHistory] = useState<History>(EMPTY_HISTORY);
+  const [revs, setRevs] = useState<Record<number, number>>({});
+  const [showHistory, setShowHistory] = useState(true);
+  const [dirty, setDirty] = useState(false);
   const view = useRef<DocumentViewHandle>(null);
   const current = useRef<{ info: DocumentInfo | null; path: string | null }>({ info: null, path: null });
   current.current = { info, path };
@@ -58,7 +73,10 @@ export function App() {
       if (prev && prev.doc_id !== d.doc_id) void core.close(prev.doc_id).catch(() => undefined);
       setInfo(d);
       setPath(p);
-      if (!quiet) { setBanner(null); setPage(0); setPageInput("1"); setMode({ kind: "fit-width" }); }
+      if (!quiet) {
+        setBanner(null); setPage(0); setPageInput("1"); setMode({ kind: "fit-width" });
+        setSelection(null); setHistory(EMPTY_HISTORY); setRevs({}); setDirty(false);
+      }
     } catch (e) {
       if (!(e instanceof RpcError && e.code === ErrorCode.CANCELLED)) setBanner({ kind: "error", text: describe(e, name) });
     } finally {
@@ -66,11 +84,100 @@ export function App() {
     }
   }, []);
 
+  const applyChanges = useCallback((c: Changes) => {
+    setHistory(c.history);
+    setRevs((r) => {
+      const next = { ...r };
+      for (const [k, v] of Object.entries(c.page_revs)) next[Number(k)] = v;
+      return next;
+    });
+    if (Object.keys(c.page_revs).length) setDirty(true);
+  }, []);
+
+  const openProject = useCallback(async (p: string) => {
+    try {
+      const r = await call("project.open", { path: p });
+      setInfo(r.info); setPath(null); setBanner(null); setSelection(null); setRevs({});
+      setPage(0); setPageInput("1"); setMode({ kind: "fit-width" });
+      applyChanges(r.changes);
+      setDirty(false);
+    } catch (e) {
+      setBanner({ kind: "error", text: describe(e, baseName(p)) });
+    }
+  }, [applyChanges]);
+
+  const openAny = useCallback((p: string) => {
+    if (p.toLowerCase().endsWith(`.${PROJECT_EXT}`)) void openProject(p);
+    else void openPath(p);
+  }, [openPath, openProject]);
+
   const pickFile = useCallback(async () => {
     const p = await openDialog({ title: t("openTitle"), multiple: false, directory: false,
-                                 filters: [{ name: t("fileFilter"), extensions: EXTENSIONS }] });
-    if (typeof p === "string") void openPath(p);
-  }, [openPath]);
+                                 filters: [{ name: t("fileFilter"), extensions: [...EXTENSIONS, PROJECT_EXT] }] });
+    if (typeof p === "string") openAny(p);
+  }, [openAny]);
+
+  const onPick = useCallback(async (pg: number, xPt: number, yPt: number, mode: PickMode) => {
+    const d = current.current.info;
+    if (!d) return;
+    if (d.kind !== "pdf") { setBanner({ kind: "info", text: t("imageNotEditable") }); return; }
+    const [x, y] = viewToUser(d, pg, xPt, yPt);
+    try {
+      const r = await call("edit.select", { doc_id: d.doc_id, page: pg, x, y, mode });
+      const sel = r.selection;
+      if (sel && !sel.editable) { setBanner({ kind: "info", text: t("notEditable", { reason: sel.reason }) }); return; }
+      setSelection(sel);
+    } catch (e) {
+      setBanner({ kind: "error", text: describe(e, d.name) });
+    }
+  }, []);
+
+  const historyCall = useCallback(async (fn: () => Promise<Changes>) => {
+    try { applyChanges(await fn()); setSelection(null); }
+    catch (e) { setBanner({ kind: "error", text: describe(e, current.current.info?.name ?? "") }); }
+  }, [applyChanges]);
+
+  const undo = useCallback(() => {
+    const d = current.current.info;
+    if (d) void historyCall(() => call("edit.undo", { doc_id: d.doc_id }));
+  }, [historyCall]);
+  const redo = useCallback(() => {
+    const d = current.current.info;
+    if (d) void historyCall(() => call("edit.redo", { doc_id: d.doc_id }));
+  }, [historyCall]);
+
+  const saveAs = useCallback(async () => {
+    const d = current.current.info;
+    if (!d) return;
+    const stem = d.name.replace(/\.pdf$/i, "");
+    const out = await saveDialog({ title: t("saveAs"), defaultPath: `${stem}-${t("editedSuffix")}.pdf`,
+                                   filters: [{ name: t("pdfFilter"), extensions: ["pdf"] }] });
+    if (!out) return;
+    try {
+      const r = await call("session.save_as", { doc_id: d.doc_id, path: out, xmp: true });
+      setDirty(false);
+      const msg = t("savedTo", { n: r.edits, path: baseName(r.path) }) +
+        (r.conflicts.length ? " " + t("savedConflicts", { n: r.conflicts.length }) : "");
+      setBanner({ kind: r.conflicts.length ? "error" : "info", text: msg });
+    } catch (e) {
+      setBanner({ kind: "error", text: describe(e, d.name) });
+    }
+  }, []);
+
+  const saveProject = useCallback(async () => {
+    const d = current.current.info;
+    if (!d) return;
+    const out = await saveDialog({ title: t("saveProject"), defaultPath: d.name.replace(/\.[^.]+$/, "") + `.${PROJECT_EXT}`,
+                                   filters: [{ name: t("projectFilter"), extensions: [PROJECT_EXT] }] });
+    if (!out) return;
+    try {
+      const r = await call("project.save", { doc_id: d.doc_id, path: out });
+      setDirty(false);
+      setBanner({ kind: "info", text: t("projectSaved", { path: baseName(r.path) }) });
+    } catch (e) {
+      setBanner({ kind: "error", text: describe(e, d.name) });
+    }
+  }, []);
 
   // Launch options (also used by the scroll benchmark).
   useEffect(() => {
@@ -101,13 +208,13 @@ export function App() {
       else if (p.type === "leave") setDragging(false);
       else if (p.type === "drop") {
         setDragging(false);
-        const file = p.paths.find((f) => EXTENSIONS.includes(f.split(".").pop()?.toLowerCase() ?? ""));
-        if (file) void openPath(file);
+        const file = p.paths.find((f) => [...EXTENSIONS, PROJECT_EXT].includes(f.split(".").pop()?.toLowerCase() ?? ""));
+        if (file) openAny(file);
         else if (p.paths[0]) setBanner({ kind: "error", text: t("errUnsupported", { name: baseName(p.paths[0]) }) });
       }
     });
     return () => { void sub.then((u) => u()); };
-  }, [openPath]);
+  }, [openAny]);
 
   const zoomBy = useCallback((dir: 1 | -1) => setMode({ kind: "fixed", zoom: stepZoom(zoom, dir) }), [zoom]);
 
@@ -117,6 +224,9 @@ export function App() {
       const mod = isMac ? e.metaKey : e.ctrlKey;
       if (!mod) return;
       const k = e.key.toLowerCase();
+      const inField = (e.target as HTMLElement).closest("input, select, textarea") !== null;
+      if (k === "z" && !inField) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
+      if (k === "s") { e.preventDefault(); if (e.shiftKey) void saveAs(); else void saveProject(); return; }
       if (k === "o") { e.preventDefault(); void pickFile(); }
       else if (k === "=" || k === "+") { e.preventDefault(); zoomBy(1); }
       else if (k === "-") { e.preventDefault(); zoomBy(-1); }
@@ -124,7 +234,20 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [pickFile, zoomBy]);
+  }, [pickFile, zoomBy, undo, redo, saveAs, saveProject]);
+
+  // Ask before closing the window with unsaved edits.
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
+  useEffect(() => {
+    const win = getCurrentWindow();
+    const sub = win.onCloseRequested(async (ev) => {
+      if (!dirtyRef.current) return;
+      ev.preventDefault();
+      if (await ask(t("unsavedClose"), { title: t("unsavedTitle"), kind: "warning" })) await win.destroy();
+    });
+    return () => { void sub.then((u) => u()); };
+  }, []);
 
   const onPageChange = useCallback((p: number) => { setPage(p); setPageInput(String(p + 1)); }, []);
   const goToPage = () => {
@@ -152,6 +275,8 @@ export function App() {
     <div className="app">
       <div className="toolbar" role="toolbar">
         <button onClick={pickFile} title={`${t("open")} (${MOD}O)`}>{t("open")}</button>
+        <button onClick={saveAs} disabled={!info || info.kind !== "pdf"} title={`${t("saveAs")} (${MOD}⇧S)`}>{t("saveAs")}</button>
+        <button onClick={saveProject} disabled={!info || !history.edits.length} title={`${t("saveProject")} (${MOD}S)`}>{t("saveProject")}</button>
         <span className="sep" />
         <button onClick={() => zoomBy(-1)} disabled={!info} title={`${t("zoomOut")} (${MOD}-)`} aria-label={t("zoomOut")}>−</button>
         <span className="zoom">{info ? `${Math.round(zoom * 100)}%` : ""}</span>
@@ -171,8 +296,11 @@ export function App() {
           {opening
             ? <>{opening.pct === null ? t("loading", { name: opening.name }) : t("hashing", { name: opening.name, pct: opening.pct })}
                 <button className="link" onClick={() => opening.abort.abort()}>{t("cancel")}</button></>
-            : info ? `${info.name} · ${t("pages", { n: info.page_count })}` : ""}
+            : info ? `${dirty ? "● " : ""}${info.name} · ${t("pages", { n: info.page_count })}` : ""}
         </span>
+        {info?.kind === "pdf" && (
+          <button onClick={() => setShowHistory((v) => !v)} aria-pressed={showHistory}>{t("showHistory")}</button>
+        )}
       </div>
       {banner && (
         <div className={`banner ${banner.kind}`} role={banner.kind === "error" ? "alert" : "status"}>
@@ -181,10 +309,25 @@ export function App() {
         </div>
       )}
       {info?.is_signed && <div className="banner warn" role="status">{t("signedWarning")}</div>}
-      {info
-        ? <DocumentView key={info.doc_id} ref={view} info={info} mode={mode} epoch={epoch}
-            onPageChange={onPageChange} onZoom={setZoom} />
-        : <div className="empty">{t("emptyHint", { key: `${MOD}O` })}</div>}
+      <div className="workspace">
+        {info
+          ? <DocumentView key={info.doc_id} ref={view} info={info} mode={mode} epoch={epoch}
+              onPageChange={onPageChange} onZoom={setZoom} revs={revs} onPick={onPick}
+              overlayFor={(pg) => selection && selection.page === pg ? (
+                <EditPopover key={`${selection.page}_${selection.op}_${selection.start}_${revs[pg] ?? 0}`}
+                  info={info} selection={selection} zoom={zoom}
+                  scale={quantiseScale(zoom * (window.devicePixelRatio || 1))}
+                  onCommitted={(c) => { applyChanges(c); setSelection(null); }}
+                  onClose={() => setSelection(null)}
+                  onError={(m) => setBanner({ kind: "error", text: t("error", { msg: m }) })} />
+              ) : null} />
+          : <div className="empty">{t("emptyHint", { key: `${MOD}O` })}</div>}
+        {info?.kind === "pdf" && showHistory && (
+          <HistoryPanel history={history} onUndo={undo} onRedo={redo}
+            onGoTo={(pg) => view.current?.scrollToPage(pg)}
+            onToggle={(id, enabled) => void historyCall(() => call("edit.set_enabled", { doc_id: info.doc_id, edit_id: id, enabled }))} />
+        )}
+      </div>
       {dragging && <div className="drop-overlay">{t("dropHere")}</div>}
     </div>
   );

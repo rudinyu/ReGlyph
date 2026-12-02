@@ -233,6 +233,10 @@ class Server:
                                open_documents=len(self.docs), tile_cache_bytes=self.cache.total_bytes,
                                tile_cache_limit_bytes=self.cache.limit)
 
+    def rpc_core_paths(self, mid, p: P.Empty):
+        return P.CorePaths(tile_dir=str(self.cache.root), preview_dir=str(self.preview_dir),
+                           work_dir=str(self.work_dir))
+
     def rpc_rpc_cancel(self, mid, p: P.CancelParams):
         ctx = self._contexts.get(p.id)
         if ctx is not None:

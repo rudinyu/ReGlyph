@@ -1,0 +1,37 @@
+import type { History } from "../rpc/protocol.gen";
+import { t } from "../i18n";
+
+interface Props {
+  history: History;
+  onToggle: (editId: string, enabled: boolean) => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  onGoTo: (page: number) => void;
+}
+
+/** Edit history: every edit can be turned off on its own (plan section 12). */
+export function HistoryPanel({ history, onToggle, onUndo, onRedo, onGoTo }: Props) {
+  return (
+    <aside className="history" aria-label={t("history")}>
+      <div className="history-head">
+        <strong>{t("history")}</strong>
+        <span className="spacer" />
+        <button onClick={onUndo} disabled={!history.can_undo} title={t("undo")}>↶</button>
+        <button onClick={onRedo} disabled={!history.can_redo} title={t("redo")}>↷</button>
+      </div>
+      {history.edits.length === 0 && <p className="muted">{t("noEdits")}</p>}
+      <ol>
+        {history.edits.map((e) => (
+          <li key={e.id} className={e.enabled ? "" : "off"}>
+            <input type="checkbox" checked={e.enabled} aria-label={t("editEnabled")}
+              onChange={(ev) => onToggle(e.id, ev.target.checked)} />
+            <button className="link" onClick={() => onGoTo(e.page)}>{t("pageN", { n: e.page + 1 })}</button>
+            <span className="change"><del>{e.old_text}</del> → <ins>{e.new_text}</ins></span>
+            {e.enabled && e.status !== "ok" && <span className="badge" title={e.status}>{t("statusConflictShort")}</span>}
+            {e.allow_overflow && <span className="badge warn" title={t("allowOverflow")}>↔</span>}
+          </li>
+        ))}
+      </ol>
+    </aside>
+  );
+}

@@ -1,18 +1,25 @@
-import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { THUMB_SCALE, TILE_PX, tileUrl, tracker } from "./tiles";
+
+export type PickMode = "char" | "word" | "line";
 
 interface Props {
   doc: string;
   page: number;
+  rev: number;
   wPt: number;
   hPt: number;
   zoom: number; // CSS px per pt
   scale: number; // device px per pt (zoom * devicePixelRatio, quantised)
   top: number;
+  /** Click on the page: view coordinates in pt (top-left origin). */
+  onPick?: (page: number, xPt: number, yPt: number, mode: PickMode) => void;
+  /** Overlays (selection, preview, editor) positioned in CSS px relative to the page. */
+  overlay?: ReactNode;
 }
 
 /** One page: a stretched low-res thumbnail underneath a grid of sharp tiles. */
-export const PageView = memo(function PageView({ doc, page, wPt, hPt, zoom, scale, top }: Props) {
+export const PageView = memo(function PageView({ doc, page, rev, wPt, hPt, zoom, scale, top, onPick, overlay }: Props) {
   const wDev = Math.ceil(wPt * scale);
   const hDev = Math.ceil(hPt * scale);
   const cols = Math.ceil(wDev / TILE_PX);
@@ -24,22 +31,31 @@ export const PageView = memo(function PageView({ doc, page, wPt, hPt, zoom, scal
     return () => tracker.resetPage(page);
   }, [page, cols, rows]);
 
+  const onClick = (e: MouseEvent<HTMLDivElement>) => {
+    if (!onPick) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    const mode: PickMode = e.altKey ? "char" : e.detail >= 3 ? "line" : "word";
+    onPick(page, (e.clientX - r.left) / zoom, (e.clientY - r.top) / zoom, mode);
+  };
+
   const tiles = [];
   for (let ty = 0; ty < rows; ty++) {
     for (let tx = 0; tx < cols; tx++) {
       const w = Math.min(TILE_PX, wDev - tx * TILE_PX);
       const h = Math.min(TILE_PX, hDev - ty * TILE_PX);
       tiles.push(
-        <Tile key={`${tx}_${ty}`} src={tileUrl(doc, page, scale, tx, ty)} page={page}
+        <Tile key={`${tx}_${ty}`} src={tileUrl(doc, page, rev, scale, tx, ty)} page={page}
           style={{ left: tx * TILE_PX * cssPerDev, top: ty * TILE_PX * cssPerDev,
                    width: w * cssPerDev, height: h * cssPerDev }} />,
       );
     }
   }
   return (
-    <div className="page" style={{ top, width: wPt * zoom, height: hPt * zoom, marginLeft: -(wPt * zoom) / 2 }}>
-      <Tile thumb src={tileUrl(doc, page, THUMB_SCALE, -1, -1, "jpeg")} page={page} />
+    <div className="page" onClick={onClick}
+      style={{ top, width: wPt * zoom, height: hPt * zoom, marginLeft: -(wPt * zoom) / 2 }}>
+      <Tile thumb src={tileUrl(doc, page, rev, THUMB_SCALE, -1, -1, "jpeg")} page={page} />
       {tiles}
+      {overlay && <div className="page-overlay">{overlay}</div>}
     </div>
   );
 });
