@@ -99,6 +99,17 @@ class ApplyReport:
     page_revs: dict[int, int] = field(default_factory=dict)
 
 
+def _plain(v):
+    """NumPy scalars and tuples -> plain JSON values (edit records are saved in projects)."""
+    if isinstance(v, dict):
+        return {k: _plain(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_plain(x) for x in v]
+    if hasattr(v, "item") and not isinstance(v, (str, bytes)):
+        return v.item()
+    return v
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -229,7 +240,7 @@ class EditSession:
             if o.status != "ok":
                 return {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1)}, ApplyReport()
             rec = EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, len(old_text), old_text, new_text, layout,
-                             allow_overflow, True, "text", "raster", rec_raster)
+                             allow_overflow, True, "text", "raster", _plain(rec_raster))
             cmd = _Cmd("add", None, rec)
             self._do(cmd)
             self._undo.append(cmd)
