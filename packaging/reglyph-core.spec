@@ -6,19 +6,26 @@ import os
 
 block_cipher = None
 HERE = os.path.dirname(os.path.abspath(SPEC))
+ROOT = os.path.dirname(HERE)
+MODELS = os.path.join(ROOT, "models")
+# OCR models bundled with the app (plan section 15): mobile detector + server recogniser.
+MODEL_FILES = ["PP-OCRv5_mobile_det.onnx", "PP-OCRv5_server_rec.onnx", "PP-OCRv5_server_rec.dict.txt"]
+for f in MODEL_FILES:
+    if not os.path.isfile(os.path.join(MODELS, f)):
+        raise SystemExit(f"missing models/{f}: run tools/convert_models/convert.py first")
+SCRIPT_TABLES = os.path.join(ROOT, "core", "src", "reglyph_core", "text", "script_tables.json")
 
 a = Analysis(
     [os.path.join(HERE, "reglyph_core_main.py")],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=[(os.path.join(MODELS, f), "models") for f in MODEL_FILES]
+          + [(SCRIPT_TABLES, "reglyph_core/text")],
     # Worker processes are started with the spawn method and import these by name.
-    hiddenimports=["reglyph_core.workers.tiles"],
+    hiddenimports=["reglyph_core.workers.tiles", "reglyph_core.workers.ocr"],
     excludes=[
         # never part of the product
         "tkinter", "unittest", "pytest", "reportlab", "pypdfium2", "opencc",
-        # OCR stack is not used by the phase 1 core; phase 3 adds it back explicitly
-        "onnxruntime", "cv2",
         # optional imports of PyMuPDF / fontTools that the core does not use
         "PIL", "yaml", "psutil", "charset_normalizer", "setuptools", "pymupdf.layout",
     ],

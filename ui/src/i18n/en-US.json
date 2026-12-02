@@ -59,5 +59,22 @@
  "editedSuffix": "edited",
  "errSourceChanged": "The original file of this project is missing or was changed: {name}",
  "unsavedTitle": "Unsaved edits",
- "unsavedClose": "You have edits that are not saved. Close anyway?"
+ "unsavedClose": "You have edits that are not saved. Close anyway?",
+ "ocrTitle": "Recognised text",
+ "ocrConfidence": "confidence {pct}%",
+ "scriptHant": "Traditional Chinese",
+ "scriptHans": "Simplified Chinese",
+ "ocrAlternatives": "Possibly: {alts}",
+ "ocrCrossScript": "Written in the other script than the document, check: {chars}",
+ "ocrLowConfidence": "Underlined characters were hard to read.",
+ "ocrEditLater": "Editing text in images arrives in a later version.",
+ "copy": "Copy",
+ "copied": "Copied",
+ "close": "Close",
+ "recognizePage": "Recognise page",
+ "recognizing": "Recognising page {n}…",
+ "ocrNone": "No text found here.",
+ "ocrModelsMissing": "OCR models are not installed.",
+ "ocrPageDone": "Page {n}: {lines} lines recognised",
+ "onePage": "1 page"
 }
