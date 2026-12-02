@@ -456,12 +456,12 @@ class EditSession(Protocol):             # GUI 唯一使用的入口
 
 ## 11. Repository Directory Structure
 
-**單一 monorepo：Python 核心、React 前端、Tauri 外殼三個子專案，核心不得 import 任何介面模組。** 以 AGPL-3.0 發布，根目錄附 `LICENSE` 與 CLA 說明。
+**單一 monorepo：Python 核心、React 前端、Tauri 外殼三個子專案，核心不得 import 任何介面模組。** 以 AGPL-3.0 發布，根目錄附 `LICENSE` 與 DCO 說明（不使用 CLA，見第 18 節）。
 
 ```
 pdftexteditor/
 ├── LICENSE                     # AGPL-3.0 全文
-├── CONTRIBUTING.md             # 含 CLA 說明
+├── CONTRIBUTING.md             # 含 DCO 說明
 ├── THIRD_PARTY_LICENSES/       # 建置時自動整理
 ├── core/                       # Python 核心（uv 管理）
 │   ├── pyproject.toml
@@ -655,7 +655,7 @@ Tauri 外殼與前端約 10–15 MB（使用系統 WebView，Windows 10/11 已�
 
 ### 其他發行風險
 
-- **日後的商業選項取決於 CLA**：專案若從第一天就要求貢獻者簽 CLA（或採 DCO 加著作權讓與），日後仍可以推出商業授權版本；但閉源版本還是要另向 Artifex 購買 MuPDF 授權。沒有 CLA 的話，專案將永久只能是 AGPL。
+- **日後的商業選項取決於 CLA**：專案若從第一天就要求貢獻者簽 CLA（或採 DCO 加著作權讓與），日後仍可以推出商業授權版本；但閉源版本還是要另向 Artifex 購買 MuPDF 授權。沒有 CLA 的話，專案將永久只能是 AGPL。（2026-12-02 已決定：採 DCO、不使用 CLA，見第 18 節。）
 - **AGPL 的義務**：發行安裝檔時要同時提供對應版本的完整原始碼（包括建置腳本）。桌面軟體不涉及 AGPL 的「網路服務」條款，但若日後做線上版本，該版本也必須公開原始碼。
 - **Mac App Store**：App Store 的使用條款與 GPL／AGPL 已知有衝突，建議只以 DMG 與 GitHub Releases 發行。
 - **HEVC 專利**：自行打包 HEIC 解碼器會產生專利問題，使用系統解碼器則由作業系統廠商處理。
@@ -681,12 +681,12 @@ Tauri 外殼與前端約 10–15 MB（使用系統 WebView，Windows 10/11 已�
 
 ## 18. 待決策事項與下一步
 
-已定案：AGPL-3.0 開源、PyMuPDF 為 PDF 引擎、Tauri 2 + React 介面、Python 核心、由 Codex 與 Claude 等 AI 代理開發。以下 4 項仍待決定。
+已定案：AGPL-3.0 開源、PyMuPDF 為 PDF 引擎、Tauri 2 + React 介面、Python 核心、由 Codex 與 Claude 等 AI 代理開發。原本待決的 4 項已於 2026-12-02 決定：
 
-- [ ] 是否從第一天就要求貢獻者簽 CLA？這決定日後能否推出商業授權版本。
-- [ ] 圖片／掃描檔編輯在 MVP 中是否只做單行、單色背景？
-- [ ] 匯出檔的修改紀錄（XMP／C2PA）是否預設開啟？
-- [ ] 目標使用者以台灣為主還是兼顧中國大陸？會影響預設語言、字型優先順序與測試文件配比。
+- [x] **不簽 CLA，改用 DCO**：貢獻者在 commit 加上 `Signed-off-by`，專案維持純 AGPL。日後若要推出商業授權，須取得所有貢獻者同意。
+- [x] **圖片／掃描檔編輯維持第 12 節的範圍**：單行、單色或漸層背景、前 5 名候選字型、第 1 階段 Inverse Rendering；紋理背景等留到第 2 版。
+- [x] **修改紀錄：XMP 預設開啟，C2PA 延後**：匯出檔寫入 XMP，記錄「由 ReGlyph 修改」、版本與修改時間，不含文件內容；使用者可在設定中關閉。C2PA 簽章留到第 2 版。
+- [x] **台灣與中國大陸並重**：介面預設語言依作業系統地區設定；字型優先順序依文件或區域判定的書寫系統（繁／簡）；測試文件繁簡各半，另加第 14 節的台灣公文用字測試集。
 
 **下一步是 2–3 週的技術驗證（spike）**：用 PyMuPDF 在 20 份真實中文 PDF 上完成「點擊一個數字→改值→匯出」的最短路徑；用 Tauri + React 做出可捲動 300 頁 PDF 的頁面檢視，並打通 Python sidecar 的簽章與公證；把 PP-OCRv5 ONNX 跑在 M 系列 Mac 與一台無 GPU 的 Windows 筆電上。
 
