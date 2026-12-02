@@ -333,6 +333,53 @@ export interface RankedFont {
   residual: number;
 }
 
+export interface RasterCommitParams {
+  doc_id: string;
+  page: number;
+  /** the recognised line being replaced */
+  line: OcrLineInput;
+  /** new text for the whole line */
+  text: string;
+  layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box";
+  allow_overflow?: boolean;
+  /** font candidates; empty = match first */
+  fonts?: string[];
+  acknowledge_signature?: boolean;
+}
+
+export interface RasterCommitResult {
+  status: string;
+  detail: string;
+  edit_id: string | null;
+  overflow_px: number;
+  changes: Changes;
+}
+
+export interface RasterEditParams {
+  doc_id: string;
+  page: number;
+  /** the recognised line being replaced */
+  line: OcrLineInput;
+  /** new text for the whole line */
+  text: string;
+  layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box";
+  allow_overflow?: boolean;
+  /** font candidates; empty = match first */
+  fonts?: string[];
+}
+
+export interface RasterPreviewResult {
+  status: "ok" | "overflow" | "complex_background";
+  detail: string;
+  overflow_px: number;
+  /** characters copied from the image itself (glyph bank) */
+  banked: number;
+  file: string | null;
+  rect: number[] | null;
+  w: number | null;
+  h: number | null;
+}
+
 export interface RenderFitParams {
   doc_id: string;
   page: number;
@@ -502,6 +549,10 @@ export interface Methods {
   "fonts.match": { params: FontMatchParams; result: FontMatchResult };
   /** inverse-render an OCR line (plan section 7) */
   "render.fit": { params: RenderFitParams; result: RenderFitResult };
+  /** preview new text in an image line */
+  "raster.preview": { params: RasterEditParams; result: RasterPreviewResult };
+  /** replace the text of an image line */
+  "raster.commit": { params: RasterCommitParams; result: RasterCommitResult };
   /** recognise the text line under a point */
   "ocr.at": { params: OcrAtParams; result: OcrAtResult };
   /** recognise a whole page (cached) */

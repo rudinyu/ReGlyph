@@ -93,5 +93,9 @@
  "fit_poor": "粗略",
  "showReproduction": "叠在原图上显示",
  "hScale": "字宽",
- "tracking": "字距"
+ "tracking": "字距",
+ "rasterFitting": "正在比对字体、字号与颜色…",
+ "rasterBanked": "{n} 个字取自原图",
+ "rasterComplex": "这里的背景有纹理；目前只能修补单色或渐变背景。",
+ "rasterOverflow": "新文字会盖到后面的文字 {px} px。"
 }

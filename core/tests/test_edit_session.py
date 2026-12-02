@@ -227,3 +227,19 @@ def test_working_copy_reflects_edits(sess):
     with pymupdf.open(str(sess.work_path)) as d:
         assert "NT$ 1,000.00 元" in d[0].get_text()
     assert pymupdf.open(str(sess.source))[0].get_text().count("12,345.67") == 1  # original untouched
+
+
+def test_save_as_leaves_the_live_document_editable(sess, tmp_path):
+    # Save As used to garbage-collect the live document, renumbering objects
+    # that undo/redo rely on. Edit, save, then keep editing and undoing.
+    a, _ = sess.commit(select(sess, TOTAL, "3"), "1,000.00")
+    sess.save_as(tmp_path / "one.pdf")
+    sess.commit(select(sess, "稅額 Tax: 617.28", "6"), "50.00")
+    sess.save_as(tmp_path / "two.pdf")
+    sess.undo()
+    sess.undo()
+    assert "NT$ 12,345.67 元" in sess.doc[0].get_text() and "617.28" in sess.doc[0].get_text()
+    sess.redo()
+    sess.save_as(tmp_path / "three.pdf")
+    with pymupdf.open(str(tmp_path / "three.pdf")) as d:
+        assert "NT$ 1,000.00 元" in d[0].get_text() and NS in d.get_xml_metadata()

@@ -434,6 +434,42 @@ class RenderFitResult(Model):
     ms: float
 
 
+class RasterEditParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+    line: OcrLine = Field(description="the recognised line being replaced")
+    text: str = Field(description="new text for the whole line")
+    layout: LayoutName = "align_left"
+    allow_overflow: bool = False
+    fonts: list[str] = Field(default_factory=list, description="font candidates; empty = match first")
+
+
+class RasterCommitParams(RasterEditParams):
+    acknowledge_signature: bool = False
+
+
+RasterStatus = Literal["ok", "overflow", "complex_background"]
+
+
+class RasterPreviewResult(Model):
+    status: RasterStatus
+    detail: str
+    overflow_px: float
+    banked: int = Field(0, description="characters copied from the image itself (glyph bank)")
+    file: str | None = None
+    rect: list[float] | None = None
+    w: int | None = None
+    h: int | None = None
+
+
+class RasterCommitResult(Model):
+    status: str
+    detail: str
+    edit_id: str | None
+    overflow_px: float
+    changes: Changes
+
+
 class OcrStatus(Model):
     available: bool
     models: str
@@ -490,6 +526,8 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("fonts.rebuild", Empty, FontsRebuilt, "thread", "rescan installed fonts (incremental)"),
     Method("fonts.match", FontMatchParams, FontMatchResult, "thread", "installed fonts that look like an OCR line"),
     Method("render.fit", RenderFitParams, RenderFitResult, "thread", "inverse-render an OCR line (plan section 7)"),
+    Method("raster.preview", RasterEditParams, RasterPreviewResult, "thread", "preview new text in an image line"),
+    Method("raster.commit", RasterCommitParams, RasterCommitResult, "thread", "replace the text of an image line"),
     Method("ocr.at", OcrAtParams, OcrAtResult, "thread", "recognise the text line under a point"),
     Method("ocr.page", OcrPageParams, OcrPageResult, "thread", "recognise a whole page (cached)"),
 ]}
