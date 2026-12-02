@@ -14,6 +14,14 @@ has to move), so the rest of the line is the scan itself, and an OCR misreading
 elsewhere in the line is not written into the image. Edits recorded before
 this (no ``span`` in the record) replay as whole-line replacements.
 
+When the new text has as many characters as the old (the usual number edit:
+12,345 -> 45,678), each changed character is replaced in its own slot: the
+old glyph's ink box (OCR box snapped to the gaps in the ink) is erased, its
+neighbours are protected, and the new glyph is centred in that box on the
+fitted baseline, scaled so its ink height and width follow the line's other
+digits (or Han characters) rather than the fitted font's. Nothing else moves, so a substitute font's different
+advance widths cannot shift or cut the characters around it.
+
 Positions follow the tilted baseline: a character ``d`` pixels along the line
 sits at ``origin + d * (cos a, -sin a)``.
 
@@ -141,6 +149,223 @@ def _cell(text: str, r, i: int) -> tuple[float, float]:
     return r.char_x[i], (r.char_x[i + 1] if i + 1 < len(text) else r.advance)
 
 
+def _slots(old_text: str, new_text: str, geo: LineGeometry) -> list[int] | None:
+    """Indexes to replace slot by slot, or None when the edit is not of that kind."""
+    if len(old_text) != len(new_text) or len(geo.chars) != len(old_text):
+        return None
+    changed = [i for i in range(len(old_text)) if old_text[i] != new_text[i]]
+    if not changed or any(old_text[i].isspace() or new_text[i].isspace() for i in changed):
+        return None
+    # Han characters fill their em cell: placing them by the fitted pen positions
+    # is already exact, and an ink-centred slot is not (phase 10 dataset)
+    if any(_kind(old_text[i]) == "han" or _kind(new_text[i]) == "han" for i in changed):
+        return None
+    return changed
+
+
+def _local_blur(gray: np.ndarray, mask: np.ndarray, contrast: float) -> float:
+    """Blur from the steepest edges around ``mask`` (as inverse.measure)."""
+    g = gray.astype(np.float32)
+    gx, gy = cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3) / 8, cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3) / 8
+    mag = np.sqrt(gx * gx + gy * gy)[cv2.dilate(mask.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0]
+    mag = mag[mag > 0]
+    if not len(mag) or contrast < 16:
+        return 0.0
+    sigma = contrast / (float(np.percentile(mag, 97)) * math.sqrt(2 * math.pi))
+    return round(min(3.0, math.sqrt(max(0.0, sigma * sigma - 0.45 ** 2))), 3)
+
+
+def _kind(ch: str) -> str:
+    if ch.isdigit():
+        return "digit"
+    if "\u3400" <= ch <= "\u9fff":
+        return "han"
+    return ""
+
+
+def _ink_height(ink: np.ndarray, box, band: tuple[int, int]) -> int | None:
+    x0, _, x1, _ = (int(round(v)) for v in box)
+    cols = ink[band[0]:band[1], max(0, x0):max(0, x1)]
+    rows = np.nonzero(cols.any(axis=1))[0] if cols.size else []
+    return int(rows[-1] - rows[0] + 1) if len(rows) else None
+
+
+FIT_MATCH_IOU = 0.7
+
+
+def _fit_matches(ink, line_region, geo: LineGeometry, old_text: str, idx: list[int], p: RenderParams, o, off,
+                 line_h: float) -> bool:
+    """Whether the fitted rendering of the old line covers the changed glyphs'
+    ink (IoU of the two masks over those characters' columns)."""
+    H, W = ink.shape
+    cov = composite(np.zeros((H, W, 3), np.uint8), render(old_text, p), p.with_(color=(255, 255, 255)), o)[:, :, 0]
+    clean = cv2.bitwise_and(ink, cv2.bitwise_not(inpaint.rules(ink, line_h))) > 0
+    ys = np.nonzero(line_region.any(axis=1))[0]
+    if not len(ys):
+        return False
+    cols = np.zeros(W, bool)
+    for i in idx:
+        b = geo.chars[i][1]
+        cols[max(0, int(b[0] - off[0])):min(W, int(np.ceil(b[2] - off[0])))] = True
+    area = np.zeros((H, W), bool)
+    area[ys.min():ys.max() + 1] = cols[None, :]
+    a, r = clean & area, (cov > 127) & area
+    union = (a | r).sum()
+    return bool(union) and (a & r).sum() / union >= FIT_MATCH_IOU
+
+
+def _ownership(ink: np.ndarray, boxes, text: str, changed: set[int], band: tuple[int, int],
+               line_h: float) -> tuple[np.ndarray, np.ndarray]:
+    """Which ink is the changed characters' (to erase) and which the others'
+    (to keep). OCR boxes overlap at their edges, so ink is assigned by pieces:
+    each connected piece goes to the character whose box centre is nearest; a
+    piece reaching over several centres (glyphs blurred together) is split at
+    the midpoints between them."""
+    H, W = ink.shape
+    clean = cv2.bitwise_and(ink, cv2.bitwise_not(inpaint.rules(ink, line_h)))
+    clean[:band[0]] = 0
+    clean[band[1]:] = 0
+    solid = [i for i in range(len(text)) if not text[i].isspace()]
+    centres = np.array([(boxes[i][0] + boxes[i][2]) / 2 for i in solid], np.float32)
+    owner_of_col = np.array([solid[int(np.argmin(np.abs(centres - x)))] for x in range(W)]) if solid else None
+    region = np.zeros((H, W), np.uint8)
+    keep = np.zeros((H, W), np.uint8)
+    if owner_of_col is None:
+        return region, keep
+    n, labels, stats, cent = cv2.connectedComponentsWithStats((clean > 0).astype(np.uint8), connectivity=8)
+    changed_col = np.array([owner_of_col[x] in changed for x in range(W)])
+    for k in range(1, n):
+        x, _, w, _, _ = stats[k]
+        inside = [c for c in centres if x <= c < x + w]
+        mask = labels == k
+        if len(inside) <= 1:
+            mine = owner_of_col[int(np.clip(round(cent[k][0]), 0, W - 1))] in changed
+            (region if mine else keep)[mask] = 255
+        else:
+            cols = np.broadcast_to(changed_col, (H, W))
+            region[mask & cols] = 255
+            keep[mask & ~cols] = 255
+    region = cv2.dilate(region, np.ones((3, 3), np.uint8))
+    region = cv2.bitwise_and(region, cv2.bitwise_not(keep))
+    return region, keep
+
+
+def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: str, new_text: str,
+                 slots: list[int], p: RenderParams, o, off, bounds, line_h: float, use_bank: bool, dry_run: bool):
+    x0, y0, x1, y1 = bounds
+    boxes = [tuple(v - (off[k % 2]) for k, v in enumerate(b)) for _, b, _ in geo.chars]
+    H, W = crop.shape[:2]
+    ys = np.nonzero(line_region.any(axis=1))[0]
+    band = (int(ys.min()), int(ys.max()) + 1) if len(ys) else (0, H)
+    region, keep = _ownership(ink, boxes, old_text, set(slots), band, line_h)
+    seed = zlib.crc32(f"{geo.quad}|{old_text}|{new_text}".encode())
+    try:
+        cleaned = inpaint.erase(crop, region, ink, line_h, seed, keep=keep)
+    except inpaint.ComplexBackground as e:
+        return RasterOutcome("complex_background", str(e)), None
+    if dry_run:
+        return RasterOutcome("ok", bbox=(x0, y0, x1, y1)), None
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    bg_lum = float(np.median(gray[(ink == 0) & (line_region > 0)])) if ((ink == 0) & (line_region > 0)).any() else 255.0
+    bank = _bank(crop, ink, geo, old_text, p, o, off, p.color, bg_lum) if use_bank else {}
+    # glyph measurements must not see table rules or underlines running through the line
+    ink = cv2.bitwise_and(ink, cv2.bitwise_not(cv2.dilate(inpaint.rules(ink, line_h), np.ones((3, 3), np.uint8))))
+    # Measured here rather than taken from the fit: the fit is of the whole line
+    # with what may be a substitute font, and on a short line its colour, blur
+    # and angle drift to make up for the font. The old glyphs themselves say.
+    q0 = geo.quad
+    angle = math.degrees(math.atan2(-(q0[1][1] - q0[0][1]), q0[1][0] - q0[0][0]))
+    rot = p.rotation_deg if abs(p.rotation_deg - angle) <= 0.5 else angle
+    slot_ink = np.zeros((H, W), bool)
+    for i in slots:
+        b = boxes[i]
+        slot_ink[band[0]:band[1], max(0, int(b[0])):min(W, int(np.ceil(b[2])))] = True
+    slot_ink &= ink > 0
+    color_t, blur = p.color, p.blur_sigma
+    if slot_ink.sum() >= 20:
+        g = gray[slot_ink].astype(np.float32)
+        dark = g <= np.percentile(g, 30) if bg_lum > g.mean() else g >= np.percentile(g, 70)
+        color_t = tuple(int(v) for v in np.median(crop[slot_ink][dark], axis=0))
+        blur = _local_blur(gray, slot_ink, abs(bg_lum - float(np.mean(color_t))))
+    p = p.with_(color=color_t, blur_sigma=blur, rotation_deg=rot)
+    tan = math.tan(math.radians(rot))
+    # How the line's own glyphs compare with the fitted font, by kind: their ink
+    # height and width over the rendering's. A substitute font (the original not
+    # installed) has other proportions; the new glyphs take the line's.
+    ratios: dict[str, tuple[list[float], list[float]]] = {}
+    for i, ch in enumerate(old_text):
+        k = _kind(ch)
+        if not k:
+            continue
+        b = boxes[i]
+        bx0, bx1 = max(0, int(np.floor(b[0]))), min(W, int(np.ceil(b[2])))
+        sub = ink[band[0]:band[1], bx0:bx1] > 0
+        rr, cc = np.nonzero(sub.any(axis=1))[0], np.nonzero(sub.any(axis=0))[0]
+        g = render(ch, p).coverage > 0.5
+        gr, gc = np.nonzero(g.any(axis=1))[0], np.nonzero(g.any(axis=0))[0]
+        if not (len(rr) and len(cc) and len(gr) and len(gc)):
+            continue
+        hs, ws = ratios.setdefault(k, ([], []))
+        hs.append((rr[-1] - rr[0] + 1) / (gr[-1] - gr[0] + 1))
+        if gc[-1] - gc[0] + 1 >= 0.35 * (gr[-1] - gr[0] + 1):  # not a stem (1, l): its width says little
+            ws.append((cc[-1] - cc[0] + 1) / (gc[-1] - gc[0] + 1))
+
+    def calibrated(ch: str) -> RenderParams:
+        hs, ws = ratios.get(_kind(ch), ([], []))
+        if len(hs) < 2:
+            return p
+        ky = float(np.median(hs))
+        kx = float(np.median(ws)) if len(ws) >= 2 else ky
+        # a short line fitted with a substitute font can be far off; the glyphs say
+        if not (0.5 < ky < 2.0 and 0.5 < kx < 2.0):
+            return p
+        return p.with_(size_px=p.size_px * ky, h_scale=p.h_scale * kx / ky)
+    out = cleaned
+    color = np.array(p.color, np.float32)
+    banked = 0
+    def ink_bottom(r) -> float:  # ink bottom of a rendering, relative to its baseline
+        rows = np.nonzero((r.coverage > 0.5).any(axis=1))[0]
+        return (rows[-1] + 1 if len(rows) else r.coverage.shape[0]) - r.origin[1]
+
+    def ink_cx(r) -> float:  # ink centre of a rendering, relative to its pen origin
+        cols = np.nonzero((r.coverage > 0.5).any(axis=0))[0]
+        return ((cols[0] + cols[-1] + 1) / 2 if len(cols) else r.coverage.shape[1] / 2) - r.origin[0]
+
+    for i in slots:
+        ch = new_text[i]
+        b = boxes[i]
+        # the old glyph's ink centre in the image; its pen origin is that minus
+        # where the fitted font puts the ink of that character
+        bx0, bx1 = max(0, int(np.floor(b[0]))), min(W, int(np.ceil(b[2])))
+        cols = np.nonzero(ink[band[0]:band[1], bx0:bx1].any(axis=0))[0]
+        old_cx = bx0 + (cols[0] + cols[-1] + 1) / 2 if len(cols) else (b[0] + b[2]) / 2
+        old_r = render(old_text[i], p)
+        pen_x = old_cx - ink_cx(old_r)
+        cx = (b[0] + b[2]) / 2
+        base_y = o[1] - (cx - o[0]) * tan  # the fitted baseline under this slot
+        rows = np.nonzero(ink[band[0]:band[1], bx0:bx1].any(axis=1))[0]
+        if len(rows) and _kind(old_text[i]):  # digits and Han: the old glyph's ink bottom says where the baseline is
+            base_y = band[0] + rows[-1] + 1 - ink_bottom(old_r)
+        if ch in bank:
+            alpha, dx, dy = bank[ch]
+            h, w = alpha.shape
+            ax, ay = int(round(pen_x + dx)), int(round(base_y + dy))
+            if 0 <= ax and 0 <= ay and ax + w <= out.shape[1] and ay + h <= out.shape[0]:
+                reg = out[ay:ay + h, ax:ax + w].astype(np.float32)
+                a_ = alpha[:, :, None]
+                out[ay:ay + h, ax:ax + w] = np.clip(reg * (1 - a_) + color * a_, 0, 255).astype(np.uint8)
+                banked += 1
+                continue
+        q = calibrated(ch)
+        r = render(ch, q)
+        # same pen origin; a glyph scaled to the line's proportions keeps its ink centred where it was
+        at = pen_x if q is p else pen_x + ink_cx(render(ch, p)) - ink_cx(r)
+        out = composite(out, r, q, (at, base_y))
+    result = pixels.copy()
+    result[y0:y1, x0:x1] = out
+    return RasterOutcome("ok", bbox=(x0, y0, x1, y1), banked=banked), result
+
+
 def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams,
           origin: tuple[float, float], mode: str, allow_overflow: bool = False, use_bank: bool = True,
           dry_run: bool = False, span: bool = False) -> tuple[RasterOutcome, np.ndarray | None]:
@@ -174,6 +399,12 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
     free_right = float(right_cols.min() - rx - 0.15 * line_h) if len(right_cols) else float(W - x0 - rx)
     free_left = float(lx - left_cols.max() - 0.15 * line_h) if len(left_cols) else float(lx + x0)
     o = (origin[0] - x0, origin[1] - y0)
+    slots = _slots(old_text, new_text, geo) if span else None
+    if slots and _fit_matches(ink, line_region, geo, old_text, slots, p, o, off, line_h):
+        slots = None  # the fitted font reproduces these glyphs: its pen positions are exact
+    if slots:
+        return _apply_slots(pixels, crop, ink, line_region, geo, old_text, new_text, slots, p, o, off,
+                            (x0, y0, x1, y1), line_h, use_bank, dry_run)
     pl = place(old_text, new_text, p, o, mode, max(0.0, free_left), max(0.0, free_right))
     if pl.overflow_px > 0.5 and not allow_overflow:
         return RasterOutcome("overflow", f"the new text needs {pl.overflow_px:.0f} px more than the free space",
@@ -220,9 +451,18 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
     else:
         region = line_region
     region = cv2.dilate(region, np.ones((3, 3), np.uint8))
+    keep = None
+    if span and len(geo.chars) == len(old_text):
+        # the unchanged characters' ink (by pieces) is never erased, even where
+        # the fitted cells reach into it
+        ys_ = np.nonzero(line_region.any(axis=1))[0]
+        band = (int(ys_.min()), int(ys_.max()) + 1) if len(ys_) else (0, crop.shape[0])
+        boxes_ = [tuple(v - (off[k % 2]) for k, v in enumerate(b)) for _, b, _ in geo.chars]
+        _, keep = _ownership(ink, boxes_, old_text, redraw_old, band, line_h)
+        region = cv2.bitwise_and(region, cv2.bitwise_not(keep))
     seed = zlib.crc32(f"{geo.quad}|{old_text}|{new_text}".encode())
     try:
-        cleaned = inpaint.erase(crop, region, ink, line_h, seed)
+        cleaned = inpaint.erase(crop, region, ink, line_h, seed, keep=keep)
     except inpaint.ComplexBackground as e:
         return RasterOutcome("complex_background", str(e)), None
     if dry_run:
