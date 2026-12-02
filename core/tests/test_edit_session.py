@@ -1,0 +1,229 @@
+"""Phase 2: native PDF editing through EditSession (plan sections 4, 9, 10, 12)."""
+
+from __future__ import annotations
+
+import zipfile
+
+import pymupdf
+import pypdfium2 as pdfium
+import pytest
+
+from reglyph_core.session.edit_session import EditSession, SessionError
+from reglyph_core.session.xmp import NS
+
+from .conftest import char_point
+
+
+@pytest.fixture(params=["cff_identity_h", "truetype_simple"])
+def sess(request, testset, tmp_path):
+    path, ann = testset[request.param]
+    s = EditSession(path, tmp_path / "work")
+    s.ann = ann
+    yield s
+    s.close()
+
+
+def select(s: EditSession, line: str, ch: str, mode="word", nth=0):
+    x, y = char_point(s.ann, 0, line, ch, nth)
+    return s.select(0, x, y, mode)
+
+
+def page_words(path, pno=0):
+    with pymupdf.open(str(path)) as d:
+        return [(w[4], round(w[0], 2)) for w in d[pno].get_text("words")]
+
+
+TOTAL = "合計金額 NT$ 12,345.67 元"
+
+
+# ---------------------------------------------------------------- selection
+
+
+def test_word_selection_takes_the_whole_number_with_currency(sess):
+    sel = select(sess, TOTAL, "3")
+    assert sel.text == "NT$ 12,345.67 元" and sel.kind == "number" and sel.editable
+    x0, y0, x1, y1 = sel.rect
+    assert x1 - x0 > 50 and y1 > y0  # user space: y grows upwards
+    assert select(sess, TOTAL, "3", "char").text == "3"
+    assert select(sess, TOTAL, "3", "line").text == TOTAL
+
+
+def test_isolated_number_cell_defaults_to_right_or_decimal_alignment(sess):
+    sel = select(sess, "3.50", "5")
+    assert sel.text == "3.50" and sel.default_layout == "align_decimal"
+    sel = select(sess, "120", "2")
+    assert sel.default_layout == "align_right"
+    assert select(sess, TOTAL, "3").default_layout == "align_left"  # number inside running text
+
+
+def test_han_word_selection(sess):
+    sel = select(sess, TOTAL, "金")
+    assert sel.text == "合計金額" and sel.kind == "text"
+
+
+# ---------------------------------------------------------------- commit, extraction, layout
+
+
+def test_number_edit_keeps_format_and_following_text_in_place(sess, tmp_path):
+    before = page_words(sess.source)
+    sel = select(sess, TOTAL, "3")
+    res, rep = sess.commit(sel, "2345.6")  # typed without separators
+    assert res["status"] == "ok" and res["text"] == "NT$ 2,345.60 元"
+    assert rep.page_revs == {0: 1}
+    out = tmp_path / "out.pdf"
+    sess.save_as(out)
+    with pymupdf.open(str(out)) as d:
+        assert "合計金額 NT$ 2,345.60 元" in d[0].get_text()
+    pdf = pdfium.PdfDocument(str(out))
+    assert "2,345.60" in pdf[0].get_textpage().get_text_range()
+    pdf.close()
+    after = dict(page_words(out))
+    # the selection was "NT$ 12,345.67 元"; NT$ starts it (left-aligned edit), and
+    # every word outside the selection is exactly where it was
+    for word, x in before:
+        if word in after and word not in ("12,345.67", "元"):
+            assert abs(after[word] - x) < 0.05, word
+
+
+def test_wider_text_overflow_is_reported_not_applied(sess):
+    sel = select(sess, TOTAL, "3")
+    huge = "1" * 90  # wider than the rest of the page
+    res, rep = sess.commit(sel, huge)
+    assert res["status"] == "overflow" and res["overflow_pt"] > 0 and not rep.page_revs
+    assert sess.records == []
+    res, _ = sess.commit(sel, huge, allow_overflow=True)
+    assert res["status"] == "ok"
+
+
+def test_missing_glyph_is_reported(sess):
+    sel = select(sess, TOTAL, "金")
+    res, _ = sess.commit(sel, "合計龘額")  # no subset in the test set has 龘
+    assert res["status"] == "missing_glyph" and res["missing"] == ["龘"]
+    assert sess.records == []
+
+
+def test_preview_does_not_change_the_document(sess, tmp_path):
+    sel = select(sess, TOTAL, "3")
+    before = sess.doc[0].get_text()
+    p = sess.preview(sel, "2345.6", None, 2.0, tmp_path / "pv")
+    assert p["status"] == "ok" and p["file"].endswith(".png") and p["w"] > 0
+    x0, y0, x1, y1 = p["rect"]
+    assert x0 <= sel.rect[0] and x1 >= sel.rect[2]
+    assert sess.doc[0].get_text() == before and sess.records == []
+
+
+# ---------------------------------------------------------------- history
+
+
+def test_undo_redo_and_toggle(sess):
+    a, _ = sess.commit(select(sess, TOTAL, "3"), "1,000.00")
+    b, _ = sess.commit(select(sess, "稅額 Tax: 617.28", "6"), "50.00")
+    text = lambda: sess.doc[0].get_text()  # noqa: E731
+    assert "NT$ 1,000.00 元" in text() and "Tax: 50.00" in text()
+    sess.undo()
+    assert "Tax: 617.28" in text() and "NT$ 1,000.00 元" in text()
+    sess.redo()
+    assert "Tax: 50.00" in text()
+    sess.set_enabled(a["edit_id"], False)
+    assert "NT$ 12,345.67 元" in text() and "Tax: 50.00" in text()
+    h = sess.history()
+    assert [e["status"] for e in h["edits"]] == ["disabled", "ok"] and h["can_undo"]
+    sess.undo()  # undo the toggle
+    assert "NT$ 1,000.00 元" in text()
+
+
+def test_editing_an_edit_amends_it(sess):
+    sess.commit(select(sess, TOTAL, "3"), "1,000.00")
+    sel = select(sess, TOTAL, "N")  # same place on the page, now showing the edited number
+    assert sel.text == "NT$ 1,000.00 元"
+    sess.commit(sel, "2,000.00")
+    assert len(sess.records) == 1 and sess.records[0].old_text == "NT$ 12,345.67 元"
+    assert "NT$ 2,000.00 元" in sess.doc[0].get_text()
+    sess.undo()
+    assert "NT$ 1,000.00 元" in sess.doc[0].get_text()
+
+
+def test_later_edit_in_same_operator_survives_disabling_earlier_one(sess):
+    line = "客戶編號：A-20251107"
+    # Q is in every test subset; it is wider than A and the next glyph touches it,
+    # so the overflow has to be accepted explicitly (this test is about replay)
+    a, _ = sess.commit(select(sess, line, "A", "char"), "Q")
+    assert a["status"] in ("ok", "overflow")  # depends on the font's widths
+    if a["status"] == "overflow":
+        a, _ = sess.commit(select(sess, line, "A", "char"), "Q", allow_overflow=True)
+    assert a["status"] == "ok"
+    b, _ = sess.commit(select(sess, line, "7", "char"), "0")  # glyph positions did not move
+    assert "Q-20251100" in sess.doc[0].get_text()
+    rep = sess.set_enabled(a["edit_id"], False)
+    assert rep.statuses[b["edit_id"]] == "ok"
+    assert "A-20251100" in sess.doc[0].get_text()
+
+
+# ---------------------------------------------------------------- export
+
+
+def test_save_as_refuses_the_original(sess):
+    with pytest.raises(SessionError):
+        sess.save_as(sess.source)
+
+
+def test_save_as_writes_xmp_record_without_content(sess, tmp_path):
+    sess.commit(select(sess, TOTAL, "3"), "1,000.00")
+    out = tmp_path / "x.pdf"
+    r = sess.save_as(out)
+    assert r["edits"] == 1 and r["xmp"] and not r["incremental"]
+    with pymupdf.open(str(out)) as d:
+        xml = d.get_xml_metadata()
+    assert NS in xml and "<reglyph:EditCount>1</reglyph:EditCount>" in xml and "1,000.00" not in xml
+    sess.save_as(tmp_path / "y.pdf", xmp=False)
+    with pymupdf.open(str(tmp_path / "y.pdf")) as d:
+        assert NS not in d.get_xml_metadata()
+    # exporting must not leave the XMP record in the session document
+    assert NS not in sess.doc.get_xml_metadata()
+
+
+def test_signed_document_is_saved_incrementally(testset, tmp_path):
+    path, ann = testset["truetype_simple"]
+    signed = tmp_path / "signed.pdf"
+    with pymupdf.open(str(path)) as d:
+        cat = d.pdf_catalog()
+        d.xref_set_key(cat, "AcroForm", "<< /Fields [] /SigFlags 3 >>")
+        d.save(str(signed))
+    s = EditSession(signed, tmp_path / "work")
+    s.ann = ann
+    assert s.is_signed
+    s.commit(select(s, TOTAL, "3"), "1,000.00")
+    out = tmp_path / "signed-edited.pdf"
+    r = s.save_as(out)
+    assert r["incremental"] and r["edits"] == 1
+    original = signed.read_bytes()
+    assert out.read_bytes().startswith(original)  # the signed revision is intact
+    with pymupdf.open(str(out)) as d:
+        assert "NT$ 1,000.00 元" in d[0].get_text()
+    s.close()
+
+
+def test_project_round_trip(sess, tmp_path):
+    a, _ = sess.commit(select(sess, TOTAL, "3"), "1,000.00")
+    sess.commit(select(sess, "稅額 Tax: 617.28", "6"), "50.00")
+    sess.set_enabled(a["edit_id"], False)
+    p = sess.save_project(tmp_path / "work1")
+    assert p.endswith(".reglyph")
+    with zipfile.ZipFile(p) as z:
+        assert set(z.namelist()) == {"manifest.json", "edits.jsonl"}
+    manifest, records = EditSession.read_project(p)
+    assert manifest["source_sha256"] == sess.source_sha256 and len(records) == 2
+    s2 = EditSession(sess.source, tmp_path / "work2")
+    s2.load_records(records)
+    t = s2.doc[0].get_text()
+    assert "NT$ 12,345.67 元" in t and "Tax: 50.00" in t
+    s2.close()
+
+
+def test_working_copy_reflects_edits(sess):
+    assert sess.work_path == sess.source
+    sess.commit(select(sess, TOTAL, "3"), "1,000.00")
+    assert sess.work_path != sess.source and sess.work_path.exists()
+    with pymupdf.open(str(sess.work_path)) as d:
+        assert "NT$ 1,000.00 元" in d[0].get_text()
+    assert pymupdf.open(str(sess.source))[0].get_text().count("12,345.67") == 1  # original untouched
