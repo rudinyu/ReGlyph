@@ -1,7 +1,7 @@
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { core, type DocumentInfo } from "../rpc/client";
-import { PageView } from "./PageView";
+import { PageView, type PickMode } from "./PageView";
 import { quantiseScale } from "./tiles";
 import { currentPage, GAP, PAD, resolveZoom, type ZoomMode } from "./zoom";
 
@@ -19,11 +19,15 @@ interface Props {
   epoch: number;
   onPageChange?: (page: number) => void;
   onZoom?: (zoom: number) => void;
+  /** Page revisions after edits (missing = 0). */
+  revs?: Record<number, number>;
+  onPick?: (page: number, xPt: number, yPt: number, mode: PickMode) => void;
+  overlayFor?: (page: number) => ReactNode;
 }
 
 /** Virtualised vertical page list: only pages near the viewport are mounted. */
 export const DocumentView = forwardRef<DocumentViewHandle, Props>(function DocumentView(
-  { info, mode, epoch, onPageChange, onZoom }, ref) {
+  { info, mode, epoch, onPageChange, onZoom, revs, onPick, overlayFor }, ref) {
   const scroller = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
 
@@ -113,8 +117,9 @@ export const DocumentView = forwardRef<DocumentViewHandle, Props>(function Docum
     <div className="scroller" ref={scroller}>
       <div style={{ height: v.getTotalSize(), width: Math.max(contentW, width), position: "relative" }}>
         {items.map((it) => (
-          <PageView key={`${it.index}_${epoch}`} doc={info.doc_id} page={it.index} wPt={info.pages[it.index].w}
-            hPt={info.pages[it.index].h} zoom={zoom} scale={scale} top={it.start} />
+          <PageView key={`${it.index}_${epoch}`} doc={info.doc_id} page={it.index} rev={revs?.[it.index] ?? 0}
+            wPt={info.pages[it.index].w} hPt={info.pages[it.index].h} zoom={zoom} scale={scale} top={it.start}
+            onPick={onPick} overlay={overlayFor?.(it.index)} />
         ))}
       </div>
     </div>
