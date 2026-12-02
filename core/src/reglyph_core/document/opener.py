@@ -56,6 +56,12 @@ def probe(path: Path) -> dict:
         if doc.page_count == 0:
             raise RpcFailure(ErrorCode.UNSUPPORTED, f"{path.name} has no pages")
         kind = "pdf" if doc.is_pdf and suffix in PDF_SUFFIXES else "image"
-        pages = [(round(p.rect.width, 3), round(p.rect.height, 3)) for p in doc]
+        pages = []
+        for p in doc:
+            tm = pymupdf.Matrix(p.transformation_matrix)  # user -> MuPDF page space (a tuple for images)
+            inv = ~tm
+            pages.append((round(p.rect.width, 3), round(p.rect.height, 3),
+                          [round(v, 6) + 0.0 for v in (inv.a, inv.b, inv.c, inv.d, inv.e, inv.f)],
+                          [round(v, 6) + 0.0 for v in (tm.a, tm.b, tm.c, tm.d, tm.e, tm.f)]))
         signed = bool(doc.is_pdf and doc.get_sigflags() > 0)
     return {"kind": kind, "pages": pages, "is_signed": signed}

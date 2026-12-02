@@ -31,6 +31,9 @@ class ErrorCode(IntEnum):
     NOT_FOUND = -32003  # file or document id does not exist
     UNSUPPORTED = -32004  # file type the core cannot open
     NEEDS_PASSWORD = -32005  # encrypted document
+    SIGNATURE_NOT_ACKNOWLEDGED = -32006  # editing a signed PDF needs the user's confirmation
+    SOURCE_CHANGED = -32007  # project file: the original file is missing or was modified
+    REFUSED = -32008  # e.g. Save As onto the original file
 
 
 class RpcFailure(Exception):
@@ -86,6 +89,12 @@ class CoreStats(Model):
     tile_cache_limit_bytes: int
 
 
+class CorePaths(Model):
+    tile_dir: str
+    preview_dir: str
+    work_dir: str
+
+
 class CancelParams(Model):
     id: int | str = Field(description="id of the request to cancel")
 
@@ -113,6 +122,10 @@ class OpenParams(Model):
 class PageSize(Model):
     w: float = Field(description="page width in PDF points (rotation applied)")
     h: float
+    to_user: list[float] = Field(default_factory=lambda: [1, 0, 0, 1, 0, 0],
+                                 description="view (pt, top-left origin) -> PDF user space, [a b c d e f]")
+    to_view: list[float] = Field(default_factory=lambda: [1, 0, 0, 1, 0, 0],
+                                 description="PDF user space -> view (pt, top-left origin)")
 
 
 DocumentKind = Literal["pdf", "image"]
@@ -148,6 +161,7 @@ class TileParams(Model):
     tx: int = Field(-1, ge=-1, description="tile column, -1 = whole page thumbnail")
     ty: int = Field(-1, ge=-1)
     tile_px: int = Field(1024, ge=64, le=4096)
+    rev: int = Field(0, ge=0, description="page revision the UI expects (bumped by edits)")
     fmt: Literal["png", "jpeg"] = "png"
 
 
@@ -156,6 +170,145 @@ class TileResult(Model):
     cached: bool
     w: int | None = None
     h: int | None = None
+
+
+# ---------------------------------------------------------------- edit.* (phase 2)
+
+LayoutName = Literal["align_left", "align_right", "align_center", "align_decimal", "fit_box"]
+
+
+class Selection(Model):
+    page: int
+    op: int
+    start: int
+    end: int
+    text: str
+    kind: Literal["text", "number"]
+    rect: list[float] = Field(description="PDF user space [x0, y0, x1, y1]")
+    font: str
+    font_size: float
+    embedded: bool
+    editable: bool
+    reason: str = ""
+    default_layout: LayoutName = "align_left"
+
+
+class SelectParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+    x: float = Field(description="PDF user space")
+    y: float
+    mode: Literal["char", "word", "line"] = "word"
+
+
+class SelectResult(Model):
+    selection: Selection | None
+
+
+class EditParams(Model):
+    doc_id: str
+    selection: Selection
+    text: str
+    layout: LayoutName | None = None
+    allow_overflow: bool = False
+
+
+class PreviewParams(EditParams):
+    scale: float = Field(2.0, gt=0, le=16)
+
+
+EditStatusName = Literal["ok", "missing_glyph", "overflow", "unsupported", "conflict"]
+
+
+class EditCheck(Model):
+    status: EditStatusName
+    detail: str
+    text: str = Field(description="text that will be written (number mode reformats it)")
+    width_delta_pt: float
+    overflow_pt: float
+    missing: list[str]
+
+
+class PreviewResult(EditCheck):
+    file: str | None = None
+    rect: list[float] | None = Field(None, description="PDF user space area the image covers")
+    w: int | None = None
+    h: int | None = None
+
+
+class EditInfo(Model):
+    id: str
+    timestamp: str
+    page: int
+    old_text: str
+    new_text: str
+    layout: LayoutName
+    allow_overflow: bool
+    enabled: bool
+    kind: Literal["text", "number"]
+    status: str
+
+
+class History(Model):
+    edits: list[EditInfo]
+    can_undo: bool
+    can_redo: bool
+
+
+class Changes(Model):
+    page_revs: dict[str, int] = Field(description="page index (as string) -> new revision")
+    history: History
+
+
+class CommitParams(EditParams):
+    acknowledge_signature: bool = False
+
+
+class CommitResult(EditCheck):
+    edit_id: str | None
+    changes: Changes
+
+
+class ToggleParams(Model):
+    doc_id: str
+    edit_id: str
+    enabled: bool
+
+
+class SaveAsParams(Model):
+    doc_id: str
+    path: str
+    xmp: bool = Field(True, description="record the edit in the file's XMP metadata")
+
+
+class ExportReport(Model):
+    path: str
+    edits: int
+    conflicts: list[str]
+    overflow: list[str]
+    incremental: bool
+    xmp: bool
+    is_signed: bool
+    ms: float
+
+
+class ProjectSaveParams(Model):
+    doc_id: str
+    path: str
+
+
+class PathResult(Model):
+    path: str
+
+
+class ProjectOpenParams(Model):
+    path: str
+    source_path: str | None = Field(None, description="use this file if the original moved")
+
+
+class ProjectOpened(Model):
+    info: DocumentInfo
+    changes: Changes
 
 
 # ---------------------------------------------------------------- bench.*
@@ -184,6 +337,7 @@ class Method:
 METHODS: dict[str, Method] = {m.name: m for m in [
     Method("ping", Empty, Pong, "inline", "liveness check"),
     Method("core.stats", Empty, CoreStats, "inline", "scheduler and cache counters"),
+    Method("core.paths", Empty, CorePaths, "inline", "cache folders (the shell serves previews from here)"),
     Method("rpc.cancel", CancelParams, Cancelled, "inline", "cancel a pending request"),
     Method("ui.log", LogParams, Ok, "inline", "write a UI message to the core log"),
     Method("session.open", OpenParams, DocumentInfo, "thread", "open a PDF or image"),
@@ -191,6 +345,16 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("view.set_visible", VisibleParams, Ok, "inline", "pages currently on screen"),
     Method("page.render_tile", TileParams, TileResult, "tile", "render one tile into the cache"),
     Method("bench.write_report", BenchReportParams, Ok, "thread", "write a benchmark report"),
+    Method("edit.select", SelectParams, SelectResult, "thread", "selection under a point"),
+    Method("edit.preview", PreviewParams, PreviewResult, "thread", "render an edit without keeping it"),
+    Method("edit.commit", CommitParams, CommitResult, "thread", "apply an edit"),
+    Method("edit.undo", DocParams, Changes, "thread", "undo the last change"),
+    Method("edit.redo", DocParams, Changes, "thread", "redo"),
+    Method("edit.set_enabled", ToggleParams, Changes, "thread", "turn one edit on or off"),
+    Method("edit.history", DocParams, History, "thread", "list of edits"),
+    Method("session.save_as", SaveAsParams, ExportReport, "thread", "export to a new file"),
+    Method("project.save", ProjectSaveParams, PathResult, "thread", "save edits as a .reglyph project"),
+    Method("project.open", ProjectOpenParams, ProjectOpened, "thread", "open a .reglyph project"),
 ]}
 
 NOTIFICATIONS: dict[str, type[Model]] = {"core.ready": CoreReady, "rpc.progress": Progress}

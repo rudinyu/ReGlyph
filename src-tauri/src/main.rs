@@ -8,6 +8,7 @@ mod core_client;
 use core_client::{CoreCommand, CoreHost, HostEvent, ERR_CORE_EXITED};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::http::{Response, StatusCode, Uri};
 use tauri::{AppHandle, Emitter, Manager};
@@ -78,8 +79,19 @@ fn launch_config(app: AppHandle) -> Value {
     })
 }
 
+/// Whether the UI has edits that are not saved; quitting then asks first.
+#[derive(Default)]
+struct Unsaved(AtomicBool);
+
 #[tauri::command]
-fn exit_app(app: AppHandle) {
+fn set_unsaved(state: tauri::State<'_, Unsaved>, unsaved: bool) {
+    state.0.store(unsaved, Ordering::SeqCst);
+}
+
+/// Quit now (after the UI confirmed, or with nothing unsaved).
+#[tauri::command]
+fn exit_app(app: AppHandle, state: tauri::State<'_, Unsaved>) {
+    state.0.store(false, Ordering::SeqCst);
     app.exit(0);
 }
 
@@ -87,31 +99,63 @@ fn exit_app(app: AppHandle) {
 struct TileReq {
     doc_id: String,
     page: i64,
+    rev: i64,
     scale: f64,
     tx: i64,
     ty: i64,
     fmt: &'static str,
 }
 
-/// tile://localhost/{doc_id}/{page}/{scale_milli}/{tx}/{ty}?fmt=png|jpeg
+/// tile://localhost/{doc_id}/{page}/{rev}/{scale_milli}/{tx}/{ty}?fmt=png|jpeg
+/// `rev` is the page revision (bumped by edits), so an edited page gets new URLs.
 fn parse_tile(uri: &Uri) -> Result<TileReq, &'static str> {
     let parts: Vec<&str> = uri.path().trim_matches('/').split('/').collect();
-    if parts.len() != 5 || parts[0].is_empty() {
-        return Err("expected /doc/page/scale_milli/tx/ty");
+    if parts.len() != 6 || parts[0].is_empty() {
+        return Err("expected /doc/page/rev/scale_milli/tx/ty");
     }
     if !parts[0].chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Err("bad document id");
     }
-    let (Ok(page), Ok(scale_milli), Ok(tx), Ok(ty)) =
-        (parts[1].parse::<i64>(), parts[2].parse::<i64>(), parts[3].parse::<i64>(), parts[4].parse::<i64>())
-    else {
+    let (Ok(page), Ok(rev), Ok(scale_milli), Ok(tx), Ok(ty)) = (
+        parts[1].parse::<i64>(),
+        parts[2].parse::<i64>(),
+        parts[3].parse::<i64>(),
+        parts[4].parse::<i64>(),
+        parts[5].parse::<i64>(),
+    ) else {
         return Err("non-numeric tile coordinate");
     };
     let fmt = if uri.query().unwrap_or("").split('&').any(|kv| kv == "fmt=jpeg") { "jpeg" } else { "png" };
-    Ok(TileReq { doc_id: parts[0].into(), page, scale: scale_milli as f64 / 1000.0, tx, ty, fmt })
+    Ok(TileReq { doc_id: parts[0].into(), page, rev, scale: scale_milli as f64 / 1000.0, tx, ty, fmt })
+}
+
+/// tile://localhost/_preview/preview_<12 hex>.png -- an edit preview written by the core.
+/// Only names of that exact form are served, and only from the core's preview folder.
+fn preview_name(uri: &Uri) -> Option<&str> {
+    let name = uri.path().strip_prefix("/_preview/")?;
+    let hex = name.strip_prefix("preview_")?.strip_suffix(".png")?;
+    (hex.len() == 12 && hex.chars().all(|c| c.is_ascii_hexdigit())).then_some(name)
+}
+
+fn serve_preview(host: &CoreHost, name: &str) -> Response<Vec<u8>> {
+    let dir = host.call("core.paths", json!({})).ok().and_then(|v| v.get("preview_dir")?.as_str().map(String::from));
+    let bytes = dir.and_then(|d| std::fs::read(std::path::Path::new(&d).join(name)).ok());
+    match bytes {
+        Some(b) => Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", "image/png")
+            .header("Cache-Control", "max-age=31536000, immutable") // every preview has a new name
+            .header("Access-Control-Allow-Origin", "*")
+            .body(b)
+            .unwrap(),
+        None => Response::builder().status(StatusCode::NOT_FOUND).body(Vec::new()).unwrap(),
+    }
 }
 
 fn serve_tile(host: &CoreHost, uri: &Uri) -> Response<Vec<u8>> {
+    if let Some(name) = preview_name(uri) {
+        return serve_preview(host, name);
+    }
     let no_store = |status: StatusCode, body: &str| {
         Response::builder().status(status).header("Cache-Control", "no-store").body(body.as_bytes().to_vec()).unwrap()
     };
@@ -119,7 +163,7 @@ fn serve_tile(host: &CoreHost, uri: &Uri) -> Response<Vec<u8>> {
         Ok(r) => r,
         Err(msg) => return no_store(StatusCode::BAD_REQUEST, msg),
     };
-    let params = json!({"doc_id": req.doc_id, "page": req.page, "scale": req.scale,
+    let params = json!({"doc_id": req.doc_id, "page": req.page, "rev": req.rev, "scale": req.scale,
                         "tx": req.tx, "ty": req.ty, "fmt": req.fmt});
     match host.call("page.render_tile", params) {
         Ok(res) => {
@@ -170,6 +214,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(tags.clone())
+        .manage(Unsaved::default())
         .setup(move |app| {
             let handle = app.handle().clone();
             let cmd = CoreCommand::resolve(app.path().resource_dir().ok().as_deref())?;
@@ -191,15 +236,23 @@ fn main() {
                 responder.respond(resp);
             });
         })
-        .invoke_handler(tauri::generate_handler![rpc, rpc_cancel, launch_config, exit_app])
+        .invoke_handler(tauri::generate_handler![rpc, rpc_cancel, launch_config, exit_app, set_unsaved])
         .build(tauri::generate_context!())
         .expect("error while building ReGlyph")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(|app, event| match event {
+            // Cmd+Q, the app menu, AppleScript `quit`: keep unsaved edits unless the UI confirms.
+            tauri::RunEvent::ExitRequested { api, code: None, .. }
+                if app.state::<Unsaved>().0.load(Ordering::SeqCst) =>
+            {
+                api.prevent_exit();
+                let _ = app.emit("app://quit-requested", ());
+            }
+            tauri::RunEvent::Exit => {
                 if let Some(h) = app.try_state::<Arc<CoreHost>>() {
                     h.shutdown();
                 }
             }
+            _ => {}
         });
 }
 
@@ -214,13 +267,22 @@ mod tests {
     #[test]
     fn parses_tile_urls() {
         assert_eq!(
-            parse_tile(&uri("tile://localhost/ab12_v0/3/1250/0/-1?fmt=jpeg")).unwrap(),
-            TileReq { doc_id: "ab12_v0".into(), page: 3, scale: 1.25, tx: 0, ty: -1, fmt: "jpeg" }
+            parse_tile(&uri("tile://localhost/ab12_v0/3/2/1250/0/-1?fmt=jpeg")).unwrap(),
+            TileReq { doc_id: "ab12_v0".into(), page: 3, rev: 2, scale: 1.25, tx: 0, ty: -1, fmt: "jpeg" }
         );
-        assert_eq!(parse_tile(&uri("http://tile.localhost/d/0/1000/-1/-1")).unwrap().fmt, "png");
-        assert!(parse_tile(&uri("tile://localhost/d/0/1000/0")).is_err());
-        assert!(parse_tile(&uri("tile://localhost/d/x/1000/0/0")).is_err());
-        assert!(parse_tile(&uri("tile://localhost/..%2Fetc/0/1000/0/0")).is_err());
-        assert_eq!(parse_tile(&uri("tile://localhost/d/0/1000/0/0?fmt=jpegx")).unwrap().fmt, "png");
+        assert_eq!(parse_tile(&uri("http://tile.localhost/d/0/0/1000/-1/-1")).unwrap().fmt, "png");
+        assert!(parse_tile(&uri("tile://localhost/d/0/1000/0/0")).is_err()); // no revision
+        assert!(parse_tile(&uri("tile://localhost/d/x/0/1000/0/0")).is_err());
+        assert!(parse_tile(&uri("tile://localhost/..%2Fetc/0/0/1000/0/0")).is_err());
+        assert_eq!(parse_tile(&uri("tile://localhost/d/0/0/1000/0/0?fmt=jpegx")).unwrap().fmt, "png");
+    }
+
+    #[test]
+    fn only_well_formed_preview_names_are_served() {
+        assert_eq!(preview_name(&uri("tile://localhost/_preview/preview_0123456789ab.png")), Some("preview_0123456789ab.png"));
+        assert_eq!(preview_name(&uri("tile://localhost/_preview/../work/x.pdf")), None);
+        assert_eq!(preview_name(&uri("tile://localhost/_preview/preview_0123456789ab.png/..")), None);
+        assert_eq!(preview_name(&uri("tile://localhost/_preview/preview_xyz.png")), None);
+        assert_eq!(preview_name(&uri("tile://localhost/d/0/0/1000/0/0")), None);
     }
 }
