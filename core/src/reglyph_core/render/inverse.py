@@ -53,6 +53,11 @@ def measure(img: np.ndarray, chars: list[tuple[str, tuple[float, float, float, f
     # polarity: text covers less area than background
     if (ink > 0).mean() > 0.5:
         ink = 255 - ink
+    # table rules and underlines are not text: leave them out of the ink the fit compares
+    from .inpaint import rules
+
+    box_h = [b[3] - b[1] for c, b in chars if not c.isspace()]
+    ink = cv2.bitwise_and(ink, cv2.bitwise_not(rules(ink, float(np.median(box_h)) if box_h else 20.0)))
     bgr = img if img.ndim == 3 else cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
     # text colour: the most saturated ink (blur lightens stroke edges and thin strokes)
     fg = ink > 0

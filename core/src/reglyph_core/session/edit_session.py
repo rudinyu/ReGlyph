@@ -54,7 +54,8 @@ class EditRecord:
     allow_overflow: bool = False
     enabled: bool = True
     kind: str = "text"  # "text" | "number"
-    engine: str = "pdf_text"
+    engine: str = "pdf_text"  # "pdf_text" | "raster"
+    raster: dict | None = None  # raster edits: line geometry, fitted parameters, origin (image pixels)
 
     @property
     def anchor(self) -> Anchor:
@@ -110,10 +111,10 @@ class EditSession:
         self.source = Path(source).resolve()
         self.source_sha256 = source_sha256 or _sha256(self.source)
         self.doc = pymupdf.open(str(self.source))
-        if not self.doc.is_pdf:
-            self.doc.close()
-            raise SessionError("unsupported", "only PDF text can be edited in this version")
+        self.is_image = not self.doc.is_pdf  # PNG/JPEG/...: the page is the image
         self.font_index = font_index
+        self._images: dict[int, object] = {}  # page -> raster.PageImage (loaded on first raster use)
+        self.fits: dict[tuple, tuple] = {}  # line key -> (RenderParams, origin px, residual)
         self.editor = PdfEditor(self.doc, self._fallbacks(self.doc))
         self.records: list[EditRecord] = []
         self.statuses: dict[str, str] = {}
@@ -133,12 +134,98 @@ class EditSession:
 
     @property
     def is_signed(self) -> bool:
-        return self.doc.get_sigflags() > 0
+        return (not self.is_image) and self.doc.get_sigflags() > 0
 
     def close(self) -> None:
         self.doc.close()
-        for p in self.work_dir.glob(f"{self._prefix()}*.pdf"):
+        for p in self.work_dir.glob(f"{self._prefix()}*"):
             p.unlink(missing_ok=True)
+
+    # ------------------------------------------------------------ raster pages (phase 6)
+
+    def page_image(self, pno: int, doc=None, cache=None):
+        from ..document import raster
+
+        doc = doc or self.doc
+        cache = self._images if cache is None else cache
+        if pno not in cache:
+            try:
+                cache[pno] = raster.load(doc, pno, str(self.source) if self.is_image else None)
+            except raster.RasterError as e:
+                raise SessionError("unsupported", str(e)) from e
+        return cache[pno]
+
+    def user_to_px(self, pno: int, pts):
+        """PDF user space points -> image pixels of the page's image."""
+        im = self.page_image(pno)
+        tm = self.doc[pno].transformation_matrix
+        out = []
+        for x, y in pts:
+            q = pymupdf.Point(x, y) * tm * im.to_pixel
+            out.append((q.x, q.y))
+        return out
+
+    def px_rect_to_user(self, pno: int, bbox) -> tuple[float, float, float, float]:
+        im = self.page_image(pno)
+        inv = ~pymupdf.Matrix(self.doc[pno].transformation_matrix)
+        x0, y0, x1, y1 = bbox
+        pts = [pymupdf.Point(x, y) * im.to_page * inv for x, y in ((x0, y0), (x1, y0), (x0, y1), (x1, y1))]
+        return (round(min(q.x for q in pts), 3), round(min(q.y for q in pts), 3),
+                round(max(q.x for q in pts), 3), round(max(q.y for q in pts), 3))
+
+    def raster_geometry(self, pno: int, quad_user, chars_user) -> dict:
+        """Line geometry in image pixels, as stored in raster edit records."""
+        quad = [list(p) for p in self.user_to_px(pno, quad_user)]
+        chars = []
+        for ch, q, conf in chars_user:
+            pts = self.user_to_px(pno, q)
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            chars.append([ch, [min(xs), min(ys), max(xs), max(ys)], conf])
+        return {"quad": quad, "chars": chars}
+
+    def _raster_apply(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str,
+                      allow_overflow: bool, dry_run: bool = False):
+        from ..render.raster_edit import LineGeometry, apply, params_from_dict
+
+        geo = LineGeometry(tuple(tuple(p) for p in rec_raster["quad"]),
+                           tuple((c, tuple(b), conf) for c, b, conf in rec_raster["chars"]))
+        return apply(im.pixels, geo, old_text, new_text, params_from_dict(rec_raster["params"]),
+                     tuple(rec_raster["origin"]), layout, allow_overflow, rec_raster.get("bank", True), dry_run)
+
+    def raster_preview(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str,
+                       allow_overflow: bool, out_dir: Path) -> dict:
+        import cv2
+
+        with self.editor.lock:
+            im = self.page_image(pno)
+            o, pix = self._raster_apply(im, rec_raster, old_text, new_text, layout, allow_overflow)
+            res = {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1),
+                   "banked": o.banked}
+            if pix is None:
+                return res
+            x0, y0, x1, y1 = o.bbox
+            out_dir.mkdir(parents=True, exist_ok=True)
+            f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
+            cv2.imwrite(str(f), pix[y0:y1, x0:x1])
+            res.update(file=str(f), rect=self.px_rect_to_user(pno, o.bbox), w=x1 - x0, h=y1 - y0)
+            return res
+
+    def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str,
+                      allow_overflow: bool) -> tuple[dict, ApplyReport]:
+        with self.editor.lock:
+            im = self.page_image(pno)
+            o, _ = self._raster_apply(im, rec_raster, old_text, new_text, layout, allow_overflow, dry_run=True)
+            if o.status != "ok":
+                return {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1)}, ApplyReport()
+            rec = EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, len(old_text), old_text, new_text, layout,
+                             allow_overflow, True, "text", "raster", rec_raster)
+            cmd = _Cmd("add", None, rec)
+            self._do(cmd)
+            self._undo.append(cmd)
+            self._redo.clear()
+            report = self._replay({pno})
+            return {"status": report.statuses.get(rec.id, "ok"), "detail": "", "edit_id": rec.id,
+                    "overflow_px": round(o.overflow_px, 1)}, report
 
     def _prefix(self) -> str:
         return f"w{id(self):x}_"
@@ -160,6 +247,8 @@ class EditSession:
 
     def select(self, pno: int, x: float, y: float, mode: str = "word") -> Selection | None:
         """Selection under user-space point (x, y). mode: char | word | line."""
+        if self.is_image:
+            return None  # no native text: image text is selected through OCR (ocr.at)
         with self.editor.lock:
             if not 0 <= pno < self.doc.page_count:
                 raise SessionError("invalid_params", f"page {pno} out of range")
@@ -368,18 +457,35 @@ class EditSession:
 
     # ------------------------------------------------------------ replay
 
-    def _apply_records(self, editor: PdfEditor, pages: set[int]) -> dict[str, str]:
+    def _apply_records(self, editor: PdfEditor, pages: set[int], images: dict | None = None) -> dict[str, str]:
+        from ..document import raster
+
+        images = self._images if images is None else images
         statuses = {}
         for pno in sorted(pages):
-            editor.restore_page(pno)
+            if not self.is_image:
+                editor.restore_page(pno)
+            has_raster = any(r.page == pno and r.engine == "raster" for r in self.records)
+            im = None
+            if has_raster or pno in images:
+                im = self.page_image(pno, editor.doc, images)
+                raster.restore(editor.doc, pno, im)
             for r in self.records:
                 if r.page != pno:
                     continue
                 if not r.enabled:
                     statuses[r.id] = "disabled"
                     continue
-                o = editor.replace(r.anchor, r.new_text, Layout(r.layout), allow_overflow=True)
-                statuses[r.id] = o.status.value
+                if r.engine == "raster":
+                    o, pix = self._raster_apply(im, r.raster, r.old_text, r.new_text, r.layout, True)
+                    if pix is not None:
+                        im.pixels = pix
+                    statuses[r.id] = o.status
+                else:
+                    o = editor.replace(r.anchor, r.new_text, Layout(r.layout), allow_overflow=True)
+                    statuses[r.id] = o.status.value
+            if im is not None and has_raster and not self.is_image:
+                raster.write_back(editor.doc, pno, im)
         return statuses
 
     def _replay(self, pages: set[int]) -> ApplyReport:
@@ -392,14 +498,30 @@ class EditSession:
 
     def _write_working_copy(self) -> None:
         self._work_seq += 1
-        path = self.work_dir / f"{self._prefix()}{self._work_seq}.pdf"
-        self.doc.save(str(path), garbage=0, deflate=False)
+        if self.is_image:
+            path = self.work_dir / f"{self._prefix()}{self._work_seq}.png"
+            self._image_pixmap().save(str(path))
+        else:
+            path = self.work_dir / f"{self._prefix()}{self._work_seq}.pdf"
+            self.doc.save(str(path), garbage=0, deflate=False)
         old = self.work_path
         self.work_path = path
         # keep the previous copy: workers may still be rendering from it
-        for p in self.work_dir.glob(f"{self._prefix()}*.pdf"):
+        for p in self.work_dir.glob(f"{self._prefix()}*"):
             if p not in (path, old):
                 p.unlink(missing_ok=True)
+
+    def _image_pixmap(self) -> pymupdf.Pixmap:
+        """The edited image of an image document, with the original resolution (dpi)."""
+        import cv2
+
+        im = self.page_image(0)
+        arr = cv2.cvtColor(im.pixels, cv2.COLOR_BGR2GRAY) if im.gray else cv2.cvtColor(im.pixels, cv2.COLOR_BGR2RGB)
+        cs = pymupdf.csGRAY if im.gray else pymupdf.csRGB
+        pix = pymupdf.Pixmap(cs, arr.shape[1], arr.shape[0], arr.tobytes(), False)
+        r = self.doc[0].rect
+        pix.set_dpi(round(arr.shape[1] * 72 / r.width), round(arr.shape[0] * 72 / r.height))
+        return pix
 
     # ------------------------------------------------------------ export
 
@@ -412,6 +534,8 @@ class EditSession:
         enabled = [r for r in self.records if r.enabled]
         tmp = out.with_name(f".{out.name}.reglyph-tmp")
         t0 = time.perf_counter()
+        if self.is_image:
+            return self._save_image_as(out, tmp, enabled, xmp, t0)
         with self.editor.lock:
             if self.is_signed:
                 # Keep the signed revision byte-for-byte; append the edits as an
@@ -419,7 +543,7 @@ class EditSession:
                 shutil.copyfile(self.source, tmp)
                 d = pymupdf.open(str(tmp))
                 ed = PdfEditor(d, self._fallbacks(d))
-                statuses = self._apply_records(ed, {r.page for r in enabled})
+                statuses = self._apply_records(ed, {r.page for r in enabled}, images={})
                 if xmp:
                     d.set_xml_metadata(add_edit_record(d.get_xml_metadata(), __version__, len(enabled), _now()))
                 d.save(str(tmp), incremental=True, encryption=pymupdf.PDF_ENCRYPT_KEEP)
@@ -427,14 +551,18 @@ class EditSession:
                 incremental = True
             else:
                 statuses = dict(self.statuses)
-                before = self.doc.get_xml_metadata()
+                # Never garbage-collect the live document: that renumbers objects in
+                # memory and every cached object number (original streams, fallback
+                # fonts, page images) would go stale. Write a plain copy, then tidy
+                # and stamp the copy.
+                plain = tmp.with_name(tmp.name + ".plain")
+                self.doc.save(str(plain), garbage=0, deflate=False)
+                d = pymupdf.open(str(plain))
                 if xmp:
-                    self.doc.set_xml_metadata(add_edit_record(before, __version__, len(enabled), _now()))
-                try:
-                    self.doc.save(str(tmp), garbage=3, deflate=True)
-                finally:
-                    if xmp:
-                        self.doc.set_xml_metadata(before)
+                    d.set_xml_metadata(add_edit_record(d.get_xml_metadata(), __version__, len(enabled), _now()))
+                d.save(str(tmp), garbage=3, deflate=True)
+                d.close()
+                plain.unlink(missing_ok=True)
                 incremental = False
         os.replace(tmp, out)
         conflicts = [r.id for r in enabled if statuses.get(r.id) not in (None, "ok")]
@@ -442,6 +570,38 @@ class EditSession:
                 "overflow": [r.id for r in enabled if r.allow_overflow],
                 "incremental": incremental, "xmp": xmp, "is_signed": self.is_signed,
                 "ms": round((time.perf_counter() - t0) * 1000, 1)}
+
+    def _save_image_as(self, out: Path, tmp: Path, enabled, xmp: bool, t0: float) -> dict:
+        """Image documents: PNG / JPEG (with the original dpi), TIFF / WebP / BMP, or PDF."""
+        import cv2
+
+        ext = out.suffix.lower()
+        with self.editor.lock:
+            pix = self._image_pixmap()
+            if ext == ".png":
+                pix.save(str(tmp), output="png")
+            elif ext in (".jpg", ".jpeg"):
+                pix.save(str(tmp), output="jpg", jpg_quality=95)
+            elif ext in (".tif", ".tiff", ".webp", ".bmp"):
+                if not cv2.imwrite(str(tmp.with_suffix(ext)), self.page_image(0).pixels):
+                    raise SessionError("unsupported", f"cannot write {ext} files")
+                tmp = tmp.with_suffix(ext)
+            elif ext == ".pdf":
+                d = pymupdf.open()
+                r = self.doc[0].rect
+                page = d.new_page(width=r.width, height=r.height)
+                page.insert_image(page.rect, stream=pix.tobytes("png"))
+                if xmp:
+                    d.set_xml_metadata(add_edit_record("", __version__, len(enabled), _now()))
+                d.save(str(tmp), garbage=3, deflate=True)
+                d.close()
+            else:
+                raise SessionError("unsupported", f"cannot save images as {ext or 'a file without extension'}")
+        os.replace(tmp, out)
+        conflicts = [r.id for r in enabled if self.statuses.get(r.id) not in (None, "ok")]
+        return {"path": str(out), "edits": len(enabled) - len(conflicts), "conflicts": conflicts,
+                "overflow": [r.id for r in enabled if r.allow_overflow], "incremental": False,
+                "xmp": xmp and ext == ".pdf", "is_signed": False, "ms": round((time.perf_counter() - t0) * 1000, 1)}
 
     # ------------------------------------------------------------ project file
 

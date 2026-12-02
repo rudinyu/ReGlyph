@@ -1,6 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
-import type { FontMatchResult, OcrLine, RenderFitResult } from "../rpc/protocol.gen";
+import type { Changes, FontMatchResult, OcrLine, RasterPreviewResult, RenderFitResult, Selection } from "../rpc/protocol.gen";
+
+type LayoutName = Selection["default_layout"];
+const LAYOUTS: LayoutName[] = ["align_left", "align_right", "align_center", "align_decimal", "fit_box"];
 import { previewUrl } from "../canvas/tiles";
 import { t } from "../i18n";
 import { userRectToCss } from "./geometry";
@@ -12,6 +16,9 @@ interface Props {
   script: string;
   zoom: number;
   onClose: () => void;
+  /** An edit of this line was applied (phase 6). */
+  onCommitted?: (changes: Changes) => void;
+  onError?: (message: string) => void;
 }
 
 function quadRect(q: number[][]): number[] {
@@ -24,7 +31,7 @@ function quadRect(q: number[][]): number[] {
  * sure about, or that belong to the other Chinese script, are marked and
  * their candidates listed; nothing is replaced automatically.
  */
-export function OcrPopover({ info, page, line, script, zoom, onClose }: Props) {
+export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitted, onError }: Props) {
   const [copied, setCopied] = useState(false);
   const [fonts, setFonts] = useState<FontMatchResult | "busy" | "error">("busy");
   const [fit, setFit] = useState<RenderFitResult | "busy" | "error" | null>(null);
@@ -50,6 +57,60 @@ export function OcrPopover({ info, page, line, script, zoom, onClose }: Props) {
       .catch((e) => { if (!(e instanceof RpcError && e.code === ErrorCode.CANCELLED)) setFonts("error"); });
     return () => abort.abort();
   }, [info.doc_id, page, line]);
+  // Editing the line (phase 6): the first preview fits font, size and colour (a few seconds).
+  const [text, setText] = useState(line.text);
+  const [layout, setLayout] = useState<LayoutName>("align_left");
+  const [allowOverflow, setAllowOverflow] = useState(false);
+  const [edit, setEdit] = useState<RasterPreviewResult | "busy" | "error" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const composing = useRef(false);
+  const fontNames = typeof fonts === "object" ? fonts.candidates.slice(0, 3).map((c) => c.postscript_name) : [];
+  useEffect(() => {
+    if (composing.current || text === line.text || typeof fonts !== "object" || !fonts.candidates.length) {
+      if (text === line.text) setEdit(null);
+      return;
+    }
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+      setEdit((e) => (e === null || e === "error" ? "busy" : e));
+      call("raster.preview", { doc_id: info.doc_id, page, line, text, layout, allow_overflow: allowOverflow,
+                               fonts: fontNames }, { signal: abort.signal })
+        .then((r) => { if (!abort.signal.aborted) setEdit(r); })
+        .catch((e) => { if (!(e instanceof RpcError && e.code === ErrorCode.CANCELLED)) setEdit("error"); });
+    }, 250);
+    return () => { clearTimeout(timer); abort.abort(); };
+  }, [text, layout, allowOverflow, fonts]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function apply(acknowledge = false) {
+    setBusy(true);
+    try {
+      const r = await call("raster.commit", { doc_id: info.doc_id, page, line, text, layout,
+                                              allow_overflow: allowOverflow, fonts: fontNames,
+                                              acknowledge_signature: acknowledge });
+      if (r.status === "ok") onCommitted?.(r.changes);
+      else setEdit({ status: r.status as RasterPreviewResult["status"], detail: r.detail, overflow_px: r.overflow_px,
+                     banked: 0, file: null, rect: null, w: null, h: null });
+    } catch (e) {
+      if (e instanceof RpcError && e.code === ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED) {
+        if (await ask(t("signedConfirm"), { title: t("signedConfirmTitle"), kind: "warning" })) {
+          setBusy(false);
+          return apply(true);
+        }
+      } else onError?.(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "Enter" && canApply) { e.preventDefault(); void apply(); }
+    else if (e.key === "Escape") { e.preventDefault(); onClose(); }
+  };
+  const editOk = typeof edit === "object" && edit !== null && edit.status === "ok";
+  const canApply = !busy && text !== line.text && (editOk ||
+    (typeof edit === "object" && edit !== null && edit.status === "overflow" && allowOverflow));
+  const editBox = typeof edit === "object" && edit?.file && edit.rect ? userRectToCss(info, page, edit.rect, zoom) : null;
+
   const box = userRectToCss(info, page, quadRect(line.quad), zoom);
   const flagged = line.chars.filter((c) => c.flags.length);
   const cross = line.chars.filter((c) => c.flags.includes("cross_script"));
@@ -59,7 +120,10 @@ export function OcrPopover({ info, page, line, script, zoom, onClose }: Props) {
   const fitBox = typeof fit === "object" && fit ? userRectToCss(info, page, fit.rect, zoom) : null;
   return (
     <>
-      {fitBox && showFit && typeof fit === "object" && fit && (
+      {editBox && typeof edit === "object" && edit?.file && (
+        <img className="edit-preview" src={previewUrl(edit.file)} alt="" draggable={false} style={editBox} />
+      )}
+      {!editBox && fitBox && showFit && typeof fit === "object" && fit && (
         <img className="edit-preview" src={previewUrl(fit.file)} alt="" draggable={false} style={fitBox} />
       )}
       <div className="ocr-line" style={box} />
@@ -130,8 +194,34 @@ export function OcrPopover({ info, page, line, script, zoom, onClose }: Props) {
             )}
           </div>
         )}
+        <div className="ocr-edit">
+          <div className="row">
+            <input value={text} aria-label={t("editTitle")} spellCheck={false}
+              onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
+              onCompositionStart={() => { composing.current = true; }}
+              onCompositionEnd={(e) => { composing.current = false; setText(e.currentTarget.value); }} />
+            <button className="primary" disabled={!canApply} onClick={() => void apply()}>{t("apply")}</button>
+          </div>
+          <div className="row small">
+            <label>{t("layout")}{" "}
+              <select value={layout} onChange={(e) => setLayout(e.target.value as LayoutName)}>
+                {LAYOUTS.map((l) => <option key={l} value={l}>{t(`layout_${l}` as const)}</option>)}
+              </select>
+            </label>
+            {edit === "busy" && <span className="muted">{t("rasterFitting")}</span>}
+            {editOk && typeof edit === "object" && edit && edit.banked > 0 &&
+              <span className="muted">{t("rasterBanked", { n: edit.banked })}</span>}
+          </div>
+          {typeof edit === "object" && edit && edit.status === "complex_background" &&
+            <div className="row small status overflow">{t("rasterComplex")}</div>}
+          {typeof edit === "object" && edit && edit.status === "overflow" && (<>
+            <div className="row small status overflow">{t("rasterOverflow", { px: Math.round(edit.overflow_px) })}</div>
+            <label className="row small"><input type="checkbox" checked={allowOverflow}
+              onChange={(e) => setAllowOverflow(e.target.checked)} />{t("allowOverflow")}</label>
+          </>)}
+          {edit === "error" && <div className="row small muted">{t("reproduceFailed")}</div>}
+        </div>
         <div className="row small">
-          <span className="muted">{t("ocrEditLater")}</span>
           <span className="spacer" />
           <button onClick={() => void copy()}>{copied ? t("copied") : t("copy")}</button>
           <button onClick={onClose}>{t("close")}</button>

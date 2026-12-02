@@ -1,0 +1,161 @@
+"""Phase 6: editing text in images and scanned PDFs (plan section 12 MVP)."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pymupdf
+import pytest
+
+from reglyph_core.ocr.models import find_models
+from reglyph_core.render.text_renderer import FaceRef, RenderParams, composite, render
+
+from .test_rpc import Client
+
+FONTS = Path(os.environ.get("REGLYPH_TEST_FONT_DIR", Path.home() / "Library" / "Fonts"))
+SANS = FONTS / "SourceHanSansTC-Regular.otf"
+pytestmark = pytest.mark.skipif(find_models() is None or not SANS.exists(), reason="models or test fonts missing")
+OLD = "合計金額 NT$ 12,345.67 元"
+
+
+def scene(texture: float = 0.0, neighbour: str | None = None, seed: int = 0) -> np.ndarray:
+    """A 300-dpi 'scan': light gradient, grain, a table rule under the line."""
+    H, W = 260, 1500
+    yy, xx = np.mgrid[0:H, 0:W]
+    bg = np.stack([228 + xx * 0.012, 234 + yy * 0.03, 240 - xx * 0.008], -1)
+    rng = np.random.default_rng(seed)
+    img = bg + rng.normal(0, 3, bg.shape)
+    if texture:
+        blobs = cv2.GaussianBlur(rng.normal(0, 1, (H, W)).astype(np.float32), (0, 0), 3)
+        img += (blobs / blobs.std() * texture)[..., None]
+    img = np.clip(img, 0, 255).astype(np.uint8)
+    cv2.line(img, (60, 168), (1440, 168), (70, 70, 70), 2)
+    p = RenderParams(FaceRef(str(SANS)), 46, color=(40, 35, 30))
+    img = composite(img, render(OLD, p), p, (90.3, 150.6))
+    if neighbour:
+        img = composite(img, render(neighbour, p), p, (760.0, 150.6))
+    return img
+
+
+def write_png(path: Path, img: np.ndarray) -> Path:
+    pix = pymupdf.Pixmap(pymupdf.csRGB, img.shape[1], img.shape[0], cv2.cvtColor(img, cv2.COLOR_BGR2RGB).tobytes(), False)
+    pix.set_dpi(300, 300)
+    pix.save(str(path))
+    return path
+
+
+def as_scanned_pdf(png: Path, out: Path) -> Path:
+    img = cv2.imread(str(png))
+    doc = pymupdf.open()
+    page = doc.new_page(width=img.shape[1] * 72 / 300, height=img.shape[0] * 72 / 300)
+    page.insert_image(page.rect, filename=str(png))
+    doc.save(str(out))
+    return out
+
+
+def sha(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+@pytest.fixture
+def client(tmp_path):
+    d = tmp_path / "fonts"
+    d.mkdir()
+    (d / SANS.name).symlink_to(SANS)
+    c = Client(tmp_path / "cache" / "tiles", {"REGLYPH_FONT_DIRS": str(d)})
+    c.wait(lambda m: m.get("method") == "core.ready")
+    c.call("fonts.rebuild", timeout=120)
+    yield c
+    c.close()
+
+
+def ok(m):
+    assert "result" in m, m
+    return m["result"]
+
+
+def ocr_line(c, doc):
+    lines = ok(c.call("ocr.page", doc_id=doc, page=0, timeout=180))["lines"]
+    return max(lines, key=lambda ln: len(ln["text"]))
+
+
+def norm(t: str) -> str:
+    return t.replace(" ", "")
+
+
+@pytest.mark.parametrize("kind", ["png", "pdf"])
+def test_edit_image_text_end_to_end(client, tmp_path, kind):
+    png = write_png(tmp_path / "scan.png", scene())
+    src = png if kind == "png" else as_scanned_pdf(png, tmp_path / "scan.pdf")
+    before = sha(src)
+    info = ok(client.call("session.open", path=str(src)))
+    doc = info["doc_id"]
+    assert info["kind"] == ("image" if kind == "png" else "pdf")
+    line = ocr_line(client, doc)
+    assert "12" in line["text"]
+    new = OLD.replace("12,345.67", "99,999.00")
+    pv = ok(client.call("raster.preview", doc_id=doc, page=0, line=line, text=new,
+                        fonts=["SourceHanSansTC-Regular"], timeout=180))
+    assert pv["status"] == "ok" and Path(pv["file"]).exists() and pv["banked"] >= 8
+    res = ok(client.call("raster.commit", doc_id=doc, page=0, line=line, text=new,
+                         fonts=["SourceHanSansTC-Regular"], timeout=180))
+    assert res["status"] == "ok" and res["changes"]["page_revs"] == {"0": 1}
+    assert res["changes"]["history"]["edits"][0]["new_text"] == new
+    # the page now reads the new text (OCR of the edited page)
+    after = ocr_line(client, doc)
+    assert "99,999.00" in after["text"].replace(" ", "") or "99999.00" in norm(after["text"])
+    # export, and the original never changes
+    outs = [tmp_path / f"out.{e}" for e in (("png", "jpg", "pdf") if kind == "png" else ("pdf",))]
+    for o in outs:
+        rep = ok(client.call("session.save_as", doc_id=doc, path=str(o), timeout=120))
+        assert rep["edits"] == 1 and o.exists() and o.stat().st_size > 1000
+    assert sha(src) == before
+    # undo restores the original pixels (for PDFs: the original image object, byte for byte)
+    ok(client.call("edit.undo", doc_id=doc, timeout=120))
+    back = ocr_line(client, doc)
+    assert "12" in back["text"] and "99,999" not in back["text"]
+
+
+def test_saved_png_has_the_edit_and_keeps_resolution(client, tmp_path):
+    png = write_png(tmp_path / "scan.png", scene())
+    doc = ok(client.call("session.open", path=str(png)))["doc_id"]
+    line = ocr_line(client, doc)
+    new = OLD.replace("12,345.67", "45,678.90")
+    ok(client.call("raster.commit", doc_id=doc, page=0, line=line, text=new, fonts=["SourceHanSansTC-Regular"],
+                   timeout=180))
+    out = tmp_path / "edited.png"
+    ok(client.call("session.save_as", doc_id=doc, path=str(out)))
+    d = pymupdf.open(str(out))
+    assert d[0].rect == pymupdf.open(str(png))[0].rect  # same dpi -> same page size
+    edited = cv2.imread(str(out))
+    orig = cv2.imread(str(png))
+    diff = cv2.absdiff(edited, orig).max(axis=2) > 25
+    ys, xs = np.nonzero(diff)
+    # only the line changed: everything outside the line band is identical
+    assert ys.min() > 100 and ys.max() < 175 and not diff[:100].any() and not diff[180:].any()
+    # the table rule under the line survives
+    assert (cv2.cvtColor(edited, cv2.COLOR_BGR2GRAY)[167:170, 300:1400] < 120).mean() > 0.9
+
+
+def test_textured_background_is_refused(client, tmp_path):
+    png = write_png(tmp_path / "tex.png", scene(texture=30))
+    doc = ok(client.call("session.open", path=str(png)))["doc_id"]
+    line = ocr_line(client, doc)
+    pv = ok(client.call("raster.preview", doc_id=doc, page=0, line=line, text=OLD.replace("12", "99"),
+                        fonts=["SourceHanSansTC-Regular"], timeout=180))
+    assert pv["status"] == "complex_background" and pv["file"] is None
+
+
+def test_overflow_into_the_next_column_is_reported(client, tmp_path):
+    png = write_png(tmp_path / "cols.png", scene(neighbour="備註"))
+    doc = ok(client.call("session.open", path=str(png)))["doc_id"]
+    lines = ok(client.call("ocr.page", doc_id=doc, page=0, timeout=180))["lines"]
+    line = next(ln for ln in lines if "12" in ln["text"])
+    long = OLD.replace("12,345.67", "12,345,678,901.23")
+    pv = ok(client.call("raster.preview", doc_id=doc, page=0, line=line, text=long,
+                        fonts=["SourceHanSansTC-Regular"], timeout=180))
+    assert pv["status"] == "overflow" and pv["overflow_px"] > 0
