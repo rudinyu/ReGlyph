@@ -3,9 +3,9 @@
 #
 #   packaging/build_app.sh          sidecar + .app (macOS) / NSIS+MSI (Windows)
 #
-# The .app is built without a DMG by default: DMG creation drives Finder with
-# AppleScript and opens windows. Run `pnpm tauri build --bundles dmg ...` yourself
-# when you want one.
+# The .app is built without Tauri's DMG step, which drives Finder with AppleScript
+# and opens windows; packaging/macos/make_dmg.sh makes the DMG with hdiutil instead
+# (packaging/release.sh does both).
 #
 # Signing and notarization use Tauri's standard variables when present:
 #   APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID (macOS)
@@ -19,7 +19,10 @@ renice -n 10 -p $$ >/dev/null 2>&1 || true
 export REGLYPH_CODESIGN_IDENTITY
 
 packaging/build_sidecar.sh
-(cd src-tauri && ../ui/node_modules/.bin/tauri build --config tauri.release.conf.json)
+EXTRA=()
+# packaging/release.sh adds the updater key and endpoint through this file.
+if [ -n "${REGLYPH_TAURI_EXTRA_CONFIG:-}" ]; then EXTRA=(--config "$REGLYPH_TAURI_EXTRA_CONFIG"); fi
+(cd src-tauri && ../ui/node_modules/.bin/tauri build --config tauri.release.conf.json ${EXTRA[@]+"${EXTRA[@]}"})
 
 if [ "$(uname -s)" = Darwin ]; then
   APP="src-tauri/target/release/bundle/macos/ReGlyph.app"

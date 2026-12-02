@@ -18,3 +18,6 @@ const table = pick(navigator.language || "en-US");
 export function t(key: Key, vars: Record<string, string | number> = {}): string {
   return table[key].replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ""));
 }
+
+/** The UI language actually used: "zh-TW", "zh-CN" or "en-US". */
+export const locale = (Object.entries(tables).find(([, v]) => v === table) ?? ["en-US"])[0];
