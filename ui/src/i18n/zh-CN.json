@@ -75,5 +75,6 @@
  "recognizing": "正在识别第 {n} 页…",
  "ocrNone": "这里没有找到文字。",
  "ocrModelsMissing": "尚未安装 OCR 模型。",
- "ocrPageDone": "第 {n} 页：识别出 {lines} 行"
+ "ocrPageDone": "第 {n} 页：识别出 {lines} 行",
+ "onePage": "1 页"
 }
