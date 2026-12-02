@@ -36,29 +36,37 @@ def _resolve(doc: pymupdf.Document, xref: int, key: str) -> tuple[str, str]:
     return t, v
 
 
+MAX_W_RANGE = 65536  # CIDs; a damaged range must not allocate millions of entries
+
+
 def _parse_w_array(text: str) -> dict[int, float]:
-    """Parse a CIDFont /W array: c [w1 w2 ...] | c_first c_last w."""
+    """Parse a CIDFont /W array: c [w1 w2 ...] | c_first c_last w. A damaged
+    array yields the entries read before the damage."""
     out: dict[int, float] = {}
     toks = re.findall(r"\[|\]|-?\d+(?:\.\d*)?|-?\.\d+", text)
     i = 0
     # strip the outer brackets
     if toks and toks[0] == "[":
         toks = toks[1:-1]
-    while i < len(toks):
-        first = int(float(toks[i]))
-        if toks[i + 1] == "[":
-            j = i + 2
-            c = first
-            while toks[j] != "]":
-                out[c] = float(toks[j])
-                c += 1
-                j += 1
-            i = j + 1
-        else:
-            last, w = int(float(toks[i + 1])), float(toks[i + 2])
-            for c in range(first, last + 1):
-                out[c] = w
-            i += 3
+    try:
+        while i < len(toks):
+            first = int(float(toks[i]))
+            if toks[i + 1] == "[":
+                j = i + 2
+                c = first
+                while toks[j] != "]":
+                    out[c] = float(toks[j])
+                    c += 1
+                    j += 1
+                i = j + 1
+            else:
+                last, w = int(float(toks[i + 1])), float(toks[i + 2])
+                if 0 <= last - first <= MAX_W_RANGE:
+                    for c in range(first, last + 1):
+                        out[c] = w
+                i += 3
+    except (IndexError, ValueError):
+        pass
     return out
 
 

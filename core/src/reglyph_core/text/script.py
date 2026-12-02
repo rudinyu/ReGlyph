@@ -85,3 +85,22 @@ def other_script_chars(text: str, script: Script) -> list[int]:
         return []
     other = "zh-Hans" if script == "zh-Hant" else "zh-Hant"
     return [i for i, c in enumerate(text) if char_script(c) == other]
+
+
+def suspect_chars(text: str, script: Script) -> list[int]:
+    """Characters to flag as possibly read in the wrong script.
+
+    With a known document script: those of the other script. Without one (too
+    little text to tell, or a genuinely mixed document), a line that mixes
+    Traditional-only and Simplified-only characters is still suspicious, since
+    real text rarely mixes them within a line: flag the minority script's
+    characters, or both kinds on a tie. Nothing is converted either way."""
+    if script != "und":
+        return other_script_chars(text, script)
+    hant = [i for i, c in enumerate(text) if char_script(c) == "zh-Hant"]
+    hans = [i for i, c in enumerate(text) if char_script(c) == "zh-Hans"]
+    if not hant or not hans:
+        return []
+    if len(hant) == len(hans):
+        return sorted(hant + hans)
+    return hans if len(hant) > len(hans) else hant
