@@ -15,7 +15,7 @@ an Azure provider that calls a cloud endpoint, which ReGlyph must never use.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
@@ -25,6 +25,9 @@ import onnxruntime as ort
 ALLOWED_PROVIDERS = ("CoreMLExecutionProvider", "CPUExecutionProvider")
 REC_H, REC_MIN_W = 48, 320
 CTC_STRIDE = 8  # input pixels per output frame (48x320 -> 40 frames)
+# Punctuation whose per-frame probabilities are kept with each result: the
+# pipeline restores marks the greedy decode dropped (see pipeline.restore_punct).
+PUNCT_CLASSES = ("、", "。", "，")
 
 
 @dataclass(frozen=True)
@@ -40,6 +43,11 @@ class RecResult:
     text: str
     confidence: float  # mean of character confidences
     chars: tuple[RecChar, ...]
+    # CTC frames of each character (start, end) and, per frame, the
+    # probabilities of PUNCT_CLASSES; empty for results not from a decode
+    frames: tuple[tuple[int, int], ...] = ()
+    punct: np.ndarray | None = field(default=None, compare=False, repr=False)
+    scale: float = 1.0  # input pixels per resized pixel
 
 
 def _session(model: Path, providers: list[str] | None, threads: int | None) -> ort.InferenceSession:
@@ -64,6 +72,7 @@ class PpOcrRecognizer:
         if chars and chars[-1] == "":
             chars = chars[:-1]
         self.classes = ["<blank>"] + chars + [" "]
+        self._punct_ids = [self.classes.index(c) for c in PUNCT_CLASSES]
 
     # ------------------------------------------------------------ preprocessing
 
@@ -90,23 +99,20 @@ class PpOcrRecognizer:
         idx = probs.argmax(-1)
         conf = probs.max(-1)
         out: list[RecChar] = []
+        frames: list[tuple[int, int]] = []
         prev = 0
         start = 0
-        for t, k in enumerate(idx):
+        for t, k in enumerate(list(idx) + [0]):
             if k != prev:
                 if prev != 0:
-                    seg = conf[start:t]
-                    out.append(RecChar(self.classes[prev], float(seg.mean()),
+                    out.append(RecChar(self.classes[prev], float(conf[start:t].mean()),
                                        start * CTC_STRIDE * back_scale, t * CTC_STRIDE * back_scale))
+                    frames.append((start, t))
                 start = t
             prev = k
-        if prev != 0:
-            seg = conf[start:]
-            out.append(RecChar(self.classes[prev], float(seg.mean()),
-                               start * CTC_STRIDE * back_scale, len(idx) * CTC_STRIDE * back_scale))
         text = "".join(c.char for c in out)
         mean = float(np.mean([c.confidence for c in out])) if out else 0.0
-        return RecResult(text, mean, tuple(out))
+        return RecResult(text, mean, tuple(out), tuple(frames), probs[:, self._punct_ids].copy(), back_scale)
 
     # ------------------------------------------------------------ public API
 

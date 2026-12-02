@@ -6,6 +6,7 @@ Measures, on synthetic inputs with known answers:
   tile        render + encode one 1024 px text tile (median of 15)
   fit         inverse rendering of one line, one face (median of 3)
   match       font matching of one line against the test fonts (median of 3)
+  match_latin the same for a Latin line (compared word by word)
 
 Timings depend on the machine, so the baseline is per machine: ``--save``
 writes it to the cache directory, and later runs compare against it and exit
@@ -67,13 +68,16 @@ def bench_tile(work: Path) -> float:
     return _median_ms(once, 15)
 
 
-def _scene(truth: RenderParams, at=(30.3, 72.6)):
-    bg = np.full((110, 760, 3), (235, 240, 245), np.uint8)
-    r = render(TEXT, truth)
+LATIN = "Invoice Payment Total Amount 12,345.67"
+
+
+def _scene(truth: RenderParams, at=(30.3, 72.6), text: str = TEXT):
+    bg = np.full((110, 900, 3), (235, 240, 245), np.uint8)
+    r = render(text, truth)
     img = composite(bg, r, truth, at)
     img = np.clip(img + np.random.default_rng(1).normal(0, 4.0, img.shape), 0, 255).astype(np.uint8)
-    chars = [(ch, (at[0] + r.char_x[i], 10, at[0] + (r.char_x[i + 1] if i + 1 < len(TEXT) else r.advance), 100))
-             for i, ch in enumerate(TEXT)]
+    chars = [(ch, (at[0] + r.char_x[i], 10, at[0] + (r.char_x[i + 1] if i + 1 < len(text) else r.advance), 100))
+             for i, ch in enumerate(text)]
     return img, chars
 
 
@@ -84,7 +88,7 @@ def bench_fit() -> float:
     return _median_ms(lambda: fit(img, TEXT, chars, truth.face), 3)
 
 
-def bench_match(work: Path) -> float:
+def bench_match(work: Path) -> tuple[float, float]:
     import cv2
 
     from reglyph_core.fonts.index import FontIndex
@@ -96,10 +100,15 @@ def bench_match(work: Path) -> float:
         (d / f.name).symlink_to(f)
     idx = FontIndex(work / "f.sqlite", [d])
     idx.rebuild()
-    img, chars = _scene(RenderParams(FaceRef(str(KAI)), 42, color=(20, 20, 20)))
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    boxes = [CharBox(ch, tuple(int(round(v)) for v in box)) for ch, box in chars if not ch.isspace()]
-    return _median_ms(lambda: match(idx, gray, boxes, "zh-Hant"), 3)
+    out = []
+    for text, script in ((TEXT, "zh-Hant"), (LATIN, "und")):
+        img, chars = _scene(RenderParams(FaceRef(str(KAI)), 42, color=(20, 20, 20)), text=text)
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        # Latin keeps its spaces: words are what it is compared by
+        boxes = [CharBox(ch, tuple(int(round(v)) for v in box)) for ch, box in chars
+                 if script == "und" or not ch.isspace()]
+        out.append(_median_ms(lambda: match(idx, gray, boxes, script), 3))
+    return out[0], out[1]
 
 
 def main() -> int:
@@ -112,7 +121,9 @@ def main() -> int:
         return 1
     with tempfile.TemporaryDirectory() as w:
         work = Path(w)
-        res = {"tile_ms": bench_tile(work), "fit_ms": bench_fit(), "match_ms": bench_match(work)}
+        match_ms, match_latin_ms = bench_match(work)
+        res = {"tile_ms": bench_tile(work), "fit_ms": bench_fit(), "match_ms": match_ms,
+               "match_latin_ms": match_latin_ms}
     base_file = default_cache_dir().parent / "bench-baseline.json"
     base = json.loads(base_file.read_text()) if base_file.exists() else {}
     slow = [k for k, v in res.items() if k in base and v > base[k] * (1 + REGRESSION)]
@@ -121,7 +132,7 @@ def main() -> int:
     else:
         for k, v in res.items():
             ref = f"  (baseline {base[k]:.1f}, {100 * (v / base[k] - 1):+.0f} %)" if k in base else ""
-            print(f"{k:10s} {v:8.1f}{ref}{'  SLOWER' if k in slow else ''}")
+            print(f"{k:14s} {v:8.1f}{ref}{'  SLOWER' if k in slow else ''}")
     if args.save:
         base_file.parent.mkdir(parents=True, exist_ok=True)
         base_file.write_text(json.dumps(res, indent=1))
