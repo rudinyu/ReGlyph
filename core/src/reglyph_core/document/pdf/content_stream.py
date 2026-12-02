@@ -123,6 +123,9 @@ def tokenize(data: bytes) -> Iterator[Token]:
         else:
             while i < n and data[i] not in WS and data[i] not in DELIM:
                 i += 1
+            if i == start:  # a stray delimiter (")" in a damaged stream): skip it, as MuPDF does
+                i += 1
+                continue
             word = data[start:i]
             try:
                 float(word)
@@ -167,6 +170,8 @@ def show_strings(streams: list[bytes]) -> tuple[list[ShowString], list[str]]:
                 array_stack.append([])
                 continue
             if tok.kind == "]":
+                if not array_stack:  # damaged stream: stray "]"
+                    continue
                 arr = array_stack.pop()
                 if array_stack:
                     array_stack[-1].extend(arr)  # nested arrays: flatten (not used by TJ)
@@ -274,6 +279,9 @@ def text_ops(streams: list[bytes]) -> tuple[list[TextOp], list[str]]:
                 arr_start.append((tok.start, []))
                 continue
             if tok.kind == "]":
+                if not arr_start:  # damaged stream: a stray "]" (MuPDF skips it too)
+                    notes.append(f"unbalanced ']' at byte {tok.start}")
+                    continue
                 start, items = arr_start.pop()
                 if arr_start:
                     arr_start[-1][1].extend(items)

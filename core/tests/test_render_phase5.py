@@ -136,3 +136,25 @@ def test_render_fit_rpc_reproduces_a_scanned_line(tmp_path):
         assert r["color"].startswith("#0") or r["color"] == "#000000" or int(r["color"][1:3], 16) < 60
     finally:
         c.close()
+
+
+def test_tilted_long_line_starts_from_the_right_size():
+    """A 2-degree tilt over a long line must not inflate the measured size
+    (phase 10 dataset: initial sizes were 30 % too large)."""
+    import cv2
+
+    from reglyph_core.render.inverse import _extent_per_em, _line_extent, measure
+
+    text = TEXT + TEXT
+    truth = RenderParams(face(), 44, color=(30, 30, 30))
+    bg = np.full((160, 1500, 3), 240, np.uint8)
+    r = render(text, truth)
+    img = composite(bg, r, truth, (40.0, 100.0))
+    m = cv2.getRotationMatrix2D((750, 80), 2.0, 1.0)
+    img = cv2.warpAffine(img, m, (1500, 160), borderMode=cv2.BORDER_REPLICATE)
+    chars = [(ch, (40 + r.char_x[i], 20, 40 + (r.char_x[i + 1] if i + 1 < len(text) else r.advance), 140))
+             for i, ch in enumerate(text)]
+    meas = measure(img, chars)
+    size0 = _line_extent(meas.ink, meas.rotation_deg) / _extent_per_em(face(), text)
+    assert abs(size0 - 44) / 44 < 0.06
+    assert abs(_line_extent(meas.ink) / _extent_per_em(face(), text) - 44) / 44 > 0.15  # straight up and down: wrong

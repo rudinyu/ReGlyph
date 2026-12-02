@@ -122,9 +122,30 @@ def _extent_per_em(face: FaceRef, text: str) -> float:
     return (rows[-1] - rows[0] + 1) / 100 if len(rows) else 0.9
 
 
-def _line_extent(ink: np.ndarray) -> float:
+def _line_extent(ink: np.ndarray, rotation_deg: float = 0.0) -> float:
+    """Ink extent across the line. A tilted line is measured across its own
+    baseline: straight up and down, a 2-degree tilt over 500 px adds 17 px
+    (phase 10 dataset: initial sizes were 30 % too large on tilted lines)."""
+    if abs(rotation_deg) > 0.1:
+        h, w = ink.shape
+        pad = int(w * abs(np.sin(np.radians(rotation_deg)))) + 2
+        big = cv2.copyMakeBorder(ink, pad, pad, 0, 0, cv2.BORDER_CONSTANT, value=0)
+        m = cv2.getRotationMatrix2D((w / 2, h / 2 + pad), -rotation_deg, 1.0)
+        ink = cv2.warpAffine(big, m, (w, h + 2 * pad), flags=cv2.INTER_NEAREST)
     rows = np.nonzero((ink > 0).sum(axis=1) > 0)[0]
     return float(rows[-1] - rows[0] + 1) if len(rows) else float(ink.shape[0])
+
+
+def _width_ratio(ink: np.ndarray, text: str, face: FaceRef, size: float, rotation_deg: float) -> float | None:
+    """Measured ink width of the line / rendered ink width at ``size`` (no
+    stretching, no tracking); None when either is empty."""
+    cols = np.nonzero((ink > 0).any(axis=0))[0]
+    r = render(text, RenderParams(face, size))
+    rc = np.nonzero((r.coverage > 0.5).any(axis=0))[0]
+    if not len(cols) or not len(rc):
+        return None
+    measured = (cols[-1] - cols[0] + 1) / max(1e-6, np.cos(np.radians(rotation_deg)))
+    return float(measured / (rc[-1] - rc[0] + 1))
 
 
 class _Objective:
@@ -264,7 +285,7 @@ def fit(img: np.ndarray, text: str, chars: list[tuple[str, tuple[float, float, f
     m = measured or measure(img, chars)
     base = RenderParams(face, 10.0, rotation_deg=m.rotation_deg, blur_sigma=m.blur_sigma,
                         color=m.text_color)
-    size0 = _line_extent(m.ink) / _extent_per_em(face, text)
+    size0 = _line_extent(m.ink, m.rotation_deg) / _extent_per_em(face, text)
     obj = _Objective(text, m, base)
 
     def f(x) -> float:
@@ -273,13 +294,21 @@ def fit(img: np.ndarray, text: str, chars: list[tuple[str, tuple[float, float, f
             return 1e3
         return obj(size, hs, tr)[0]
 
-    # coarse: one dimension at a time
-    best = np.array([size0, 1.0, 0.0])
-    for dim, values in ((0, [size0 * k for k in (0.9, 0.95, 1.0, 1.05, 1.1)]),
-                        (1, [0.9, 0.95, 1.0, 1.05, 1.1]),
-                        (2, [size0 * k for k in (-0.06, -0.03, 0.0, 0.03, 0.06)]),
-                        (0, [best[0]])):
+    # Starts: the height-based size, and the same with the line's width matched
+    # (as a wider face or as a larger size). The objective is sharp (a 1 px
+    # tracking error moves the line's end by a character's stroke), so a start
+    # near the right width matters more than a wide grid (phase 10 dataset).
+    ratio = _width_ratio(m.ink, text, face, size0, m.rotation_deg)
+    starts = [np.array([size0, 1.0, 0.0])]
+    if ratio and 0.8 < ratio < 1.25:
+        starts += [np.array([size0, ratio, 0.0]), np.array([size0 * ratio, 1.0, 0.0])]
+    best = min(starts, key=f)
+    # coarse: one dimension at a time, around the best start
+    for dim, rel in ((0, (0.96, 0.98, 1.0, 1.02, 1.04)), (1, (0.96, 0.98, 1.0, 1.02, 1.04)),
+                     (2, None), (0, (0.99, 1.0, 1.01))):
         cands = []
+        values = ([best[2] + size0 * d for d in (-0.03, -0.015, 0.0, 0.015, 0.03)] if rel is None
+                  else [best[dim] * k for k in rel])
         for v in values:
             x = best.copy()
             x[dim] = v

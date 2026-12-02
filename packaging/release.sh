@@ -13,7 +13,7 @@
 #   latest.json                               update manifest (merged across platforms)
 #   ReGlyph-X.Y.Z.cdx.json                    SBOM (CycloneDX), from tools/license_audit.py
 #   ReGlyph-X.Y.Z-source.tar.gz               the exact source (AGPL), from git
-#   LICENSE, THIRD_PARTY_NOTICES.md, SHA256SUMS
+#   LICENSE, THIRD_PARTY_NOTICES.md, THIRD_PARTY_LICENSES.txt (full texts), SHA256SUMS
 #
 # Updates: when packaging/updater.pub exists, the build embeds that public key and
 # the GitHub endpoint, and TAURI_SIGNING_PRIVATE_KEY (+ _PASSWORD) must be set to
@@ -94,7 +94,7 @@ rm -f "$OUT/updater.conf.json"
 
 echo "== source and notices"
 git archive --format=tar.gz --prefix="ReGlyph-$VERSION/" -o "$OUT/ReGlyph-$VERSION-source.tar.gz" HEAD
-cp LICENSE THIRD_PARTY_NOTICES.md "$OUT/"
+cp LICENSE THIRD_PARTY_NOTICES.md packaging/dist/licenses/THIRD_PARTY_LICENSES.txt "$OUT/"
 (cd "$OUT" && find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS)
 
 echo

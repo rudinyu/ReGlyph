@@ -1,0 +1,27 @@
+# 發行檢查清單
+
+對應架構計畫書第 15 節的「發行標籤」管線。每次發行依序完成；第一次發行前另需完成「一次性準備」。
+
+## 一次性準備（專案負責人）
+
+- [ ] Apple Developer ID Application 憑證，並以 `xcrun notarytool store-credentials` 建立公證設定檔（`REGLYPH_NOTARY_PROFILE`）。
+- [ ] Windows 電腦與 Authenticode 簽章服務（SignPath 或 Azure Trusted Signing），並在 Windows 上完成第一次 `packaging/release.sh`。
+- [ ] 更新簽章金鑰：`pnpm tauri signer generate`，私鑰離線備份，公鑰存成 `packaging/updater.pub` 並提交（`docs/packaging.md`）。
+- [ ] Intel Mac（或 Rosetta 下的 x86_64 Python）以建置 macOS Intel 版。
+- [ ] 請熟悉開源授權的律師複核第三方授權（計畫書第 16 節；`THIRD_PARTY_LICENSES.txt` 與 SBOM 可直接提供）。
+- [ ] 以自行製作或取得授權的真實中文 PDF 與掃描檔做少量端對端驗收（第 14 節）。
+
+## 每次發行
+
+1. [ ] `main` 上 `tools/check.sh` 通過（`reglyph/local-check`）。
+2. [ ] 品質量測：產生資料集並評估，結果與上一版比較，更新 `docs/quality-report.md`：
+   ```bash
+   uv run --project core python tools/gen_testset/gen_dataset.py /tmp/rg-ds --lines 30 --seed 7
+   (cd core && uv run python bench/eval_dataset.py /tmp/rg-ds --md /tmp/rg-ds/report.md)
+   ```
+3. [ ] 效能基準沒有退步超過 15%：`cd core && uv run python ../tools/bench.py`。
+4. [ ] 更新 `CHANGELOG.md`，設定版本：`python3 tools/version.py --set X.Y.Z`，提交。
+5. [ ] 在乾淨的工作目錄、每個平台執行 `packaging/release.sh`，輸出到同一個 `release/vX.Y.Z/`。
+6. [ ] 在乾淨的虛擬機安裝冒煙測試：安裝 → 開啟樣本 PDF → 修改一個數字 → 另存 → 重新開啟確認；掃描檔同樣測一次；確認 Gatekeeper／SmartScreen 不阻擋。
+7. [ ] 若有更新金鑰：確認 `latest.json` 含所有平台；以前一版測試「檢查更新」能找到並安裝新版。
+8. [ ] `git tag -s vX.Y.Z`，推送標籤；`gh release create vX.Y.Z release/vX.Y.Z/* --draft`，檢查附件（安裝檔、更新包、`latest.json`、SBOM、原始碼壓縮檔、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`THIRD_PARTY_LICENSES.txt`、`SHA256SUMS`）後再發布。

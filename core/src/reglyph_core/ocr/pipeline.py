@@ -10,6 +10,16 @@ Detection post-processing follows PaddleOCR's DBPostProcess (bitmap at
 instead of the raw contour, which avoids a polygon-offset dependency and is
 equivalent for the near-rectangular boxes of horizontal text lines.
 
+Large crops (tall text, e.g. 10.5 pt at 300 dpi) are also read at half size,
+and that reading wins when it is more confident or when it is the same text
+with punctuation the full-size reading missed: PP-OCRv5 drops the centred
+Taiwanese 、 in sharp, large crops (phase 10 dataset: 46 of 56 missed at
+300 dpi, 12 of 56 at 150 dpi).
+
+A small lexicon fixes look-alike misreadings that make no word in context
+(騰本 -> 謄本); the corrected characters keep a flag and the original
+reading as an alternative, so the user sees them.
+
 Horizontal text only: crops taller than 1.5x their width (vertical text) are
 returned with ``orientation=90`` and not recognised (plan section 12: vertical
 text is a version-2 feature).
@@ -23,7 +33,53 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .ppocr_onnx import PpOcrDetector, PpOcrRecognizer
+from .ppocr_onnx import PpOcrDetector, PpOcrRecognizer, RecResult
+
+PIPELINE_VERSION = 2  # bump when the same image can give different text (OCR caches are keyed by it)
+HALF_SCALE_MIN_H = 36  # crops at least this tall are also read at half size
+PUNCT = set("、，。；：·,.;:")
+# (misread, corrected): only where the misread is not a word.
+LEXICON = [("騰本", "謄本"), ("騰寫", "謄寫"), ("騰錄", "謄錄"), ("騰抄", "謄抄"), ("騰印", "謄印")]
+FLAG_LEXICON = "lexicon"
+
+
+def _strip_punct(t: str) -> str:
+    return "".join(c for c in t if c not in PUNCT)
+
+
+def _swaps_script(full: str, half: str) -> bool:
+    """Whether ``half`` reads some character of ``full`` as its other-script
+    counterpart (營 -> 营): a confident reading is not a reason to accept that."""
+    from difflib import SequenceMatcher
+
+    from ..text.script import counterparts
+
+    for op, a0, a1, b0, b1 in SequenceMatcher(None, full, half, autojunk=False).get_opcodes():
+        if op == "replace" and a1 - a0 == b1 - b0:
+            if any(h in counterparts(f) for f, h in zip(full[a0:a1], half[b0:b1])):
+                return True
+    return False
+
+
+def better_reading(full: RecResult, half: RecResult) -> bool:
+    """Whether the half-size reading should replace the full-size one."""
+    if _strip_punct(half.text) == _strip_punct(full.text):
+        return len(half.text) > len(full.text) or half.confidence > full.confidence
+    return half.confidence > full.confidence and not _swaps_script(full.text, half.text)
+
+
+def apply_lexicon(chars: list[OcrChar]) -> list[OcrChar]:
+    text = "".join(c.char for c in chars)
+    out = list(chars)
+    for wrong, right in LEXICON:
+        start = text.find(wrong)
+        while start >= 0:
+            for k, (a, b) in enumerate(zip(wrong, right)):
+                if a != b:
+                    c = out[start + k]
+                    out[start + k] = OcrChar(b, c.quad, min(c.confidence, 0.79), (*c.flags, FLAG_LEXICON), (a,))
+            start = text.find(wrong, start + 1)
+    return out
 
 Point = tuple[float, float]
 Quad = tuple[Point, Point, Point, Point]  # top-left, top-right, bottom-right, bottom-left
@@ -158,6 +214,41 @@ def _lerp(a: np.ndarray, b: np.ndarray, t: float) -> np.ndarray:
     return a + (b - a) * t
 
 
+def sub_quad(quad: np.ndarray, u0: float, u1: float, v0: float, v1: float) -> Quad:
+    """The part of ``quad`` between fractions u0..u1 along the line and v0..v1 across it."""
+    def at(u: float, v: float) -> np.ndarray:
+        return _lerp(_lerp(quad[0], quad[1], u), _lerp(quad[3], quad[2], u), v)
+
+    return tuple(tuple(round(float(c), 2) for c in at(u, v)) for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1)))
+
+
+def ink_extent(crop: np.ndarray) -> tuple[float, float, float, float]:
+    """Fractions (left, right, top, bottom) of the rectified crop that hold the
+    text's ink. The detector's boxes are grown on purpose (DB unclip), so they
+    are a few pixels larger than the text; the app's highlight and edit
+    geometry use the ink. Long rules (underlines, table lines) are ignored."""
+    h, w = crop.shape[:2]
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+    t, _ = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    # a little darker than Otsu's threshold: the blur halo around strokes is not
+    # text (scaled by the contrast, so faint text never vanishes)
+    shift = min(20.0, 0.3 * max(0.0, t - float(np.percentile(gray, 5))))
+    _, b = cv2.threshold(gray, t - shift, 255, cv2.THRESH_BINARY_INV)
+    n = max(15, 3 * h)
+    rules = cv2.morphologyEx(b, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (n, 1)))
+    b = cv2.bitwise_and(b, cv2.bitwise_not(cv2.dilate(rules, np.ones((3, 3), np.uint8))))
+    rows = np.nonzero((b > 0).sum(axis=1) >= max(1, 0.002 * w))[0]
+    cols = np.nonzero((b > 0).sum(axis=0) >= 1)[0]
+    if not len(rows) or not len(cols):
+        return 0.0, 1.0, 0.0, 1.0
+    # never shrink by more than 40 % of the height on a side (a light line must not vanish)
+    t = min(max(0, rows[0] - 1), 0.4 * h) / h
+    btm = max(min(h, rows[-1] + 2), 0.6 * h) / h
+    lft = min(max(0, cols[0] - 1), 0.5 * h) / w
+    rgt = max(min(w, cols[-1] + 2), w - 0.5 * h) / w
+    return lft, rgt, t, btm
+
+
 def char_quads(quad: np.ndarray, crop_w: int, spans: list[tuple[float, float]]) -> list[Quad]:
     """Map horizontal extents within the rectified crop back onto the line quad."""
     out = []
@@ -214,11 +305,21 @@ class OcrPipeline:
         for k in range(0, len(order), batch):
             ids = order[k:k + batch]
             results = self.rec.recognize_batch([crops[i] for i in ids])
+            widths = {i: crops[i].shape[1] for i in ids}
+            big = [n for n, i in enumerate(ids) if crops[i].shape[0] >= HALF_SCALE_MIN_H]
+            if big:
+                halves = [cv2.resize(crops[ids[n]], None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA) for n in big]
+                for n, h_img, h in zip(big, halves, self.rec.recognize_batch(halves)):
+                    if better_reading(results[n], h):
+                        results[n] = h
+                        widths[ids[n]] = h_img.shape[1]
             for i, r in zip(ids, results):
-                cw = crops[i].shape[1]
-                cq = char_quads(quads[i], cw, [(c.x0, c.x1) for c in r.chars])
-                chars = tuple(OcrChar(c.char, q, round(c.confidence, 4)) for c, q in zip(r.chars, cq))
-                lines[i] = OcrLine(r.text, _quad(quads[i]), round(r.confidence, 4), chars, 0, i)
+                q = quads[i]
+                lf, rt, tp, bt = ink_extent(crops[i])
+                cq = [sub_quad(q, max(lf, c.x0 / widths[i]), min(rt, c.x1 / widths[i]), tp, bt) for c in r.chars]
+                chars = apply_lexicon([OcrChar(c.char, cqq, round(c.confidence, 4)) for c, cqq in zip(r.chars, cq)])
+                text = "".join(c.char for c in chars)
+                lines[i] = OcrLine(text, sub_quad(q, lf, rt, tp, bt), round(r.confidence, 4), tuple(chars), 0, i)
         return [ln for ln in lines if ln is not None and
                 (ln.orientation != 0 or (ln.text.strip() and ln.confidence >= self.params.min_line_conf))]
 
