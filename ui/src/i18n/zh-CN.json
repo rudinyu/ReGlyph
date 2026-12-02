@@ -59,5 +59,21 @@
  "editedSuffix": "已修改",
  "errSourceChanged": "这个项目的原始文件不见了或已被修改：{name}",
  "unsavedTitle": "尚未保存的修改",
- "unsavedClose": "还有修改尚未保存，确定要关闭吗？"
+ "unsavedClose": "还有修改尚未保存，确定要关闭吗？",
+ "ocrTitle": "识别结果",
+ "ocrConfidence": "置信度 {pct}%",
+ "scriptHant": "繁体中文",
+ "scriptHans": "简体中文",
+ "ocrAlternatives": "可能是：{alts}",
+ "ocrCrossScript": "与文档不同书写系统的字，请确认：{chars}",
+ "ocrLowConfidence": "加下划线的字不易识别。",
+ "ocrEditLater": "图片中的文字将在之后的版本提供编辑。",
+ "copy": "复制",
+ "copied": "已复制",
+ "close": "关闭",
+ "recognizePage": "识别本页",
+ "recognizing": "正在识别第 {n} 页…",
+ "ocrNone": "这里没有找到文字。",
+ "ocrModelsMissing": "尚未安装 OCR 模型。",
+ "ocrPageDone": "第 {n} 页：识别出 {lines} 行"
 }
