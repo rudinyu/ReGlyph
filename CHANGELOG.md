@@ -13,6 +13,9 @@ The first release: the plan's MVP (architecture plan section 13, phases 1–10).
 - Find, and replace all with a check of every match first (one undo step); command line `reglyph find / edit / info`.
 - Undo/redo, edit history with on/off per edit, `.reglyph` projects, recovery of unsaved edits after a crash or forced quit.
 
+### Fixed
+- OCR results containing a lexicon-corrected character (謄) failed protocol validation.
+
 ### Safety and privacy
 - Always Save As; the original file is never written. Warning before editing signed PDFs. Edit record in the PDF's XMP metadata.
 - Traditional and Simplified Chinese are never converted silently: characters OCR read in the other script are flagged with their counterparts.
@@ -24,5 +27,8 @@ The first release: the plan's MVP (architecture plan section 13, phases 1–10).
 - Signed updates (Tauri updater with downgrade protection) for release builds.
 
 ### Quality
+- OCR restores punctuation the decoder dropped (、。，) from the model's own evidence, flagged for review: Traditional Chinese errors at 300 dpi 2.1 % -> 0.5 % on the validation set.
+- Latin fonts are matched word by word (serif and high-contrast faces such as Didot can no longer be cut into letters wrongly): top-5 86.7 % -> 96.7 %.
+- Level-4 font ranking compares the fitted rendering in grayscale, so blurred Ming (Sung) faces are no longer replaced by sans faces; centred punctuation no longer skews the measured baseline.
 - Synthetic test dataset and evaluation against the plan's section 14 metrics (docs/quality-report.md).
 - License audit and CycloneDX SBOM of every shipped component; full third-party license texts in the app.

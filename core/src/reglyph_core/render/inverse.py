@@ -47,6 +47,12 @@ class InverseResult:
     evaluations: int
 
 
+def _is_punct(c: str) -> bool:
+    import unicodedata
+
+    return unicodedata.category(c).startswith("P")
+
+
 def measure(img: np.ndarray, chars: list[tuple[str, tuple[float, float, float, float]]]) -> Measured:
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
     _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
@@ -68,18 +74,23 @@ def measure(img: np.ndarray, chars: list[tuple[str, tuple[float, float, float, f
     text_color = tuple(int(v) for v in np.median(bgr[deep if deep.any() else fg], axis=0))
     far = cv2.dilate(ink, np.ones((7, 7), np.uint8)) == 0
     bg_color = tuple(int(v) for v in np.median(bgr[far], axis=0)) if far.any() else (255, 255, 255)
-    # rotation: line through the ink bottoms of characters that sit on the baseline
+    # rotation: line through the ink bottoms of characters that sit on the baseline.
+    # Full-width punctuation sits anywhere in its cell (Taiwanese 、。： are
+    # centred): not on the baseline. Marks are shorter than the text: not in the
+    # height. Both only when the line has enough other characters.
     xs, ys, heights = [], [], []
     h, w = ink.shape
+    letters = sum(1 for ch, _ in chars if not ch.isspace() and not _is_punct(ch)) >= 3
     for ch, (x0, y0, x1, y1) in chars:
         x0, x1 = max(0, int(x0)), min(w, int(math.ceil(x1)))
-        if x1 <= x0 or ch.isspace():
+        if x1 <= x0 or ch.isspace() or (letters and _is_punct(ch) and _is_wide(ch)):
             continue
         col = ink[:, x0:x1]
         rows = np.nonzero(col.any(axis=1))[0]
         if len(rows) == 0:
             continue
-        heights.append(rows[-1] - rows[0] + 1)
+        if not (letters and _is_punct(ch)):
+            heights.append(rows[-1] - rows[0] + 1)
         if ch not in DESCENDERS and ch not in "$" and not ch.isspace():
             xs.append(((x0 + x1) / 2, _is_wide(ch)))
             ys.append(rows[-1])
@@ -377,15 +388,40 @@ def fit_family(img, text, chars, faces: list[FaceRef], measured: Measured | None
     return best
 
 
+def appearance_error(img: np.ndarray, text: str, r: InverseResult) -> float:
+    """How far the fitted rendering is from the image in grayscale: mean squared
+    difference around the ink, relative to the text/background contrast. The
+    fit's own objective compares thresholded ink masks, where the thin strokes
+    of a Ming (Sung) face fade out of a blurred scan and a sans face can fit the
+    mask better; the grayscale comparison, after colour and blur are fitted,
+    still sees them."""
+    from .text_renderer import composite
+
+    gray = (cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img).astype(np.float32)
+    m = r.measured
+    bg = np.full(img.shape if img.ndim == 3 else img.shape + (3,), m.bg_color, np.uint8)
+    rep = cv2.cvtColor(composite(bg, render(text, r.params), r.params, r.origin), cv2.COLOR_BGR2GRAY)
+    rep = rep.astype(np.float32)
+    bg_g = float(np.mean(m.bg_color))
+    ink = (m.ink > 0) | (np.abs(rep - bg_g) > 8)
+    roi = cv2.dilate(ink.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    if not roi.any():
+        return 1.0
+    contrast = max(16.0, abs(bg_g - float(np.mean(r.params.color))))
+    return round(float((((rep - gray) / contrast)[roi] ** 2).mean()), 5)
+
+
 @dataclass
 class Ranked:
     face_id: int
     result: InverseResult
+    appearance: float = 0.0  # appearance_error of the fitted rendering (ranking key)
 
 
 def rerank(img, text, chars, candidates, index, top: int = 3, cancelled=None) -> list[Ranked]:
     """Plan section 6, level 4: inverse-render the best matches (each with its
-    family's other weights) and order them by residual."""
+    family's other weights) and order them by how closely the fitted rendering
+    reproduces the image in grayscale (``appearance_error``)."""
     m = measure(img, chars)
     out = []
     for face in candidates[:top]:
@@ -397,6 +433,6 @@ def rerank(img, text, chars, candidates, index, top: int = 3, cancelled=None) ->
         r = fit_family(img, text, chars, faces, m)
         chosen = next((f for f in [face, *family] if (f.path, f.index) == (r.params.face.path, r.params.face.index)),
                       face)
-        out.append(Ranked(chosen.id, r))
-    out.sort(key=lambda x: x.result.residual)
+        out.append(Ranked(chosen.id, r, appearance_error(img, text, r)))
+    out.sort(key=lambda x: x.appearance)
     return out

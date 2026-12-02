@@ -13,6 +13,13 @@ Level 2  quick look: a few representative characters (two CJK, five Latin) at th
 Level 3  every character rendered, centroid-aligned to its OCR box, and
          scored S = 0.4 * SSIM + 0.6 * (1 - Chamfer / d_max).
 Level 4  (inverse rendering of the top 3) is phase 5.
+
+Latin lines are compared word by word instead (levels 2 and 3): each word is
+rendered with the font's own spacing and kerning at the height measured in
+the image, blurred as much as the image, and scored the same way. Cutting a
+Latin line into letters needs blank columns between them, which serif and
+high-contrast faces do not leave once a scan blurs their hairlines (Didot's
+letters fell apart in two crops each, phase 10 dataset); word spaces stay.
 """
 
 from __future__ import annotations
@@ -28,6 +35,12 @@ from .raster import render_glyph
 
 W_SSIM, W_CHAMFER = 0.4, 0.6
 LEVEL2_KEEP = 20
+WORDS_LEVEL2 = 2  # longest words compared in the quick look ...
+QUICK_H = 24  # ... at this ink height (pixels): enough to keep the right face in the best 20
+QUICK_PX = 32.0  # em size the quick look renders at
+WORDS_MAX = 6
+MIN_WORD = 3  # characters
+WORD_PX = 64.0  # em size words are rendered at, then scaled to the image (about the size of 300 dpi text)
 TOP_K = 5
 CLOSE_MARGIN = 0.02
 
@@ -188,6 +201,15 @@ def _assign_runs(ink_cols: np.ndarray, chars: list[CharBox], centres: list[float
         k = j + 1
 
 
+MIN_NON_PUNCT = 3
+
+
+def _is_punct(c: str) -> bool:
+    import unicodedata
+
+    return unicodedata.category(c).startswith("P")
+
+
 def unicodedata_east_asian_wide(c: str) -> bool:
     import unicodedata
 
@@ -204,8 +226,12 @@ class _Target:
         self.items = []
         h, w = b.shape
         boxes = _snap_to_gaps(b, chars) if snap else [tuple(c.box) for c in chars]
+        # Punctuation says little about a typeface, and an OCR box for a mark is
+        # rough (a restored 、 spans its whole gap): leave marks out when the
+        # line has enough other characters.
+        skip_punct = sum(not _is_punct(c.char) and not c.char.isspace() for c in chars) >= MIN_NON_PUNCT
         for c, box in zip(chars, boxes):
-            if c.char.isspace():
+            if c.char.isspace() or (skip_punct and _is_punct(c.char)):
                 continue
             x0, y0, x1, y1 = (int(round(v)) for v in box)
             # pad vertically only: horizontal padding would pull in the neighbours' ink
@@ -298,8 +324,139 @@ def _sample(items: list[tuple[str, np.ndarray]]) -> list[int]:
     han = [i for i, (c, _) in enumerate(items) if _is_han(c)]
     latin = [i for i, (c, _) in enumerate(items) if c.isalnum() and not _is_han(c) and c not in _LATIN_POOR]
     latin.sort(key=lambda i: _LATIN_PREF.find(items[i][0]) if items[i][0] in _LATIN_PREF else 99)
+    han, latin = _distinct(items, han), _distinct(items, latin)
     picked = han[:2] + latin[:5]  # 5, not 3: phase 10 dataset, Latin top-5 87 % -> 93 %
     return picked or list(range(min(3, len(items))))
+
+
+def _distinct(items: list[tuple[str, np.ndarray]], ids: list[int]) -> list[int]:
+    """First occurrence of each character, then the repeats (five a's say less than a, g, e, s, R)."""
+    seen: set[str] = set()
+    first, rest = [], []
+    for i in ids:
+        (rest if items[i][0] in seen else first).append(i)
+        seen.add(items[i][0])
+    return first + rest
+
+
+# ---------------------------------------------------------------- Latin words
+
+
+def _blur_sigma(gray: np.ndarray) -> float:
+    """Blur of a text image from its steepest edges (as render.inverse.measure)."""
+    g = gray.astype(np.float32)
+    lo, hi = np.percentile(g, 5), np.percentile(g, 95)
+    contrast = float(hi - lo)
+    gx, gy = cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3) / 8, cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3) / 8
+    mag = np.sqrt(gx * gx + gy * gy)
+    if contrast < 16 or not (mag > 0).any():
+        return 0.0
+    peak = float(np.percentile(mag[mag > 0], 97))
+    sigma = contrast / (peak * np.sqrt(2 * np.pi))
+    return float(np.sqrt(max(0.0, sigma * sigma - 0.45 ** 2)))
+
+
+def is_latin_line(chars: list[CharBox]) -> bool:
+    letters = [c.char for c in chars if c.char.isalpha()]
+    latin = sum(1 for c in letters if c.isascii())
+    return latin >= 4 and latin * 2 >= len(letters)
+
+
+class _Words:
+    """The image side for Latin lines: one binarized crop per word, the line
+    straightened first (so renderings need no rotation), and the image's blur."""
+
+    def __init__(self, gray: np.ndarray, chars: list[CharBox]):
+        from ..render.inverse import measure
+
+        rotation = measure(gray, [(c.char, tuple(c.box)) for c in chars]).rotation_deg
+        if abs(rotation) > 0.1:  # measure: positive = counter-clockwise; undo it
+            h, w = gray.shape
+            m = cv2.getRotationMatrix2D((w / 2, h / 2), -rotation, 1.0)
+            gray = cv2.warpAffine(gray, m, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        self.blur = _blur_sigma(gray)
+        line_h = _line_height(chars)
+        b = strip_rules(_binarize(gray), line_h)
+        h, w = b.shape
+        solid = [c for c in chars if not c.char.isspace()]
+        y_lo = max(0, int(min(c.box[1] for c in solid)) - 2) if solid else 0
+        y_hi = min(h, int(np.ceil(max(c.box[3] for c in solid))) + 2) if solid else h
+        band = b[y_lo:y_hi]
+        segs = _segments((band > 0).any(axis=0), 0, w)
+        margin = 0.2 * line_h  # OCR edges are approximate; word spaces are wider
+        self.words: list[tuple[str, np.ndarray]] = []
+        word: list[CharBox] = []
+        for c in [*chars, CharBox(" ", (0, 0, 0, 0))]:
+            if not c.char.isspace():
+                word.append(c)
+                continue
+            if len(word) >= MIN_WORD:
+                x0, x1 = word[0].box[0] - margin, word[-1].box[2] + margin
+                # the ink runs whose middle falls inside the OCR word
+                runs = [(a, z) for a, z in segs if x0 <= (a + z) / 2 <= x1]
+                if runs:
+                    crop = band[:, runs[0][0]:runs[-1][1]]
+                    ib = _ink_box(crop)
+                    if ib:
+                        self.words.append(("".join(ch.char for ch in word), crop[ib[1]:ib[3], ib[0]:ib[2]]))
+            word = []
+        self.words.sort(key=lambda t: -len(t[0]))
+        self.words = self.words[:WORDS_MAX]
+        self.small = []
+        for text, img in self.words[:WORDS_LEVEL2]:
+            k = min(1.0, QUICK_H / img.shape[0])
+            im = cv2.resize(img, (max(1, round(img.shape[1] * k)), max(1, round(img.shape[0] * k))),
+                            interpolation=cv2.INTER_AREA)
+            self.small.append((text, ((im > 127) * 255).astype(np.uint8), k))
+        self._renders: dict[tuple[int, str, float], np.ndarray | None] = {}
+
+    def rendered(self, face: FontFace, text: str, px: float = WORD_PX) -> np.ndarray | None:
+        """The word in ``face`` at ``px`` per em (coverage, cropped to its ink), cached."""
+        key = (face.id, text, px)
+        if key not in self._renders:
+            from ..render.text_renderer import FaceRef, RenderParams, render
+
+            try:
+                cov = render(text, RenderParams(FaceRef(face.path, face.index), px)).coverage
+            except Exception:  # noqa: BLE001 - a broken font is just not a candidate
+                cov = None
+            ib = _ink_box(cov > 0.5) if cov is not None else None
+            self._renders[key] = cov[ib[1]:ib[3], ib[0]:ib[2]] if ib and ib[3] > ib[1] else None
+        return self._renders[key]
+
+
+def _render_word(words: _Words, face: FontFace, text: str, target_h: int, blur: float,
+                 px: float = WORD_PX) -> np.ndarray | None:
+    """The word at the image's ink height, blurred as much as the image, binarized
+    at the midpoint (as Otsu does to the image). The renderer is unhinted, so
+    scaling the rendering is close to rendering at the size itself."""
+    cov = words.rendered(face, text, px)
+    if cov is None:
+        return None
+    k = target_h / cov.shape[0]
+    small = cv2.resize(cov, (max(1, round(cov.shape[1] * k)), max(1, target_h)), interpolation=cv2.INTER_AREA)
+    if blur > 0.3:
+        pad = int(3 * blur) + 1
+        small = cv2.GaussianBlur(cv2.copyMakeBorder(small, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0),
+                                 (0, 0), blur)
+    ink = small > 0.5
+    ib = _ink_box(ink)
+    if ib is None:
+        return None
+    return (ink[ib[1]:ib[3], ib[0]:ib[2]] * 255).astype(np.uint8)
+
+
+def _word_score(face: FontFace, words: _Words, quick: bool = False) -> float | None:
+    items = words.small if quick else [(t, im, 1.0) for t, im in words.words]
+    total = weight = 0.0
+    for text, img, k in items:
+        g = _render_word(words, face, text, img.shape[0], words.blur * k, QUICK_PX if quick else WORD_PX)
+        if g is None:
+            return None
+        s = _score_char(img, g) if 0.5 < g.shape[1] / max(1, img.shape[1]) < 2.0 else 0.0
+        total += s * len(text)
+        weight += len(text)
+    return total / weight if weight else None
 
 
 _X_LETTERS = set("acemnorsuvwxz")
@@ -323,27 +480,42 @@ def match(index: FontIndex, gray: np.ndarray, chars: list[CharBox], script: str 
     target = _Target(gray, chars, snap_boxes)
     if not target.items:
         return MatchResult([], 0.0, False, 0, 0.0)
+    words = _Words(gray, chars) if is_latin_line(chars) else None
+    if words is not None and not words.words:
+        words = None
+    # The x-height filter measures letter crops against OS/2 values; on Latin
+    # lines the crops are what is unreliable (and fonts with the same Latin
+    # glyphs can declare different values), and the words show the proportions.
     pool = [f for f in index.covering(target.text) if _script_ok(f, script)
-            and (f.embeddable or not embeddable_only) and _xheight_ok(f, target.items)]
-    # level 2: a few distinctive characters at the measured size
+            and (f.embeddable or not embeddable_only) and (words is not None or _xheight_ok(f, target.items))]
+    # level 2: a few distinctive characters (or the longest words) at the measured size
     sample = _sample(target.items)
     quick = []
     for f in pool:
         if cancelled and cancelled():
             raise InterruptedError
+        if words is not None:
+            ws = _word_score(f, words, quick=True)
+            if ws is not None:
+                quick.append((ws, f))
+            continue
         s = _face_score(f, target, sample)
         if s:
             quick.append((s[0], f))
     quick.sort(key=lambda x: -x[0])
-    # level 3: all characters for the best 20
+    # level 3: all characters (or words) for the best 20
     full = []
     ppem_best = 0.0
     for _, f in quick[:LEVEL2_KEEP]:
         s = _face_score(f, target)
-        if s:
+        if words is not None:
+            ws = _word_score(f, words)
+            if ws is not None:
+                full.append(Candidate(f, round(ws, 4)))
+        elif s:
             full.append(Candidate(f, round(s[0], 4)))
-            if not ppem_best:
-                ppem_best = s[1]
+        if s and not ppem_best:
+            ppem_best = s[1]
     full.sort(key=lambda c: -c.score)
     top = full[:TOP_K]
     margin = round(top[0].score - top[1].score, 4) if len(top) > 1 else 1.0
