@@ -493,7 +493,7 @@ class RasterCommitParams(RasterEditParams):
     acknowledge_signature: bool = False
 
 
-RasterStatus = Literal["ok", "overflow", "complex_background"]
+RasterStatus = Literal["ok", "overflow", "complex_background", "stamp"]  # stamp: the text lies under a seal
 
 
 class RasterPreviewResult(Model):

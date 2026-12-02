@@ -214,6 +214,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
           </div>
           {typeof edit === "object" && edit && edit.status === "complex_background" &&
             <div className="row small status overflow">{t("rasterComplex")}</div>}
+          {typeof edit === "object" && edit && edit.status === "stamp" &&
+            <div className="row small status overflow">{t("rasterStamp")}</div>}
           {typeof edit === "object" && edit && edit.status === "overflow" && (<>
             <div className="row small status overflow">{t("rasterOverflow", { px: Math.round(edit.overflow_px) })}</div>
             <label className="row small"><input type="checkbox" checked={allowOverflow}

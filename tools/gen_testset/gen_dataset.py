@@ -12,6 +12,11 @@ and character positions, and accuracy can be measured automatically:
 * native/ multi-page PDFs written with PyMuPDF (embedded subset fonts) with
           bookmarks, links, an image, table rules and a rotated page, to check
           that edits change nothing else.
+* scans_edit/  for each scan line, the same line with one number (or, in
+          lines without digits, one word) changed, drawn with exactly the same
+          paper, tilt, blur, grain and JPEG: what a perfect edit would give.
+          The change is a fixed function of the text, so adding it changes
+          none of the original scans.
 * index.json  every sample and its annotation (coordinates: image pixels,
           origin top-left, for scans; PDF user space for native documents).
 
@@ -30,6 +35,8 @@ import json
 import math
 import os
 import random
+import re
+import zlib
 from pathlib import Path
 
 import cv2
@@ -101,7 +108,37 @@ def _ps_name(path: Path, index: int) -> tuple[str, str]:
     return (f.postscript_name or b"").decode(errors="replace"), (f.family_name or b"").decode(errors="replace")
 
 
-def scan_sample(text: str, face: FaceRef, size_pt: float, dpi: int, rng: random.Random, script: str):
+_NUMBER = re.compile(r"\d(?:[\d,./:\-年月日()]*\d)?")
+
+
+def edit_text(text: str, words: list[str]) -> tuple[str, list[int]] | None:
+    """The edit a user would make: every digit of the line's last number moved
+    by 3 (12,345.67 -> 45,678.90), or, without digits, one vocabulary word
+    replaced by another of the same length. Deterministic (no random draws),
+    same length. Returns the new text and the indexes of changed characters."""
+    nums = list(_NUMBER.finditer(text))
+    if nums:
+        m = nums[-1]
+        new = text[:m.start()] + "".join(str((int(c) + 3) % 10) if c.isdigit() else c for c in m.group()) + text[m.end():]
+        return new, [i for i in range(len(text)) if text[i] != new[i]]
+    h = zlib.crc32(text.encode())
+    present = sorted({w for w in words if w in text}, key=lambda w: (-len(w), w))
+    if not present:
+        return None
+    w = present[h % len(present)]
+    others = sorted(x for x in set(words) if len(x) == len(w) and x not in text)
+    if not others:
+        return None
+    r = others[(h // 7) % len(others)]
+    k = text.index(w)
+    new = text[:k] + r + text[k + len(w):]
+    return new, [i for i in range(len(text)) if text[i] != new[i]]
+
+
+def scan_sample(text: str, face: FaceRef, size_pt: float, dpi: int, rng: random.Random, script: str,
+                edited: str | None = None):
+    """One degraded line; with ``edited``, also the same line with that text,
+    degraded identically (same random draws, in the same order as without)."""
     px = size_pt * dpi / 72
     color = rng.choice([(25, 25, 25), (40, 35, 30), (90, 40, 20), (20, 30, 110)])  # BGR
     p = RenderParams(face, px, color=color)
@@ -112,29 +149,42 @@ def scan_sample(text: str, face: FaceRef, size_pt: float, dpi: int, rng: random.
     bg = np.full((h, w, 3), paper, np.float32)
     yy, xx = np.mgrid[0:h, 0:w]
     bg += (xx / w * rng.uniform(-6, 6))[..., None] + (yy / h * rng.uniform(-6, 6))[..., None]
+    bg = np.clip(bg, 0, 255).astype(np.uint8)
     origin = (float(margin), h * 0.62)
-    img = composite(np.clip(bg, 0, 255).astype(np.uint8), r, p, origin)
+    top, bot = origin[1] - 0.88 * px, origin[1] + 0.12 * px
+
+    def boxes(t: str, rr) -> list:
+        # character boxes: pen positions from the renderer, vertical extent of the em box
+        out = []
+        for i in range(len(t)):
+            x0 = origin[0] + rr.char_x[i]
+            x1 = origin[0] + (rr.char_x[i + 1] if i + 1 < len(t) else rr.advance)
+            out.append([[x0, top], [x1, top], [x1, bot], [x0, bot]])
+        return out
+
+    imgs = [composite(bg, r, p, origin)]
     ink = (composite(np.full((h, w, 3), 255, np.uint8), r, p.with_(color=(0, 0, 0)), origin) < 128).any(axis=2)
     ink = ink.astype(np.uint8) * 255
-    # character boxes: pen positions from the renderer, vertical extent of the em box
-    top, bot = origin[1] - 0.88 * px, origin[1] + 0.12 * px
-    quads = []
-    for i, ch in enumerate(text):
-        x0 = origin[0] + r.char_x[i]
-        x1 = origin[0] + (r.char_x[i + 1] if i + 1 < len(text) else r.advance)
-        quads.append([[x0, top], [x1, top], [x1, bot], [x0, bot]])
+    quads = boxes(text, r)
+    edit_quads = None
+    if edited is not None:
+        r2 = render(edited, p)
+        imgs.append(composite(bg, r2, p, origin))
+        edit_quads = boxes(edited, r2)
     # degrade like a scan
     angle = rng.uniform(-2.0, 2.0) if rng.random() < 0.6 else 0.0
     if angle:
         m = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0)
-        img = cv2.warpAffine(img, m, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        imgs = [cv2.warpAffine(im, m, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) for im in imgs]
         ink = cv2.warpAffine(ink, m, (w, h), flags=cv2.INTER_NEAREST)
         quads = [[(m @ np.array([x, y, 1.0])).tolist() for x, y in q] for q in quads]
+        if edit_quads:
+            edit_quads = [[(m @ np.array([x, y, 1.0])).tolist() for x, y in q] for q in edit_quads]
     sigma = rng.uniform(0.0, 0.8)
     if sigma > 0.15:
-        img = cv2.GaussianBlur(img, (0, 0), sigma)
-    img = np.clip(img.astype(np.float32) + np.random.default_rng(rng.randint(0, 2**31)).normal(0, rng.uniform(1.5, 5), img.shape),
-                  0, 255).astype(np.uint8)
+        imgs = [cv2.GaussianBlur(im, (0, 0), sigma) for im in imgs]
+    noise = np.random.default_rng(rng.randint(0, 2**31)).normal(0, rng.uniform(1.5, 5), imgs[0].shape)
+    imgs = [np.clip(im.astype(np.float32) + noise, 0, 255).astype(np.uint8) for im in imgs]
     jpeg = rng.randint(50, 95) if rng.random() < 0.5 else None
     xs = [pt[0] for q in quads for pt in q]
     ys = [pt[1] for q in quads for pt in q]
@@ -147,7 +197,7 @@ def scan_sample(text: str, face: FaceRef, size_pt: float, dpi: int, rng: random.
            "size_pt": size_pt, "dpi": dpi, "size_px": px, "color_bgr": list(color), "rotation_deg": angle,
            "blur_sigma": sigma, "jpeg_quality": jpeg, "line_box": [min(xs), min(ys), max(xs), max(ys)], "ink_box": ink_box, "ink_quad": ink_quad,
            "char_quads": [{"char": c, "quad": q} for c, q in zip(text, quads)]}
-    return img, jpeg, ann
+    return imgs[0], jpeg, ann, (imgs[1] if edited is not None else None), edit_quads
 
 
 def gen_scans(out: Path, n: int, rng: random.Random) -> list[dict]:
@@ -169,13 +219,24 @@ def gen_scans(out: Path, n: int, rng: random.Random) -> list[dict]:
                 continue
             path, idx = pool[i % len(pool)]
             face = FaceRef(str(path), idx)
+            words = TC_WORDS + GOV_WORDS if script == "zh-Hant" else [t2s.convert(x) for x in TC_WORDS]
+            edit = edit_text(text, words)
             for dpi in (300, 200, 150):
-                img, jpeg, ann = scan_sample(text, face, rng.choice([10.5, 12.0]), dpi, rng, script)
+                img, jpeg, ann, img2, quads2 = scan_sample(text, face, rng.choice([10.5, 12.0]), dpi, rng, script,
+                                                           edit[0] if edit else None)
                 name = f"{kind}_{i:03d}_{dpi}" + (".jpg" if jpeg else ".png")
                 params = [cv2.IMWRITE_JPEG_QUALITY, jpeg] if jpeg else []
                 cv2.imwrite(str(out / "scans" / name), img, params)
                 ps, family = _ps_name(path, idx)
-                samples.append({"file": f"scans/{name}", "kind": kind, "postscript_name": ps, "family": family, **ann})
+                sample = {"file": f"scans/{name}", "kind": kind, "postscript_name": ps, "family": family, **ann}
+                if edit:
+                    # the ideal result, saved losslessly (an exported edit is compared before any re-compression)
+                    (out / "scans_edit").mkdir(exist_ok=True)
+                    ename = f"scans_edit/{kind}_{i:03d}_{dpi}.png"
+                    cv2.imwrite(str(out / ename), img2)
+                    sample["edit"] = {"text": edit[0], "changed": edit[1], "file": ename,
+                                      "quads": [quads2[k] for k in edit[1]]}
+                samples.append(sample)
     return samples
 
 

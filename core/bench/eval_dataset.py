@@ -26,6 +26,15 @@ with OCR character boxes, inverse rendering, EditSession edit + Save As):
                   that error is already in the CER).
   layout          native PDFs: edit numbers, Save As, render every page before
                   and after; pixels outside the edited boxes must not change.
+  image edits     scans: the app's own path over JSON-RPC (OCR, fonts.match,
+                  raster.commit with the top 3 fonts, Save As PNG). The user's
+                  edit is one number (or one word) changed in the OCR text.
+                  Checked: the edit is applied; no pixel outside the edited
+                  line changes; OCR of the saved file reads the new value and
+                  not the old; SSIM (sigma 1, as above) between the result and
+                  the same line drawn with the new text and the same
+                  degradation (gen_dataset scans_edit/) around the changed
+                  characters.
   objects         bookmarks, links and image stream bytes must survive.
 """
 
@@ -47,6 +56,8 @@ THRESHOLDS = {  # plan section 14
     "cer_300_zh-Hant": 0.02, "cer_300_zh-Hans": 0.02, "cer_300_en": 0.01, "cer_150": 0.06,
     "latin_top1": 0.70, "latin_top5": 0.92, "cjk_ssim_ok": 0.85, "box_iou": 0.90,
     "layout_changed_px": 0, "objects_preserved": 1.0, "cross_script": 0,
+    # image edits: set before the first measurement (2026-12-02); see docs/quality-report.md
+    "raster_changed_px": 0, "raster_read_back_300": 0.95, "raster_ssim_ok_300": 0.85,
 }
 
 NEAR_IDENTICAL = [
@@ -355,6 +366,181 @@ def eval_native(root: Path, docs: list[dict]) -> dict:
             "objects_preserved": sum(all(d["objects_same"].values()) for d in out) / max(1, len(out))}
 
 
+# ---------------------------------------------------------------- image edits
+
+
+class _Rpc:
+    """The core server as the app runs it (stdin/stdout JSON-RPC)."""
+
+    def __init__(self, cache: Path):
+        import os
+        import subprocess
+        import sys
+        import threading
+
+        env = {**os.environ, "REGLYPH_CACHE_DIR": str(cache), "REGLYPH_FONT_SCAN": "0"}
+        self.log = cache.parent / "core.log"  # the core's own log, for failures
+        self.p = subprocess.Popen([sys.executable, "-m", "reglyph_core.rpc"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=self.log.open("w"), env=env, text=True,
+                                  encoding="utf-8", bufsize=1)
+        self.replies: dict[int, dict] = {}
+        self.cv = threading.Condition()
+        self.n = 0
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for line in self.p.stdout:
+            m = json.loads(line)
+            if "id" in m:
+                with self.cv:
+                    self.replies[m["id"]] = m
+                    self.cv.notify_all()
+
+    def __call__(self, method: str, timeout: float = 300, **params):
+        self.n += 1
+        i = self.n
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n")
+        self.p.stdin.flush()
+        with self.cv:
+            if not self.cv.wait_for(lambda: i in self.replies, timeout):
+                raise TimeoutError(method)
+            m = self.replies.pop(i)
+        if "error" in m:
+            raise RuntimeError(f"{method}: {m['error'].get('message')}")
+        return m["result"]
+
+    def close(self):
+        self.p.stdin.close()
+        self.p.wait(30)
+
+
+def _squash(t: str) -> str:
+    return fold(t).replace(" ", "")
+
+
+def _segment(text: str, changed: list[int]) -> tuple[int, int]:
+    return min(changed), max(changed) + 1
+
+
+def eval_raster(root: Path, scans: list[dict], dpis: tuple[int, ...], per_kind: int | None) -> dict:
+    from reglyph_core.ocr.models import find_models
+    from reglyph_core.ocr.pipeline import OcrPipeline
+
+    picked, seen = [], collections.Counter()
+    for s in scans:
+        if "edit" in s and s["dpi"] in dpis and (per_kind is None or seen[(s["kind"], s["dpi"])] < per_kind):
+            seen[(s["kind"], s["dpi"])] += 1
+            picked.append(s)
+    if not picked:
+        return {"n": 0}
+    pipe = OcrPipeline(find_models())
+    work = Path(tempfile.mkdtemp())
+    rpc = _Rpc(work / "cache")
+    rpc("fonts.rebuild", timeout=600)
+    rows = []
+    for k, s in enumerate(picked):
+        e = s["edit"]
+        a, b = _segment(s["text"], e["changed"])
+        old_seg, new_seg = s["text"][a:b], e["text"][a:b]
+        row = {"file": s["file"], "kind": s["kind"], "dpi": s["dpi"], "old": old_seg, "new": new_seg,
+               "font": s["postscript_name"]}
+        rows.append(row)
+        t0 = time.perf_counter()
+        doc = None
+        try:
+            doc = rpc("session.open", path=str(root / s["file"]))["doc_id"]
+            lines = rpc("ocr.page", doc_id=doc, page=0)["lines"]
+            # the piece of the line that holds the value, as the user would click it
+            piece = next((ln for ln in lines if _squash(old_seg) in _squash(ln["text"])), None)
+            if piece is None:
+                row["status"] = "ocr_misread"
+                row["ocr"] = " | ".join(ln["text"] for ln in lines)
+                continue
+            text = piece["text"]
+            # the value as OCR shows it (full- or half-width punctuation alike);
+            # the user changes its digits and keeps the rest as shown
+            nf = unicodedata.normalize
+            folded = "".join(nf("NFKC", c) if len(nf("NFKC", c)) == 1 else c for c in text)
+            j = folded.find(old_seg)
+            if j < 0:
+                row["status"] = "ocr_misread"
+                row["ocr"] = text
+                continue
+            shown = text[j:j + len(old_seg)]
+            new_text = text[:j] + "".join(n if o != n else s_ for o, n, s_ in zip(old_seg, new_seg, shown)) \
+                + text[j + len(old_seg):]
+            fonts = [c["postscript_name"] for c in rpc("fonts.match", doc_id=doc, page=0, line=piece)["candidates"][:3]]
+            res = rpc("raster.commit", doc_id=doc, page=0, line=piece, text=new_text, fonts=fonts)
+            row["status"] = res["status"]
+            row["fonts"] = fonts
+            if res["status"] != "ok":
+                row["detail"] = res.get("detail")
+                continue
+            out = work / f"out_{k}.png"
+            row["out"] = str(out)
+            rpc("session.save_as", doc_id=doc, path=str(out))
+        except Exception as ex:  # noqa: BLE001 - one broken sample is a result, not a crash
+            row["status"] = "error"
+            row["detail"] = str(ex)
+            continue
+        finally:
+            row["ms"] = round((time.perf_counter() - t0) * 1000)
+            if doc:
+                try:
+                    rpc("session.close", doc_id=doc)
+                except Exception:  # noqa: BLE001
+                    pass
+        before = cv2.imread(str(root / s["file"]))
+        after = cv2.imread(str(out))
+        ideal = cv2.imread(str(root / e["file"]))
+        if after is None or after.shape != before.shape:
+            row["status"] = "bad_output"
+            continue
+        # pixels changed outside the edited line (the line's ink and OCR box, plus half an em)
+        em = s["size_px"]
+        x0, y0, x1, y1 = s["ink_box"]
+        allowed = np.zeros(before.shape[:2], bool)
+        pad = int(0.5 * em)
+        allowed[max(0, y0 - pad):y1 + pad, max(0, x0 - pad):x1 + pad] = True
+        diff = (np.abs(after.astype(np.int16) - before.astype(np.int16)).max(axis=2) > 0)
+        row["changed_outside"] = int((diff & ~allowed).sum())
+        row["changed_inside"] = int((diff & allowed).sum())
+        # read back
+        got = "".join(ln.text for ln in pipe.run(after))
+        row["read"] = got
+        row["read_back"] = _squash(new_seg) in _squash(got) and (_squash(old_seg) not in _squash(got))
+        # similarity to the ideal edit, around the changed characters
+        quads = [s["char_quads"][i]["quad"] for i in e["changed"]] + e["quads"]
+        xs = [pt[0] for q in quads for pt in q]
+        ys = [pt[1] for q in quads for pt in q]
+        m = int(0.15 * em)
+        rx0, ry0 = max(0, int(min(xs)) - m), max(0, int(min(ys)) - m)
+        rx1, ry1 = min(before.shape[1], int(max(xs)) + m), min(before.shape[0], int(max(ys)) + m)
+        g = [cv2.GaussianBlur(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), (0, 0), 1.0)[ry0:ry1, rx0:rx1]
+             for im in (after, ideal, before)]
+        row["ssim"] = round(ssim(g[0], g[1]), 4)
+        row["ssim_untouched"] = round(ssim(g[2], g[1]), 4)  # the original vs the ideal: how different the edit is
+    rpc.close()
+    print(f"image edits: core log in {rpc.log}", file=__import__("sys").stderr)
+
+    def summary(rs: list[dict]) -> dict:
+        done = [r for r in rs if "ssim" in r]
+        st = collections.Counter(r["status"] for r in rs)
+        return {"n": len(rs), "status": dict(st), "applied_rate": round(len(done) / len(rs), 3) if rs else None,
+                "read_back_rate": round(sum(r["read_back"] for r in done) / len(rs), 3) if rs else None,
+                "ssim_ok_rate": round(sum(r["ssim"] >= 0.9 for r in done) / len(rs), 3) if rs else None,
+                "ssim_median": round(statistics.median(r["ssim"] for r in done), 4) if done else None,
+                "changed_px_outside": sum(r.get("changed_outside", 0) for r in rs),
+                "ms_median": statistics.median(r["ms"] for r in rs if "ms" in r) if rs else None}
+
+    by = {f"all@{d}": summary([r for r in rows if r["dpi"] == d]) for d in dpis}
+    for kind in sorted({r["kind"] for r in rows}):
+        for d in dpis:
+            by[f"{kind}@{d}"] = summary([r for r in rows if r["kind"] == kind and r["dpi"] == d])
+    return {"n": len(rows), "by": by, "changed_px_outside": sum(r.get("changed_outside", 0) for r in rows),
+            "rows": rows}
+
+
 # ---------------------------------------------------------------- report
 
 
@@ -378,6 +564,14 @@ def verdicts(r: dict) -> list[tuple[str, object, object, bool]]:
         ("Pixels changed outside edits", n["changed_px_outside_edits"], THRESHOLDS["layout_changed_px"]),
         ("Bookmarks, links, images kept", n["objects_preserved"], THRESHOLDS["objects_preserved"]),
     ]
+    ra = r.get("raster") or {}
+    if ra.get("n"):
+        b300 = ra["by"].get("all@300", {})
+        rows += [
+            ("Pixels changed outside image edits", ra["changed_px_outside"], THRESHOLDS["raster_changed_px"]),
+            ("Image edits read back, 300 dpi", b300.get("read_back_rate"), THRESHOLDS["raster_read_back_300"]),
+            ("Image edits SSIM >= 0.9 vs ideal, 300 dpi", b300.get("ssim_ok_rate"), THRESHOLDS["raster_ssim_ok_300"]),
+        ]
     out = []
     for name, value, limit in rows:
         lower_is_better = name.startswith(("OCR", "Cross", "Pixels"))
@@ -402,12 +596,24 @@ def main() -> int:
     ap.add_argument("--out")
     ap.add_argument("--md")
     ap.add_argument("--quick", action="store_true", help="fewer font-matching samples")
+    ap.add_argument("--raster-dpi", default="300,150", help="resolutions for the image-edit check ('' = skip)")
+    ap.add_argument("--raster-n", type=int, help="image edits per kind and resolution (default: all)")
+    ap.add_argument("--only-raster", action="store_true", help="run only the image-edit check")
     a = ap.parse_args()
     root = Path(a.dataset)
     idx = json.loads((root / "index.json").read_text())
     t = time.perf_counter()
+    dpis = tuple(int(x) for x in a.raster_dpi.split(",") if x)
+    if a.only_raster:
+        report = {"dataset_seed": idx["seed"], "raster": eval_raster(root, idx["scans"], dpis, a.raster_n)}
+        report["seconds"] = round(time.perf_counter() - t, 1)
+        if a.out:
+            Path(a.out).write_text(json.dumps(report, ensure_ascii=False, indent=1, default=str))
+        print(json.dumps({k: v for k, v in report["raster"].items() if k != "rows"}, ensure_ascii=False, indent=1))
+        return 0
     report = {"dataset_seed": idx["seed"], "scans": eval_scans(root, idx["scans"], a.quick),
-              "native": eval_native(root, idx["native"])}
+              "native": eval_native(root, idx["native"]),
+              "raster": eval_raster(root, idx["scans"], dpis, a.raster_n) if dpis else {"n": 0}}
     report["seconds"] = round(time.perf_counter() - t, 1)
     report["verdicts"] = [{"metric": n, "value": v, "target": lim, "pass": ok} for n, v, lim, ok in verdicts(report)]
     if a.out:
