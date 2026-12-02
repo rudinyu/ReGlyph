@@ -99,10 +99,10 @@ def test_project_with_modified_source_is_refused(client, testset, tmp_path):
     assert m["error"]["code"] == ErrorCode.SOURCE_CHANGED and m["error"]["data"]["reason"] == "modified"
 
 
-def test_images_are_not_editable_yet(client, tmp_path):
+def test_images_have_no_native_text_selection(client, tmp_path):
+    # image text is selected through OCR (ocr.at) and edited with raster.* (phase 6)
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 50, 50), False)
     pix.clear_with(255)
     pix.save(str(tmp_path / "a.png"))
     doc = ok(client.call("session.open", path=str(tmp_path / "a.png")))["doc_id"]
-    m = client.call("edit.select", doc_id=doc, page=0, x=10, y=10)
-    assert m["error"]["code"] == ErrorCode.UNSUPPORTED
+    assert ok(client.call("edit.select", doc_id=doc, page=0, x=10, y=10))["selection"] is None
