@@ -182,9 +182,15 @@ export function App() {
   const saveAs = useCallback(async () => {
     const d = current.current.info;
     if (!d) return;
-    const stem = d.name.replace(/\.pdf$/i, "");
-    const out = await saveDialog({ title: t("saveAs"), defaultPath: `${stem}-${t("editedSuffix")}.pdf`,
-                                   filters: [{ name: t("pdfFilter"), extensions: ["pdf"] }] });
+    const ext = (d.name.match(/\.([^.]+)$/)?.[1] ?? "pdf").toLowerCase();
+    const stem = d.name.replace(/\.[^.]+$/, "");
+    // images keep their own format by default; PNG, JPEG and PDF are always offered (plan section 12)
+    const filters = d.kind === "image"
+      ? [{ name: ext.toUpperCase(), extensions: [ext] }, { name: "PNG", extensions: ["png"] },
+         { name: "JPEG", extensions: ["jpg", "jpeg"] }, { name: t("pdfFilter"), extensions: ["pdf"] }]
+      : [{ name: t("pdfFilter"), extensions: ["pdf"] }];
+    const out = await saveDialog({ title: t("saveAs"), defaultPath: `${stem}-${t("editedSuffix")}.${d.kind === "image" ? ext : "pdf"}`,
+                                   filters });
     if (!out) return;
     try {
       const r = await call("session.save_as", { doc_id: d.doc_id, path: out, xmp: true });
@@ -316,7 +322,7 @@ export function App() {
     <div className="app">
       <div className="toolbar" role="toolbar">
         <button onClick={pickFile} title={`${t("open")} (${MOD}O)`}>{t("open")}</button>
-        <button onClick={saveAs} disabled={!info || info.kind !== "pdf"} title={`${t("saveAs")} (${MOD}⇧S)`}>{t("saveAs")}</button>
+        <button onClick={saveAs} disabled={!info} title={`${t("saveAs")} (${MOD}⇧S)`}>{t("saveAs")}</button>
         <button onClick={saveProject} disabled={!info || !history.edits.length} title={`${t("saveProject")} (${MOD}S)`}>{t("saveProject")}</button>
         <span className="sep" />
         <button onClick={() => zoomBy(-1)} disabled={!info} title={`${t("zoomOut")} (${MOD}-)`} aria-label={t("zoomOut")}>−</button>
@@ -343,7 +349,7 @@ export function App() {
           ? <span className="status">{t("recognizing", { n: recognizing.page + 1 })}
               <button className="link" onClick={() => recognizing.abort.abort()}>{t("cancel")}</button></span>
           : <button onClick={() => void recognizePage()}>{t("recognizePage")}</button>)}
-        {info?.kind === "pdf" && !info.scanned && (
+        {info && (
           <button onClick={() => setShowHistory((v) => !v)} aria-pressed={showHistory}>{t("showHistory")}</button>
         )}
       </div>
@@ -374,12 +380,14 @@ export function App() {
                   })}
                   {ocr && ocr.page === pg && (
                     <OcrPopover key={`${pg}_${ocr.line.reading_order}_${ocr.line.text}`} info={info} page={pg}
-                      line={ocr.line} script={ocr.script} zoom={zoom} onClose={() => setOcr(null)} />
+                      line={ocr.line} script={ocr.script} zoom={zoom} onClose={() => setOcr(null)}
+                      onCommitted={(c) => { applyChanges(c); setOcr(null); setOcrPages((m) => ({ ...m, [pg]: undefined as never })); }}
+                      onError={(m) => setBanner({ kind: "error", text: t("error", { msg: m }) })} />
                   )}
                 </>
               ) : null} />
           : <div className="empty">{t("emptyHint", { key: `${MOD}O` })}</div>}
-        {info?.kind === "pdf" && !info.scanned && showHistory && (
+        {info && showHistory && (
           <HistoryPanel history={history} onUndo={undo} onRedo={redo}
             onGoTo={(pg) => view.current?.scrollToPage(pg)}
             onToggle={(id, enabled) => void historyCall(() => call("edit.set_enabled", { doc_id: info.doc_id, edit_id: id, enabled }))} />
