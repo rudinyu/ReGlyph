@@ -252,3 +252,75 @@ def test_font_match_on_a_ruled_scan_finds_the_font(tmp_path):
     assert r.candidates[0].face.postscript_name == "SourceHanSansTC-Regular"
     assert r.candidates[0].score - r.candidates[1].score > 0.1
     assert abs(r.px_per_em - 46) / 46 < 0.05
+
+
+def _paper(kind: str, H: int = 300, W: int = 1500) -> np.ndarray:
+    rng = np.random.default_rng(0)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    base = np.full((H, W), 225.0, np.float32)
+    if kind == "weave":
+        base += 12 * np.sin(xx * 2 * np.pi / 7) * np.sin(yy * 2 * np.pi / 7) + 8 * np.sin((xx + yy) * 2 * np.pi / 23)
+    else:
+        b = cv2.GaussianBlur(rng.normal(0, 1, (H, W)).astype(np.float32), (0, 0), 2 if kind == "fibres" else 3)
+        base += b / b.std() * (16 if kind == "fibres" else 30)
+    base += rng.normal(0, 3, (H, W))
+    return np.clip(np.stack([base, base + 4, base - 6], -1), 0, 255).astype(np.uint8)
+
+
+@pytest.mark.parametrize("kind,ok_", [("weave", True), ("fibres", True), ("blotches", False)])
+def test_textured_paper_is_repaired_like_a_clone_stamp(kind, ok_):
+    """Woven or fibrous paper is covered with clean patches from beside the text
+    (the pattern continues); a background where no patch matches is refused."""
+    from reglyph_core.render.raster_edit import LineGeometry, apply
+
+    p = RenderParams(FaceRef(str(SANS)), 46, color=(40, 35, 30))
+    origin = (90.3, 150.6)
+    bg = _paper(kind)
+    r = render(OLD, p)
+    img = composite(bg, r, p, origin)
+    new = OLD.replace("12,345.67", "76,543.21")
+    ideal = composite(bg, render(new, p), p, origin)
+    chars = []
+    for i, ch in enumerate(OLD):
+        d0, d1 = r.char_x[i], (r.char_x[i + 1] if i + 1 < len(OLD) else r.advance)
+        chars.append((ch, (origin[0] + d0, origin[1] - 40, origin[0] + d1, origin[1] + 8), 0.99))
+    quad = ((origin[0], origin[1] - 40), (origin[0] + r.advance, origin[1] - 40),
+            (origin[0] + r.advance, origin[1] + 8), (origin[0], origin[1] + 8))
+    o, out = apply(img, LineGeometry(quad, tuple(chars)), OLD, new, p, origin, "align_left", span=True)
+    if not ok_:
+        assert o.status == "complex_background" and out is None
+        return
+    assert o.status == "ok"
+    i0, i1 = OLD.index("1"), OLD.index("7") + 1
+    xa, xb = int(origin[0] + r.char_x[i0]) - 4, int(origin[0] + r.char_x[i1]) + 4
+    assert np.array_equal(out[:, :xa - 12], img[:, :xa - 12])  # left of the number: untouched
+    g = [cv2.GaussianBlur(cv2.cvtColor(x, cv2.COLOR_BGR2GRAY), (0, 0), 1)[100:170, xa:xb].astype(np.float32)
+         for x in (out, ideal, img)]
+    assert np.abs(g[0] - g[1]).mean() < 0.4 * np.abs(g[2] - g[1]).mean()
+
+
+@pytest.mark.parametrize("over_number", [True, False])
+def test_text_under_a_seal_is_not_changed(over_number):
+    """A red seal over the characters to change: refused (it would mean
+    repainting the seal). A seal elsewhere on the line does not matter."""
+    from reglyph_core.render.raster_edit import LineGeometry, apply
+
+    p = RenderParams(FaceRef(str(SANS)), 46, color=(40, 35, 30))
+    origin = (90.3, 150.6)
+    r = render(OLD, p)
+    img = composite(np.full((300, 1500, 3), (232, 236, 240), np.uint8), r, p, origin)
+    cx = origin[0] + (r.char_x[OLD.index("3")] if over_number else r.char_x[1])
+    seal = img.copy()
+    cv2.circle(seal, (int(cx), 135), 60, (40, 40, 210), 6)
+    cv2.putText(seal, "OK", (int(cx) - 30, 150), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (40, 40, 210), 4)
+    img = cv2.addWeighted(img, 0.35, seal, 0.65, 0)
+    chars = []
+    for i, ch in enumerate(OLD):
+        d0, d1 = r.char_x[i], (r.char_x[i + 1] if i + 1 < len(OLD) else r.advance)
+        chars.append((ch, (origin[0] + d0, origin[1] - 40, origin[0] + d1, origin[1] + 8), 0.99))
+    quad = ((origin[0], origin[1] - 40), (origin[0] + r.advance, origin[1] - 40),
+            (origin[0] + r.advance, origin[1] + 8), (origin[0], origin[1] + 8))
+    o, out = apply(img, LineGeometry(quad, tuple(chars)), OLD, OLD.replace("12,345.67", "76,543.21"), p, origin,
+                   "align_left", span=True)
+    assert o.status == ("stamp" if over_number else "ok")
+    assert (out is None) == over_number
