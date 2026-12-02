@@ -15,6 +15,7 @@ stdout carries only JSON-RPC messages; logs go to stderr.
 from __future__ import annotations
 
 import concurrent.futures as cf
+import math
 import json
 import multiprocessing as mp
 import os
@@ -338,8 +339,6 @@ class Server:
         d = self._doc(doc_id)
         with d.lock:
             if d.session is None:
-                if d.kind != "pdf":
-                    raise RpcFailure(ErrorCode.UNSUPPORTED, "image text editing arrives in a later version")
                 try:
                     d.session = EditSession(Path(d.path), self.work_dir, font_index=self.fonts)
                 except SessionError as e:
@@ -493,6 +492,58 @@ class Server:
         return [round(min(p[0] for p in pts), 3), round(min(p[1] for p in pts), 3),
                 round(max(p[0] for p in pts), 3), round(max(p[1] for p in pts), 3)]
 
+    def _raster_fit(self, d: _Doc, page: int, line: P.OcrLine, fonts: list[str], ctx: RequestContext):
+        """Fit a line at the page image's own pixels (image documents and scans).
+        Returns (session, record base, ranked, crop bbox, px per pt) or None when
+        the page has no image to edit. Results are cached per line."""
+        import cv2
+
+        from ..fonts.match import CharBox, _binarize, _snap_to_gaps
+        from ..render.inverse import rerank
+        from ..render.raster_edit import params_to_dict
+
+        if d.kind == "pdf" and not d.scanned:
+            return None
+        _d, s = self._session(d.doc_id)
+        try:
+            im = s.page_image(page)
+        except SessionError:
+            return None
+        key = (page, tuple(tuple(round(v, 1) for v in q) for q in line.quad), line.text)
+        if key in s.fits:
+            return s.fits[key]
+        if not fonts:
+            fonts = [c.postscript_name for c in self.rpc_fonts_match(
+                P.FontMatchParams(doc_id=d.doc_id, page=page, line=line), ctx).candidates[:3]]
+        faces = [f for f in (self.fonts.by_postscript_name(n) for n in fonts) if f is not None]
+        if not faces:
+            raise RpcFailure(ErrorCode.NOT_FOUND, "no installed font matches this line")
+        geo = s.raster_geometry(page, line.quad, [(c.char, c.quad, c.confidence) for c in line.chars])
+        qx = [q[0] for q in geo["quad"]]
+        qy = [q[1] for q in geo["quad"]]
+        lh = max(qy) - min(qy)
+        H, W = im.pixels.shape[:2]
+        x0, y0 = int(max(0, min(qx) - 0.3 * lh)), int(max(0, min(qy) - 0.3 * lh))
+        x1, y1 = int(min(W, max(qx) + 0.3 * lh)), int(min(H, max(qy) + 0.3 * lh))
+        crop = im.pixels[y0:y1, x0:x1]
+        chars = [(c, (b[0] - x0, b[1] - y0, b[2] - x0, b[3] - y0)) for c, b, _ in geo["chars"]]
+        snapped = _snap_to_gaps(_binarize(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)), [CharBox(c, b) for c, b in chars])
+        chars = [(c, box) for (c, _), box in zip(chars, snapped)]
+        try:
+            ranked = rerank(crop, line.text, chars, faces, self.fonts, top=3, cancelled=ctx.cancelled)
+        except InterruptedError:
+            raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
+        best = ranked[0].result
+        # snapped boxes back to page-image pixels (the glyph bank copies from them)
+        geo["chars"] = [[c, [b[0] + x0, b[1] + y0, b[2] + x0, b[3] + y0], conf]
+                        for (c, b), (_, _, conf) in zip(chars, geo["chars"])]
+        base = dict(geo, params=params_to_dict(best.params), origin=[best.origin[0] + x0, best.origin[1] + y0],
+                    bank=True)
+        px_per_pt = 1 / math.sqrt(abs(im.to_page.a * im.to_page.d - im.to_page.b * im.to_page.c))
+        out = (s, base, ranked, (x0, y0, x1, y1), px_per_pt)
+        s.fits[key] = out
+        return out
+
     def rpc_render_fit(self, p: P.RenderFitParams, ctx: RequestContext):
         import uuid
 
@@ -510,6 +561,21 @@ class Server:
         if not faces:
             raise RpcFailure(ErrorCode.NOT_FOUND, "none of the fonts is installed")
         t = time.perf_counter()
+        rf = self._raster_fit(d, p.page, p.line, p.fonts, ctx)
+        if rf is not None:  # raster page: fitted at the image's own pixels
+            from ..render.raster_edit import params_from_dict
+
+            s, base, ranked, (x0, y0, x1, y1), scale = rf
+            best = ranked[0].result
+            bp = params_from_dict(base["params"])
+            img = s.page_image(p.page).pixels[y0:y1, x0:x1]
+            org = (base["origin"][0] - x0, base["origin"][1] - y0)
+            rep = composite(np.full_like(img, best.measured.bg_color), render(p.line.text, bp), bp, org)
+            out = self.preview_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
+            cv2.imwrite(str(out), rep)
+            self._prune_previews()
+            return self._fit_result(out, list(s.px_rect_to_user(p.page, (x0, y0, x1, y1))), rep, ranked, bp,
+                                    best.residual, scale, t)
         img, clip, chars, scale = self._line_crop(d, p.page, p.line)
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         snapped = _snap_to_gaps(_binarize(gray), [CharBox(c, b) for c, b in chars])
@@ -525,19 +591,51 @@ class Server:
         out = self.preview_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
         cv2.imwrite(str(out), rep)
         self._prune_previews()
+        return self._fit_result(out, self._clip_to_user(d, p.page, clip), rep, ranked, best.params,
+                                best.residual, scale, t)
+
+    def _fit_result(self, out, rect, rep, ranked, bp, residual, scale, t) -> P.RenderFitResult:
         by_id = {f.id: f for f in self.fonts.faces()}
-        bp = best.params
         b_, g_, r_ = bp.color
-        quality = "good" if best.residual < 0.08 else "fair" if best.residual < 0.15 else "poor"
+        quality = "good" if residual < 0.08 else "fair" if residual < 0.15 else "poor"
         return P.RenderFitResult(
-            file=str(out), rect=self._clip_to_user(d, p.page, clip), w=rep.shape[1], h=rep.shape[0],
+            file=str(out), rect=list(rect), w=rep.shape[1], h=rep.shape[0],
             font=by_id[ranked[0].face_id].postscript_name, size_pt=round(bp.size_px / scale, 2),
             h_scale=round(bp.h_scale, 3), tracking_pt=round(bp.tracking_px / scale, 3),
             rotation_deg=round(bp.rotation_deg, 2), blur_px=round(bp.blur_sigma, 2),
-            color=f"#{r_:02x}{g_:02x}{b_:02x}", residual=best.residual, quality=quality,
+            color=f"#{r_:02x}{g_:02x}{b_:02x}", residual=residual, quality=quality,
             ranked=[P.RankedFont(postscript_name=by_id[r.face_id].postscript_name, residual=r.result.residual)
                     for r in ranked],
             ms=round((time.perf_counter() - t) * 1000, 1))
+
+    def _raster_args(self, p, ctx):
+        d = self._doc(p.doc_id)
+        if p.page >= len(d.pages):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        rf = self._raster_fit(d, p.page, p.line, p.fonts, ctx)
+        if rf is None:
+            raise RpcFailure(ErrorCode.UNSUPPORTED, "this page has no image text to edit")
+        return d, rf
+
+    def rpc_raster_preview(self, p: P.RasterEditParams, ctx: RequestContext):
+        d, (s, base, _ranked, _bbox, _scale) = self._raster_args(p, ctx)
+        ctx.check()
+        r = s.raster_preview(p.page, base, p.line.text, p.text, p.layout, p.allow_overflow, self.preview_dir)
+        self._prune_previews()
+        rect = r.pop("rect", None)
+        return P.RasterPreviewResult(**r, rect=list(rect) if rect else None)
+
+    def rpc_raster_commit(self, p: P.RasterCommitParams, ctx: RequestContext):
+        d, (s, base, _ranked, _bbox, _scale) = self._raster_args(p, ctx)
+        if s.is_signed and not (p.acknowledge_signature or s.signature_warning_acknowledged):
+            raise RpcFailure(ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED,
+                             "this document is digitally signed; editing invalidates the signature")
+        if s.is_signed:
+            s.signature_warning_acknowledged = True
+        res, rep = s.raster_commit(p.page, base, p.line.text, p.text, p.layout, p.allow_overflow)
+        return P.RasterCommitResult(status=res["status"], detail=res.get("detail", ""),
+                                    edit_id=res.get("edit_id"), overflow_px=res.get("overflow_px", 0.0),
+                                    changes=self._changes(d, s, rep.page_revs))
 
     def rpc_fonts_match(self, p: P.FontMatchParams, ctx: RequestContext):
         import cv2
