@@ -33,13 +33,13 @@ export interface Cancelled {
 
 export interface Changes {
   /** page index (as string) -> new revision */
-  page_revs: Record<string, unknown>;
+  page_revs: Record<string, number>;
   history: History;
 }
 
 export interface CommitParams {
   doc_id: string;
-  selection: Selection-Input;
+  selection: SelectionInput;
   text: string;
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   allow_overflow?: boolean;
@@ -56,6 +56,12 @@ export interface CommitResult {
   missing: string[];
   edit_id: string | null;
   changes: Changes;
+}
+
+export interface CorePaths {
+  tile_dir: string;
+  preview_dir: string;
+  work_dir: string;
 }
 
 export interface CoreReady {
@@ -155,7 +161,7 @@ export interface Pong {
 
 export interface PreviewParams {
   doc_id: string;
-  selection: Selection-Input;
+  selection: SelectionInput;
   text: string;
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   allow_overflow?: boolean;
@@ -217,10 +223,10 @@ export interface SelectParams {
 }
 
 export interface SelectResult {
-  selection: Selection-Output | null;
+  selection: SelectionOutput | null;
 }
 
-export interface Selection-Input {
+export interface SelectionInput {
   page: number;
   op: number;
   start: number;
@@ -237,7 +243,7 @@ export interface Selection-Input {
   default_layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box";
 }
 
-export interface Selection-Output {
+export interface SelectionOutput {
   page: number;
   op: number;
   start: number;
@@ -253,6 +259,8 @@ export interface Selection-Output {
   reason: string;
   default_layout: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box";
 }
+
+export type Selection = SelectionOutput;
 
 export interface TileParams {
   doc_id: string;
@@ -292,6 +300,8 @@ export interface Methods {
   "ping": { params: Empty; result: Pong };
   /** scheduler and cache counters */
   "core.stats": { params: Empty; result: CoreStats };
+  /** cache folders (the shell serves previews from here) */
+  "core.paths": { params: Empty; result: CorePaths };
   /** cancel a pending request */
   "rpc.cancel": { params: CancelParams; result: Cancelled };
   /** write a UI message to the core log */

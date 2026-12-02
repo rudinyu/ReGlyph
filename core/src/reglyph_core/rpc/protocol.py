@@ -89,6 +89,12 @@ class CoreStats(Model):
     tile_cache_limit_bytes: int
 
 
+class CorePaths(Model):
+    tile_dir: str
+    preview_dir: str
+    work_dir: str
+
+
 class CancelParams(Model):
     id: int | str = Field(description="id of the request to cancel")
 
@@ -331,6 +337,7 @@ class Method:
 METHODS: dict[str, Method] = {m.name: m for m in [
     Method("ping", Empty, Pong, "inline", "liveness check"),
     Method("core.stats", Empty, CoreStats, "inline", "scheduler and cache counters"),
+    Method("core.paths", Empty, CorePaths, "inline", "cache folders (the shell serves previews from here)"),
     Method("rpc.cancel", CancelParams, Cancelled, "inline", "cancel a pending request"),
     Method("ui.log", LogParams, Ok, "inline", "write a UI message to the core log"),
     Method("session.open", OpenParams, DocumentInfo, "thread", "open a PDF or image"),
