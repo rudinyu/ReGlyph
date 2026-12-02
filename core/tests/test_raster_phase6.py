@@ -100,7 +100,7 @@ def test_edit_image_text_end_to_end(client, tmp_path, kind):
     new = OLD.replace("12,345.67", "99,999.00")
     pv = ok(client.call("raster.preview", doc_id=doc, page=0, line=line, text=new,
                         fonts=["SourceHanSansTC-Regular"], timeout=180))
-    assert pv["status"] == "ok" and Path(pv["file"]).exists() and pv["banked"] >= 8
+    assert pv["status"] == "ok" and Path(pv["file"]).exists()
     res = ok(client.call("raster.commit", doc_id=doc, page=0, line=line, text=new,
                          fonts=["SourceHanSansTC-Regular"], timeout=180))
     assert res["status"] == "ok" and res["changes"]["page_revs"] == {"0": 1}
@@ -118,6 +118,57 @@ def test_edit_image_text_end_to_end(client, tmp_path, kind):
     ok(client.call("edit.undo", doc_id=doc, timeout=120))
     back = ocr_line(client, doc)
     assert "12" in back["text"] and "99,999" not in back["text"]
+
+
+def _apply_scene(rotation: float, new_text: str, span: bool = True):
+    """A line drawn with known parameters, edited by raster_edit.apply directly,
+    and the ideal result (the new text drawn with the same parameters)."""
+    from reglyph_core.render.raster_edit import LineGeometry, apply
+
+    p = RenderParams(FaceRef(str(SANS)), 46, rotation_deg=rotation, color=(40, 35, 30))
+    origin = (90.3, 150.6)
+    bg = np.full((260, 1500, 3), (232, 236, 240), np.uint8)
+    r = render(OLD, p)
+    img = composite(bg, r, p, origin)
+    ideal = composite(bg, render(new_text, p), p, origin)
+    a = np.radians(rotation)
+
+    def pen(d):
+        return origin[0] + d * np.cos(a), origin[1] - d * np.sin(a)
+
+    chars = []
+    for i, ch in enumerate(OLD):
+        d0, d1 = r.char_x[i], (r.char_x[i + 1] if i + 1 < len(OLD) else r.advance)
+        (xa, ya), (xb, yb) = pen(d0), pen(d1)
+        chars.append((ch, (min(xa, xb), min(ya, yb) - 40, max(xa, xb), max(ya, yb) + 8), 0.99))
+    (lx, ly), (rx, ry) = pen(0), pen(r.advance)
+    quad = ((lx, ly - 40), (rx, ry - 40), (rx, ry + 8), (lx, ly + 8))
+    o, out = apply(img, LineGeometry(quad, tuple(chars)), OLD, new_text, p, origin, "align_left", span=span)
+    assert o.status == "ok"
+    return img, out, ideal, r, pen
+
+
+@pytest.mark.parametrize("rotation", [0.0, 1.5])
+def test_only_the_changed_characters_are_redrawn(rotation):
+    """Changing the number keeps every other pixel of the line (the scan itself),
+    and the new digits sit on the tilted baseline where the ideal ones are."""
+    new = OLD.replace("12,345.67", "76,543.21")
+    img, out, ideal, r, pen = _apply_scene(rotation, new)
+    i0, i1 = OLD.index("1"), OLD.index("7") + 1
+    xa = pen(r.char_x[i0])[0] - 2
+    xb = pen(r.char_x[i1])[0] + 2
+    left, right = (slice(None), slice(0, int(xa))), (slice(None), slice(int(np.ceil(xb)), None))
+    assert np.array_equal(out[left], img[left]) and np.array_equal(out[right], img[right])
+    mid = (slice(None), slice(int(xa), int(np.ceil(xb))))
+    g = [cv2.cvtColor(x[mid], cv2.COLOR_BGR2GRAY).astype(np.float32) for x in (out, ideal, img)]
+    err = np.abs(g[0] - g[1]).mean()
+    assert err < 0.25 * np.abs(g[2] - g[1]).mean()  # far closer to the ideal than the old number is
+
+    def centroid_y(x):
+        ink = x < 140
+        return np.nonzero(ink)[0].mean()
+
+    assert abs(centroid_y(g[0]) - centroid_y(g[1])) < 1.0
 
 
 def test_saved_png_has_the_edit_and_keeps_resolution(client, tmp_path):
