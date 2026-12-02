@@ -39,3 +39,4 @@ src-tauri/gen/schemas/
 # Sidecar build output
 packaging/build/
 packaging/dist/
+release/

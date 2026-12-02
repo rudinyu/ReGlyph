@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ask, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { ask, message, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
@@ -8,7 +8,8 @@ import { stepZoom, type ZoomMode } from "./canvas/zoom";
 import type { PickMode } from "./canvas/PageView";
 import { quantiseScale } from "./canvas/tiles";
 import {
-  call, core, ErrorCode, exitApp, launchConfig, onCoreFailed, onCoreRestarted, RpcError, setUnsaved, type DocumentInfo,
+  call, core, ErrorCode, exitApp, launchConfig, onCoreFailed, onCoreRestarted, RpcError, setMenuLocale, setUnsaved,
+  takeOpenRequests, updates, type DocumentInfo,
 } from "./rpc/client";
 import type { Changes, FindMatch, History, OcrLine, Selection } from "./rpc/protocol.gen";
 import { EditPopover } from "./edit/EditPopover";
@@ -17,7 +18,7 @@ import { OcrPopover } from "./edit/OcrPopover";
 import { SearchPanel } from "./edit/SearchPanel";
 import { userRectToCss, viewToUser } from "./edit/geometry";
 import { runBench } from "./bench";
-import { t } from "./i18n";
+import { locale, t } from "./i18n";
 
 const EXTENSIONS = ["pdf", "png", "jpg", "jpeg", "tif", "tiff", "webp", "bmp"];
 const PROJECT_EXT = "reglyph";
@@ -64,6 +65,8 @@ export function App() {
   const [searching, setSearching] = useState(false);
   const [hits, setHits] = useState<FindMatch[]>([]);
   const view = useRef<DocumentViewHandle>(null);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
   const current = useRef<{ info: DocumentInfo | null; path: string | null }>({ info: null, path: null });
   current.current = { info, path };
 
@@ -133,15 +136,21 @@ export function App() {
     }
   }, [applyChanges]);
 
-  const openAny = useCallback((p: string) => {
+  const openAny = useCallback(async (p: string) => {
+    // Opening another file drops the current edits: ask first (Finder, drag and drop, ⌘O alike).
+    if (dirtyRef.current) {
+      if (!(await ask(t("unsavedOpen"), { title: t("unsavedTitle"), kind: "warning" }))) return;
+      await discardRecovery();
+      setDirty(false);
+    }
     if (p.toLowerCase().endsWith(`.${PROJECT_EXT}`)) void openProject(p);
     else void openPath(p);
-  }, [openPath, openProject]);
+  }, [openPath, openProject, discardRecovery]);
 
   const pickFile = useCallback(async () => {
     const p = await openDialog({ title: t("openTitle"), multiple: false, directory: false,
                                  filters: [{ name: t("fileFilter"), extensions: [...EXTENSIONS, PROJECT_EXT] }] });
-    if (typeof p === "string") openAny(p);
+    if (typeof p === "string") void openAny(p);
   }, [openAny]);
 
   const ocrAt = useCallback(async (d: DocumentInfo, pg: number, x: number, y: number) => {
@@ -247,6 +256,52 @@ export function App() {
     });
   }, [openPath]);
 
+  // Files the OS asked us to open (Finder double-click, "Open With", a second launch on Windows).
+  useEffect(() => {
+    void setMenuLocale(locale).catch(() => undefined);
+    void takeOpenRequests().then((ps) => { const p = ps[ps.length - 1]; if (p) void openAny(p); });
+    const sub = listen<string>("app://open-file", (ev) => void openAny(ev.payload));
+    return () => { void sub.then((u) => u()); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Updates: on demand from the menu; automatically only if the user turned it on.
+  const checkForUpdates = useCallback(async (manual: boolean) => {
+    try {
+      const st = await updates.status();
+      if (!st.configured) {
+        if (manual) await message(t("updatesNotConfigured"), { title: t("updateTitle"), kind: "info" });
+        return;
+      }
+      const r = await updates.check();
+      if (!r.available) {
+        if (manual) await message(t("upToDate", { current: st.current_version }), { title: t("updateTitle"), kind: "info" });
+        return;
+      }
+      const go = await ask(t("updateAvailable", { version: r.version ?? "", current: st.current_version }),
+                           { title: t("updateTitle"), kind: "info" });
+      if (!go) return;
+      if (dirtyRef.current) {
+        if (!(await ask(t("unsavedClose"), { title: t("unsavedTitle"), kind: "warning" }))) return;
+        await discardRecovery();
+      }
+      await setUnsaved(false);
+      await updates.install();  // restarts the app when done
+    } catch (e) {
+      if (manual) setBanner({ kind: "error", text: t("updateFailed", { msg: String(e) }) });
+    }
+  }, [discardRecovery]);
+  useEffect(() => {
+    const subs = [
+      listen("app://check-updates", () => void checkForUpdates(true)),
+      listen<{ done: number; total: number | null }>("app://update-progress", (ev) => {
+        const { done, total } = ev.payload;
+        setBanner({ kind: "info", text: t("updateDownloading", { pct: total ? Math.round((100 * done) / total) : "…" }) });
+      }),
+    ];
+    void updates.status().then((st) => { if (st.auto_due) void checkForUpdates(false); }).catch(() => undefined);
+    return () => { subs.forEach((s) => void s.then((u) => u())); };
+  }, [checkForUpdates]);
+
   // Core supervision: reopen the document after a restart and re-request tiles.
   useEffect(() => {
     const subs = [
@@ -269,7 +324,7 @@ export function App() {
       else if (p.type === "drop") {
         setDragging(false);
         const file = p.paths.find((f) => [...EXTENSIONS, PROJECT_EXT].includes(f.split(".").pop()?.toLowerCase() ?? ""));
-        if (file) openAny(file);
+        if (file) void openAny(file);
         else if (p.paths[0]) setBanner({ kind: "error", text: t("errUnsupported", { name: baseName(p.paths[0]) }) });
       }
     });
@@ -299,8 +354,6 @@ export function App() {
   }, [pickFile, zoomBy, undo, redo, saveAs, saveProject]);
 
   // Ask before closing the window with unsaved edits.
-  const dirtyRef = useRef(false);
-  dirtyRef.current = dirty;
   useEffect(() => { void setUnsaved(dirty).catch(() => undefined); }, [dirty]);
   useEffect(() => {
     const sub = listen("app://quit-requested", async () => {

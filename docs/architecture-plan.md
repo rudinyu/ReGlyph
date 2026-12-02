@@ -464,6 +464,7 @@ class EditSession(Protocol):             # GUI 唯一使用的入口
 - **命令列介面**：同一個核心可無介面執行（`reglyph edit in.pdf --find ... --replace ...`），方便測試，也是開源社群常見的需求。
 - **第 7 階段實作（2026-12-02）**：`find` 以一對一的字元對應正規化，所以比對位置即原文位置；`replace_all` 先檢查全部（批次預覽）再只取代通過的部分，合為一步 Undo。CLI 為 `reglyph find／edit／info`，打包後由 sidecar 執行檔帶子指令提供。
 - **第 8 階段實作（2026-12-02）**：以 `tools/bench.py` 量測後最佳化，沒有用到 GPU 或 Rust：Inverse Rendering 每個候選約 0.26 秒（接近第 7 節 100–200 ms 的目標；原 1.5–2.7 秒），字型比對改用 FreeType 渲染後一行 0.2–0.7 秒，不需預先計算結構特徵；文字磚塊以灰階 PNG 無損編碼，約快三倍。效能基準依機器保存基準值，退步超過 15% 即報警（第 14 節）。細節見 `docs/roadmap.md`。
+- **第 9 階段實作（2026-12-02）**：自動更新依第 15 節第 5 點實作，但**自動檢查預設關閉**、由使用者在選單開啟（產品須可完全離線）；只有發行腳本帶入公鑰的版本能更新，並啟用 `requireSignedVersion` 防降級。Windows 安裝程式只登記 `.reglyph`，不登記 PDF 與圖片（Tauri 的 NSIS 會把登記的副檔名設為預設程式）。第 15 節管線的授權審查改為 `tools/license_audit.py`（同時產生 SBOM），並納入本機檢查。DMG 改以 `hdiutil` 製作。細節見 `docs/roadmap.md` 與 `docs/packaging.md`。
 
 ## 11. Repository Directory Structure
 

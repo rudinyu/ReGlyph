@@ -2,7 +2,9 @@
 
 本專案採 AGPL-3.0-or-later。每新增一個相依套件，都要在這裡記錄版本、授權與用途；與 AGPL-3.0 不相容（例如只限 GPL-2.0）的套件不得引入。
 
-最後更新：2026-12-02（第 5 階段）
+最後更新：2026-12-02（第 9 階段）
+
+發行的每個元件（Python、Rust、JavaScript、模型）由 `tools/license_audit.py` 依第 16 節的相容表自動檢查，並產生 CycloneDX SBOM；`tools/check.sh` 每次都會執行。下表只列直接相依與重要的間接相依，完整清單見 SBOM。
 
 ## core/（Python 3.12，uv 管理）
 
@@ -83,6 +85,9 @@
 | tauri-plugin-dialog | 2.9.0 | Apache-2.0 或 MIT | 開啟檔案對話框（第 1 階段） |
 | tauri-plugin-fs | 2.8.0 | Apache-2.0 或 MIT | tauri-plugin-dialog 的相依（未授予前端任何 fs 權限） |
 | rfd | 0.18.0 | MIT | tauri-plugin-dialog 使用的原生對話框 |
+| tauri-plugin-updater | 2.14.1 | Apache-2.0 或 MIT | 簽章驗證的自動更新（第 9 階段）；只有發行腳本建置、帶公鑰的版本才啟用 |
+| minisign-verify、reqwest、rustls、zip 等 | 依 Cargo.lock | MIT／Apache-2.0／ISC 等 | tauri-plugin-updater 的相依（下載與驗證更新包） |
+| tauri-plugin-single-instance | 2.5.5 | Apache-2.0 或 MIT | Windows／Linux：第二次啟動把檔案交給已開啟的視窗（第 9 階段；macOS 不使用） |
 
 pnpm 設定 `allowBuilds: esbuild: false`（`ui/pnpm-workspace.yaml`）：不執行 esbuild 的 postinstall 腳本，其二進位檔由 `@esbuild/<平台>` 套件提供。
 

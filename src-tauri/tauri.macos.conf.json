@@ -1,0 +1,59 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": [
+      "app"
+    ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "pdf"
+        ],
+        "name": "PDF Document",
+        "role": "Editor",
+        "rank": "Alternate",
+        "contentTypes": [
+          "com.adobe.pdf"
+        ]
+      },
+      {
+        "ext": [
+          "png",
+          "jpg",
+          "jpeg",
+          "tif",
+          "tiff",
+          "webp",
+          "bmp"
+        ],
+        "name": "Image",
+        "role": "Editor",
+        "rank": "Alternate",
+        "contentTypes": [
+          "public.png",
+          "public.jpeg",
+          "public.tiff",
+          "org.webmproject.webp",
+          "com.microsoft.bmp"
+        ]
+      },
+      {
+        "ext": [
+          "reglyph"
+        ],
+        "name": "ReGlyph Project",
+        "description": "ReGlyph edit project",
+        "role": "Editor",
+        "rank": "Owner",
+        "mimeType": "application/x-reglyph-project",
+        "exportedType": {
+          "identifier": "org.reglyph.project",
+          "conformsTo": [
+            "public.zip-archive",
+            "public.data"
+          ]
+        }
+      }
+    ]
+  }
+}

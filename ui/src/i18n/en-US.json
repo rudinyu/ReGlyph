@@ -116,5 +116,12 @@
  "status_conflict": "changed",
  "recoverTitle": "Unsaved edits",
  "recoverPrompt": "{name} has {n} unsaved edits from your last session. Restore them?",
- "replaceAll": "Replace all"
+ "replaceAll": "Replace all",
+ "unsavedOpen": "You have edits that are not saved. Open another file anyway?",
+ "updateAvailable": "ReGlyph {version} is available (you have {current}). Download and install it now? The app restarts when it is done.",
+ "updateTitle": "Software update",
+ "upToDate": "ReGlyph {current} is the latest version.",
+ "updatesNotConfigured": "This build cannot update itself. New versions are published on GitHub Releases.",
+ "updateFailed": "Could not check for updates: {msg}",
+ "updateDownloading": "Downloading update… {pct}%"
 }
