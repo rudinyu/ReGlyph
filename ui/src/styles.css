@@ -14,9 +14,21 @@
 html, body, #root { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
 .app { display: flex; flex-direction: column; height: 100%; }
 .toolbar { display: flex; gap: 8px; align-items: center; padding: 6px 10px; background: var(--chrome); border-bottom: 1px solid var(--border); font-size: 13px; }
-.toolbar input { flex: 1; min-width: 0; padding: 4px 6px; }
-.status { margin-left: auto; opacity: .7; white-space: nowrap; }
-.warn { padding: 4px 10px; background: #fff3c4; color: #5a4500; font-size: 12px; }
+.toolbar button { padding: 3px 9px; }
+.toolbar button[aria-pressed="true"] { font-weight: 600; }
+.sep { width: 1px; align-self: stretch; background: var(--border); margin: 0 2px; }
+.zoom { min-width: 3.5em; text-align: center; font-variant-numeric: tabular-nums; }
+.pager { display: inline-flex; gap: 4px; align-items: center; margin-left: 8px; }
+.pager input { width: 4em; text-align: right; padding: 2px 4px; font-variant-numeric: tabular-nums; }
+.status { margin-left: auto; opacity: .75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+button.link { background: none; border: none; color: inherit; text-decoration: underline; cursor: pointer; padding: 0 0 0 8px; }
+.banner { display: flex; align-items: center; gap: 8px; padding: 5px 10px; font-size: 12px; border-bottom: 1px solid var(--border); }
+.banner.info { background: #dcebff; color: #0b2f5c; }
+.banner.error { background: #ffd9d6; color: #6b0f08; }
+.banner.warn { background: #fff3c4; color: #5a4500; }
+.empty { flex: 1; display: grid; place-items: center; opacity: .6; font-size: 14px; padding: 24px; text-align: center; }
+.drop-overlay { position: fixed; inset: 8px; border: 3px dashed #4a7dff; border-radius: 10px; display: grid; place-items: center;
+  font-size: 18px; background: rgba(74, 125, 255, .08); pointer-events: none; }
 .scroller { flex: 1; overflow: auto; position: relative; }
 .page { position: absolute; left: 50%; background: #fff; box-shadow: var(--page-shadow); overflow: hidden; }
 .page img { position: absolute; display: block; user-select: none; -webkit-user-drag: none; }
