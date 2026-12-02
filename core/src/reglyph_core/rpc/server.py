@@ -349,6 +349,24 @@ def _worker_init() -> None:
     # Workers inherit fd 1; point it at stderr so nothing a worker (or MuPDF)
     # prints can corrupt the JSON-RPC stream.
     os.dup2(2, 1)
+    _exit_with_parent()
+
+
+def _exit_with_parent(poll_s: float = 0.5) -> None:
+    """Exit when the core that started this worker is gone.
+
+    A crashed or SIGKILLed core cannot stop its pool; without this the
+    workers (each holding open documents) would linger as orphans.
+    """
+    parent = os.getppid()
+
+    def watch() -> None:
+        while True:
+            time.sleep(poll_s)
+            if os.getppid() != parent:
+                os._exit(0)
+
+    threading.Thread(target=watch, name="parent-watch", daemon=True).start()
 
 
 def main() -> None:
