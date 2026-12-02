@@ -114,6 +114,9 @@ export function EditPopover({ info, selection, zoom, scale, onCommitted, onClose
         {check && check.text !== text && check.status === "ok" && (
           <div className="row small">{t("willWrite", { text: check.text })}</div>
         )}
+        {check?.status === "ok" && check.fallback_font && (
+          <div className="row small muted">{t("fallbackFont", { font: check.fallback_font })}</div>
+        )}
         {status && <div className={`row small status ${check?.status}`}>{status}</div>}
         {check?.status === "overflow" && (
           <label className="row small">

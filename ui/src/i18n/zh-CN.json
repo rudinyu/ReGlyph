@@ -76,5 +76,12 @@
  "ocrNone": "这里没有找到文字。",
  "ocrModelsMissing": "尚未安装 OCR 模型。",
  "ocrPageDone": "第 {n} 页：识别出 {lines} 行",
- "onePage": "1 页"
+ "onePage": "1 页",
+ "fallbackFont": "内嵌字体缺少的字，改用本机安装的 {font}。",
+ "fontsTitle": "相似的本机字体",
+ "fontsMatching": "搜索中…",
+ "fontsNone": "没有本机字体涵盖这些字",
+ "fontsClose": "前几名看起来几乎一样",
+ "fontsSize": "字号约 {pt} pt",
+ "notEmbeddable": "授权不允许嵌入 PDF"
 }
