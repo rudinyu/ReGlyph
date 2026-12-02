@@ -1,3 +1,6 @@
 minimumReleaseAgeExclude:
   - '@tanstack/react-virtual@3.14.31'
   - '@tanstack/virtual-core@3.19.16'
+allowBuilds:
+  # esbuild ships its binary in @esbuild/<platform>; its postinstall check is not needed.
+  esbuild: false

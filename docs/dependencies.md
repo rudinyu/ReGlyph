@@ -2,7 +2,7 @@
 
 本專案採 AGPL-3.0-or-later。每新增一個相依套件，都要在這裡記錄版本、授權與用途；與 AGPL-3.0 不相容（例如只限 GPL-2.0）的套件不得引入。
 
-最後更新：2026-12-01（Spike A、B、C）
+最後更新：2026-12-02（第 1 階段）
 
 ## core/（Python 3.12，uv 管理）
 
@@ -23,6 +23,12 @@
 | flatbuffers | 25.12.19 | Apache-2.0 | onnxruntime 的相依 | 間接 |
 | packaging | 26.4 | Apache-2.0 或 BSD-2-Clause | onnxruntime 的相依 | 間接 |
 | pymupdf-layout、pymupdf4llm | 2.2 | 空殼套件 | PyMuPDF 2.x 為了避免 pip 升級問題而保留，2.x 起不含程式碼 | 間接 |
+| pydantic | 2.14.4 | MIT | JSON-RPC 參數與結果的模型、驗證與 JSON Schema（第 10 節） | 直接（第 1 階段） |
+| pydantic-core | 2.50.5 | MIT | pydantic 的核心 | 間接 |
+| annotated-types、typing-inspection | 0.8.0、0.4.5 | MIT | pydantic 的相依 | 間接 |
+| typing-extensions | 4.16.0 | PSF-2.0 | pydantic 的相依 | 間接 |
+
+**sidecar 實際打包的內容**（`packaging/reglyph-core.spec`）：只收進核心實際 import 的模組。第 1 階段不含 onnxruntime、opencv、numpy、PIL、pyyaml、psutil，也排除 PyMuPDF wheel 內附的 `pymupdf/layout`（約 49 MB 的版面分析模型）與 `mupdf-devel` 標頭檔。第 3 階段加入 OCR 時再明確收進 onnxruntime。
 
 ### 開發與測試用（不隨產品發行）
 
@@ -35,6 +41,15 @@
 | charset-normalizer、iniconfig、pluggy、pygments | — | MIT / MIT / MIT / BSD-2-Clause | pytest 與 ReportLab 的相依 |
 | opencc | 1.4.2 | Apache-2.0 | 只用於 `tools/gen_testset` 產生平行的簡體測試文字與量測繁簡互換；產品中的 OpenCC 轉換是預設關閉的選用功能 |
 
+### 打包用（`packaging` 群組，只在建置時使用）
+
+| 套件 | 版本 | 授權 | 用途 |
+| --- | --- | --- | --- |
+| pyinstaller | 6.22.3 | GPL-2.0-or-later，附 bootloader 例外 | 把核心打包成 onedir sidecar。bootloader 例外允許以任何授權散布打包結果；且 GPL-2.0-or-later 與 AGPL-3.0 相容 |
+| pyinstaller-hooks-contrib | 2026.10 | GPL-2.0-or-later 或 Apache-2.0（依檔案） | PyInstaller 的套件 hook |
+| altgraph、macholib | 0.17.5、1.16.4 | MIT | PyInstaller 的相依（macOS 二進位檔分析） |
+| setuptools | 84.2.1 | MIT | PyInstaller 的相依 |
+
 ## ui/（React + TypeScript，pnpm 管理）
 
 | 套件 | 版本 | 授權 | 用途 | 類型 |
@@ -42,6 +57,8 @@
 | react、react-dom | 19.3.1 | MIT | 介面框架 | 執行期 |
 | @tanstack/react-virtual | 3.14.31 | MIT | 虛擬化頁面清單 | 執行期 |
 | @tauri-apps/api | 2.13.0 | Apache-2.0 或 MIT | 呼叫 Rust 指令 | 執行期 |
+| @tauri-apps/plugin-dialog | 2.9.0 | Apache-2.0 或 MIT | 開啟檔案對話框 | 執行期（第 1 階段） |
+| vitest | 5.1.2 | MIT | 前端單元測試 | 開發（第 1 階段） |
 | vite | 8.4.0 | MIT | 開發伺服器與打包 | 開發 |
 | @vitejs/plugin-react | 6.3.0 | MIT | Vite 的 React 外掛 | 開發 |
 | typescript | 7.0.2 | Apache-2.0 | 型別檢查 | 開發 |
@@ -57,6 +74,11 @@
 | tauri | 2.13.0 | Apache-2.0 或 MIT | 桌面外殼、WebView、自訂協定 |
 | tauri-build | 2.x | Apache-2.0 或 MIT | 建置腳本 |
 | serde、serde_json | 1.0.229、1.0.154 | Apache-2.0 或 MIT | JSON-RPC 訊息 |
+| tauri-plugin-dialog | 2.9.0 | Apache-2.0 或 MIT | 開啟檔案對話框（第 1 階段） |
+| tauri-plugin-fs | 2.8.0 | Apache-2.0 或 MIT | tauri-plugin-dialog 的相依（未授予前端任何 fs 權限） |
+| rfd | 0.18.0 | MIT | tauri-plugin-dialog 使用的原生對話框 |
+
+pnpm 設定 `allowBuilds: esbuild: false`（`ui/pnpm-workspace.yaml`）：不執行 esbuild 的 postinstall 腳本，其二進位檔由 `@esbuild/<平台>` 套件提供。
 
 ## tools/convert_models/（只在建置時使用，不隨產品發行）
 
