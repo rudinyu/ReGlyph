@@ -114,7 +114,8 @@ def _sha256(path: Path) -> str:
 
 
 class EditSession:
-    def __init__(self, source: Path, work_dir: Path, source_sha256: str | None = None, font_index=None):
+    def __init__(self, source: Path, work_dir: Path, source_sha256: str | None = None, font_index=None,
+                 recovery_path: Path | None = None):
         self.source = Path(source).resolve()
         self.source_sha256 = source_sha256 or _sha256(self.source)
         self.doc = pymupdf.open(str(self.source))
@@ -133,6 +134,9 @@ class EditSession:
         self._work_seq = 0
         self.work_path: Path = self.source  # workers read the original until the first edit
         self.signature_warning_acknowledged = False
+        # Unsaved edits are mirrored to a recovery project after every change, so a
+        # quit that bypasses the app (AppleScript, logout, a crash) loses nothing.
+        self.recovery_path = Path(recovery_path) if recovery_path else None
 
     def _fallbacks(self, doc):
         from ..fonts.embed import FallbackFonts
@@ -592,7 +596,26 @@ class EditSession:
         for pno in pages:
             self.page_rev[pno] = self.page_rev.get(pno, 0) + 1
         self._write_working_copy()
+        self._autosave()
         return ApplyReport(statuses, {p: self.page_rev[p] for p in pages})
+
+    def _autosave(self) -> None:
+        if self.recovery_path is None:
+            return
+        try:
+            if self.records:
+                self.recovery_path.parent.mkdir(parents=True, exist_ok=True)
+                self.save_project(self.recovery_path)
+            else:
+                self.recovery_path.unlink(missing_ok=True)
+        except OSError as e:  # recovery is best effort; never block an edit
+            import sys
+
+            print(f"[core] recovery autosave failed: {e}", file=sys.stderr, flush=True)
+
+    def discard_recovery(self) -> None:
+        if self.recovery_path is not None:
+            self.recovery_path.unlink(missing_ok=True)
 
     def _write_working_copy(self) -> None:
         self._work_seq += 1
@@ -663,6 +686,7 @@ class EditSession:
                 plain.unlink(missing_ok=True)
                 incremental = False
         os.replace(tmp, out)
+        self.discard_recovery()  # the edits are safe in the exported file now
         conflicts = [r.id for r in enabled if statuses.get(r.id) not in (None, "ok")]
         return {"path": str(out), "edits": len(enabled) - len(conflicts), "conflicts": conflicts,
                 "overflow": [r.id for r in enabled if r.allow_overflow],
@@ -696,6 +720,7 @@ class EditSession:
             else:
                 raise SessionError("unsupported", f"cannot save images as {ext or 'a file without extension'}")
         os.replace(tmp, out)
+        self.discard_recovery()
         conflicts = [r.id for r in enabled if self.statuses.get(r.id) not in (None, "ok")]
         return {"path": str(out), "edits": len(enabled) - len(conflicts), "conflicts": conflicts,
                 "overflow": [r.id for r in enabled if r.allow_overflow], "incremental": False,

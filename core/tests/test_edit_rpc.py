@@ -106,3 +106,62 @@ def test_images_have_no_native_text_selection(client, tmp_path):
     pix.save(str(tmp_path / "a.png"))
     doc = ok(client.call("session.open", path=str(tmp_path / "a.png")))["doc_id"]
     assert ok(client.call("edit.select", doc_id=doc, page=0, x=10, y=10))["selection"] is None
+
+
+def test_unsaved_edits_survive_a_core_that_was_killed(testset, tmp_path):
+    """A quit that bypasses the app (AppleScript, logout, crash) must not lose edits:
+    the next run offers them back."""
+    import signal
+
+    path, ann = testset["truetype_simple"]
+    cache = tmp_path / "cache" / "tiles"
+    c = Client(cache)
+    c.wait(lambda m: m.get("method") == "core.ready")
+    doc = ok(c.call("session.open", path=str(path)))["doc_id"]
+    x, y = char_point(ann, 0, TOTAL, "3")
+    sel = ok(c.call("edit.select", doc_id=doc, page=0, x=x, y=y))["selection"]
+    ok(c.call("edit.commit", doc_id=doc, selection=sel, text="1,000"))
+    c.p.send_signal(signal.SIGKILL)  # no chance to save anything
+    c.p.wait(5)
+
+    c2 = Client(cache)
+    try:
+        c2.wait(lambda m: m.get("method") == "core.ready")
+        info = ok(c2.call("session.open", path=str(path)))
+        assert info["recovery_edits"] == 1
+        ch = ok(c2.call("project.recover", doc_id=info["doc_id"]))
+        assert [e["new_text"] for e in ch["history"]["edits"]] == ["NT$ 1,000.00 元"]
+        out = tmp_path / "recovered.pdf"
+        ok(c2.call("session.save_as", doc_id=info["doc_id"], path=str(out)))
+        assert "NT$ 1,000.00 元" in pymupdf.open(str(out))[0].get_text()
+        # saved: nothing left to recover
+        again = ok(c2.call("session.open", path=str(path)))
+        assert again["recovery_edits"] == 0
+    finally:
+        c2.close()
+
+
+def test_discarding_recovery(testset, tmp_path):
+    path, ann = testset["truetype_simple"]
+    cache = tmp_path / "cache" / "tiles"
+    c = Client(cache)
+    c.wait(lambda m: m.get("method") == "core.ready")
+    doc = ok(c.call("session.open", path=str(path)))["doc_id"]
+    x, y = char_point(ann, 0, TOTAL, "3")
+    sel = ok(c.call("edit.select", doc_id=doc, page=0, x=x, y=y))["selection"]
+    ok(c.call("edit.commit", doc_id=doc, selection=sel, text="1,000"))
+    c.close()
+    c2 = Client(cache)
+    try:
+        c2.wait(lambda m: m.get("method") == "core.ready")
+        info = ok(c2.call("session.open", path=str(path)))
+        assert info["recovery_edits"] == 1
+        ok(c2.call("project.discard_recovery", doc_id=info["doc_id"]))
+    finally:
+        c2.close()
+    c3 = Client(cache)
+    try:
+        c3.wait(lambda m: m.get("method") == "core.ready")
+        assert ok(c3.call("session.open", path=str(path)))["recovery_edits"] == 0
+    finally:
+        c3.close()
