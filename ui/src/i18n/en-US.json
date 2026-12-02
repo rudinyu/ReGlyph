@@ -76,5 +76,12 @@
  "ocrNone": "No text found here.",
  "ocrModelsMissing": "OCR models are not installed.",
  "ocrPageDone": "Page {n}: {lines} lines recognised",
- "onePage": "1 page"
+ "onePage": "1 page",
+ "fallbackFont": "Characters missing from the embedded font come from the installed {font}.",
+ "fontsTitle": "Similar installed fonts",
+ "fontsMatching": "searching…",
+ "fontsNone": "no installed font covers this text",
+ "fontsClose": "the top fonts look practically the same",
+ "fontsSize": "size about {pt} pt",
+ "notEmbeddable": "its licence does not allow embedding it in a PDF"
 }

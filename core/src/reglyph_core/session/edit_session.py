@@ -106,14 +106,15 @@ def _sha256(path: Path) -> str:
 
 
 class EditSession:
-    def __init__(self, source: Path, work_dir: Path, source_sha256: str | None = None):
+    def __init__(self, source: Path, work_dir: Path, source_sha256: str | None = None, font_index=None):
         self.source = Path(source).resolve()
         self.source_sha256 = source_sha256 or _sha256(self.source)
         self.doc = pymupdf.open(str(self.source))
         if not self.doc.is_pdf:
             self.doc.close()
             raise SessionError("unsupported", "only PDF text can be edited in this version")
-        self.editor = PdfEditor(self.doc)
+        self.font_index = font_index
+        self.editor = PdfEditor(self.doc, self._fallbacks(self.doc))
         self.records: list[EditRecord] = []
         self.statuses: dict[str, str] = {}
         self._undo: list[_Cmd] = []
@@ -124,6 +125,11 @@ class EditSession:
         self._work_seq = 0
         self.work_path: Path = self.source  # workers read the original until the first edit
         self.signature_warning_acknowledged = False
+
+    def _fallbacks(self, doc):
+        from ..fonts.embed import FallbackFonts
+
+        return FallbackFonts(doc, self.font_index) if self.font_index is not None else None
 
     @property
     def is_signed(self) -> bool:
@@ -277,7 +283,7 @@ class EditSession:
     def _outcome_dict(o: EditOutcome, text: str) -> dict:
         return {"status": o.status.value, "detail": o.detail, "text": text,
                 "width_delta_pt": round(o.width_delta_pt, 3), "overflow_pt": round(o.overflow_pt, 3),
-                "missing": o.missing}
+                "missing": o.missing, "fallback_font": o.fallback_font}
 
     def commit(self, sel: Selection, new_text: str, layout: str | None = None,
                allow_overflow: bool = False) -> tuple[dict, ApplyReport]:
@@ -412,7 +418,7 @@ class EditSession:
                 # incremental update (plan section 4, step 7).
                 shutil.copyfile(self.source, tmp)
                 d = pymupdf.open(str(tmp))
-                ed = PdfEditor(d)
+                ed = PdfEditor(d, self._fallbacks(d))
                 statuses = self._apply_records(ed, {r.page for r in enabled})
                 if xmp:
                     d.set_xml_metadata(add_edit_record(d.get_xml_metadata(), __version__, len(enabled), _now()))
