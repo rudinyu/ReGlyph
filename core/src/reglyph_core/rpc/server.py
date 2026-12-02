@@ -297,7 +297,8 @@ class Server:
         rev = d.rev(p.page)
         if p.rev < rev:
             raise RpcFailure(ErrorCode.STALE, "page changed; request the new revision")
-        spec = TileSpec(d.render_path, d.key, p.page, p.scale, p.tx, p.ty, p.tile_px, p.fmt, rev)
+        spec = TileSpec(d.render_path, d.key, p.page, p.scale, p.tx, p.ty, p.tile_px, p.fmt, rev,
+                        d.session.token if d.session and rev else "")
         hit = self.cache.hit(spec.file_name())
         if hit is not None:  # cheap stat + utime, answer inline
             self.stats["cached"] += 1
