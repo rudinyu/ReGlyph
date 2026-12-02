@@ -1,0 +1,126 @@
+"""OCR in its own worker process pool (separate from tile rendering, plan section 2).
+
+Each worker loads the models once. A job renders the requested page region
+from the document file, runs detection + recognition, and returns lines in
+PDF user space (plan section 9: coordinates outside the imaging subsystem are
+user space).
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from dataclasses import dataclass
+
+_pipeline = None
+_docs: dict[str, object] = {}
+
+
+@dataclass(frozen=True)
+class OcrJob:
+    path: str  # file the page is rendered from (working copy for edited PDFs)
+    page: int
+    rect_mu: tuple[float, float, float, float] | None  # MuPDF page space; None = whole page
+    scale: float | None  # px per pt; None = native resolution for images, 300 dpi otherwise
+    point_mu: tuple[float, float] | None = None  # recognise only the line under this point (a click)
+
+
+def init_worker() -> None:
+    os.dup2(2, 1)  # nothing printed may reach the JSON-RPC stream
+    from ..rpc.server import _exit_with_parent
+
+    _exit_with_parent()
+
+
+def _pipe():
+    global _pipeline
+    if _pipeline is None:
+        from ..ocr.models import find_models
+        from ..ocr.pipeline import OcrPipeline
+
+        models = find_models()
+        if models is None:
+            raise FileNotFoundError("OCR models not found (run tools/convert_models/convert.py)")
+        _pipeline = OcrPipeline(models)
+    return _pipeline
+
+
+def warm() -> dict:
+    """Load the models and run one small inference (Core ML compiles on first use)."""
+    import numpy as np
+
+    t = time.perf_counter()
+    p = _pipe()
+    img = np.full((64, 256, 3), 255, np.uint8)
+    p.recognize_quads(img, [np.array([[4, 8], [250, 8], [250, 56], [4, 56]], np.float32)])
+    return {"ms": round((time.perf_counter() - t) * 1000), "models": p.models.id,
+            "providers": p.models.rec_providers}
+
+
+def _doc(path: str):
+    import pymupdf
+
+    d = _docs.pop(path, None) or pymupdf.open(path)
+    while len(_docs) >= 2:
+        _docs.pop(next(iter(_docs))).close()
+    _docs[path] = d
+    return d
+
+
+def _line_at(quads, pt, slack_px: float = 6.0):
+    """The detected line containing pt (or the nearest one within ``slack_px``)."""
+    import cv2
+
+    best = None
+    for q in quads:
+        d = cv2.pointPolygonTest(q.reshape(-1, 1, 2), pt, True)  # > 0 inside, distance otherwise
+        if d >= -slack_px and (best is None or d > best[0]):
+            best = (d, q)
+    return [best[1]] if best else []
+
+
+def run(job: OcrJob) -> dict:
+    import cv2
+    import numpy as np
+    import pymupdf
+
+    t0 = time.perf_counter()
+    doc = _doc(job.path)
+    page = doc[job.page]
+    clip = pymupdf.Rect(job.rect_mu) & page.rect if job.rect_mu else page.rect
+    if job.scale:
+        scale = job.scale
+    elif not doc.is_pdf:
+        imgs = page.get_images()  # an image document: one image filling the page
+        scale = (doc.extract_image(imgs[0][0])["width"] / page.rect.width) if imgs else 300 / 72
+        scale = min(max(scale, 1.0), 6.0)
+    else:
+        scale = 300 / 72
+    pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip, alpha=False)
+    img = np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w, pix.n)
+    img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR if pix.n == 3 else cv2.COLOR_GRAY2BGR)
+    t1 = time.perf_counter()
+    pipe = _pipe()
+    quads = pipe.detect(img)
+    if job.point_mu is not None:
+        px = ((job.point_mu[0] - clip.x0) * scale, (job.point_mu[1] - clip.y0) * scale)
+        quads = _line_at(quads, px)
+    lines = pipe.recognize_quads(img, quads)
+    t2 = time.perf_counter()
+    inv = ~pymupdf.Matrix(page.transformation_matrix)
+
+    def to_user(p):
+        q = pymupdf.Point(clip.x0 + p[0] / scale, clip.y0 + p[1] / scale) * inv
+        return [round(q.x, 2), round(q.y, 2)]
+
+    def quad(q):
+        return [to_user(p) for p in q]
+
+    out = []
+    for ln in lines:
+        out.append({"text": ln.text, "quad": quad(ln.quad), "confidence": ln.confidence,
+                    "orientation": ln.orientation, "reading_order": ln.reading_order,
+                    "chars": [{"char": c.char, "quad": quad(c.quad), "confidence": c.confidence}
+                              for c in ln.chars]})
+    return {"lines": out, "scale": scale, "render_ms": round((t1 - t0) * 1000),
+            "ocr_ms": round((t2 - t1) * 1000), "models": _pipe().models.id}

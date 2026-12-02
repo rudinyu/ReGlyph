@@ -64,4 +64,7 @@ def probe(path: Path) -> dict:
                           [round(v, 6) + 0.0 for v in (inv.a, inv.b, inv.c, inv.d, inv.e, inv.f)],
                           [round(v, 6) + 0.0 for v in (tm.a, tm.b, tm.c, tm.d, tm.e, tm.f)]))
         signed = bool(doc.is_pdf and doc.get_sigflags() > 0)
-    return {"kind": kind, "pages": pages, "is_signed": signed}
+        first = doc[0]
+        # A PDF whose first page is an image with no text layer is probably a scan.
+        scanned = bool(doc.is_pdf and first.get_images() and not first.get_text("text").strip())
+    return {"kind": kind, "pages": pages, "is_signed": signed, "scanned": scanned}
