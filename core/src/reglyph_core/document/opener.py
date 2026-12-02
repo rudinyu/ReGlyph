@@ -1,0 +1,61 @@
+"""Open a file as a viewable document (PDF or raster image).
+
+Runs on the request thread pool, never on the dispatch thread: hashing a
+large file takes hundreds of milliseconds.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Callable
+from pathlib import Path
+
+from ..rpc.protocol import ErrorCode, RpcFailure
+
+PDF_SUFFIXES = {".pdf"}
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp"}
+_CHUNK = 1 << 20
+
+
+def content_key(path: Path, progress: Callable[[int, int], None] | None = None,
+                cancelled: Callable[[], bool] | None = None) -> str:
+    """SHA-256 prefix of the file content: stable cache key across renames."""
+    total = path.stat().st_size
+    h = hashlib.sha256()
+    done = 0
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(_CHUNK), b""):
+            h.update(chunk)
+            done += len(chunk)
+            if cancelled and cancelled():
+                raise RpcFailure(ErrorCode.CANCELLED, "cancelled")
+            if progress and (done // _CHUNK) % 32 == 0:
+                progress(done, total)
+    return h.hexdigest()[:16]
+
+
+def probe(path: Path) -> dict:
+    """Page sizes and flags. Raises RpcFailure for files the core cannot show."""
+    import pymupdf
+
+    if not path.exists():
+        raise RpcFailure(ErrorCode.NOT_FOUND, f"file not found: {path.name}")
+    if not path.is_file():
+        raise RpcFailure(ErrorCode.UNSUPPORTED, f"not a file: {path.name}")
+    suffix = path.suffix.lower()
+    if suffix not in PDF_SUFFIXES | IMAGE_SUFFIXES:
+        raise RpcFailure(ErrorCode.UNSUPPORTED, f"unsupported file type: {suffix or '(none)'}",
+                         {"suffix": suffix})
+    try:
+        doc = pymupdf.open(str(path))
+    except Exception as e:  # noqa: BLE001  MuPDF raises several types for bad files
+        raise RpcFailure(ErrorCode.UNSUPPORTED, f"cannot open {path.name}: {e}") from e
+    with doc:
+        if doc.needs_pass:
+            raise RpcFailure(ErrorCode.NEEDS_PASSWORD, f"{path.name} is password protected")
+        if doc.page_count == 0:
+            raise RpcFailure(ErrorCode.UNSUPPORTED, f"{path.name} has no pages")
+        kind = "pdf" if doc.is_pdf and suffix in PDF_SUFFIXES else "image"
+        pages = [(round(p.rect.width, 3), round(p.rect.height, 3)) for p in doc]
+        signed = bool(doc.is_pdf and doc.get_sigflags() > 0)
+    return {"kind": kind, "pages": pages, "is_signed": signed}

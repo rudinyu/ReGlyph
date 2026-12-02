@@ -1,1 +1,25 @@
-{ "open": "開啟", "pathPlaceholder": "PDF 檔案路徑", "pages": "{n} 頁", "loading": "載入中…", "coreStarting": "核心啟動中…", "error": "錯誤：{msg}", "signedWarning": "此文件已數位簽章，修改後簽章將失效。" }
+{
+ "open": "開啟",
+ "openTitle": "開啟 PDF 或圖片",
+ "fileFilter": "PDF 與圖片",
+ "zoomIn": "放大",
+ "zoomOut": "縮小",
+ "fitWidth": "符合寬度",
+ "page": "頁",
+ "pageOf": "／{total}",
+ "pages": "{n} 頁",
+ "loading": "正在開啟 {name}…",
+ "hashing": "正在開啟 {name}… {pct}%",
+ "cancel": "取消",
+ "dismiss": "關閉",
+ "coreStarting": "核心啟動中…",
+ "coreRestarted": "ReGlyph 核心意外停止，已自動重新啟動。",
+ "coreFailed": "ReGlyph 核心一再停止（{reason}），請重新啟動 ReGlyph。",
+ "errNotFound": "找不到檔案：{name}",
+ "errUnsupported": "ReGlyph 無法開啟這個檔案：{name}",
+ "errPassword": "{name} 有密碼保護，目前尚不支援有密碼的檔案。",
+ "error": "錯誤：{msg}",
+ "signedWarning": "此文件已數位簽章，修改後簽章將失效。",
+ "emptyHint": "把 PDF 或圖片拖曳到這裡，或按 {key} 開啟檔案。",
+ "dropHere": "放開以開啟"
+}
