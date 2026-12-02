@@ -16,6 +16,12 @@ with punctuation the full-size reading missed: PP-OCRv5 drops the centred
 Taiwanese 、 in sharp, large crops (phase 10 dataset: 46 of 56 missed at
 300 dpi, 12 of 56 at 150 dpi).
 
+Punctuation the greedy CTC decode dropped is restored from the model's own
+evidence (``restore_punct``): a CJK line where one gap is a full character
+cell wider than the line's pitch, with 、。， probable in that gap at either
+scale, gets the mark back; a "·" the model nearly read as "。" becomes "。"
+(Taiwanese fonts centre 。). Restored marks are flagged, with what was read.
+
 A small lexicon fixes look-alike misreadings that make no word in context
 (騰本 -> 謄本); the corrected characters keep a flag and the original
 reading as an alternative, so the user sees them.
@@ -33,14 +39,79 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .ppocr_onnx import PpOcrDetector, PpOcrRecognizer, RecResult
+from .ppocr_onnx import CTC_STRIDE, PUNCT_CLASSES, PpOcrDetector, PpOcrRecognizer, RecChar, RecResult
 
-PIPELINE_VERSION = 2  # bump when the same image can give different text (OCR caches are keyed by it)
+PIPELINE_VERSION = 3  # bump when the same image can give different text (OCR caches are keyed by it)
 HALF_SCALE_MIN_H = 36  # crops at least this tall are also read at half size
 PUNCT = set("、，。；：·,.;:")
 # (misread, corrected): only where the misread is not a word.
 LEXICON = [("騰本", "謄本"), ("騰寫", "謄寫"), ("騰錄", "謄錄"), ("騰抄", "謄抄"), ("騰印", "謄印")]
 FLAG_LEXICON = "lexicon"
+FLAG_PUNCT = "restored_punctuation"
+PUNCT_MIN_P = 0.1  # a dropped mark: the model's probability somewhere in the gap
+PUNCT_GAP = 1.6  # ... and the gap is this many times the line's character pitch
+DOT_TO_STOP_P = 0.25  # "·" read where "。" was nearly as likely
+FLAGGED_MAX_CONF = 0.79  # below the app's low-confidence line, so corrected characters are shown
+
+
+def _wide(c: str) -> bool:
+    import unicodedata
+
+    return unicodedata.east_asian_width(c) in ("W", "F") and c not in PUNCT_CLASSES
+
+
+def _gap_punct(results: list[RecResult], f0: int, f1: int) -> tuple[str, float]:
+    best, p = "", 0.0
+    for r in results:
+        if r.punct is None or f1 <= f0:
+            continue
+        seg = r.punct[f0:min(f1, len(r.punct))]
+        if seg.size:
+            k = int(seg.max(0).argmax())
+            if float(seg[:, k].max()) > p:
+                best, p = PUNCT_CLASSES[k], float(seg[:, k].max())
+    return best, p
+
+
+def restore_punct(r: RecResult, others: list[RecResult] = ()) -> list[tuple[RecChar, tuple[str, ...] | None]]:
+    """The reading's characters, with dropped CJK punctuation put back.
+
+    Returns (char, alternatives) pairs; alternatives is None for characters
+    as read and a tuple (what was read; empty for an inserted mark) for
+    restored ones. ``others``: readings of the same crop at another scale
+    (same frame grid: every crop is resized to the model's height)."""
+    out: list[tuple[RecChar, tuple[str, ...] | None]] = [(c, None) for c in r.chars]
+    if r.punct is None or len(r.frames) != len(r.chars):
+        return out
+    results = [r, *[o for o in others if o.punct is not None]]
+    starts = [f[0] for f in r.frames]
+    pitches = [starts[i + 1] - starts[i] for i in range(len(r.chars) - 1)
+               if _wide(r.chars[i].char) and _wide(r.chars[i + 1].char)]
+    for i, c in enumerate(r.chars):
+        if c.char == "·" and i and _wide(r.chars[i - 1].char):
+            f0, f1 = r.frames[i]
+            mark, p = _gap_punct(results, f0, f1)
+            if mark == "。" and p >= DOT_TO_STOP_P:
+                out[i] = (RecChar("。", min(p, FLAGGED_MAX_CONF), c.x0, c.x1), ("·",))
+    if len(pitches) < 2:
+        return out
+    pitch = float(np.median(pitches))
+    restored = []
+    for i in range(len(r.chars) - 1):
+        a, b = r.chars[i], r.chars[i + 1]
+        if not _wide(a.char) or b.char in PUNCT or b.char.isspace():
+            continue
+        if starts[i + 1] - starts[i] < PUNCT_GAP * pitch:
+            continue
+        f0, f1 = r.frames[i][1], r.frames[i + 1][0]
+        mark, p = _gap_punct(results, f0, f1)
+        if p >= PUNCT_MIN_P:
+            x0 = f0 * CTC_STRIDE * r.scale
+            x1 = f1 * CTC_STRIDE * r.scale
+            restored.append((i + 1, (RecChar(mark, min(p, FLAGGED_MAX_CONF), x0, x1), ())))
+    for k, item in reversed(restored):
+        out.insert(k, item)
+    return out
 
 
 def _strip_punct(t: str) -> str:
@@ -77,7 +148,7 @@ def apply_lexicon(chars: list[OcrChar]) -> list[OcrChar]:
             for k, (a, b) in enumerate(zip(wrong, right)):
                 if a != b:
                     c = out[start + k]
-                    out[start + k] = OcrChar(b, c.quad, min(c.confidence, 0.79), (*c.flags, FLAG_LEXICON), (a,))
+                    out[start + k] = OcrChar(b, c.quad, min(c.confidence, FLAGGED_MAX_CONF), (*c.flags, FLAG_LEXICON), (a,))
             start = text.find(wrong, start + 1)
     return out
 
@@ -306,18 +377,26 @@ class OcrPipeline:
             ids = order[k:k + batch]
             results = self.rec.recognize_batch([crops[i] for i in ids])
             widths = {i: crops[i].shape[1] for i in ids}
+            others: dict[int, list[RecResult]] = {n: [] for n in range(len(ids))}
             big = [n for n, i in enumerate(ids) if crops[i].shape[0] >= HALF_SCALE_MIN_H]
             if big:
                 halves = [cv2.resize(crops[ids[n]], None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA) for n in big]
                 for n, h_img, h in zip(big, halves, self.rec.recognize_batch(halves)):
                     if better_reading(results[n], h):
+                        others[n].append(results[n])
                         results[n] = h
                         widths[ids[n]] = h_img.shape[1]
-            for i, r in zip(ids, results):
+                    else:
+                        others[n].append(h)
+            for n, (i, r) in enumerate(zip(ids, results)):
                 q = quads[i]
                 lf, rt, tp, bt = ink_extent(crops[i])
-                cq = [sub_quad(q, max(lf, c.x0 / widths[i]), min(rt, c.x1 / widths[i]), tp, bt) for c in r.chars]
-                chars = apply_lexicon([OcrChar(c.char, cqq, round(c.confidence, 4)) for c, cqq in zip(r.chars, cq)])
+                chars = []
+                for c, alts in restore_punct(r, others[n]):
+                    cq = sub_quad(q, max(lf, c.x0 / widths[i]), min(rt, c.x1 / widths[i]), tp, bt)
+                    flags = () if alts is None else (FLAG_PUNCT,)
+                    chars.append(OcrChar(c.char, cq, round(c.confidence, 4), flags, alts or ()))
+                chars = apply_lexicon(chars)
                 text = "".join(c.char for c in chars)
                 lines[i] = OcrLine(text, sub_quad(q, lf, rt, tp, bt), round(r.confidence, 4), tuple(chars), 0, i)
         return [ln for ln in lines if ln is not None and
