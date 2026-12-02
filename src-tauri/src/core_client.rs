@@ -29,6 +29,8 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_RESTARTS: usize = 3;
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
 const LOG_ROTATE_BYTES: u64 = 5 * 1024 * 1024;
+/// How long a core gets to exit on its own after stdin closes.
+const GRACEFUL_EXIT: Duration = Duration::from_secs(2);
 
 /// How to start the core.
 #[derive(Clone, Debug)]
@@ -66,7 +68,7 @@ impl CoreCommand {
 }
 
 pub struct Core {
-    stdin: Mutex<ChildStdin>,
+    stdin: Mutex<Option<ChildStdin>>,
     pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Reply>>>>,
     next_id: AtomicU64,
     child: Mutex<Child>,
@@ -133,7 +135,7 @@ impl Core {
                 on_exit();
             }
         })?;
-        Ok(Core { stdin: Mutex::new(stdin), pending, next_id: AtomicU64::new(1), child: Mutex::new(child), stopping })
+        Ok(Core { stdin: Mutex::new(Some(stdin)), pending, next_id: AtomicU64::new(1), child: Mutex::new(child), stopping })
     }
 
     pub fn call(&self, method: &str, params: Value) -> Reply {
@@ -148,8 +150,12 @@ impl Core {
         self.pending.lock().unwrap().insert(id, tx);
         let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
         {
-            let mut w = self.stdin.lock().unwrap();
-            if writeln!(w, "{line}").and_then(|_| w.flush()).is_err() {
+            let mut guard = self.stdin.lock().unwrap();
+            let sent = match guard.as_mut() {
+                Some(w) => writeln!(w, "{line}").and_then(|_| w.flush()).is_ok(),
+                None => false,
+            };
+            if !sent {
                 self.pending.lock().unwrap().remove(&id);
                 return Err(json!({"code": ERR_CORE_EXITED, "message": "core not running"}));
             }
@@ -160,10 +166,24 @@ impl Core {
         })
     }
 
-    /// Stop the sidecar now (app exit does not run destructors of managed state).
+    /// Stop the sidecar (app exit does not run destructors of managed state).
+    ///
+    /// Closing stdin lets the core shut down its worker pool and exit; only a
+    /// core that does not exit within `GRACEFUL_EXIT` is killed. Killing first
+    /// would orphan the core's render workers.
     pub fn shutdown(&self) {
-        self.stopping.store(true, Ordering::SeqCst);
+        if self.stopping.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.stdin.lock().unwrap().take(); // EOF on the core's stdin
         let mut child = self.child.lock().unwrap();
+        let deadline = Instant::now() + GRACEFUL_EXIT;
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = child.kill();
         let _ = child.wait();
     }

@@ -56,11 +56,12 @@ export const DocumentView = forwardRef<DocumentViewHandle, Props>(function Docum
     prevZoom.current = zoom;
     if (!el || old === zoom) { v.measure(); return; }
     const ratio = zoom / old;
+    const atTop = el.scrollTop <= 1; // e.g. just opened: fit-width settles on the real width
     const anchorY = el.scrollTop + el.clientHeight / 2;
     const anchorX = el.scrollLeft + el.clientWidth / 2;
     v.measure();
-    el.scrollTop = (anchorY - PAD) * ratio + PAD - el.clientHeight / 2;
-    el.scrollLeft = anchorX * ratio - el.clientWidth / 2;
+    if (!atTop) el.scrollTop = (anchorY - PAD) * ratio + PAD - el.clientHeight / 2;
+    el.scrollLeft = Math.max(0, anchorX * ratio - el.clientWidth / 2);
   }, [zoom]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { onZoom?.(zoom); }, [zoom, onZoom]);
