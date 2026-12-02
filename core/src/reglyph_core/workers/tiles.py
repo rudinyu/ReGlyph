@@ -12,7 +12,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-_docs: dict[str, object] = {}
+_docs: dict[str, object] = {}  # path -> open pymupdf.Document, least recent first
 
 
 @dataclass(frozen=True)
@@ -31,13 +31,18 @@ class TileSpec:
         return f"{self.doc_key}/p{self.page:05d}_s{s}_t{self.tx}_{self.ty}_{self.tile_px}.{self.fmt}"
 
 
+MAX_OPEN_DOCS = 4  # per worker; older documents are closed first
+
+
 def _doc(path: str):
     import pymupdf
 
-    d = _docs.get(path)
+    d = _docs.pop(path, None)
     if d is None:
         d = pymupdf.open(path)
-        _docs[path] = d
+        while len(_docs) >= MAX_OPEN_DOCS:
+            _docs.pop(next(iter(_docs))).close()
+    _docs[path] = d  # re-insert: dict order is the recency order
     return d
 
 

@@ -1,20 +1,29 @@
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { core, type DocumentInfo } from "../rpc/client";
 import { PageView } from "./PageView";
 import { quantiseScale } from "./tiles";
-
-const GAP = 16; // CSS px between pages
-const PAD = 24; // CSS px around the page column
+import { currentPage, GAP, PAD, resolveZoom, type ZoomMode } from "./zoom";
 
 export interface DocumentViewHandle {
   scroller: HTMLDivElement | null;
   visibleRange: () => [number, number];
   pageTop: (page: number) => number;
+  scrollToPage: (page: number) => void;
+}
+
+interface Props {
+  info: DocumentInfo;
+  mode: ZoomMode;
+  /** Bumped when the core restarts: remounts tiles so they are requested again. */
+  epoch: number;
+  onPageChange?: (page: number) => void;
+  onZoom?: (zoom: number) => void;
 }
 
 /** Virtualised vertical page list: only pages near the viewport are mounted. */
-export const DocumentView = forwardRef<DocumentViewHandle, { info: DocumentInfo }>(function DocumentView({ info }, ref) {
+export const DocumentView = forwardRef<DocumentViewHandle, Props>(function DocumentView(
+  { info, mode, epoch, onPageChange, onZoom }, ref) {
   const scroller = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
 
@@ -26,8 +35,8 @@ export const DocumentView = forwardRef<DocumentViewHandle, { info: DocumentInfo 
     return () => ro.disconnect();
   }, []);
 
-  const maxW = Math.max(...info.pages.map((p) => p.w));
-  const zoom = Math.max(0.1, (width - 2 * PAD) / maxW); // fit width
+  const maxW = useMemo(() => Math.max(...info.pages.map((p) => p.w)), [info]);
+  const zoom = resolveZoom(mode, width, maxW);
   const scale = quantiseScale(zoom * (window.devicePixelRatio || 1));
 
   const v = useVirtualizer({
@@ -39,8 +48,22 @@ export const DocumentView = forwardRef<DocumentViewHandle, { info: DocumentInfo 
     paddingEnd: PAD,
   });
 
-  // Re-measure when zoom changes (page heights are known exactly, no DOM measuring).
-  useEffect(() => { v.measure(); }, [zoom]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Keep the same spot of the same page in view when the zoom changes.
+  const prevZoom = useRef(zoom);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const old = prevZoom.current;
+    prevZoom.current = zoom;
+    if (!el || old === zoom) { v.measure(); return; }
+    const ratio = zoom / old;
+    const anchorY = el.scrollTop + el.clientHeight / 2;
+    const anchorX = el.scrollLeft + el.clientWidth / 2;
+    v.measure();
+    el.scrollTop = (anchorY - PAD) * ratio + PAD - el.clientHeight / 2;
+    el.scrollLeft = anchorX * ratio - el.clientWidth / 2;
+  }, [zoom]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => { onZoom?.(zoom); }, [zoom, onZoom]);
 
   const items = v.getVirtualItems();
   const first = items.length ? items[0].index : 0;
@@ -48,8 +71,26 @@ export const DocumentView = forwardRef<DocumentViewHandle, { info: DocumentInfo 
 
   // Tell the core what is on screen so it renders those tiles first and drops stale ones.
   useEffect(() => {
-    void core.setVisible(info.doc_id, first, last);
-  }, [info.doc_id, first, last]);
+    void core.setVisible(info.doc_id, first, last).catch(() => undefined);
+  }, [info.doc_id, first, last, epoch]);
+
+  // Report the page in the middle of the viewport.
+  const starts = useMemo(() => {
+    const s: number[] = [];
+    let y = PAD;
+    for (const p of info.pages) { s.push(y); y += p.h * zoom + GAP; }
+    return s;
+  }, [info, zoom]);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !onPageChange) return;
+    let raf = 0;
+    const update = () => { raf = 0; onPageChange(currentPage(starts, el.scrollTop, el.clientHeight)); };
+    const onScroll = () => { if (!raf) raf = requestAnimationFrame(update); };
+    update();
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => { el.removeEventListener("scroll", onScroll); if (raf) cancelAnimationFrame(raf); };
+  }, [starts, onPageChange]);
 
   useImperativeHandle(ref, () => ({
     scroller: scroller.current,
@@ -60,13 +101,18 @@ export const DocumentView = forwardRef<DocumentViewHandle, { info: DocumentInfo 
       return vis.length ? [vis[0].index, vis[vis.length - 1].index] : [0, -1];
     },
     pageTop: (page: number) => v.getOffsetForIndex(page, "start")?.[0] ?? 0,
+    scrollToPage: (page: number) => {
+      const p = Math.max(0, Math.min(info.page_count - 1, page));
+      if (scroller.current) scroller.current.scrollTop = starts[p] - PAD / 2;
+    },
   }));
 
+  const contentW = maxW * zoom + 2 * PAD;
   return (
     <div className="scroller" ref={scroller}>
-      <div style={{ height: v.getTotalSize(), position: "relative" }}>
+      <div style={{ height: v.getTotalSize(), width: Math.max(contentW, width), position: "relative" }}>
         {items.map((it) => (
-          <PageView key={it.index} doc={info.doc_id} page={it.index} wPt={info.pages[it.index].w}
+          <PageView key={`${it.index}_${epoch}`} doc={info.doc_id} page={it.index} wPt={info.pages[it.index].w}
             hPt={info.pages[it.index].h} zoom={zoom} scale={scale} top={it.start} />
         ))}
       </div>

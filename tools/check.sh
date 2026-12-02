@@ -231,12 +231,14 @@ if [ $OK = 1 ]; then
   else
     OK=0
   fi
+  run_step schema "" -- bash -c 'cd core && uv run --offline python -m reglyph_core.rpc.schema ../ui/src/rpc/protocol.gen.ts --check' || OK=0
   run_step ui-deps "" -- ui_install || OK=0
   if [ $OK = 1 ] || [ -d ui/node_modules ]; then
     run_step ui-types "" -- bash -c 'cd ui && pnpm typecheck' || OK=0
+    run_step ui-test "" -- bash -c 'cd ui && pnpm test' || OK=0
     if [ "$FAST" = 0 ]; then
       if run_step ui-build "" -- bash -c 'cd ui && pnpm build'; then
-        run_step tauri "" -- bash -c 'cd src-tauri && cargo check --locked --offline && cargo clippy --locked --offline -- -D warnings' || OK=0
+        run_step tauri "" -- bash -c 'cd src-tauri && cargo clippy --locked --offline --all-targets -- -D warnings && cargo test --locked --offline -- --test-threads=1' || OK=0
       else
         OK=0
       fi
