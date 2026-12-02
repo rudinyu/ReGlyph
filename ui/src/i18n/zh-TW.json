@@ -59,5 +59,21 @@
  "editedSuffix": "已修改",
  "errSourceChanged": "這個專案的原始檔案不見了或已被修改：{name}",
  "unsavedTitle": "尚未儲存的修改",
- "unsavedClose": "還有修改尚未儲存，確定要關閉嗎？"
+ "unsavedClose": "還有修改尚未儲存，確定要關閉嗎？",
+ "ocrTitle": "辨識結果",
+ "ocrConfidence": "信心度 {pct}%",
+ "scriptHant": "繁體中文",
+ "scriptHans": "簡體中文",
+ "ocrAlternatives": "可能是：{alts}",
+ "ocrCrossScript": "與文件不同書寫系統的字，請確認：{chars}",
+ "ocrLowConfidence": "加底線的字不易辨識。",
+ "ocrEditLater": "圖片中的文字將在之後的版本提供編輯。",
+ "copy": "複製",
+ "copied": "已複製",
+ "close": "關閉",
+ "recognizePage": "辨識本頁",
+ "recognizing": "正在辨識第 {n} 頁…",
+ "ocrNone": "這裡沒有找到文字。",
+ "ocrModelsMissing": "尚未安裝 OCR 模型。",
+ "ocrPageDone": "第 {n} 頁：辨識出 {lines} 行"
 }

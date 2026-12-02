@@ -93,6 +93,8 @@ export interface DocumentInfo {
   pages: PageSize[];
   is_signed: boolean;
   file_bytes: number;
+  /** PDF whose first page is an image without a text layer */
+  scanned: boolean;
 }
 
 export interface EditInfo {
