@@ -1,0 +1,411 @@
+"""Native PDF text editing (architecture plan section 4, phase 2).
+
+The unit of change is one text-show operator (``Tj``/``TJ``/``'``/``"``). An
+edit replaces a contiguous glyph range inside one operator: the operand is
+rewritten so untouched strings keep their original bytes, the selected
+glyphs become the new codes in the same embedded font, and TJ kerning places
+the new text according to the layout mode. Operators are never added or
+removed, so ``(page, operator ordinal, glyph range)`` stays a stable anchor
+and edits can be replayed deterministically (undo, redo, turning an edit off).
+
+Refused rather than guessed (plan section 4):
+* pages whose texttrace and content streams disagree (Form XObjects, Type 3)
+* glyphs the subset font cannot draw (needs the font index of phase 4)
+* text wider than the free space unless the caller allows the overflow
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+
+import pymupdf
+
+from .content_stream import TextOp, encode_string_token, text_ops
+from .font_codec import FontCodec, UnsupportedFont, load_codec
+
+SUBSET_TAG = re.compile(r"^[A-Z]{6}\+")
+FIT_MAX_TIGHTEN = 0.15  # FIT_BOX may tighten each gap by at most 15 % of an em
+OVERFLOW_TOLERANCE_PT = 0.5
+
+
+class Layout(str, Enum):
+    """How the new text is placed relative to the old (plan section 9 LayoutMode)."""
+
+    ALIGN_LEFT = "align_left"  # start stays; following text on the line keeps its place
+    ALIGN_RIGHT = "align_right"  # end stays
+    ALIGN_CENTER = "align_center"
+    ALIGN_DECIMAL = "align_decimal"  # decimal separator stays
+    FIT_BOX = "fit_box"  # keep start and end; tighten spacing if the new text is wider
+
+
+class EditStatus(str, Enum):
+    OK = "ok"
+    MISSING_GLYPH = "missing_glyph"
+    OVERFLOW = "overflow"
+    UNSUPPORTED = "unsupported"
+    CONFLICT = "conflict"  # replay: the anchored text is no longer there
+
+
+class NotEditable(Exception):
+    """The page or operator cannot be edited safely; message says why."""
+
+
+@dataclass(frozen=True)
+class GlyphInfo:
+    op: int  # operator ordinal
+    index: int  # glyph index within the operator
+    code: int
+    char: str
+    bbox: tuple[float, float, float, float]  # MuPDF page coordinates (top-left origin)
+    origin: tuple[float, float]
+
+
+@dataclass
+class PageModel:
+    ops: list[TextOp]
+    stream_xrefs: list[int]
+    glyphs: list[GlyphInfo]  # texttrace order == content order
+    by_op: dict[int, list[GlyphInfo]]
+    span_of: list[tuple[int, str, float, tuple]]  # per glyph: (span id, font name, size, color)
+    problem: str | None = None  # set when the page cannot be edited
+
+
+@dataclass(frozen=True)
+class Anchor:
+    page: int
+    op: int
+    start: int  # glyph index within the operator
+    end: int  # exclusive
+    text: str  # text expected at [start, end)
+
+
+@dataclass
+class EditOutcome:
+    status: EditStatus
+    detail: str = ""
+    width_delta_pt: float = 0.0
+    overflow_pt: float = 0.0
+    missing: list[str] = field(default_factory=list)
+    anchor: Anchor | None = None  # where the new text ended up (for later edits / replay)
+    rect_mu: tuple[float, float, float, float] | None = None  # area that changed
+
+
+def _fmt_num(x: float) -> bytes:
+    s = f"{x:.3f}".rstrip("0").rstrip(".")
+    return (s if s not in ("-0", "") else "0").encode()
+
+
+class PdfEditor:
+    """Edits one open PyMuPDF document in place. Not thread-safe: callers hold ``lock``."""
+
+    def __init__(self, doc: pymupdf.Document):
+        self.doc = doc
+        self.lock = threading.RLock()
+        self._codecs: dict[tuple[int, str], FontCodec] = {}
+        self._pages: dict[int, PageModel] = {}
+        self._original: dict[int, bytes] = {}  # stream xref -> bytes before any edit
+
+    # ------------------------------------------------------------ model
+
+    def _codec(self, page: pymupdf.Page, resource: str) -> FontCodec:
+        fonts = {f[4]: f[0] for f in page.get_fonts(full=True)}
+        if resource not in fonts:
+            raise UnsupportedFont(f"font resource /{resource} not found")
+        key = (fonts[resource], resource)
+        if key not in self._codecs:
+            self._codecs[key] = load_codec(self.doc, fonts[resource], resource)
+        return self._codecs[key]
+
+    def codec_for(self, pno: int, op: TextOp) -> FontCodec:
+        if op.state.font is None:
+            raise NotEditable("text shown before any font was selected")
+        return self._codec(self.doc[pno], op.state.font)
+
+    def op_codes(self, pno: int, op: TextOp) -> list[int]:
+        codec = self.codec_for(pno, op)
+        return [c for s in op.strings for c in codec.codes(s.value)]
+
+    def page_model(self, pno: int) -> PageModel:
+        m = self._pages.get(pno)
+        if m is not None:
+            return m
+        page = self.doc[pno]
+        xrefs = page.get_contents()
+        streams = [self.doc.xref_stream(x) or b"" for x in xrefs]
+        ops, notes = text_ops(streams)
+        trace = page.get_texttrace()
+        flat = [(si, span, ch) for si, span in enumerate(trace) for ch in span["chars"]]
+        glyphs: list[GlyphInfo] = []
+        by_op: dict[int, list[GlyphInfo]] = {}
+        span_of = []
+        problem = None
+        try:
+            per_op = [(op, self.op_codes(pno, op)) for op in ops]
+            total = sum(len(c) for _, c in per_op)
+            if total != len(flat):
+                problem = (f"text on this page is drawn in a way ReGlyph cannot edit yet "
+                           f"(texttrace {len(flat)} glyphs, content streams {total}; {', '.join(notes) or 'Type 3?'})")
+            else:
+                k = 0
+                for op, codes in per_op:
+                    lst = by_op.setdefault(op.ordinal, [])
+                    for i, code in enumerate(codes):
+                        si, span, ch = flat[k]
+                        g = GlyphInfo(op.ordinal, i, code, chr(ch[0]) if ch[0] >= 0 else "�",
+                                      tuple(ch[3]), tuple(ch[2]))
+                        glyphs.append(g)
+                        lst.append(g)
+                        span_of.append((si, span["font"], span["size"], tuple(span["color"])))
+                        k += 1
+        except (UnsupportedFont, NotEditable) as e:
+            problem = str(e)
+        m = PageModel(ops, xrefs, glyphs, by_op, span_of, problem)
+        self._pages[pno] = m
+        return m
+
+    def invalidate(self, pno: int) -> None:
+        self._pages.pop(pno, None)
+
+    # ------------------------------------------------------------ hit test
+
+    def glyph_at(self, pno: int, x_mu: float, y_mu: float) -> tuple[PageModel, int] | None:
+        """Index (into ``PageModel.glyphs``) of the glyph under a MuPDF-space point."""
+        m = self.page_model(pno)
+        best = None
+        for i, g in enumerate(m.glyphs):
+            x0, y0, x1, y1 = g.bbox
+            if x0 <= x_mu <= x1 and y0 <= y_mu <= y1:
+                d = abs((x0 + x1) / 2 - x_mu) + abs((y0 + y1) / 2 - y_mu)
+                if best is None or d < best[0]:
+                    best = (d, i)
+        return (m, best[1]) if best else None
+
+    def op_text(self, pno: int, op: int) -> str:
+        return "".join(g.char for g in self.page_model(pno).by_op.get(op, []))
+
+    # ------------------------------------------------------------ editing
+
+    def _save_original(self, xref: int) -> None:
+        if xref not in self._original:
+            self._original[xref] = self.doc.xref_stream(xref) or b""
+
+    def restore_page(self, pno: int) -> None:
+        """Put the page's content streams back to their bytes before any edit."""
+        for xref in self.doc[pno].get_contents():
+            if xref in self._original:
+                self.doc.update_stream(xref, self._original[xref])
+        self.invalidate(pno)
+
+    def touched_pages(self) -> set[int]:
+        out = set()
+        for pno in range(self.doc.page_count):
+            if any(x in self._original for x in self.doc[pno].get_contents()):
+                out.add(pno)
+        return out
+
+    def resolve(self, anchor: Anchor) -> Anchor | None:
+        """Find the anchored text again (replay after other edits changed the operator)."""
+        m = self.page_model(anchor.page)
+        if m.problem or anchor.op >= len(m.ops):
+            return None
+        text = self.op_text(anchor.page, anchor.op)
+        if text[anchor.start:anchor.end] == anchor.text:
+            return anchor
+        hits = [i for i in range(len(text)) if text.startswith(anchor.text, i)]
+        if len(hits) == 1:
+            return Anchor(anchor.page, anchor.op, hits[0], hits[0] + len(anchor.text), anchor.text)
+        return None
+
+    def replace(self, anchor: Anchor, new_text: str, layout: Layout = Layout.ALIGN_LEFT,
+                allow_overflow: bool = False, dry_run: bool = False) -> EditOutcome:
+        """Replace the glyphs at ``anchor`` with ``new_text`` in the same font.
+
+        ``dry_run`` computes the outcome (status, widths, overflow) without
+        changing the document.
+        """
+        with self.lock:
+            pno = anchor.page
+            m = self.page_model(pno)
+            if m.problem:
+                return EditOutcome(EditStatus.UNSUPPORTED, m.problem)
+            resolved = self.resolve(anchor)
+            if resolved is None:
+                return EditOutcome(EditStatus.CONFLICT, f"text {anchor.text!r} is no longer at its place")
+            a = resolved
+            op = m.ops[a.op]
+            codec = self.codec_for(pno, op)
+            st = op.state
+            if st.size == 0:
+                return EditOutcome(EditStatus.UNSUPPORTED, "font size is zero")
+
+            new_codes, missing = [], []
+            for ch in new_text:
+                c = codec.code_for(ch)
+                if c is None:
+                    missing.append(ch)
+                else:
+                    new_codes.append(c)
+            if missing:
+                ps = SUBSET_TAG.sub("", codec.base_font)
+                return EditOutcome(EditStatus.MISSING_GLYPH,
+                                   f"the embedded font {ps} has no glyph for {''.join(dict.fromkeys(missing))}",
+                                   missing=list(dict.fromkeys(missing)))
+
+            # Items of the operand: ("g", code, member) and ("k", value, member).
+            items: list[tuple[str, float, int]] = []
+            for mi, mem in enumerate(op.members):
+                if mem.kind == "num":
+                    items.append(("k", float(mem.value), mi))
+                else:
+                    for c in codec.codes(mem.value):
+                        items.append(("g", c, mi))
+            g_pos = [i for i, it in enumerate(items) if it[0] == "g"]
+            first, last = g_pos[a.start], g_pos[a.end - 1] if a.end > a.start else g_pos[a.start]
+            old_codes = [items[i][1] for i in g_pos[a.start:a.end]]
+            inner_kerns = sum(it[1] for it in items[first:last + 1] if it[0] == "k")
+
+            def adv(code: int) -> float:  # TJ units (1/1000 of the font size, before Tz)
+                w = codec.width(code) + st.char_spacing * 1000 / st.size
+                if codec.code_len == 1 and code == 32:
+                    w += st.word_spacing * 1000 / st.size
+                return w
+
+            old_w = sum(adv(c) for c in old_codes) - inner_kerns
+            new_w = sum(adv(c) for c in new_codes)
+            delta = new_w - old_w
+
+            # pt per TJ unit, measured from the drawn glyphs (includes Tz and the CTM)
+            sel = m.by_op[a.op][a.start:a.end]
+            sx0 = min(g.bbox[0] for g in sel)
+            sx1 = max(g.bbox[2] for g in sel)
+            unit_pt = (sx1 - sx0) / old_w if old_w > 1e-6 else st.size * st.h_scale / 1000
+            pre = post = 0.0
+            gap = 0.0
+            if layout == Layout.ALIGN_LEFT:
+                post = delta
+            elif layout == Layout.ALIGN_RIGHT:
+                pre = delta
+            elif layout == Layout.ALIGN_CENTER:
+                pre = post = delta / 2
+            elif layout == Layout.ALIGN_DECIMAL:
+                def upto_dot(codes, text):
+                    i = text.find(".") if "." in text else len(text)
+                    return sum(adv(c) for c in codes[:i])
+                pre = upto_dot(new_codes, new_text) - upto_dot(old_codes, a.text)
+                post = delta - pre
+            elif layout == Layout.FIT_BOX:
+                if delta > 0 and len(new_codes) >= 2:
+                    gap = delta / (len(new_codes) - 1)
+                    if gap > FIT_MAX_TIGHTEN * 1000 and not allow_overflow:
+                        return EditOutcome(EditStatus.OVERFLOW,
+                                           "the new text does not fit even with tightened spacing",
+                                           width_delta_pt=delta * unit_pt,
+                                           overflow_pt=(delta - FIT_MAX_TIGHTEN * 1000 * (len(new_codes) - 1)) * unit_pt)
+                    gap = min(gap, FIT_MAX_TIGHTEN * 1000) if not allow_overflow else gap
+                    post = delta - gap * (len(new_codes) - 1)
+                else:
+                    post = delta
+
+            # Free space on the line, in pt (MuPDF coordinates: x grows right).
+            grow_left = pre * unit_pt
+            grow_right = (delta - pre - gap * max(0, len(new_codes) - 1)) * unit_pt
+            free_left, free_right = self._free_space(m, a, sx0, sx1)
+            over = max(0.0, grow_right - free_right, grow_left - free_left)
+            if over > OVERFLOW_TOLERANCE_PT and not allow_overflow:
+                return EditOutcome(EditStatus.OVERFLOW,
+                                   f"the new text needs {over:.1f} pt more than the free space on the line",
+                                   width_delta_pt=delta * unit_pt, overflow_pt=over)
+
+            needs_kerns = abs(pre) > 1e-6 or abs(post) > 1e-6 or gap > 1e-6
+            changed = (min(sx0, sx0 - grow_left), min(g.bbox[1] for g in sel),
+                       max(sx1, sx1 + grow_right), max(g.bbox[3] for g in sel))
+            new_anchor = Anchor(pno, a.op, a.start, a.start + len(new_text), new_text)
+            if needs_kerns and op.operator in ("'", '"'):
+                return EditOutcome(EditStatus.UNSUPPORTED,
+                                   f"text shown with the {op.operator!r} operator can only be replaced by text "
+                                   "of the same width")
+            if dry_run:
+                return EditOutcome(EditStatus.OK, width_delta_pt=delta * unit_pt, overflow_pt=over,
+                                   anchor=new_anchor, rect_mu=changed)
+
+            as_array = needs_kerns or op.operator == "TJ"
+            data = self.doc.xref_stream(m.stream_xrefs[op.stream_index]) or b""
+            operand = self._build_operand(data, op, codec, items, first, last, new_codes, pre, post, gap, as_array)
+            self._write(pno, op, operand, "TJ" if as_array else op.operator)
+            return EditOutcome(EditStatus.OK, width_delta_pt=delta * unit_pt, overflow_pt=over,
+                               anchor=new_anchor, rect_mu=changed)
+
+    def _free_space(self, m: PageModel, a: Anchor, sx0: float, sx1: float) -> tuple[float, float]:
+        """Distance from the selection to the nearest other glyph on the same line, each side."""
+        sel = m.by_op[a.op][a.start:a.end]
+        oy = sum(g.origin[1] for g in sel) / len(sel)
+        h = max(g.bbox[3] - g.bbox[1] for g in sel)
+        ids = {(g.op, g.index) for g in sel}
+        left, right = float("inf"), float("inf")
+        for g in m.glyphs:
+            if (g.op, g.index) in ids or g.char.isspace() or abs(g.origin[1] - oy) > 0.3 * h:
+                continue
+            if g.bbox[0] >= sx1 - 0.1:
+                right = min(right, g.bbox[0] - sx1)
+            elif g.bbox[2] <= sx0 + 0.1:
+                left = min(left, sx0 - g.bbox[2])
+        page = self.doc[a.page].rect
+        right = min(right, page.x1 - sx1)
+        left = min(left, sx0 - page.x0)
+        return max(0.0, left), max(0.0, right)
+
+    def _build_operand(self, data: bytes, op: TextOp, codec: FontCodec, items, first: int, last: int,
+                       new_codes: list[int], pre: float, post: float, gap: float, as_array: bool) -> bytes:
+        """New operand bytes. Members wholly before or after the selection keep
+        their exact bytes; the strings where the selection starts and ends are
+        split; kerns inside the selection are dropped (they were part of the old width)."""
+        members = op.members
+        start_m, end_m = items[first][2], items[last][2]
+        before = [int(v) for k, v, mi in items[:first] if mi == start_m and k == "g"]
+        after = [int(v) for k, v, mi in items[last + 1:] if mi == end_m and k == "g"]
+        if not as_array:  # same width in a Tj: keep one string operand
+            return encode_string_token(members[start_m], codec.encode(before + new_codes + after))
+
+        def raw(tok) -> bytes:
+            return data[tok.start:tok.end]
+
+        def string(codes: list[int], like) -> list[bytes]:
+            return [encode_string_token(like, codec.encode(codes))] if codes else []
+
+        out: list[bytes] = [raw(members[mi]) for mi in range(start_m)]
+        out += string(before, members[start_m])
+        if abs(pre) > 1e-6:
+            out.append(_fmt_num(pre))
+        if gap > 1e-6 and len(new_codes) > 1:
+            for i, c in enumerate(new_codes):
+                out += string([c], members[start_m])
+                if i < len(new_codes) - 1:
+                    out.append(_fmt_num(gap))
+        else:
+            out += string(new_codes, members[start_m])
+        if abs(post) > 1e-6:
+            out.append(_fmt_num(post))
+        out += string(after, members[end_m])
+        out += [raw(members[mi]) for mi in range(end_m + 1, len(members))]
+        return b"[" + b" ".join(out) + b"]"
+
+    def _write(self, pno: int, op: TextOp, operand: bytes, operator: str) -> None:
+        m = self.page_model(pno)
+        xref = m.stream_xrefs[op.stream_index]
+        self._save_original(xref)
+        data = self.doc.xref_stream(xref) or b""
+        a, b = op.operand_span
+        oa, ob = op.operator_span
+        data = data[:a] + operand + data[b:oa] + operator.encode() + data[ob:]
+        self.doc.update_stream(xref, data)
+        self.invalidate(pno)
+
+    # ------------------------------------------------------------ export
+
+    def save_copy(self, path: Path, **kw) -> None:
+        with self.lock:
+            self.doc.save(str(path), **kw)
