@@ -84,3 +84,12 @@ button.primary:disabled { opacity: .5; }
 label.inline { margin-left: 8px; font-weight: normal; }
 .ocr-edit { display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--border); padding-top: 6px; }
 .ocr-edit input:not([type]) { flex: 1; min-width: 0; padding: 4px 6px; font-size: 14px; }
+.search-form { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.search-form input:not([type]) { padding: 4px 6px; }
+.search-form .row { display: flex; gap: 4px; flex-wrap: wrap; }
+.matches { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.matches li { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+.matches .ctx { flex: 1; min-width: 0; word-break: break-all; }
+.matches mark { background: #ffe58a; color: inherit; }
+.history .badge.ok { background: #d6f5e3; color: #0b5c2e; }
+.search-hit { position: absolute; background: rgba(255, 215, 0, .35); outline: 1px solid #d9a800; }
