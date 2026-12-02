@@ -12,6 +12,9 @@ export const ErrorCode = {
   NOT_FOUND: -32003,
   UNSUPPORTED: -32004,
   NEEDS_PASSWORD: -32005,
+  SIGNATURE_NOT_ACKNOWLEDGED: -32006,
+  SOURCE_CHANGED: -32007,
+  REFUSED: -32008,
 } as const;
 
 export interface BenchReportParams {
@@ -26,6 +29,39 @@ export interface CancelParams {
 
 export interface Cancelled {
   cancelled: boolean;
+}
+
+export interface Changes {
+  /** page index (as string) -> new revision */
+  page_revs: Record<string, number>;
+  history: History;
+}
+
+export interface CommitParams {
+  doc_id: string;
+  selection: SelectionInput;
+  text: string;
+  layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
+  allow_overflow?: boolean;
+  acknowledge_signature?: boolean;
+}
+
+export interface CommitResult {
+  status: "ok" | "missing_glyph" | "overflow" | "unsupported" | "conflict";
+  detail: string;
+  /** text that will be written (number mode reformats it) */
+  text: string;
+  width_delta_pt: number;
+  overflow_pt: number;
+  missing: string[];
+  edit_id: string | null;
+  changes: Changes;
+}
+
+export interface CorePaths {
+  tile_dir: string;
+  preview_dir: string;
+  work_dir: string;
 }
 
 export interface CoreReady {
@@ -59,7 +95,37 @@ export interface DocumentInfo {
   file_bytes: number;
 }
 
+export interface EditInfo {
+  id: string;
+  timestamp: string;
+  page: number;
+  old_text: string;
+  new_text: string;
+  layout: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box";
+  allow_overflow: boolean;
+  enabled: boolean;
+  kind: "text" | "number";
+  status: string;
+}
+
 export type Empty = Record<string, never>;
+
+export interface ExportReport {
+  path: string;
+  edits: number;
+  conflicts: string[];
+  overflow: string[];
+  incremental: boolean;
+  xmp: boolean;
+  is_signed: boolean;
+  ms: number;
+}
+
+export interface History {
+  edits: EditInfo[];
+  can_undo: boolean;
+  can_redo: boolean;
+}
 
 export interface LogParams {
   message: string;
@@ -78,11 +144,43 @@ export interface PageSize {
   /** page width in PDF points (rotation applied) */
   w: number;
   h: number;
+  /** view (pt, top-left origin) -> PDF user space, [a b c d e f] */
+  to_user: number[];
+  /** PDF user space -> view (pt, top-left origin) */
+  to_view: number[];
+}
+
+export interface PathResult {
+  path: string;
 }
 
 export interface Pong {
   pong: boolean;
   t: number;
+}
+
+export interface PreviewParams {
+  doc_id: string;
+  selection: SelectionInput;
+  text: string;
+  layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
+  allow_overflow?: boolean;
+  scale?: number;
+}
+
+export interface PreviewResult {
+  status: "ok" | "missing_glyph" | "overflow" | "unsupported" | "conflict";
+  detail: string;
+  /** text that will be written (number mode reformats it) */
+  text: string;
+  width_delta_pt: number;
+  overflow_pt: number;
+  missing: string[];
+  file: string | null;
+  /** PDF user space area the image covers */
+  rect: number[] | null;
+  w: number | null;
+  h: number | null;
 }
 
 export interface Progress {
@@ -92,6 +190,78 @@ export interface Progress {
   stage: string;
 }
 
+export interface ProjectOpenParams {
+  path: string;
+  /** use this file if the original moved */
+  source_path?: string | null;
+}
+
+export interface ProjectOpened {
+  info: DocumentInfo;
+  changes: Changes;
+}
+
+export interface ProjectSaveParams {
+  doc_id: string;
+  path: string;
+}
+
+export interface SaveAsParams {
+  doc_id: string;
+  path: string;
+  /** record the edit in the file's XMP metadata */
+  xmp?: boolean;
+}
+
+export interface SelectParams {
+  doc_id: string;
+  page: number;
+  /** PDF user space */
+  x: number;
+  y: number;
+  mode?: "char" | "word" | "line";
+}
+
+export interface SelectResult {
+  selection: SelectionOutput | null;
+}
+
+export interface SelectionInput {
+  page: number;
+  op: number;
+  start: number;
+  end: number;
+  text: string;
+  kind: "text" | "number";
+  /** PDF user space [x0, y0, x1, y1] */
+  rect: number[];
+  font: string;
+  font_size: number;
+  embedded: boolean;
+  editable: boolean;
+  reason?: string;
+  default_layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box";
+}
+
+export interface SelectionOutput {
+  page: number;
+  op: number;
+  start: number;
+  end: number;
+  text: string;
+  kind: "text" | "number";
+  /** PDF user space [x0, y0, x1, y1] */
+  rect: number[];
+  font: string;
+  font_size: number;
+  embedded: boolean;
+  editable: boolean;
+  reason: string;
+  default_layout: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box";
+}
+
+export type Selection = SelectionOutput;
+
 export interface TileParams {
   doc_id: string;
   page: number;
@@ -100,6 +270,8 @@ export interface TileParams {
   tx?: number;
   ty?: number;
   tile_px?: number;
+  /** page revision the UI expects (bumped by edits) */
+  rev?: number;
   fmt?: "png" | "jpeg";
 }
 
@@ -108,6 +280,12 @@ export interface TileResult {
   cached: boolean;
   w: number | null;
   h: number | null;
+}
+
+export interface ToggleParams {
+  doc_id: string;
+  edit_id: string;
+  enabled: boolean;
 }
 
 export interface VisibleParams {
@@ -122,6 +300,8 @@ export interface Methods {
   "ping": { params: Empty; result: Pong };
   /** scheduler and cache counters */
   "core.stats": { params: Empty; result: CoreStats };
+  /** cache folders (the shell serves previews from here) */
+  "core.paths": { params: Empty; result: CorePaths };
   /** cancel a pending request */
   "rpc.cancel": { params: CancelParams; result: Cancelled };
   /** write a UI message to the core log */
@@ -136,6 +316,26 @@ export interface Methods {
   "page.render_tile": { params: TileParams; result: TileResult };
   /** write a benchmark report */
   "bench.write_report": { params: BenchReportParams; result: Ok };
+  /** selection under a point */
+  "edit.select": { params: SelectParams; result: SelectResult };
+  /** render an edit without keeping it */
+  "edit.preview": { params: PreviewParams; result: PreviewResult };
+  /** apply an edit */
+  "edit.commit": { params: CommitParams; result: CommitResult };
+  /** undo the last change */
+  "edit.undo": { params: DocParams; result: Changes };
+  /** redo */
+  "edit.redo": { params: DocParams; result: Changes };
+  /** turn one edit on or off */
+  "edit.set_enabled": { params: ToggleParams; result: Changes };
+  /** list of edits */
+  "edit.history": { params: DocParams; result: History };
+  /** export to a new file */
+  "session.save_as": { params: SaveAsParams; result: ExportReport };
+  /** save edits as a .reglyph project */
+  "project.save": { params: ProjectSaveParams; result: PathResult };
+  /** open a .reglyph project */
+  "project.open": { params: ProjectOpenParams; result: ProjectOpened };
 }
 
 /** Notifications pushed by the core (no id). */
