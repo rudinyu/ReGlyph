@@ -227,7 +227,11 @@ class Server:
         except RpcFailure as e:
             self.reply(mid, error=(e.code, e.message, e.data))
         except Exception as e:  # noqa: BLE001
-            print(f"[core] {type(e).__name__} in {handler.__name__}: {e}", file=sys.stderr, flush=True)
+            import traceback
+
+            # the local log only (stderr); never sent anywhere
+            print(f"[core] {type(e).__name__} in {handler.__name__}: {e}\n{traceback.format_exc()}",
+                  file=sys.stderr, flush=True)
             self.reply(mid, error=(ErrorCode.INTERNAL, f"{type(e).__name__}: {e}"))
         else:
             if result is not _DEFERRED:
@@ -597,7 +601,7 @@ class Server:
         geo["chars"] = [[c, [b[0] + x0, b[1] + y0, b[2] + x0, b[3] + y0], conf]
                         for (c, b), (_, _, conf) in zip(chars, geo["chars"])]
         base = dict(geo, params=params_to_dict(best.params), origin=[best.origin[0] + x0, best.origin[1] + y0],
-                    bank=True)
+                    bank=True, span=True)  # span: only the changed characters are redrawn
         px_per_pt = 1 / math.sqrt(abs(im.to_page.a * im.to_page.d - im.to_page.b * im.to_page.c))
         out = (s, base, ranked, (x0, y0, x1, y1), px_per_pt)
         s.fits[key] = out

@@ -45,8 +45,13 @@ def render_glyph(face: FontFace, ch: str, px_per_em: float) -> tuple[np.ndarray,
         gi = ft.get_char_index(ord(ch))
         if gi == 0:
             return None
-        ft.set_char_size(max(64, int(round(px_per_em * 64))))
-        ft.load_glyph(gi, freetype.FT_LOAD_NO_HINTING | freetype.FT_LOAD_NO_BITMAP | freetype.FT_LOAD_RENDER)
+        try:
+            ft.set_char_size(max(64, int(round(px_per_em * 64))))
+            ft.load_glyph(gi, freetype.FT_LOAD_NO_HINTING | freetype.FT_LOAD_NO_BITMAP | freetype.FT_LOAD_RENDER)
+        except freetype.FT_Exception:
+            # a face that cannot be scaled (bitmap-only, fixed sizes) or a damaged
+            # glyph: not a candidate, rather than failing the whole match
+            return None
         g = ft.glyph
         bm = g.bitmap
         if not bm.rows or not bm.width:
