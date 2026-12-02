@@ -83,5 +83,15 @@
  "fontsNone": "no installed font covers this text",
  "fontsClose": "the top fonts look practically the same",
  "fontsSize": "size about {pt} pt",
- "notEmbeddable": "its licence does not allow embedding it in a PDF"
+ "notEmbeddable": "its licence does not allow embedding it in a PDF",
+ "reproduce": "Reproduce the line",
+ "reproducing": "Fitting size, spacing and colour…",
+ "reproduceFailed": "Could not reproduce this line.",
+ "reproduced": "Reproduction: {quality}",
+ "fit_good": "matches closely",
+ "fit_fair": "close",
+ "fit_poor": "rough",
+ "showReproduction": "show over the scan",
+ "hScale": "width",
+ "tracking": "spacing"
 }
