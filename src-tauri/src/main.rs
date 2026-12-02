@@ -4,6 +4,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod core_client;
+mod menu;
+mod open_files;
+mod updates;
 
 use core_client::{CoreCommand, CoreHost, HostEvent, ERR_CORE_EXITED};
 use serde_json::{json, Value};
@@ -94,52 +97,6 @@ fn request_quit(app: &AppHandle) {
         let _ = app.emit("app://quit-requested", ());
     } else {
         app.exit(0);
-    }
-}
-
-const QUIT_ID: &str = "reglyph-quit";
-
-/// The standard menu, except that Quit is ours. On macOS the stock Quit item
-/// terminates the process directly (no exit-requested event reaches the app),
-/// so unsaved edits would be lost without a prompt.
-fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-
-    let quit = MenuItem::with_id(app, QUIT_ID, "Quit ReGlyph", true, Some("CmdOrCtrl+Q"))?;
-    let edit = Submenu::with_items(app, "Edit", true, &[
-        &PredefinedMenuItem::undo(app, None)?,
-        &PredefinedMenuItem::redo(app, None)?,
-        &PredefinedMenuItem::separator(app)?,
-        &PredefinedMenuItem::cut(app, None)?,
-        &PredefinedMenuItem::copy(app, None)?,
-        &PredefinedMenuItem::paste(app, None)?,
-        &PredefinedMenuItem::select_all(app, None)?,
-    ])?;
-    let window = Submenu::with_items(app, "Window", true, &[
-        &PredefinedMenuItem::minimize(app, None)?,
-        &PredefinedMenuItem::maximize(app, None)?,
-        &PredefinedMenuItem::separator(app)?,
-        &PredefinedMenuItem::close_window(app, None)?,
-    ])?;
-    #[cfg(target_os = "macos")]
-    {
-        let app_menu = Submenu::with_items(app, "ReGlyph", true, &[
-            &PredefinedMenuItem::about(app, None, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::services(app, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::hide(app, None)?,
-            &PredefinedMenuItem::hide_others(app, None)?,
-            &PredefinedMenuItem::show_all(app, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &quit,
-        ])?;
-        Menu::with_items(app, &[&app_menu, &edit, &window])
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let file = Submenu::with_items(app, "File", true, &[&PredefinedMenuItem::close_window(app, None)?, &quit])?;
-        Menu::with_items(app, &[&file, &edit, &window])
     }
 }
 
@@ -266,10 +223,29 @@ fn forward(app: &AppHandle, tags: &SharedTags, ev: HostEvent) {
 
 fn main() {
     let tags: SharedTags = Arc::default();
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
+    let context = tauri::generate_context!();
+    let can_update = updates::configured(context.config());
+    let mut builder = tauri::Builder::default();
+    // Windows/Linux: a second launch (double-click on another file) hands its
+    // files to this instance instead of starting another app and core.
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            for p in open_files::paths_from_args(argv, std::path::Path::new(&cwd)) {
+                open_files::request(app, p);
+            }
+        }));
+    }
+    builder = builder.plugin(tauri_plugin_dialog::init());
+    if can_update {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    builder
         .manage(tags.clone())
         .manage(Unsaved::default())
+        .manage(open_files::OpenQueue::default())
+        .manage(updates::Pending::default())
+        .manage(menu::AutoItem::default())
         .setup(move |app| {
             let handle = app.handle().clone();
             let cmd = CoreCommand::resolve(app.path().resource_dir().ok().as_deref())?;
@@ -277,13 +253,28 @@ fn main() {
             let tags = tags.clone();
             let host = CoreHost::start(cmd, log, move |ev| forward(&handle, &tags, ev))?;
             app.manage(host);
-            let menu = build_menu(app.handle())?;
-            app.set_menu(menu)?;
+            let locale = std::env::var("LANG").unwrap_or_default();
+            let auto = updates::load_settings(app.handle()).check_updates;
+            let m = menu::build(app.handle(), &locale, auto)?;
+            app.set_menu(m)?;
             app.on_menu_event(|app, event| {
-                if event.id() == QUIT_ID {
+                let id = event.id().as_ref();
+                if id == menu::QUIT_ID {
                     request_quit(app);
+                } else if id == menu::CHECK_UPDATES_ID {
+                    let _ = app.emit("app://check-updates", ());
+                } else if id == menu::AUTO_UPDATES_ID {
+                    let on = !updates::load_settings(app).check_updates;
+                    updates::set_auto_update(app.clone(), on);
                 }
             });
+            // Windows/Linux pass the files to open on the command line.
+            #[cfg(not(target_os = "macos"))]
+            if let Ok(cwd) = std::env::current_dir() {
+                for p in open_files::paths_from_args(std::env::args(), &cwd) {
+                    open_files::request(app.handle(), p);
+                }
+            }
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("tile", move |ctx, request, responder| {
@@ -298,8 +289,20 @@ fn main() {
                 responder.respond(resp);
             });
         })
-        .invoke_handler(tauri::generate_handler![rpc, rpc_cancel, launch_config, exit_app, set_unsaved])
-        .build(tauri::generate_context!())
+        .invoke_handler(tauri::generate_handler![
+            rpc,
+            rpc_cancel,
+            launch_config,
+            exit_app,
+            set_unsaved,
+            open_files::take_open_requests,
+            menu::set_menu_locale,
+            updates::update_status,
+            updates::set_auto_update,
+            updates::check_update,
+            updates::install_update,
+        ])
+        .build(context)
         .expect("error while building ReGlyph")
         .run(|app, event| match event {
             // Cmd+Q, the app menu, AppleScript `quit`: keep unsaved edits unless the UI confirms.
@@ -308,6 +311,13 @@ fn main() {
             {
                 api.prevent_exit();
                 let _ = app.emit("app://quit-requested", ());
+            }
+            // macOS: Finder double-click, "Open With", `open -a ReGlyph file.pdf`.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Opened { urls } => {
+                for p in urls.iter().filter_map(|u| u.to_file_path().ok()).filter(|p| open_files::wanted(p)) {
+                    open_files::request(app, p);
+                }
             }
             tauri::RunEvent::Exit => {
                 if let Some(h) = app.try_state::<Arc<CoreHost>>() {
