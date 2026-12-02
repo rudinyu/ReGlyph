@@ -76,9 +76,13 @@ def fill(img: np.ndarray, mask: np.ndarray, bg: Background, seed: int) -> np.nda
     return out
 
 
-def erase(img: np.ndarray, region: np.ndarray, ink: np.ndarray, line_h: float, seed: int) -> np.ndarray:
-    """Erase the ink inside ``region`` (uint8 masks, 255 = yes) from ``img`` (BGR crop)."""
+def erase(img: np.ndarray, region: np.ndarray, ink: np.ndarray, line_h: float, seed: int,
+          keep: np.ndarray | None = None) -> np.ndarray:
+    """Erase the ink inside ``region`` (uint8 masks, 255 = yes) from ``img`` (BGR crop).
+    ``keep``: pixels that must not change (neighbouring glyphs the halo would touch)."""
     protect = rules(ink, line_h)
+    if keep is not None:
+        protect = cv2.bitwise_or(protect, keep)
     halo = max(2, int(round(line_h * 0.06)))
     target = cv2.dilate(cv2.bitwise_and(ink, region), np.ones((2 * halo + 1, 2 * halo + 1), np.uint8))
     target = cv2.bitwise_and(target, cv2.bitwise_not(protect))
