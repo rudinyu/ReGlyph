@@ -457,6 +457,88 @@ class Server:
     def rpc_fonts_rebuild(self, p: P.Empty, ctx: RequestContext):
         return P.FontsRebuilt(**self._build_fonts(ctx))
 
+    def _line_crop(self, d: _Doc, page: int, line: P.OcrLine, scale: float = 300 / 72):
+        """Gray + BGR crop around an OCR line, the clip (MuPDF space) and character
+        boxes in crop pixels."""
+        import numpy as np
+        import pymupdf
+
+        _w, _h, _to_user, to_view = d.pages[page]
+        a, b, c, dd, e, f = to_view
+
+        def mu(pt):
+            return a * pt[0] + c * pt[1] + e, b * pt[0] + dd * pt[1] + f
+
+        pts = [mu(q) for q in line.quad]
+        xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+        pad = (max(ys) - min(ys)) * 0.3
+        clip = pymupdf.Rect(min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad)
+        with pymupdf.open(d.render_path) as doc:
+            clip &= doc[page].rect
+            pix = doc[page].get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip, alpha=False)
+        img = np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w, pix.n)[:, :, ::-1].copy()  # RGB -> BGR
+        chars = []
+        for ch in line.chars:
+            cp = [mu(q) for q in ch.quad]
+            cx, cy = [q[0] for q in cp], [q[1] for q in cp]
+            chars.append((ch.char, ((min(cx) - clip.x0) * scale, (min(cy) - clip.y0) * scale,
+                                    (max(cx) - clip.x0) * scale, (max(cy) - clip.y0) * scale)))
+        return img, clip, chars, scale
+
+    def _clip_to_user(self, d: _Doc, page: int, clip) -> list[float]:
+        _w, _h, to_user, _tv = d.pages[page]
+        a, b, c, dd, e, f = to_user
+        pts = [(a * x + c * y + e, b * x + dd * y + f) for x, y in
+               ((clip.x0, clip.y0), (clip.x1, clip.y0), (clip.x0, clip.y1), (clip.x1, clip.y1))]
+        return [round(min(p[0] for p in pts), 3), round(min(p[1] for p in pts), 3),
+                round(max(p[0] for p in pts), 3), round(max(p[1] for p in pts), 3)]
+
+    def rpc_render_fit(self, p: P.RenderFitParams, ctx: RequestContext):
+        import uuid
+
+        import cv2
+        import numpy as np
+
+        from ..fonts.match import CharBox, _binarize, _snap_to_gaps
+        from ..render.inverse import rerank
+        from ..render.text_renderer import composite, render
+
+        d = self._doc(p.doc_id)
+        if p.page >= len(d.pages):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        faces = [f for f in (self.fonts.by_postscript_name(n) for n in p.fonts) if f is not None]
+        if not faces:
+            raise RpcFailure(ErrorCode.NOT_FOUND, "none of the fonts is installed")
+        t = time.perf_counter()
+        img, clip, chars, scale = self._line_crop(d, p.page, p.line)
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        snapped = _snap_to_gaps(_binarize(gray), [CharBox(c, b) for c, b in chars])
+        chars = [(c, box) for (c, _), box in zip(chars, snapped)]
+        text = p.line.text
+        try:
+            ranked = rerank(img, text, chars, faces, self.fonts, top=3, cancelled=ctx.cancelled)
+        except InterruptedError:
+            raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
+        best = ranked[0].result
+        bg = np.full_like(img, best.measured.bg_color)
+        rep = composite(bg, render(text, best.params), best.params, best.origin)
+        out = self.preview_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
+        cv2.imwrite(str(out), rep)
+        self._prune_previews()
+        by_id = {f.id: f for f in self.fonts.faces()}
+        bp = best.params
+        b_, g_, r_ = bp.color
+        quality = "good" if best.residual < 0.08 else "fair" if best.residual < 0.15 else "poor"
+        return P.RenderFitResult(
+            file=str(out), rect=self._clip_to_user(d, p.page, clip), w=rep.shape[1], h=rep.shape[0],
+            font=by_id[ranked[0].face_id].postscript_name, size_pt=round(bp.size_px / scale, 2),
+            h_scale=round(bp.h_scale, 3), tracking_pt=round(bp.tracking_px / scale, 3),
+            rotation_deg=round(bp.rotation_deg, 2), blur_px=round(bp.blur_sigma, 2),
+            color=f"#{r_:02x}{g_:02x}{b_:02x}", residual=best.residual, quality=quality,
+            ranked=[P.RankedFont(postscript_name=by_id[r.face_id].postscript_name, residual=r.result.residual)
+                    for r in ranked],
+            ms=round((time.perf_counter() - t) * 1000, 1))
+
     def rpc_fonts_match(self, p: P.FontMatchParams, ctx: RequestContext):
         import cv2
         import numpy as np

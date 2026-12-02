@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
-import type { FontMatchResult, OcrLine } from "../rpc/protocol.gen";
+import type { FontMatchResult, OcrLine, RenderFitResult } from "../rpc/protocol.gen";
+import { previewUrl } from "../canvas/tiles";
 import { t } from "../i18n";
 import { userRectToCss } from "./geometry";
 
@@ -26,6 +27,20 @@ function quadRect(q: number[][]): number[] {
 export function OcrPopover({ info, page, line, script, zoom, onClose }: Props) {
   const [copied, setCopied] = useState(false);
   const [fonts, setFonts] = useState<FontMatchResult | "busy" | "error">("busy");
+  const [fit, setFit] = useState<RenderFitResult | "busy" | "error" | null>(null);
+  const [showFit, setShowFit] = useState(true);
+  const fitAbort = useState(() => new AbortController())[0];
+  useEffect(() => () => fitAbort.abort(), [fitAbort]);
+
+  // Inverse rendering (plan section 7): reproduce the line with the best fonts and lay it over the scan.
+  const reproduce = () => {
+    if (typeof fonts !== "object" || !fonts.candidates.length) return;
+    setFit("busy");
+    call("render.fit", { doc_id: info.doc_id, page, line, fonts: fonts.candidates.slice(0, 3).map((c) => c.postscript_name) },
+         { signal: fitAbort.signal })
+      .then((r) => { setFit(r); setShowFit(true); })
+      .catch((e) => { if (!(e instanceof RpcError && e.code === ErrorCode.CANCELLED)) setFit("error"); });
+  };
 
   // Similar installed fonts (plan section 6), found in the background; closing cancels it.
   useEffect(() => {
@@ -41,8 +56,12 @@ export function OcrPopover({ info, page, line, script, zoom, onClose }: Props) {
   const copy = async () => {
     try { await navigator.clipboard.writeText(line.text); setCopied(true); } catch { setCopied(false); }
   };
+  const fitBox = typeof fit === "object" && fit ? userRectToCss(info, page, fit.rect, zoom) : null;
   return (
     <>
+      {fitBox && showFit && typeof fit === "object" && fit && (
+        <img className="edit-preview" src={previewUrl(fit.file)} alt="" draggable={false} style={fitBox} />
+      )}
       <div className="ocr-line" style={box} />
       {flagged.map((c, i) => (
         <div key={i} className={`ocr-flag ${c.flags.includes("cross_script") ? "cross" : ""}`}
@@ -89,6 +108,28 @@ export function OcrPopover({ info, page, line, script, zoom, onClose }: Props) {
                   {fonts.close && <> · {t("fontsClose")}</>}</div>
               </>)}
         </div>
+        {typeof fonts === "object" && fonts.candidates.length > 0 && (
+          <div className="fonts small">
+            {fit === null && <button onClick={reproduce}>{t("reproduce")}</button>}
+            {fit === "busy" && <span className="muted">{t("reproducing")}</span>}
+            {fit === "error" && <span className="muted">{t("reproduceFailed")}</span>}
+            {typeof fit === "object" && fit && (
+              <>
+                <div>
+                  <strong>{t("reproduced", { quality: t(`fit_${fit.quality}` as const) })}</strong>
+                  <label className="inline"><input type="checkbox" checked={showFit}
+                    onChange={(e) => setShowFit(e.target.checked)} /> {t("showReproduction")}</label>
+                </div>
+                <div className="muted">
+                  {fit.font} · {fit.size_pt.toFixed(1)} pt · {t("hScale")} {Math.round(fit.h_scale * 100)}%
+                  {Math.abs(fit.tracking_pt) >= 0.05 && <> · {t("tracking")} {fit.tracking_pt.toFixed(2)} pt</>}
+                  {Math.abs(fit.rotation_deg) >= 0.1 && <> · {fit.rotation_deg.toFixed(1)}°</>}
+                  {" · "}<span className="swatch" style={{ background: fit.color }} /> {fit.color}
+                </div>
+              </>
+            )}
+          </div>
+        )}
         <div className="row small">
           <span className="muted">{t("ocrEditLater")}</span>
           <span className="spacer" />
