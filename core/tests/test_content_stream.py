@@ -63,3 +63,25 @@ def test_tounicode_bfchar_and_bfrange():
     assert m[0x03] == " " and m[0x11] == "0"
     assert [m[c] for c in (0x12, 0x13, 0x14)] == ["1", "2", "3"]
     assert m[0x20] == "金" and m[0x21] == "額"
+
+
+def test_damaged_streams_never_hang_or_crash():
+    """Found by fuzzing (phase 10): a stray ")" stopped the tokenizer from advancing."""
+    from reglyph_core.document.pdf.content_stream import show_strings, text_ops, tokenize
+
+    for data in (b"BT /F1 12 Tf ) (Hi) Tj ET", b"BT ] (Hi) Tj ET", b"BT /F1 12 Tf [(a) 5 (b)]] TJ ) ET"):
+        toks = list(tokenize(data))
+        assert len(toks) < 20
+        ops, _ = text_ops([data])
+        assert [o.operator for o in ops] in (["Tj"], ["TJ"])
+        show_strings([data])
+
+
+def test_damaged_width_arrays_are_read_up_to_the_damage():
+    """Found by fuzzing (phase 10)."""
+    from reglyph_core.document.pdf.font_codec import _parse_w_array
+
+    assert _parse_w_array("[1 [500 600] 10 12 700]") == {1: 500.0, 2: 600.0, 10: 700.0, 11: 700.0, 12: 700.0}
+    assert _parse_w_array("[1 [500 600] 10") == {1: 500.0, 2: 600.0}  # truncated
+    assert _parse_w_array("[1 [500") == {}  # unterminated inner array: nothing safe to keep
+    assert _parse_w_array("[0 999999999 500]") == {}  # absurd range: ignored, not allocated

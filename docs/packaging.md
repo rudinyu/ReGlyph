@@ -104,7 +104,7 @@ packaging/release.sh                    # 在每個平台各執行一次，輸�
 gh release create v0.2.0 release/v0.2.0/* --draft --title "ReGlyph 0.2.0"
 ```
 
-`release/vX.Y.Z/` 包含：DMG（macOS，`hdiutil` 製作；有憑證時簽章並公證，`packaging/macos/notarize.sh`）、NSIS 與 MSI 安裝檔（Windows）、更新包與 `.sig`、合併各平台的 `latest.json`（`tools/updater_manifest.py`）、CycloneDX SBOM、AGPL 要求的對應原始碼壓縮檔（`git archive`）、`LICENSE`、`THIRD_PARTY_NOTICES.md` 與 `SHA256SUMS`。腳本不會上傳任何檔案；工作目錄有未提交的變更時拒絕執行（原始碼壓縮檔必須與建置一致）。
+`release/vX.Y.Z/` 包含：DMG（macOS，`hdiutil` 製作；有憑證時簽章並公證，`packaging/macos/notarize.sh`）、NSIS 與 MSI 安裝檔（Windows）、更新包與 `.sig`、合併各平台的 `latest.json`（`tools/updater_manifest.py`）、CycloneDX SBOM、AGPL 要求的對應原始碼壓縮檔（`git archive`）、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`THIRD_PARTY_LICENSES.txt`（每個元件的授權全文，也打包在 App 的 `Resources/licenses/`）與 `SHA256SUMS`。腳本不會上傳任何檔案；工作目錄有未提交的變更時拒絕執行（原始碼壓縮檔必須與建置一致）。
 
 公證可用 `xcrun notarytool store-credentials` 建立的鑰匙圈設定檔（`REGLYPH_NOTARY_PROFILE`），或 `APPLE_ID`、`APPLE_PASSWORD`、`APPLE_TEAM_ID`。
 

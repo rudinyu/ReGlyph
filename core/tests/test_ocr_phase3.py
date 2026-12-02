@@ -161,3 +161,49 @@ def test_models_missing_is_reported(tmp_path):
                           "from reglyph_core.ocr.models import find_models; print(find_models())"],
                          env=env, capture_output=True, text=True)
     assert out.stdout.strip() == "None"
+
+
+def test_lexicon_fixes_misreadings_that_are_not_words_and_keeps_them_visible():
+    from reglyph_core.ocr.pipeline import FLAG_LEXICON, OcrChar, apply_lexicon
+
+    q = ((0, 0), (1, 0), (1, 1), (0, 1))
+    chars = [OcrChar(c, q, 0.97) for c in "戶籍騰本騰飛"]
+    out = apply_lexicon(chars)
+    assert "".join(c.char for c in out) == "戶籍謄本騰飛"  # 騰飛 is a word: untouched
+    fixed = out[2]
+    assert FLAG_LEXICON in fixed.flags and fixed.alternatives == ("騰",) and fixed.confidence < 0.8
+    assert out[4] == chars[4]
+
+
+def test_half_scale_reading_only_replaces_when_it_is_better():
+    from reglyph_core.ocr.pipeline import better_reading
+    from reglyph_core.ocr.ppocr_onnx import RecResult
+
+    full = RecResult("建號申請書", 0.95, ())
+    assert better_reading(full, RecResult("建號、申請書", 0.93, ()))  # same text plus the missed 、
+    assert not better_reading(full, RecResult("建號申請", 0.90, ()))  # different text, less sure
+    assert better_reading(full, RecResult("建號申請書", 0.97, ()))   # more confident
+    # never because it is "more confident" about the other script (營業額 -> 营业额)
+    assert not better_reading(RecResult("營业額", 0.75, ()), RecResult("营业额", 0.80, ()))
+
+
+def test_line_boxes_hug_the_ink():
+    """The detector grows its boxes on purpose; the line quad the app uses is the ink's."""
+    import numpy as np
+
+    from reglyph_core.ocr.pipeline import ink_extent, sub_quad
+
+    crop = np.full((60, 300, 3), 235, np.uint8)
+    for x in range(20, 280, 30):  # glyph-sized blocks with gaps, like a line of text
+        cv2.rectangle(crop, (x, 15), (x + 21, 44), (30, 30, 30), -1)
+    cv2.line(crop, (0, 55), (299, 55), (60, 60, 60), 1)  # an underline / table rule: not text
+    lf, rt, tp, bt = ink_extent(crop)
+    q = np.array([[100, 200], [400, 200], [400, 260], [100, 260]], np.float32)
+    box = sub_quad(q, lf, rt, tp, bt)
+    assert abs(box[0][0] - 119) <= 2 and abs(box[1][0] - 383) <= 2
+    assert abs(box[0][1] - 214) <= 2 and abs(box[2][1] - 246) <= 2
+    faint = np.full((40, 200, 3), 230, np.uint8)
+    for x in range(10, 190, 20):  # light gray text must not vanish
+        cv2.rectangle(faint, (x, 10), (x + 13, 30), (205, 205, 205), -1)
+    lf, rt, tp, bt = ink_extent(faint)
+    assert tp < 0.3 and bt > 0.7
