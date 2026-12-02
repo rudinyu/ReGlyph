@@ -4,7 +4,7 @@
 
 > **Open → Click → Edit → Preview → Save**
 
-目前狀態：**技術驗證完成（`docs/spikes/`），進行第 1 階段開發。** 完整技術審查與架構設計見 [`docs/architecture-plan.md`](docs/architecture-plan.md)。
+目前狀態：**MVP 開發中**，各階段進度見 [`docs/roadmap.md`](docs/roadmap.md)。 完整技術審查與架構設計見 [`docs/architecture-plan.md`](docs/architecture-plan.md)。
 
 ## 已定案的技術方向
 
@@ -39,3 +39,15 @@
 ## 授權
 
 本專案以 GNU Affero General Public License v3.0 或更新版本發布。
+
+## 命令列
+
+核心可不開視窗使用（開發環境：`uv run --project core reglyph …`；打包後：App 內的 `reglyph-core` 執行檔帶子指令）：
+
+```bash
+reglyph find  報價單.pdf "NT$"
+reglyph edit  報價單.pdf --find "12,345.67" --replace "12,500.00" -o 報價單-修改.pdf --dry-run
+reglyph edit  報價單.pdf --find "12,345.67" --replace "12,500.00" -o 報價單-修改.pdf
+```
+
+`edit` 不會覆蓋原檔，先檢查每一處，只取代可以安全取代的部分；結束碼 0 = 全部取代，2 = 有略過，1 = 錯誤。

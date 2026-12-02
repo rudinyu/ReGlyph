@@ -159,3 +159,16 @@ def test_overflow_into_the_next_column_is_reported(client, tmp_path):
     pv = ok(client.call("raster.preview", doc_id=doc, page=0, line=line, text=long,
                         fonts=["SourceHanSansTC-Regular"], timeout=180))
     assert pv["status"] == "overflow" and pv["overflow_px"] > 0
+
+
+def test_raster_edits_round_trip_through_a_project(client, tmp_path):
+    png = write_png(tmp_path / "scan.png", scene())
+    doc = ok(client.call("session.open", path=str(png)))["doc_id"]
+    line = ocr_line(client, doc)
+    new = OLD.replace("12,345.67", "99,999.00")
+    ok(client.call("raster.commit", doc_id=doc, page=0, line=line, text=new, fonts=["SourceHanSansTC-Regular"],
+                   timeout=180))
+    proj = ok(client.call("project.save", doc_id=doc, path=str(tmp_path / "p.reglyph")))["path"]
+    ok(client.call("edit.undo", doc_id=doc))
+    opened = ok(client.call("project.open", path=proj, timeout=180))
+    assert [e["new_text"] for e in opened["changes"]["history"]["edits"]] == [new]

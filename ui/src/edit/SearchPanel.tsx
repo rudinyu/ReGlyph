@@ -1,0 +1,120 @@
+import { useEffect, useRef, useState } from "react";
+import { ask } from "@tauri-apps/plugin-dialog";
+import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
+import type { Changes, FindMatch, ReplaceOutcome } from "../rpc/protocol.gen";
+import { t } from "../i18n";
+
+interface Props {
+  info: DocumentInfo;
+  page: number;
+  onMatches: (m: FindMatch[]) => void;
+  onGoTo: (page: number) => void;
+  onApplied: (c: Changes) => void;
+  onClose: () => void;
+}
+
+/**
+ * Find and replace in native PDF text (plan section 12), with a batch preview:
+ * every match is checked first and only those that pass are replaced, together,
+ * as one undo step.
+ */
+export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose }: Props) {
+  const [query, setQuery] = useState("");
+  const [replacement, setReplacement] = useState("");
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [thisPage, setThisPage] = useState(false);
+  const [matches, setMatches] = useState<FindMatch[] | null>(null);
+  const [truncated, setTruncated] = useState(false);
+  const [checks, setChecks] = useState<ReplaceOutcome[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => { input.current?.focus(); }, []);
+  useEffect(() => () => onMatches([]), []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function find() {
+    if (!query) return;
+    setBusy(true); setChecks(null); setNote("");
+    try {
+      const r = await call("edit.find", { doc_id: info.doc_id, query, case_sensitive: caseSensitive,
+                                          pages: thisPage ? [page] : null });
+      setMatches(r.matches); setTruncated(r.truncated); onMatches(r.matches);
+      if (r.matches.length) onGoTo(r.matches[0].selection.page);
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : String(e));
+    } finally { setBusy(false); }
+  }
+
+  async function replaceAll(dry: boolean, acknowledge = false) {
+    if (!matches?.length) return;
+    setBusy(true);
+    try {
+      const r = await call("edit.replace_all", { doc_id: info.doc_id, selections: matches.map((m) => m.selection),
+                                                 text: replacement, dry_run: dry, acknowledge_signature: acknowledge });
+      setChecks(r.results);
+      if (!dry && r.changes) {
+        const n = r.results.filter((x) => x.edit_id).length;
+        onApplied(r.changes);
+        setNote(t("replacedN", { n, total: matches.length }));
+        setMatches(null); setChecks(null); onMatches([]);
+      }
+    } catch (e) {
+      if (e instanceof RpcError && e.code === ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED) {
+        if (await ask(t("signedConfirm"), { title: t("signedConfirmTitle"), kind: "warning" })) {
+          setBusy(false);
+          return replaceAll(dry, true);
+        }
+      } else setNote(e instanceof Error ? e.message : String(e));
+    } finally { setBusy(false); }
+  }
+
+  const okCount = checks?.filter((c) => c.status === "ok").length ?? 0;
+  return (
+    <aside className="history search" aria-label={t("search")}>
+      <div className="history-head">
+        <strong>{t("search")}</strong>
+        <span className="spacer" />
+        <button onClick={onClose} aria-label={t("close")}>×</button>
+      </div>
+      <div className="search-form">
+        <input ref={input} value={query} placeholder={t("findPlaceholder")} aria-label={t("findPlaceholder")}
+          onChange={(e) => { setQuery(e.target.value); setChecks(null); }}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void find(); }} />
+        <input value={replacement} placeholder={t("replacePlaceholder")} aria-label={t("replacePlaceholder")}
+          onChange={(e) => { setReplacement(e.target.value); setChecks(null); }} />
+        <label><input type="checkbox" checked={caseSensitive} onChange={(e) => setCaseSensitive(e.target.checked)} />
+          {" "}{t("caseSensitive")}</label>
+        <label><input type="checkbox" checked={thisPage} onChange={(e) => setThisPage(e.target.checked)} />
+          {" "}{t("thisPageOnly")}</label>
+        <div className="row">
+          <button onClick={() => void find()} disabled={!query || busy}>{t("find")}</button>
+          <button onClick={() => void replaceAll(true)} disabled={!matches?.length || busy}>{t("checkAll")}</button>
+          <button className="primary" disabled={!checks || okCount === 0 || busy}
+            onClick={() => void replaceAll(false)}>{checks ? t("replaceAllN", { n: okCount }) : t("replaceAll")}</button>
+        </div>
+        <p className="muted">{t("searchNativeOnly")}</p>
+      </div>
+      {note && <p className="muted">{note}</p>}
+      {matches && (
+        <>
+          <p className="muted">{t("matchesN", { n: matches.length })}{truncated ? " +" : ""}</p>
+          <ol className="matches">
+            {matches.map((m, i) => {
+              const s = m.selection;
+              const c = checks?.[i];
+              return (
+                <li key={`${s.page}_${s.op}_${s.start}`}>
+                  <button className="link" onClick={() => onGoTo(s.page)}>{t("pageN", { n: s.page + 1 })}</button>
+                  <span className="ctx">{m.context.slice(Math.max(0, s.start - 12), s.start)}
+                    <mark>{m.context.slice(s.start, s.end)}</mark>{m.context.slice(s.end, s.end + 12)}</span>
+                  {c && <span className={`badge ${c.status === "ok" ? "ok" : "warn"}`}
+                    title={c.detail}>{t(`status_${c.status}` as const)}</span>}
+                </li>
+              );
+            })}
+          </ol>
+        </>
+      )}
+    </aside>
+  );
+}
