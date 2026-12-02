@@ -195,6 +195,44 @@ def test_matching_tells_sans_song_and_kai_apart(index, font_file, ps):
     assert 0 <= r.margin <= 1
 
 
+def test_latin_line_is_matched_word_by_word(index):
+    """A tilted, blurred Latin line with OCR-like boxes (centres right, widths
+    not): letters cannot be cut apart, words can (phase 10 dataset: Didot)."""
+    import cv2
+
+    from reglyph_core.fonts.match import _Words, is_latin_line
+    from reglyph_core.render.text_renderer import FaceRef, RenderParams, composite, render
+
+    text = "Invoice Payment Schedule Delivery"
+    sung = next(f for f in index.faces() if Path(f.path).name == "TW-Sung-98_1.ttf")
+    p = RenderParams(FaceRef(sung.path, sung.index), 46, rotation_deg=1.3, blur_sigma=0.9, color=(25, 25, 25))
+    r = render(text, p)
+    img = composite(np.full((130, 1000, 3), 238, np.uint8), r, p, (30.0, 80.0))
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    boxes = []
+    for i, ch in enumerate(text):
+        x0 = 30 + r.char_x[i]
+        x1 = 30 + (r.char_x[i + 1] if i + 1 < len(text) else r.advance)
+        cx = (x0 + x1) / 2
+        boxes.append(CharBox(ch, (int(cx - 4), 40, int(cx + 4), 90)))  # CTC-like: a narrow box at the centre
+    assert is_latin_line(boxes)
+    assert [t for t, _ in _Words(gray, boxes).words] == ["Schedule", "Delivery", "Invoice", "Payment"]
+    m = match(index, gray, boxes, "und")
+    # TW-Sung and TW-Kai share their Latin glyphs (identical renderings): either
+    # may come first, and both must be well ahead of the sans faces
+    tw = [c for c in m.candidates if Path(c.face.path).name.startswith("TW-")]
+    assert {Path(c.face.path).name for c in m.candidates[:2]} == {"TW-Sung-98_1.ttf", "TW-Kai-98_1.ttf"}
+    assert tw[1].score - m.candidates[2].score > 0.05
+
+
+def test_quick_look_samples_different_letters():
+    from reglyph_core.fonts.match import _sample
+
+    items = [(c, np.zeros((1, 1), np.uint8)) for c in "aaaaaRgest"]
+    picked = [items[i][0] for i in _sample(items)]
+    assert len(set(picked)) == 5
+
+
 def test_traditional_line_never_gets_a_simplified_font(index):
     img, boxes = _line("SourceHanSansSC-Regular.otf", "營業收入")  # drawn with the SC font
     r = match(index, img, boxes, "zh-Hant")

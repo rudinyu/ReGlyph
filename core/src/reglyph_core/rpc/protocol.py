@@ -365,7 +365,10 @@ class OcrChar(Model):
     char: str
     quad: UserQuad
     confidence: float
-    flags: list[Literal["low_confidence", "cross_script"]] = Field(default_factory=list)
+    # cross_script: read in the other script; lexicon: a look-alike fixed by the
+    # lexicon; restored_punctuation: a mark the model nearly dropped or misread
+    flags: list[Literal["low_confidence", "cross_script", "lexicon", "restored_punctuation"]] = Field(
+        default_factory=list)
     alternatives: list[str] = Field(default_factory=list, description="candidates, e.g. the other script's form")
 
 
