@@ -457,12 +457,18 @@ def eval_raster(root: Path, scans: list[dict], dpis: tuple[int, ...], per_kind: 
                 row["ocr"] = " | ".join(ln["text"] for ln in lines)
                 continue
             text = piece["text"]
-            j = text.find(old_seg)
-            if j < 0:  # read with other widths or spacing: edit what OCR shows
+            # the value as OCR shows it (full- or half-width punctuation alike);
+            # the user changes its digits and keeps the rest as shown
+            nf = unicodedata.normalize
+            folded = "".join(nf("NFKC", c) if len(nf("NFKC", c)) == 1 else c for c in text)
+            j = folded.find(old_seg)
+            if j < 0:
                 row["status"] = "ocr_misread"
                 row["ocr"] = text
                 continue
-            new_text = text[:j] + new_seg + text[j + len(old_seg):]
+            shown = text[j:j + len(old_seg)]
+            new_text = text[:j] + "".join(n if o != n else s_ for o, n, s_ in zip(old_seg, new_seg, shown)) \
+                + text[j + len(old_seg):]
             fonts = [c["postscript_name"] for c in rpc("fonts.match", doc_id=doc, page=0, line=piece)["candidates"][:3]]
             res = rpc("raster.commit", doc_id=doc, page=0, line=piece, text=new_text, fonts=fonts)
             row["status"] = res["status"]

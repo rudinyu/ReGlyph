@@ -256,3 +256,52 @@ def test_line_boxes_hug_the_ink():
         cv2.rectangle(faint, (x, 10), (x + 13, 30), (205, 205, 205), -1)
     lf, rt, tp, bt = ink_extent(faint)
     assert tp < 0.3 and bt > 0.7
+
+
+def _table_row(cells: list[tuple[str, int]], px: int = 40, font: str = "SourceHanSansTC-Regular.otf"):
+    """One row of text pieces drawn at given x positions (pixels), white page."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    path = FONTS / font
+    if not path.exists():
+        pytest.skip(f"font {font} not installed")
+    f = ImageFont.truetype(str(path), px)
+    im = Image.new("RGB", (1600, 3 * px), "white")
+    dr = ImageDraw.Draw(im)
+    for text, x in cells:
+        dr.text((x, px), text, font=f, fill="black")
+    return cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2BGR)
+
+
+def test_neighbouring_table_cells_are_separate_lines(pipe):
+    """No rule between two cells (quantity | unit price): the detector boxes
+    them as one line; the column gap splits it (found on a real document)."""
+    img = _table_row([("24", 300), ("982.7044", 395), ("技術服務", 700), ("無", 900)])
+    texts = [ln.text for ln in pipe.run(img)]
+    assert "24" in texts and "982.7044" in texts
+    assert "技術服務" in texts and "無" in texts
+
+
+def test_word_spaces_and_spaced_out_words_stay_whole(pipe):
+    """Word spaces and the gaps around 、 are not columns; a word set with wide
+    letter spacing (數　量) stays one word, and so do two single characters set
+    far apart across a cell (合　　　計)."""
+    img = _table_row([("Invoice Total NT$ 1,200", 60), ("收件、建物登記", 800)])
+    texts = [ln.text.replace(" ", "") for ln in pipe.run(img)]
+    assert texts == ["InvoiceTotalNT$1,200", "收件、建物登記"]
+    img = _table_row([("數", 300), ("量", 370), ("合", 800), ("計", 990)])
+    assert [ln.text for ln in pipe.run(img)] == ["數量", "合計"]
+
+
+def test_image_documents_are_read_at_their_own_resolution(tmp_path):
+    """MuPDF lists no embedded image for an image document, which once made OCR
+    render it at 300/72 (about 3x upscaled) and read it differently."""
+    from reglyph_core.workers.ocr import OcrJob, run
+
+    img = _table_row([("合計金額 1,200", 100)], px=20)
+    path = tmp_path / "row.jpg"
+    cv2.imwrite(str(path), img)
+    res = run(OcrJob(str(path), 0, None, None))
+    doc = pymupdf.open(str(path))
+    assert res["scale"] == pytest.approx(img.shape[1] / doc[0].rect.width, rel=1e-3)
+    assert [ln["text"].replace(" ", "") for ln in res["lines"]] == ["合計金額1,200"]

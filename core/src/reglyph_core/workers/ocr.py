@@ -8,6 +8,8 @@ user space).
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import os
 import time
 from dataclasses import dataclass
@@ -79,6 +81,13 @@ def _line_at(quads, pt, slack_px: float = 6.0):
     return [best[1]] if best else []
 
 
+@lru_cache(maxsize=8)
+def _native_width(path: str) -> int:
+    import pymupdf
+
+    return pymupdf.Pixmap(path).width
+
+
 def run(job: OcrJob) -> dict:
     import cv2
     import numpy as np
@@ -91,9 +100,12 @@ def run(job: OcrJob) -> dict:
     if job.scale:
         scale = job.scale
     elif not doc.is_pdf:
-        imgs = page.get_images()  # an image document: one image filling the page
-        scale = (doc.extract_image(imgs[0][0])["width"] / page.rect.width) if imgs else 300 / 72
-        scale = min(max(scale, 1.0), 6.0)
+        # An image document: its own pixels. MuPDF lists no embedded images for
+        # it (the page *is* the image), so the width comes from the file; the
+        # 300-dpi fallback once rendered such images upscaled ~3x, and OCR read
+        # them differently (lost spaces, isolated characters, leading marks).
+        scale = _native_width(job.path) / page.rect.width if page.rect.width else 1.0
+        scale = min(max(scale, 0.25), 6.0)
     else:
         scale = 300 / 72
     pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip, alpha=False)
