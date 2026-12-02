@@ -75,5 +75,6 @@
  "recognizing": "Recognising page {n}…",
  "ocrNone": "No text found here.",
  "ocrModelsMissing": "OCR models are not installed.",
- "ocrPageDone": "Page {n}: {lines} lines recognised"
+ "ocrPageDone": "Page {n}: {lines} lines recognised",
+ "onePage": "1 page"
 }
