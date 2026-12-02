@@ -324,7 +324,7 @@ class Server:
     def _info(self, d: _Doc, path: Path, is_signed: bool, size: int) -> P.DocumentInfo:
         return P.DocumentInfo(doc_id=d.doc_id, name=path.name, kind=d.kind, page_count=len(d.pages),
                               pages=[P.PageSize(w=w, h=h, to_user=tu, to_view=tv) for w, h, tu, tv in d.pages],
-                              is_signed=is_signed, file_bytes=size)
+                              is_signed=is_signed, file_bytes=size, scanned=d.scanned)
 
     # ------------------------------------------------------------ edit methods (phase 2)
 

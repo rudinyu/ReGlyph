@@ -67,3 +67,11 @@ button.primary:disabled { opacity: .5; }
 .app { -webkit-user-select: none; user-select: none; }
 .app input, .app select, .app textarea { -webkit-user-select: text; user-select: text; }
 .history-head button { font-size: 12px; padding: 2px 8px; }
+.ocr-line { position: absolute; outline: 2px solid #1f9d6b; background: rgba(31, 157, 107, .10); border-radius: 2px; }
+.ocr-flag { position: absolute; border-bottom: 2px solid #d99a00; }
+.ocr-flag.cross { border-bottom-color: #d93025; background: rgba(217, 48, 37, .12); }
+.ocr-text { font-size: 15px; line-height: 1.5; padding: 2px 0; -webkit-user-select: text; user-select: text; word-break: break-all; }
+.ocr-text .low { text-decoration: underline dotted #d99a00 2px; }
+.ocr-text .cross { color: #b3261e; text-decoration: underline wavy #d93025; }
+.edit-popover .spacer { flex: 1; }
+.ocr-page-line { position: absolute; outline: 1px solid rgba(31, 157, 107, .55); }

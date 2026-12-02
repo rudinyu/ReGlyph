@@ -139,6 +139,7 @@ class DocumentInfo(Model):
     pages: list[PageSize]
     is_signed: bool
     file_bytes: int
+    scanned: bool = Field(False, description="PDF whose first page is an image without a text layer")
 
 
 class DocParams(Model):
