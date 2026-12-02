@@ -139,6 +139,7 @@ class DocumentInfo(Model):
     pages: list[PageSize]
     is_signed: bool
     file_bytes: int
+    scanned: bool = Field(False, description="PDF whose first page is an image without a text layer")
 
 
 class DocParams(Model):
@@ -311,6 +312,66 @@ class ProjectOpened(Model):
     changes: Changes
 
 
+# ---------------------------------------------------------------- ocr.* (phase 3)
+
+UserQuad = list[list[float]]  # 4 points [x, y], PDF user space: top-left, top-right, bottom-right, bottom-left
+ScriptName = Literal["zh-Hant", "zh-Hans", "und"]
+
+
+class OcrChar(Model):
+    char: str
+    quad: UserQuad
+    confidence: float
+    flags: list[Literal["low_confidence", "cross_script"]] = Field(default_factory=list)
+    alternatives: list[str] = Field(default_factory=list, description="candidates, e.g. the other script's form")
+
+
+class OcrLine(Model):
+    text: str
+    quad: UserQuad
+    confidence: float
+    chars: list[OcrChar]
+    orientation: Literal[0, 90] = 0
+    reading_order: int = 0
+
+
+class OcrAtParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+    x: float = Field(description="PDF user space")
+    y: float
+
+
+OcrAtReason = Literal["ok", "no_text", "native_text", "models_missing"]
+
+
+class OcrAtResult(Model):
+    line: OcrLine | None
+    reason: OcrAtReason
+    script: ScriptName
+    cached: bool
+    ms: float
+
+
+class OcrPageParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+
+
+class OcrPageResult(Model):
+    lines: list[OcrLine]
+    script: ScriptName
+    cached: bool
+    ms: float
+
+
+class OcrStatus(Model):
+    available: bool
+    models: str
+    providers: list[str]
+    warm: bool
+
+
 # ---------------------------------------------------------------- bench.*
 
 
@@ -355,6 +416,9 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("session.save_as", SaveAsParams, ExportReport, "thread", "export to a new file"),
     Method("project.save", ProjectSaveParams, PathResult, "thread", "save edits as a .reglyph project"),
     Method("project.open", ProjectOpenParams, ProjectOpened, "thread", "open a .reglyph project"),
+    Method("ocr.status", Empty, OcrStatus, "inline", "OCR models and execution provider"),
+    Method("ocr.at", OcrAtParams, OcrAtResult, "thread", "recognise the text line under a point"),
+    Method("ocr.page", OcrPageParams, OcrPageResult, "thread", "recognise a whole page (cached)"),
 ]}
 
 NOTIFICATIONS: dict[str, type[Model]] = {"core.ready": CoreReady, "rpc.progress": Progress}

@@ -2,7 +2,7 @@
 
 本專案採 AGPL-3.0-or-later。每新增一個相依套件，都要在這裡記錄版本、授權與用途；與 AGPL-3.0 不相容（例如只限 GPL-2.0）的套件不得引入。
 
-最後更新：2026-12-02（第 1 階段）
+最後更新：2026-12-02（第 3 階段）
 
 ## core/（Python 3.12，uv 管理）
 
@@ -28,7 +28,9 @@
 | annotated-types、typing-inspection | 0.8.0、0.4.5 | MIT | pydantic 的相依 | 間接 |
 | typing-extensions | 4.16.0 | PSF-2.0 | pydantic 的相依 | 間接 |
 
-**sidecar 實際打包的內容**（`packaging/reglyph-core.spec`）：只收進核心實際 import 的模組。第 1 階段不含 onnxruntime、opencv、numpy、PIL、pyyaml、psutil，也排除 PyMuPDF wheel 內附的 `pymupdf/layout`（約 49 MB 的版面分析模型）與 `mupdf-devel` 標頭檔。第 3 階段加入 OCR 時再明確收進 onnxruntime。
+**sidecar 實際打包的內容**（`packaging/reglyph-core.spec`）：只收進核心實際 import 的模組，加上 OCR 模型（行動版偵測、伺服器版辨識與字典）與繁簡字表。排除 PIL、pyyaml、psutil，以及 PyMuPDF wheel 內附的 `pymupdf/layout`（約 49 MB 的版面分析模型）與 `mupdf-devel` 標頭檔。
+
+**繁簡字表** `core/src/reglyph_core/text/script_tables.json`：由 `tools/gen_script_tables/gen_script_tables.py` 從 OpenCC（Apache-2.0）的 TSCharacters／STCharacters 字典產生，移除兩種書寫系統都使用的字；只用來判定書寫系統與標記 OCR 結果，不做轉換。OpenCC 只在建置時使用，產品不依賴它。
 
 ### 開發與測試用（不隨產品發行）
 

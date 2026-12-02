@@ -165,17 +165,20 @@ from pathlib import Path
 d = Path(sys.argv[1])
 fix = "run: cd tools/convert_models && uv sync && uv run python -I convert.py"
 try:
-    m = json.loads((d / "manifest.json").read_text("utf-8"))["models"]["PP-OCRv5_server_rec"]
+    manifest = json.loads((d / "manifest.json").read_text("utf-8"))["models"]
 except Exception as e:
     print(f"cannot read models/manifest.json: {e}"); sys.exit(1)
 ok = True
-for key in ("onnx", "dict"):
-    p = d / m[key]
-    if not p.exists():
-        print(f"missing model file: models/{m[key]} ({fix})"); ok = False; continue
-    h = hashlib.sha256(p.read_bytes()).hexdigest()
-    if h != m[f"{key}_sha256"]:
-        print(f"SHA-256 mismatch: models/{m[key]} ({fix})"); ok = False
+# the models the product bundles: mobile detector + server recogniser (and its dictionary)
+for name, keys in (("PP-OCRv5_mobile_det", ("onnx",)), ("PP-OCRv5_server_rec", ("onnx", "dict"))):
+    m = manifest[name]
+    for key in keys:
+        p = d / m[key]
+        if not p.exists():
+            print(f"missing model file: models/{m[key]} ({fix})"); ok = False; continue
+        h = hashlib.sha256(p.read_bytes()).hexdigest()
+        if h != m[f"{key}_sha256"]:
+            print(f"SHA-256 mismatch: models/{m[key]} ({fix})"); ok = False
 sys.exit(0 if ok else 1)
 PY
   return $bad
