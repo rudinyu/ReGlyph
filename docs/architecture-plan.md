@@ -463,6 +463,7 @@ class EditSession(Protocol):             # GUI 唯一使用的入口
 - **搜尋比對的正規化**：`find` 比對前先把相容字元正規化（如 U+00A0 → 空格、U+2011 → 連字號、全形與半形數字），只用於比對，不改變儲存與寫回的文字。ToUnicode 常把同一字形對應到這類碼位（Spike A 發現 3）。
 - **命令列介面**：同一個核心可無介面執行（`reglyph edit in.pdf --find ... --replace ...`），方便測試，也是開源社群常見的需求。
 - **第 7 階段實作（2026-12-02）**：`find` 以一對一的字元對應正規化，所以比對位置即原文位置；`replace_all` 先檢查全部（批次預覽）再只取代通過的部分，合為一步 Undo。CLI 為 `reglyph find／edit／info`，打包後由 sidecar 執行檔帶子指令提供。
+- **第 8 階段實作（2026-12-02）**：以 `tools/bench.py` 量測後最佳化，沒有用到 GPU 或 Rust：Inverse Rendering 每個候選約 0.26 秒（接近第 7 節 100–200 ms 的目標；原 1.5–2.7 秒），字型比對改用 FreeType 渲染後一行 0.2–0.7 秒，不需預先計算結構特徵；文字磚塊以灰階 PNG 無損編碼，約快三倍。效能基準依機器保存基準值，退步超過 15% 即報警（第 14 節）。細節見 `docs/roadmap.md`。
 
 ## 11. Repository Directory Structure
 
