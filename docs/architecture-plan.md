@@ -376,7 +376,9 @@ class Project:
 
 ## 10. API Interface Design
 
-**核心引擎對 GUI 只暴露一個 `EditSession` 門面；各引擎以 `typing.Protocol` 定義，可個別替換與單獨測試。** 耗時操作一律回傳 `Job`（可取消、可回報進度），在背景 process 執行，GUI 主執行緒不會被阻塞。核心層不引用任何 Qt 模組，可以無 GUI 執行測試與命令列批次。
+**核心引擎對 GUI 只暴露一個 `EditSession` 門面；各引擎以 `typing.Protocol` 定義，可個別替換與單獨測試。** 耗時操作一律回傳 `Job`（可取消、可回報進度），在背景 process 執行，GUI 主執行緒不會被阻塞。
+
+**第 1 階段實作（2026-12-02）**：方法目錄在 `core/src/reglyph_core/rpc/protocol.py`，每個方法宣告 Pydantic 參數與結果模型及執行方式（`inline` 在分派執行緒、`thread` 在請求執行緒池、`tile` 進渲染佇列）。`Job` 以 JSON-RPC 本身實作：長時間請求在完成前送出 `rpc.progress` 通知，前端以 `rpc.cancel` 取消，被取消的請求回傳錯誤碼 `CANCELLED`。TypeScript 型別由 `python -m reglyph_core.rpc.schema` 產生到 `ui/src/rpc/protocol.gen.ts`，`tools/check.sh` 檢查兩者一致。核心層不引用任何介面模組，可以無 GUI 執行測試與命令列批次。
 
 ```python
 from typing import Protocol, Iterable
@@ -452,20 +454,20 @@ class EditSession(Protocol):             # GUI 唯一使用的入口
 - **預覽延遲預算**：使用者每打一個字就呼叫 `preview`，舊的預覽 Job 自動取消；原生 PDF 目標 < 50 ms，影像模式 < 150 ms（字型與參數已在選取時完成）。RPC 來回本身約 1–2 ms，不是瓶頸。
 - **匯出報告** `ExportReport` 列出使用替代字型的位置、超出框的修改、失效的簽章，讓使用者在匯出後確認。
 - **搜尋比對的正規化**：`find` 比對前先把相容字元正規化（如 U+00A0 → 空格、U+2011 → 連字號、全形與半形數字），只用於比對，不改變儲存與寫回的文字。ToUnicode 常把同一字形對應到這類碼位（Spike A 發現 3）。
-- **命令列介面**：同一個核心可無介面執行（`pte edit in.pdf --find ... --replace ...`），方便測試，也是開源社群常見的需求。
+- **命令列介面**：同一個核心可無介面執行（`reglyph edit in.pdf --find ... --replace ...`），方便測試，也是開源社群常見的需求。
 
 ## 11. Repository Directory Structure
 
-**單一 monorepo：Python 核心、React 前端、Tauri 外殼三個子專案，核心不得 import 任何介面模組。** 以 AGPL-3.0 發布，根目錄附 `LICENSE` 與 CLA 說明。
+**單一 monorepo：Python 核心、React 前端、Tauri 外殼三個子專案，核心不得 import 任何介面模組。** 以 AGPL-3.0 發布，根目錄附 `LICENSE` 與 DCO 說明（不使用 CLA，見第 18 節）。
 
 ```
-pdftexteditor/
+ReGlyph/
 ├── LICENSE                     # AGPL-3.0 全文
-├── CONTRIBUTING.md             # 含 CLA 說明
+├── CONTRIBUTING.md             # 含 DCO 說明
 ├── THIRD_PARTY_LICENSES/       # 建置時自動整理
 ├── core/                       # Python 核心（uv 管理）
 │   ├── pyproject.toml
-│   └── src/pte_core/
+│   └── src/reglyph_core/
 │       ├── model/              # 第 9 節資料結構（Pydantic）
 │       ├── document/
 │       │   ├── pdf/            # mupdf_backend.py, content_stream.py, font_embed.py, signature.py
@@ -503,7 +505,7 @@ pdftexteditor/
 │   └── e2e/                    # 驅動 Tauri 的端對端與截圖測試
 ├── packaging/                  # PyInstaller .spec、macOS entitlements
 ├── docs/                       # ADR、開發者指南、RPC 文件
-└── .github/workflows/          # ci.yml, release.yml, testset.yml
+└── tools/check.sh              # 本機檢查，取代雲端 CI（ADR 0001）
 ```
 
 ## 12. MVP 功能範圍
@@ -627,6 +629,8 @@ GitHub 的 Intel macOS 執行器正逐步淘汰，若已無法使用，可改在
 
 Tauri 外殼與前端約 10–15 MB（使用系統 WebView，Windows 10/11 已內建 WebView2）、Python 執行環境約 15 MB、PyMuPDF 約 20–30 MB（壓縮後；PyMuPDF 2.x 必定帶入 onnxruntime，與 OCR 共用同一份，兩者版本須一起鎖定）、OpenCV headless 約 40–60 MB、ONNX Runtime 約 20–60 MB、OCR 模型約 89 MB（行動版偵測＋伺服器版辨識；fp16 可望降到約 45 MB，尚未驗證準確率）。壓縮後安裝檔約 150–250 MB。再瘦身的方向是不帶 SciPy、用 OpenCV 的 headless 版本，以及把較大的 OCR 模型改為首次使用時下載（仍保留離線安裝包）。
 
+**第 1 階段實測（macOS arm64，尚無 OCR）**：sidecar 77 MB（壓縮後 37 MB），其中 PyMuPDF 47 MB、Python 執行環境 17 MB；ReGlyph.app 共 118 MB。PyMuPDF wheel 內附約 49 MB 的 `layout` 版面分析模型，產品不使用，打包時排除。細節見 `docs/packaging.md`。
+
 ## 16. 開源發行及第三方授權風險
 
 **建議的元件都可以併入 AGPL-3.0 專案；要注意的只有三件事：FreeType 要選 GPL 授權選項、不引入只限 GPL-2.0 的元件、不上架 Mac App Store。** 以下是工程面的授權判讀，不是法律意見；正式發行前應由熟悉開源授權的律師複核。
@@ -655,7 +659,7 @@ Tauri 外殼與前端約 10–15 MB（使用系統 WebView，Windows 10/11 已�
 
 ### 其他發行風險
 
-- **日後的商業選項取決於 CLA**：專案若從第一天就要求貢獻者簽 CLA（或採 DCO 加著作權讓與），日後仍可以推出商業授權版本；但閉源版本還是要另向 Artifex 購買 MuPDF 授權。沒有 CLA 的話，專案將永久只能是 AGPL。
+- **日後的商業選項取決於 CLA**：專案若從第一天就要求貢獻者簽 CLA（或採 DCO 加著作權讓與），日後仍可以推出商業授權版本；但閉源版本還是要另向 Artifex 購買 MuPDF 授權。沒有 CLA 的話，專案將永久只能是 AGPL。（2026-12-02 已決定：採 DCO、不使用 CLA，見第 18 節。）
 - **AGPL 的義務**：發行安裝檔時要同時提供對應版本的完整原始碼（包括建置腳本）。桌面軟體不涉及 AGPL 的「網路服務」條款，但若日後做線上版本，該版本也必須公開原始碼。
 - **Mac App Store**：App Store 的使用條款與 GPL／AGPL 已知有衝突，建議只以 DMG 與 GitHub Releases 發行。
 - **HEVC 專利**：自行打包 HEIC 解碼器會產生專利問題，使用系統解碼器則由作業系統廠商處理。
@@ -681,12 +685,12 @@ Tauri 外殼與前端約 10–15 MB（使用系統 WebView，Windows 10/11 已�
 
 ## 18. 待決策事項與下一步
 
-已定案：AGPL-3.0 開源、PyMuPDF 為 PDF 引擎、Tauri 2 + React 介面、Python 核心、由 Codex 與 Claude 等 AI 代理開發。以下 4 項仍待決定。
+已定案：AGPL-3.0 開源、PyMuPDF 為 PDF 引擎、Tauri 2 + React 介面、Python 核心、由 Codex 與 Claude 等 AI 代理開發。原本待決的 4 項已於 2026-12-02 決定：
 
-- [ ] 是否從第一天就要求貢獻者簽 CLA？這決定日後能否推出商業授權版本。
-- [ ] 圖片／掃描檔編輯在 MVP 中是否只做單行、單色背景？
-- [ ] 匯出檔的修改紀錄（XMP／C2PA）是否預設開啟？
-- [ ] 目標使用者以台灣為主還是兼顧中國大陸？會影響預設語言、字型優先順序與測試文件配比。
+- [x] **不簽 CLA，改用 DCO**：貢獻者在 commit 加上 `Signed-off-by`，專案維持純 AGPL。日後若要推出商業授權，須取得所有貢獻者同意。
+- [x] **圖片／掃描檔編輯維持第 12 節的範圍**：單行、單色或漸層背景、前 5 名候選字型、第 1 階段 Inverse Rendering；紋理背景等留到第 2 版。
+- [x] **修改紀錄：XMP 預設開啟，C2PA 延後**：匯出檔寫入 XMP，記錄「由 ReGlyph 修改」、版本與修改時間，不含文件內容；使用者可在設定中關閉。C2PA 簽章留到第 2 版。
+- [x] **台灣與中國大陸並重**：介面預設語言依作業系統地區設定；字型優先順序依文件或區域判定的書寫系統（繁／簡）；測試文件繁簡各半，另加第 14 節的台灣公文用字測試集。
 
 **下一步是 2–3 週的技術驗證（spike）**：用 PyMuPDF 在 20 份真實中文 PDF 上完成「點擊一個數字→改值→匯出」的最短路徑；用 Tauri + React 做出可捲動 300 頁 PDF 的頁面檢視，並打通 Python sidecar 的簽章與公證；把 PP-OCRv5 ONNX 跑在 M 系列 Mac 與一台無 GPU 的 Windows 筆電上。
 

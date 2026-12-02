@@ -1,1 +1,25 @@
-{ "open": "打开", "pathPlaceholder": "PDF 文件路径", "pages": "{n} 页", "loading": "加载中…", "coreStarting": "核心启动中…", "error": "错误：{msg}", "signedWarning": "此文档已数字签名，修改后签名将失效。" }
+{
+ "open": "打开",
+ "openTitle": "打开 PDF 或图片",
+ "fileFilter": "PDF 和图片",
+ "zoomIn": "放大",
+ "zoomOut": "缩小",
+ "fitWidth": "适合宽度",
+ "page": "页",
+ "pageOf": "／{total}",
+ "pages": "{n} 页",
+ "loading": "正在打开 {name}…",
+ "hashing": "正在打开 {name}… {pct}%",
+ "cancel": "取消",
+ "dismiss": "关闭",
+ "coreStarting": "核心启动中…",
+ "coreRestarted": "ReGlyph 核心意外停止，已自动重新启动。",
+ "coreFailed": "ReGlyph 核心反复停止（{reason}），请重新启动 ReGlyph。",
+ "errNotFound": "找不到文件：{name}",
+ "errUnsupported": "ReGlyph 无法打开这个文件：{name}",
+ "errPassword": "{name} 有密码保护，目前尚不支持有密码的文件。",
+ "error": "错误：{msg}",
+ "signedWarning": "此文档已数字签名，修改后签名将失效。",
+ "emptyHint": "把 PDF 或图片拖到这里，或按 {key} 打开文件。",
+ "dropHere": "松开以打开"
+}

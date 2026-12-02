@@ -35,3 +35,7 @@ models/*.dict.txt
 
 # Tauri build-time generated ACL schemas
 src-tauri/gen/schemas/
+
+# Sidecar build output
+packaging/build/
+packaging/dist/
