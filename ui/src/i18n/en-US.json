@@ -93,5 +93,9 @@
  "fit_poor": "rough",
  "showReproduction": "show over the scan",
  "hScale": "width",
- "tracking": "spacing"
+ "tracking": "spacing",
+ "rasterFitting": "matching font, size and colour…",
+ "rasterBanked": "{n} characters reused from the image",
+ "rasterComplex": "The background here is textured; only plain or gradient backgrounds can be repaired in this version.",
+ "rasterOverflow": "The new text reaches {px} px into the next text."
 }
