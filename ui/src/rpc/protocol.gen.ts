@@ -125,6 +125,24 @@ export interface ExportReport {
   ms: number;
 }
 
+export interface FindMatch {
+  selection: SelectionOutput;
+  context: string;
+}
+
+export interface FindParams {
+  doc_id: string;
+  query: string;
+  case_sensitive?: boolean;
+  /** 0-based pages; None = whole document */
+  pages?: number[] | null;
+}
+
+export interface FindResult {
+  matches: FindMatch[];
+  truncated: boolean;
+}
+
 export interface FontCandidate {
   postscript_name: string;
   family: string;
@@ -409,6 +427,30 @@ export interface RenderFitResult {
   ms: number;
 }
 
+export interface ReplaceAllParams {
+  doc_id: string;
+  selections: SelectionInput[];
+  text: string;
+  layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
+  allow_overflow?: boolean;
+  dry_run?: boolean;
+  acknowledge_signature?: boolean;
+}
+
+export interface ReplaceAllResult {
+  results: ReplaceOutcome[];
+  changes: Changes | null;
+}
+
+export interface ReplaceOutcome {
+  index: number;
+  status: "ok" | "missing_glyph" | "overflow" | "unsupported" | "conflict";
+  detail: string;
+  text: string;
+  fallback_font: string;
+  edit_id: string | null;
+}
+
 export interface SaveAsParams {
   doc_id: string;
   path: string;
@@ -533,6 +575,10 @@ export interface Methods {
   "edit.set_enabled": { params: ToggleParams; result: Changes };
   /** list of edits */
   "edit.history": { params: DocParams; result: History };
+  /** find native text (normalised matching) */
+  "edit.find": { params: FindParams; result: FindResult };
+  /** check or apply a batch replace */
+  "edit.replace_all": { params: ReplaceAllParams; result: ReplaceAllResult };
   /** export to a new file */
   "session.save_as": { params: SaveAsParams; result: ExportReport };
   /** save edits as a .reglyph project */

@@ -97,5 +97,21 @@
  "rasterFitting": "正在比对字体、字号与颜色…",
  "rasterBanked": "{n} 个字取自原图",
  "rasterComplex": "这里的背景有纹理；目前只能修补单色或渐变背景。",
- "rasterOverflow": "新文字会盖到后面的文字 {px} px。"
+ "rasterOverflow": "新文字会盖到后面的文字 {px} px。",
+ "search": "查找",
+ "findPlaceholder": "查找",
+ "replacePlaceholder": "替换为",
+ "caseSensitive": "区分大小写",
+ "thisPageOnly": "只找这一页",
+ "find": "查找",
+ "checkAll": "全部检查",
+ "replaceAllN": "替换 {n} 处",
+ "searchNativeOnly": "只搜索 PDF 本身的文字，不搜索图片中的文字。",
+ "matchesN": "{n} 处",
+ "replacedN": "已替换 {total} 处中的 {n} 处；撤销会一次还原全部。",
+ "status_ok": "可替换",
+ "status_missing_glyph": "缺字",
+ "status_overflow": "太宽",
+ "status_unsupported": "无法编辑",
+ "status_conflict": "已变更"
 }

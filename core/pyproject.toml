@@ -15,6 +15,9 @@ dependencies = [
     "freetype-py>=2.5",
 ]
 
+[project.scripts]
+reglyph = "reglyph_core.cli:main"
+
 [dependency-groups]
 dev = [
     "pytest>=8",

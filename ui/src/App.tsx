@@ -10,10 +10,11 @@ import { quantiseScale } from "./canvas/tiles";
 import {
   call, core, ErrorCode, exitApp, launchConfig, onCoreFailed, onCoreRestarted, RpcError, setUnsaved, type DocumentInfo,
 } from "./rpc/client";
-import type { Changes, History, OcrLine, Selection } from "./rpc/protocol.gen";
+import type { Changes, FindMatch, History, OcrLine, Selection } from "./rpc/protocol.gen";
 import { EditPopover } from "./edit/EditPopover";
 import { HistoryPanel } from "./edit/HistoryPanel";
 import { OcrPopover } from "./edit/OcrPopover";
+import { SearchPanel } from "./edit/SearchPanel";
 import { userRectToCss, viewToUser } from "./edit/geometry";
 import { runBench } from "./bench";
 import { t } from "./i18n";
@@ -60,6 +61,8 @@ export function App() {
   const [ocr, setOcr] = useState<{ page: number; line: OcrLine; script: string } | null>(null);
   const [ocrPages, setOcrPages] = useState<Record<number, OcrLine[]>>({});
   const [recognizing, setRecognizing] = useState<{ page: number; abort: AbortController } | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [hits, setHits] = useState<FindMatch[]>([]);
   const view = useRef<DocumentViewHandle>(null);
   const current = useRef<{ info: DocumentInfo | null; path: string | null }>({ info: null, path: null });
   current.current = { info, path };
@@ -267,6 +270,7 @@ export function App() {
       const inField = (e.target as HTMLElement).closest("input, select, textarea") !== null;
       if (k === "z" && !inField) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
       if (k === "s") { e.preventDefault(); if (e.shiftKey) void saveAs(); else void saveProject(); return; }
+      if (k === "f") { e.preventDefault(); if (current.current.info?.kind === "pdf") setSearching(true); return; }
       if (k === "o") { e.preventDefault(); void pickFile(); }
       else if (k === "=" || k === "+") { e.preventDefault(); zoomBy(1); }
       else if (k === "-") { e.preventDefault(); zoomBy(-1); }
@@ -349,6 +353,10 @@ export function App() {
           ? <span className="status">{t("recognizing", { n: recognizing.page + 1 })}
               <button className="link" onClick={() => recognizing.abort.abort()}>{t("cancel")}</button></span>
           : <button onClick={() => void recognizePage()}>{t("recognizePage")}</button>)}
+        {info?.kind === "pdf" && (
+          <button onClick={() => setSearching((v) => !v)} aria-pressed={searching} title={`${t("search")} (${MOD}F)`}>
+            {t("search")}</button>
+        )}
         {info && (
           <button onClick={() => setShowHistory((v) => !v)} aria-pressed={showHistory}>{t("showHistory")}</button>
         )}
@@ -371,6 +379,11 @@ export function App() {
                   onCommitted={(c) => { applyChanges(c); setSelection(null); }}
                   onClose={() => setSelection(null)}
                   onError={(m) => setBanner({ kind: "error", text: t("error", { msg: m }) })} />
+              ) : hits.some((h) => h.selection.page === pg) && !(ocr && ocr.page === pg) ? (
+                <>{hits.filter((h) => h.selection.page === pg).map((h) => (
+                  <div key={`${h.selection.op}_${h.selection.start}`} className="search-hit"
+                    style={userRectToCss(info, pg, h.selection.rect, zoom)} />
+                ))}</>
               ) : (ocr && ocr.page === pg) || ocrPages[pg] ? (
                 <>
                   {(ocrPages[pg] ?? []).map((ln, i) => {
@@ -387,7 +400,12 @@ export function App() {
                 </>
               ) : null} />
           : <div className="empty">{t("emptyHint", { key: `${MOD}O` })}</div>}
-        {info && showHistory && (
+        {info && searching && (
+          <SearchPanel info={info} page={page} onMatches={setHits}
+            onGoTo={(pg) => view.current?.scrollToPage(pg)}
+            onApplied={(c) => applyChanges(c)} onClose={() => { setSearching(false); setHits([]); }} />
+        )}
+        {info && showHistory && !searching && (
           <HistoryPanel history={history} onUndo={undo} onRedo={redo}
             onGoTo={(pg) => view.current?.scrollToPage(pg)}
             onToggle={(id, enabled) => void historyCall(() => call("edit.set_enabled", { doc_id: info.doc_id, edit_id: id, enabled }))} />
