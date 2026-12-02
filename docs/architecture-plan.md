@@ -462,6 +462,7 @@ class EditSession(Protocol):             # GUI 唯一使用的入口
 - **匯出報告** `ExportReport` 列出使用替代字型的位置、超出框的修改、失效的簽章，讓使用者在匯出後確認。
 - **搜尋比對的正規化**：`find` 比對前先把相容字元正規化（如 U+00A0 → 空格、U+2011 → 連字號、全形與半形數字），只用於比對，不改變儲存與寫回的文字。ToUnicode 常把同一字形對應到這類碼位（Spike A 發現 3）。
 - **命令列介面**：同一個核心可無介面執行（`reglyph edit in.pdf --find ... --replace ...`），方便測試，也是開源社群常見的需求。
+- **第 7 階段實作（2026-12-02）**：`find` 以一對一的字元對應正規化，所以比對位置即原文位置；`replace_all` 先檢查全部（批次預覽）再只取代通過的部分，合為一步 Undo。CLI 為 `reglyph find／edit／info`，打包後由 sidecar 執行檔帶子指令提供。
 
 ## 11. Repository Directory Structure
 
