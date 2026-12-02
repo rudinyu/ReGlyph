@@ -1,0 +1,11 @@
+{
+ "pypi/pymupdf": {"license": "AGPL-3.0-only", "why": "metadata says 'Dual Licensed - GNU AFFERO GPL 3.0 or Artifex Commercial License'; we use the AGPL option"},
+ "pypi/freetype-py": {"license": "BSD-3-Clause AND (FTL OR GPL-2.0-or-later)", "why": "bindings are BSD-3-Clause; the bundled FreeType library is FTL or GPL-2.0-or-later (we take GPL, plan section 16)"},
+ "pypi/pymupdf-layout": {"license": "NOASSERTION", "accept": "empty placeholder kept by PyMuPDF 2.x; contains no code (docs/dependencies.md)"},
+ "pypi/pymupdf4llm": {"license": "NOASSERTION", "accept": "empty placeholder kept by PyMuPDF 2.x; contains no code (docs/dependencies.md)"},
+ "_extra": [
+  {"ecosystem": "generic", "name": "pyinstaller-bootloader", "version": "6.22", "license": "GPL-2.0-or-later WITH Bootloader-exception",
+   "purl": "pkg:pypi/pyinstaller@6.22"},
+  {"ecosystem": "generic", "name": "python", "version": "3.12", "license": "PSF-2.0", "purl": "pkg:generic/cpython@3.12"}
+ ]
+}

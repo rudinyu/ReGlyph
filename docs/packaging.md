@@ -27,7 +27,8 @@ packaging/build_sidecar.sh    # 只建 sidecar，並以 JSON-RPC 冒煙測試
 packaging/build_app.sh        # sidecar + ReGlyph.app，並檢查簽章
 ```
 
-- 預設只產生 `.app`。產生 DMG 時，Tauri 會用 AppleScript 操作 Finder 並開啟視窗，所以需要時另外執行 `pnpm tauri build --bundles dmg --config tauri.release.conf.json`（在 `src-tauri/` 目錄）。
+- 只產生 `.app`；DMG 由 `packaging/macos/make_dmg.sh` 以 `hdiutil` 製作（Tauri 內建的 DMG 步驟會用 AppleScript 操作 Finder 並開啟視窗）。
+- 發行時執行 `packaging/release.sh`，見下方「發行」。
 - 發行設定（bundle、資源）放在 `src-tauri/tauri.release.conf.json`，只在打包時合併；平常的 `cargo check` 與開發模式不需要先建好 sidecar。
 
 ### 第 1 階段量測（2026-12-02，Apple M5 Pro）
@@ -69,8 +70,49 @@ sidecar 裡的每一個 Mach-O 檔都必須以 hardened runtime 簽章，否則�
 
 ## Windows（尚未驗證）
 
-`tauri.release.conf.json` 已設定 WebView2 bootstrapper。待辦：
+設定已寫好（`tauri.windows.conf.json`：NSIS 與 MSI、WebView2 bootstrapper、三種介面語言），但尚未在 Windows 上建置；`packaging/release.sh` 可在 Git Bash 中執行。需要一台 Windows 電腦與 Authenticode 簽章，見下方「尚待專案負責人」。
 
-- 在 Windows 上執行 `packaging/build_sidecar.sh` 的對應步驟（PyInstaller 產生 `reglyph-core.exe`）。
-- `bundle.targets` 加入 `nsis`、`msi`；Authenticode 簽章（SignPath 或 Azure Trusted Signing，第 15 節）。
-- 這些需要一台 Windows 電腦與簽章憑證，由專案負責人提供。
+## 檔案關聯（第 9 階段）
+
+- **macOS**（`src-tauri/tauri.macos.conf.json`）：PDF 與圖片登記為「替代」編輯器（`LSHandlerRank = Alternate`），出現在「打開方式」中，但不會搶走使用者預設的 PDF 檢視器；`.reglyph` 專案檔由 ReGlyph 擁有，並匯出 UTI `org.reglyph.project`。Finder 雙擊、「打開方式」、`open -a ReGlyph 檔案` 都由 `RunEvent::Opened` 收到。
+- **Windows**（`src-tauri/tauri.windows.conf.json`）：安裝程式只登記 `.reglyph`。Tauri 的 NSIS 安裝程式登記副檔名時會把 ReGlyph 設成預設程式，因此不登記 PDF 與圖片；使用者仍可用「開啟檔案 → 選擇其他應用程式」。檔案路徑由命令列傳入；ReGlyph 已開啟時，第二次啟動由 single-instance 外掛把路徑交給原本的視窗。
+- 外殼先把要開啟的檔案排隊，等介面就緒（`take_open_requests`）再交出；之後以 `app://open-file` 事件送達。有未儲存的編輯時，開啟其他檔案（任何方式）都會先詢問。
+
+## 自動更新（第 9 階段）
+
+依第 15 節第 5 點使用 Tauri 的 updater 外掛：
+
+- **只有發行版能自我更新**。`packaging/release.sh` 在 `packaging/updater.pub` 存在時，把公鑰、更新端點（GitHub Releases 的 `latest.json`）與 `requireSignedVersion`（拒絕以舊版簽章冒充新版的降級攻擊）加入建置設定。其他建置沒有這些設定，「檢查更新…」會說明此版本無法自動更新。
+- **隱私**：檢查更新只下載一個 JSON 檔，請求不帶任何參數或文件資料。自動檢查預設關閉（產品可完全離線使用），使用者可在選單勾選「自動檢查更新」，之後每天最多檢查一次；手動「檢查更新…」隨時可用。設定存在 App 設定目錄的 `settings.json`。
+- **安裝**：更新包以公鑰驗證後才安裝，完成後 App 重新啟動；有未儲存的編輯時先詢問。
+
+### 產生更新簽章金鑰（專案負責人，一次）
+
+```bash
+cd ui && pnpm tauri signer generate -w ~/.tauri/reglyph-updater.key
+```
+
+- 依提示設定密碼。私鑰（`~/.tauri/reglyph-updater.key`）**不可提交**，請另外備份；遺失後已安裝的版本將無法再更新。
+- 把產生的公鑰（`.key.pub` 的內容）存成 `packaging/updater.pub` 並提交。
+- 發行時設定 `TAURI_SIGNING_PRIVATE_KEY`（私鑰內容或路徑）與 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。
+
+## 發行
+
+```bash
+python3 tools/version.py --set 0.2.0   # 所有元件同一個版本號（tools/check.sh 會檢查）
+packaging/release.sh                    # 在每個平台各執行一次，輸出到 release/v0.2.0/
+gh release create v0.2.0 release/v0.2.0/* --draft --title "ReGlyph 0.2.0"
+```
+
+`release/vX.Y.Z/` 包含：DMG（macOS，`hdiutil` 製作；有憑證時簽章並公證，`packaging/macos/notarize.sh`）、NSIS 與 MSI 安裝檔（Windows）、更新包與 `.sig`、合併各平台的 `latest.json`（`tools/updater_manifest.py`）、CycloneDX SBOM、AGPL 要求的對應原始碼壓縮檔（`git archive`）、`LICENSE`、`THIRD_PARTY_NOTICES.md` 與 `SHA256SUMS`。腳本不會上傳任何檔案；工作目錄有未提交的變更時拒絕執行（原始碼壓縮檔必須與建置一致）。
+
+公證可用 `xcrun notarytool store-credentials` 建立的鑰匙圈設定檔（`REGLYPH_NOTARY_PROFILE`），或 `APPLE_ID`、`APPLE_PASSWORD`、`APPLE_TEAM_ID`。
+
+### 尚待專案負責人
+
+- Apple Developer ID 憑證與公證帳號（macOS 簽章、公證）。
+- 一台 Windows 電腦與 Authenticode 簽章（SignPath 或 Azure Trusted Signing）：Windows 安裝檔的設定（NSIS 目前使用者安裝、繁中／簡中／英文介面；MSI 三種語言）已寫好，但尚未在 Windows 上建置。
+- macOS Intel（x86_64）版：需要 x86_64 的 Python 環境建置 sidecar（PyInstaller 不能跨架構），可在 Intel Mac 或 Rosetta 下執行 `packaging/release.sh`。
+- 更新簽章金鑰（上一節）。
+- WebView2：Windows 安裝程式使用 bootstrapper（Windows 10／11 已內建 WebView2，缺少時才下載）；需要完全離線安裝時可改用 `offlineInstaller`（安裝檔約增加 127 MB）。
+

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: core events, open/save dialogs and confirmations; app commands (rpc, rpc_cancel, launch_config, exit_app) are defined in main.rs",
+  "description": "Main window: core events, open/save dialogs and confirmations; app commands (rpc, rpc_cancel, launch_config, exit_app, open requests, menu language, updates) are defined in main.rs",
   "windows": [
     "main"
   ],
@@ -10,6 +10,7 @@
     "core:window:allow-destroy",
     "dialog:allow-open",
     "dialog:allow-save",
-    "dialog:allow-ask"
+    "dialog:allow-ask",
+    "dialog:allow-message"
   ]
 }

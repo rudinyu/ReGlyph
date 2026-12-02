@@ -26,9 +26,9 @@
 ## 步驟
 
 1. **環境前置檢查**：確認 uv、pnpm、Node、cargo（rustup 路徑 `/opt/homebrew/opt/rustup/bin`）存在且版本符合鎖定；確認測試字型（`REGLYPH_TEST_FONT_DIR`，預設 `~/Library/Fonts`）與 `models/` 下的模型與字典存在。模型存在時比對 `models/manifest.json` 的 SHA-256。缺任何一項就失敗並列出補救指令。
-2. **core**：`uv sync --locked`；`uv run pytest -q`，有任何 skip 即失敗（解析 JUnit 報告）。接著 **schema**：`python -m reglyph_core.rpc.schema ../ui/src/rpc/protocol.gen.ts --check`，產生的 TypeScript 型別過期即失敗（第 15 節「RPC schema 與 TypeScript 型別一致」）。
+2. **versions**：`python3 tools/version.py --check`，外殼、介面、核心與 lockfile 的版本號不一致即失敗。**core**：`uv sync --locked`；`uv run pytest -q`，有任何 skip 即失敗（解析 JUnit 報告）。接著 **schema**：`python -m reglyph_core.rpc.schema ../ui/src/rpc/protocol.gen.ts --check`，產生的 TypeScript 型別過期即失敗（第 15 節「RPC schema 與 TypeScript 型別一致」）。
 3. **ui**：`node_modules/.pnpm/lock.yaml` 與 `pnpm-lock.yaml` 相同時略過安裝；否則 `pnpm install --frozen-lockfile --offline`（pnpm 12 的供應鏈檢查在離線且快取不足時會失敗，此時提示改用一般安裝）、`pnpm typecheck`、`pnpm test`（vitest）、`pnpm build`。
-4. **tauri**：`cargo clippy --locked --all-targets -- -D warnings`（需要步驟 3 產生的 `ui/dist`）與 `cargo test --locked -- --test-threads=1`（部分測試會改環境變數，須循序執行）。不執行 `tauri build`、不啟動 App；打包另由 `packaging/build_app.sh` 執行。
+4. **tauri**：`cargo clippy --locked --all-targets -- -D warnings`（需要步驟 3 產生的 `ui/dist`）與 `cargo test --locked -- --test-threads=1`（部分測試會改環境變數，須循序執行）。不執行 `tauri build`、不啟動 App；打包另由 `packaging/build_app.sh` 執行。接著 **licenses**：`python3 tools/license_audit.py --quiet`，安裝檔內任何元件的授權與 AGPL-3.0 不相容或無法判讀即失敗（第 16 節；例外寫在 `tools/license_overrides.json`）。
 
 5. **回報到 GitHub**：見下節。
 
@@ -48,7 +48,7 @@
 ## 不在此版
 
 - ruff／mypy／eslint：專案目前沒有設定檔，先加設定再加入檢查。
-- `license_audit.py`、SBOM、RPC schema 與 TypeScript 型別一致性檢查（第 15 節）：對應工具尚未存在。
+- SBOM 只在發行時產生（`packaging/release.sh`）；本機檢查只做授權審查。
 - Spike B 的 300 頁捲動基準（需要 GUI）與 `core/bench/bench_spike_c.py` 準確率基準（約 4 分鐘）：保持手動執行。
 
 ## 完成條件
