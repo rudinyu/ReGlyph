@@ -90,6 +90,7 @@ class EditOutcome:
     width_delta_pt: float = 0.0
     overflow_pt: float = 0.0
     missing: list[str] = field(default_factory=list)
+    fallback_font: str = ""  # set when the new text uses an installed font (missing glyphs)
     anchor: Anchor | None = None  # where the new text ended up (for later edits / replay)
     rect_mu: tuple[float, float, float, float] | None = None  # area that changed
 
@@ -100,10 +101,15 @@ def _fmt_num(x: float) -> bytes:
 
 
 class PdfEditor:
-    """Edits one open PyMuPDF document in place. Not thread-safe: callers hold ``lock``."""
+    """Edits one open PyMuPDF document in place. Not thread-safe: callers hold ``lock``.
 
-    def __init__(self, doc: pymupdf.Document):
+    ``fallback`` (optional) supplies glyphs the embedded subset lacks from the
+    installed full font (plan section 4, step 4).
+    """
+
+    def __init__(self, doc: pymupdf.Document, fallback=None):
         self.doc = doc
+        self.fallback = fallback
         self.lock = threading.RLock()
         self._codecs: dict[tuple[int, str], FontCodec] = {}
         self._pages: dict[int, PageModel] = {}
@@ -218,6 +224,19 @@ class PdfEditor:
         hits = [i for i in range(len(text)) if text.startswith(anchor.text, i)]
         if len(hits) == 1:
             return Anchor(anchor.page, anchor.op, hits[0], hits[0] + len(anchor.text), anchor.text)
+        if not anchor.text:
+            return None
+        # An earlier edit that used a fallback font split its operator into
+        # several; when that edit is off, later anchors shift by a few operators.
+        found = []
+        for op in range(max(0, anchor.op - 4), min(len(m.ops), anchor.op + 5)):
+            if op == anchor.op:
+                continue
+            t = self.op_text(anchor.page, op)
+            found += [(op, i) for i in range(len(t)) if t.startswith(anchor.text, i)]
+        if len(found) == 1:
+            op, i = found[0]
+            return Anchor(anchor.page, op, i, i + len(anchor.text), anchor.text)
         return None
 
     def replace(self, anchor: Anchor, new_text: str, layout: Layout = Layout.ALIGN_LEFT,
@@ -249,11 +268,25 @@ class PdfEditor:
                     missing.append(ch)
                 else:
                     new_codes.append(c)
+            fb_face = fb_widths = None
             if missing:
                 ps = SUBSET_TAG.sub("", codec.base_font)
-                return EditOutcome(EditStatus.MISSING_GLYPH,
-                                   f"the embedded font {ps} has no glyph for {''.join(dict.fromkeys(missing))}",
-                                   missing=list(dict.fromkeys(missing)))
+                uniq = list(dict.fromkeys(missing))
+                why = f"the embedded font {ps} has no glyph for {''.join(uniq)}"
+                if self.fallback is None or op.operator not in ("Tj", "TJ"):
+                    return EditOutcome(EditStatus.MISSING_GLYPH, why, missing=uniq)
+                fb_face = self.fallback.find_face(ps)
+                if fb_face is None:
+                    return EditOutcome(EditStatus.MISSING_GLYPH, f"{why}, and {ps} is not installed", missing=uniq)
+                if not fb_face.embeddable:
+                    return EditOutcome(EditStatus.MISSING_GLYPH,
+                                       f"{why}; the installed {ps} may not be embedded (licence)", missing=uniq)
+                from ...fonts.embed import measure
+
+                fb_widths = measure(fb_face, new_text)
+                if fb_widths is None:
+                    return EditOutcome(EditStatus.MISSING_GLYPH, f"{why}, and the installed {ps} lacks them too",
+                                       missing=uniq)
 
             # Items of the operand: ("g", code, member) and ("k", value, member).
             items: list[tuple[str, float, int]] = []
@@ -274,8 +307,11 @@ class PdfEditor:
                     w += st.word_spacing * 1000 / st.size
                 return w
 
+            def fb_adv(ch: str) -> float:
+                return fb_widths[ch] + st.char_spacing * 1000 / st.size
+
             old_w = sum(adv(c) for c in old_codes) - inner_kerns
-            new_w = sum(adv(c) for c in new_codes)
+            new_w = sum(fb_adv(ch) for ch in new_text) if fb_face else sum(adv(c) for c in new_codes)
             delta = new_w - old_w
 
             # pt per TJ unit, measured from the drawn glyphs (includes Tz and the CTM)
@@ -285,6 +321,7 @@ class PdfEditor:
             unit_pt = (sx1 - sx0) / old_w if old_w > 1e-6 else st.size * st.h_scale / 1000
             pre = post = 0.0
             gap = 0.0
+            n_new = len(new_text) if fb_face else len(new_codes)
             if layout == Layout.ALIGN_LEFT:
                 post = delta
             elif layout == Layout.ALIGN_RIGHT:
@@ -292,27 +329,28 @@ class PdfEditor:
             elif layout == Layout.ALIGN_CENTER:
                 pre = post = delta / 2
             elif layout == Layout.ALIGN_DECIMAL:
-                def upto_dot(codes, text):
+                def upto_dot(codes, text, width=None):
                     i = text.find(".") if "." in text else len(text)
-                    return sum(adv(c) for c in codes[:i])
-                pre = upto_dot(new_codes, new_text) - upto_dot(old_codes, a.text)
+                    return sum(width(ch) for ch in text[:i]) if width else sum(adv(c) for c in codes[:i])
+                new_dot = upto_dot(None, new_text, fb_adv) if fb_face else upto_dot(new_codes, new_text)
+                pre = new_dot - upto_dot(old_codes, a.text)
                 post = delta - pre
             elif layout == Layout.FIT_BOX:
-                if delta > 0 and len(new_codes) >= 2:
-                    gap = delta / (len(new_codes) - 1)
+                if delta > 0 and n_new >= 2:
+                    gap = delta / (n_new - 1)
                     if gap > FIT_MAX_TIGHTEN * 1000 and not allow_overflow:
                         return EditOutcome(EditStatus.OVERFLOW,
                                            "the new text does not fit even with tightened spacing",
                                            width_delta_pt=delta * unit_pt,
-                                           overflow_pt=(delta - FIT_MAX_TIGHTEN * 1000 * (len(new_codes) - 1)) * unit_pt)
+                                           overflow_pt=(delta - FIT_MAX_TIGHTEN * 1000 * (n_new - 1)) * unit_pt)
                     gap = min(gap, FIT_MAX_TIGHTEN * 1000) if not allow_overflow else gap
-                    post = delta - gap * (len(new_codes) - 1)
+                    post = delta - gap * (n_new - 1)
                 else:
                     post = delta
 
             # Free space on the line, in pt (MuPDF coordinates: x grows right).
             grow_left = pre * unit_pt
-            grow_right = (delta - pre - gap * max(0, len(new_codes) - 1)) * unit_pt
+            grow_right = (delta - pre - gap * max(0, n_new - 1)) * unit_pt
             free_left, free_right = self._free_space(m, a, sx0, sx1)
             over = max(0.0, grow_right - free_right, grow_left - free_left)
             if over > OVERFLOW_TOLERANCE_PT and not allow_overflow:
@@ -321,6 +359,7 @@ class PdfEditor:
                                    width_delta_pt=delta * unit_pt, overflow_pt=over)
 
             needs_kerns = abs(pre) > 1e-6 or abs(post) > 1e-6 or gap > 1e-6
+            fb_name = fb_face.postscript_name if fb_face else ""
             changed = (min(sx0, sx0 - grow_left), min(g.bbox[1] for g in sel),
                        max(sx1, sx1 + grow_right), max(g.bbox[3] for g in sel))
             new_anchor = Anchor(pno, a.op, a.start, a.start + len(new_text), new_text)
@@ -330,7 +369,10 @@ class PdfEditor:
                                    "of the same width")
             if dry_run:
                 return EditOutcome(EditStatus.OK, width_delta_pt=delta * unit_pt, overflow_pt=over,
-                                   anchor=new_anchor, rect_mu=changed)
+                                   anchor=new_anchor, rect_mu=changed, fallback_font=fb_name)
+            if fb_face is not None:
+                return self._replace_with_fallback(pno, m, op, a, codec, items, first, last, new_text,
+                                                   pre, post, gap, delta * unit_pt, over, changed)
 
             as_array = needs_kerns or op.operator == "TJ"
             data = self.doc.xref_stream(m.stream_xrefs[op.stream_index]) or b""
@@ -392,6 +434,68 @@ class PdfEditor:
         out += string(after, members[end_m])
         out += [raw(members[mi]) for mi in range(end_m + 1, len(members))]
         return b"[" + b" ".join(out) + b"]"
+
+    def _replace_with_fallback(self, pno, m, op, a, codec, items, first, last, new_text, pre, post, gap,
+                               delta_pt, over, changed) -> EditOutcome:
+        """Split the operator: text before | switch to the fallback font, new text | switch back | text after.
+        Consecutive show operators continue from the same text position, so nothing moves."""
+        from ...fonts.embed import FallbackError
+
+        page = self.doc[pno]
+        ps = SUBSET_TAG.sub("", codec.base_font)
+        try:
+            fb = self.fallback.prepare(page, ps, new_text)
+        except FallbackError as e:
+            return EditOutcome(EditStatus.MISSING_GLYPH, str(e), missing=list(dict.fromkeys(new_text)))
+        res = fb.resources[page.xref]
+        xref = m.stream_xrefs[op.stream_index]
+        self._save_original(xref)
+        data = self.doc.xref_stream(xref) or b""
+        members = op.members
+        start_m, end_m = items[first][2], items[last][2]
+        before = [int(v) for k, v, mi in items[:first] if mi == start_m and k == "g"]
+        after = [int(v) for k, v, mi in items[last + 1:] if mi == end_m and k == "g"]
+
+        def raw(tok) -> bytes:
+            return data[tok.start:tok.end]
+
+        def string(codes, like) -> list[bytes]:
+            return [encode_string_token(like, codec.encode(codes))] if codes else []
+
+        before_items = [raw(members[mi]) for mi in range(start_m)] + string(before, members[start_m])
+        after_items = string(after, members[end_m]) + [raw(members[mi]) for mi in range(end_m + 1, len(members))]
+        size = _fmt_num(op.state.size)
+        new_items: list[bytes] = []
+        if abs(pre) > 1e-6:
+            new_items.append(_fmt_num(pre))
+        codes = [fb.codes[ch] for ch in new_text]
+        hexs = [b"<" + c.to_bytes(2, "big").hex().encode() + b">" for c in codes]
+        if gap > 1e-6 and len(hexs) > 1:
+            for i, h in enumerate(hexs):
+                new_items.append(h)
+                if i < len(hexs) - 1:
+                    new_items.append(_fmt_num(gap))
+        elif hexs:
+            new_items.append(b"<" + b"".join(h[1:-1] for h in hexs) + b">")
+        if abs(post) > 1e-6:
+            new_items.append(_fmt_num(post))
+        parts: list[bytes] = []
+        if before_items:
+            parts.append(b"[" + b" ".join(before_items) + b"] TJ")
+        parts.append(b"/" + res.encode() + b" " + size + b" Tf")
+        if new_items:
+            parts.append(b"[" + b" ".join(new_items) + b"] TJ")
+        parts.append(b"/" + op.state.font.encode("latin-1") + b" " + size + b" Tf")
+        if after_items:
+            parts.append(b"[" + b" ".join(after_items) + b"] TJ")
+        a0, _ = op.operand_span
+        _, ob = op.operator_span
+        self.doc.update_stream(xref, data[:a0] + b" ".join(parts) + data[ob:])
+        self.invalidate(pno)
+        new_op = a.op + (1 if before_items else 0)
+        return EditOutcome(EditStatus.OK, width_delta_pt=delta_pt, overflow_pt=over,
+                           anchor=Anchor(pno, new_op, 0, len(new_text), new_text), rect_mu=changed,
+                           fallback_font=fb.face.postscript_name)
 
     def _write(self, pno: int, op: TextOp, operand: bytes, operator: str) -> None:
         m = self.page_model(pno)
