@@ -88,6 +88,61 @@ fn set_unsaved(state: tauri::State<'_, Unsaved>, unsaved: bool) {
     state.0.store(unsaved, Ordering::SeqCst);
 }
 
+/// Quit, unless there are unsaved edits: then the UI asks first.
+fn request_quit(app: &AppHandle) {
+    if app.state::<Unsaved>().0.load(Ordering::SeqCst) {
+        let _ = app.emit("app://quit-requested", ());
+    } else {
+        app.exit(0);
+    }
+}
+
+const QUIT_ID: &str = "reglyph-quit";
+
+/// The standard menu, except that Quit is ours. On macOS the stock Quit item
+/// terminates the process directly (no exit-requested event reaches the app),
+/// so unsaved edits would be lost without a prompt.
+fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+
+    let quit = MenuItem::with_id(app, QUIT_ID, "Quit ReGlyph", true, Some("CmdOrCtrl+Q"))?;
+    let edit = Submenu::with_items(app, "Edit", true, &[
+        &PredefinedMenuItem::undo(app, None)?,
+        &PredefinedMenuItem::redo(app, None)?,
+        &PredefinedMenuItem::separator(app)?,
+        &PredefinedMenuItem::cut(app, None)?,
+        &PredefinedMenuItem::copy(app, None)?,
+        &PredefinedMenuItem::paste(app, None)?,
+        &PredefinedMenuItem::select_all(app, None)?,
+    ])?;
+    let window = Submenu::with_items(app, "Window", true, &[
+        &PredefinedMenuItem::minimize(app, None)?,
+        &PredefinedMenuItem::maximize(app, None)?,
+        &PredefinedMenuItem::separator(app)?,
+        &PredefinedMenuItem::close_window(app, None)?,
+    ])?;
+    #[cfg(target_os = "macos")]
+    {
+        let app_menu = Submenu::with_items(app, "ReGlyph", true, &[
+            &PredefinedMenuItem::about(app, None, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::show_all(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &quit,
+        ])?;
+        Menu::with_items(app, &[&app_menu, &edit, &window])
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let file = Submenu::with_items(app, "File", true, &[&PredefinedMenuItem::close_window(app, None)?, &quit])?;
+        Menu::with_items(app, &[&file, &edit, &window])
+    }
+}
+
 /// Quit now (after the UI confirmed, or with nothing unsaved).
 #[tauri::command]
 fn exit_app(app: AppHandle, state: tauri::State<'_, Unsaved>) {
@@ -222,6 +277,13 @@ fn main() {
             let tags = tags.clone();
             let host = CoreHost::start(cmd, log, move |ev| forward(&handle, &tags, ev))?;
             app.manage(host);
+            let menu = build_menu(app.handle())?;
+            app.set_menu(menu)?;
+            app.on_menu_event(|app, event| {
+                if event.id() == QUIT_ID {
+                    request_quit(app);
+                }
+            });
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("tile", move |ctx, request, responder| {

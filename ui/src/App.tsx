@@ -10,10 +10,11 @@ import { quantiseScale } from "./canvas/tiles";
 import {
   call, core, ErrorCode, exitApp, launchConfig, onCoreFailed, onCoreRestarted, RpcError, setUnsaved, type DocumentInfo,
 } from "./rpc/client";
-import type { Changes, History, OcrLine, Selection } from "./rpc/protocol.gen";
+import type { Changes, FindMatch, History, OcrLine, Selection } from "./rpc/protocol.gen";
 import { EditPopover } from "./edit/EditPopover";
 import { HistoryPanel } from "./edit/HistoryPanel";
 import { OcrPopover } from "./edit/OcrPopover";
+import { SearchPanel } from "./edit/SearchPanel";
 import { userRectToCss, viewToUser } from "./edit/geometry";
 import { runBench } from "./bench";
 import { t } from "./i18n";
@@ -60,6 +61,8 @@ export function App() {
   const [ocr, setOcr] = useState<{ page: number; line: OcrLine; script: string } | null>(null);
   const [ocrPages, setOcrPages] = useState<Record<number, OcrLine[]>>({});
   const [recognizing, setRecognizing] = useState<{ page: number; abort: AbortController } | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [hits, setHits] = useState<FindMatch[]>([]);
   const view = useRef<DocumentViewHandle>(null);
   const current = useRef<{ info: DocumentInfo | null; path: string | null }>({ info: null, path: null });
   current.current = { info, path };
@@ -82,6 +85,17 @@ export function App() {
         setBanner(null); setPage(0); setPageInput("1"); setMode({ kind: "fit-width" });
         setSelection(null); setHistory(EMPTY_HISTORY); setRevs({}); setDirty(false);
         setOcr(null); setOcrPages({});
+        // Unsaved edits from a session that ended without saving (AppleScript quit, logout, crash)
+        if (d.recovery_edits > 0) {
+          const restore = await ask(t("recoverPrompt", { n: d.recovery_edits, name: d.name }),
+                                    { title: t("recoverTitle"), kind: "info" });
+          if (restore) {
+            const c = await call("project.recover", { doc_id: d.doc_id });
+            applyChangesRef.current(c);
+          } else {
+            await call("project.discard_recovery", { doc_id: d.doc_id });
+          }
+        }
       }
     } catch (e) {
       if (!(e instanceof RpcError && e.code === ErrorCode.CANCELLED)) setBanner({ kind: "error", text: describe(e, name) });
@@ -90,6 +104,7 @@ export function App() {
     }
   }, []);
 
+  const applyChangesRef = useRef<(c: Changes) => void>(() => undefined);
   const applyChanges = useCallback((c: Changes) => {
     setHistory(c.history);
     setRevs((r) => {
@@ -98,6 +113,12 @@ export function App() {
       return next;
     });
     if (Object.keys(c.page_revs).length) setDirty(true);
+  }, []);
+  applyChangesRef.current = applyChanges;
+
+  const discardRecovery = useCallback(async () => {
+    const d = current.current.info;
+    if (d) await call("project.discard_recovery", { doc_id: d.doc_id }).catch(() => undefined);
   }, []);
 
   const openProject = useCallback(async (p: string) => {
@@ -267,6 +288,7 @@ export function App() {
       const inField = (e.target as HTMLElement).closest("input, select, textarea") !== null;
       if (k === "z" && !inField) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
       if (k === "s") { e.preventDefault(); if (e.shiftKey) void saveAs(); else void saveProject(); return; }
+      if (k === "f") { e.preventDefault(); if (current.current.info?.kind === "pdf") setSearching(true); return; }
       if (k === "o") { e.preventDefault(); void pickFile(); }
       else if (k === "=" || k === "+") { e.preventDefault(); zoomBy(1); }
       else if (k === "-") { e.preventDefault(); zoomBy(-1); }
@@ -282,7 +304,10 @@ export function App() {
   useEffect(() => { void setUnsaved(dirty).catch(() => undefined); }, [dirty]);
   useEffect(() => {
     const sub = listen("app://quit-requested", async () => {
-      if (await ask(t("unsavedClose"), { title: t("unsavedTitle"), kind: "warning" })) await exitApp();
+      if (await ask(t("unsavedClose"), { title: t("unsavedTitle"), kind: "warning" })) {
+        await discardRecovery();  // the user chose to drop these edits
+        await exitApp();
+      }
     });
     return () => { void sub.then((u) => u()); };
   }, []);
@@ -291,7 +316,10 @@ export function App() {
     const sub = win.onCloseRequested(async (ev) => {
       if (!dirtyRef.current) return;
       ev.preventDefault();
-      if (await ask(t("unsavedClose"), { title: t("unsavedTitle"), kind: "warning" })) await win.destroy();
+      if (await ask(t("unsavedClose"), { title: t("unsavedTitle"), kind: "warning" })) {
+        await discardRecovery();
+        await win.destroy();
+      }
     });
     return () => { void sub.then((u) => u()); };
   }, []);
@@ -349,6 +377,10 @@ export function App() {
           ? <span className="status">{t("recognizing", { n: recognizing.page + 1 })}
               <button className="link" onClick={() => recognizing.abort.abort()}>{t("cancel")}</button></span>
           : <button onClick={() => void recognizePage()}>{t("recognizePage")}</button>)}
+        {info?.kind === "pdf" && (
+          <button onClick={() => setSearching((v) => !v)} aria-pressed={searching} title={`${t("search")} (${MOD}F)`}>
+            {t("search")}</button>
+        )}
         {info && (
           <button onClick={() => setShowHistory((v) => !v)} aria-pressed={showHistory}>{t("showHistory")}</button>
         )}
@@ -371,6 +403,11 @@ export function App() {
                   onCommitted={(c) => { applyChanges(c); setSelection(null); }}
                   onClose={() => setSelection(null)}
                   onError={(m) => setBanner({ kind: "error", text: t("error", { msg: m }) })} />
+              ) : hits.some((h) => h.selection.page === pg) && !(ocr && ocr.page === pg) ? (
+                <>{hits.filter((h) => h.selection.page === pg).map((h) => (
+                  <div key={`${h.selection.op}_${h.selection.start}`} className="search-hit"
+                    style={userRectToCss(info, pg, h.selection.rect, zoom)} />
+                ))}</>
               ) : (ocr && ocr.page === pg) || ocrPages[pg] ? (
                 <>
                   {(ocrPages[pg] ?? []).map((ln, i) => {
@@ -387,7 +424,12 @@ export function App() {
                 </>
               ) : null} />
           : <div className="empty">{t("emptyHint", { key: `${MOD}O` })}</div>}
-        {info && showHistory && (
+        {info && searching && (
+          <SearchPanel info={info} page={page} onMatches={setHits}
+            onGoTo={(pg) => view.current?.scrollToPage(pg)}
+            onApplied={(c) => applyChanges(c)} onClose={() => { setSearching(false); setHits([]); }} />
+        )}
+        {info && showHistory && !searching && (
           <HistoryPanel history={history} onUndo={undo} onRedo={redo}
             onGoTo={(pg) => view.current?.scrollToPage(pg)}
             onToggle={(id, enabled) => void historyCall(() => call("edit.set_enabled", { doc_id: info.doc_id, edit_id: id, enabled }))} />

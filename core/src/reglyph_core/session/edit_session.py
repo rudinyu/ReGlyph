@@ -81,15 +81,33 @@ class Selection:
 
 @dataclass
 class _Cmd:
-    kind: str  # "add" | "replace" | "toggle"
+    kind: str  # "add" | "replace" | "toggle" | "batch"
     before: EditRecord | None
     after: EditRecord | None
+    batch: list[EditRecord] = field(default_factory=list)  # "batch": records added together
+
+
+@dataclass
+class Match:
+    selection: Selection
+    context: str  # the operator's text, for showing the hit in a list
 
 
 @dataclass
 class ApplyReport:
     statuses: dict[str, str] = field(default_factory=dict)  # edit id -> status
     page_revs: dict[int, int] = field(default_factory=dict)
+
+
+def _plain(v):
+    """NumPy scalars and tuples -> plain JSON values (edit records are saved in projects)."""
+    if isinstance(v, dict):
+        return {k: _plain(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_plain(x) for x in v]
+    if hasattr(v, "item") and not isinstance(v, (str, bytes)):
+        return v.item()
+    return v
 
 
 def _now() -> str:
@@ -107,7 +125,8 @@ def _sha256(path: Path) -> str:
 
 
 class EditSession:
-    def __init__(self, source: Path, work_dir: Path, source_sha256: str | None = None, font_index=None):
+    def __init__(self, source: Path, work_dir: Path, source_sha256: str | None = None, font_index=None,
+                 recovery_path: Path | None = None):
         self.source = Path(source).resolve()
         self.source_sha256 = source_sha256 or _sha256(self.source)
         self.doc = pymupdf.open(str(self.source))
@@ -126,6 +145,9 @@ class EditSession:
         self._work_seq = 0
         self.work_path: Path = self.source  # workers read the original until the first edit
         self.signature_warning_acknowledged = False
+        # Unsaved edits are mirrored to a recovery project after every change, so a
+        # quit that bypasses the app (AppleScript, logout, a crash) loses nothing.
+        self.recovery_path = Path(recovery_path) if recovery_path else None
 
     def _fallbacks(self, doc):
         from ..fonts.embed import FallbackFonts
@@ -218,7 +240,7 @@ class EditSession:
             if o.status != "ok":
                 return {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1)}, ApplyReport()
             rec = EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, len(old_text), old_text, new_text, layout,
-                             allow_overflow, True, "text", "raster", rec_raster)
+                             allow_overflow, True, "text", "raster", _plain(rec_raster))
             cmd = _Cmd("add", None, rec)
             self._do(cmd)
             self._undo.append(cmd)
@@ -406,6 +428,9 @@ class EditSession:
     # ------------------------------------------------------------ history
 
     def _do(self, cmd: _Cmd) -> None:
+        if cmd.kind == "batch":
+            self.records.extend(cmd.batch)
+            return
         if cmd.kind == "add":
             self.records.append(cmd.after)
         else:
@@ -413,6 +438,10 @@ class EditSession:
             self.records[i] = cmd.after
 
     def _undo_cmd(self, cmd: _Cmd) -> None:
+        if cmd.kind == "batch":
+            ids = {r.id for r in cmd.batch}
+            self.records = [r for r in self.records if r.id not in ids]
+            return
         if cmd.kind == "add":
             self.records = [r for r in self.records if r.id != cmd.after.id]
         else:
@@ -426,7 +455,7 @@ class EditSession:
             cmd = self._undo.pop()
             self._undo_cmd(cmd)
             self._redo.append(cmd)
-            return self._replay({(cmd.after or cmd.before).page})
+            return self._replay(self._cmd_pages(cmd))
 
     def redo(self) -> ApplyReport:
         with self.editor.lock:
@@ -435,7 +464,91 @@ class EditSession:
             cmd = self._redo.pop()
             self._do(cmd)
             self._undo.append(cmd)
-            return self._replay({(cmd.after or cmd.before).page})
+            return self._replay(self._cmd_pages(cmd))
+
+    @staticmethod
+    def _cmd_pages(cmd: _Cmd) -> set[int]:
+        if cmd.kind == "batch":
+            return {r.page for r in cmd.batch}
+        return {(cmd.after or cmd.before).page}
+
+    # ------------------------------------------------------------ search and replace (phase 7)
+
+    def find(self, query: str, case_sensitive: bool = False, pages: list[int] | None = None,
+             limit: int = 2000, cancelled=None) -> tuple[list[Match], bool]:
+        """Native text only (plan section 12). A match lies inside one text-show
+        operator; text split across operators is not found (same limit as editing)."""
+        from ..text.normalize import for_matching
+
+        if self.is_image or not query:
+            return [], False
+        q = for_matching(query, case_sensitive)
+        out: list[Match] = []
+        with self.editor.lock:
+            for pno in (pages if pages is not None else range(self.doc.page_count)):
+                if cancelled and cancelled():
+                    break
+                m = self.editor.page_model(pno)
+                if m.problem:
+                    continue
+                for op in m.ops:
+                    text = self.editor.op_text(pno, op.ordinal)
+                    norm = for_matching(text, case_sensitive)
+                    i = norm.find(q)
+                    while i >= 0:
+                        glyphs = m.by_op[op.ordinal][i:i + len(q)]
+                        rect = (min(g.bbox[0] for g in glyphs), min(g.bbox[1] for g in glyphs),
+                                max(g.bbox[2] for g in glyphs), max(g.bbox[3] for g in glyphs))
+                        codec = self.editor.codec_for(pno, op)
+                        from ..document.pdf.editor import SUBSET_TAG
+
+                        sel = Selection(pno, op.ordinal, i, i + len(q), text[i:i + len(q)], "text",
+                                        self._rect_to_user(pno, rect), SUBSET_TAG.sub("", codec.base_font),
+                                        op.state.size, codec.program_kind != "", True)
+                        out.append(Match(sel, text))
+                        if len(out) >= limit:
+                            return out, True
+                        i = norm.find(q, i + max(1, len(q)))
+        return out, False
+
+    def replace_all(self, selections: list[Selection], new_text: str, layout: str | None = None,
+                    allow_overflow: bool = False, dry_run: bool = False) -> tuple[list[dict], ApplyReport]:
+        """Batch replace (plan section 12, with batch preview). ``dry_run`` checks
+        every match without changing anything; otherwise the ones that pass are
+        applied together as one undo step."""
+        results, ok = [], []
+        with self.editor.lock:
+            # later matches in the same operator first, so earlier anchors stay valid when checking
+            order = sorted(range(len(selections)), key=lambda k: (selections[k].page, selections[k].op,
+                                                                  -selections[k].start))
+            checks: dict[int, dict] = {}
+            for k in order:
+                sel = selections[k]
+                lay = Layout(layout or sel.default_layout)
+                o = self.editor.replace(Anchor(sel.page, sel.op, sel.start, sel.end, sel.text), new_text, lay,
+                                        allow_overflow, dry_run=True)
+                checks[k] = self._outcome_dict(o, new_text)
+                if o.status == EditStatus.OK:
+                    ok.append(k)
+            results = [dict(checks[k], index=k) for k in range(len(selections))]
+            if dry_run or not ok:
+                return results, ApplyReport()
+            recs = []
+            for k in sorted(ok, key=lambda k: (selections[k].page, selections[k].op, -selections[k].start)):
+                sel = selections[k]
+                recs.append(EditRecord(uuid.uuid4().hex[:12], _now(), sel.page, sel.op, sel.start, sel.end,
+                                       sel.text, new_text, (layout or sel.default_layout), allow_overflow, True,
+                                       "text"))
+            cmd = _Cmd("batch", None, None, recs)
+            self._do(cmd)
+            self._undo.append(cmd)
+            self._redo.clear()
+            report = self._replay({r.page for r in recs})
+            for k, r in zip(sorted(ok, key=lambda k: (selections[k].page, selections[k].op, -selections[k].start)),
+                            recs):
+                results[k]["status"] = report.statuses.get(r.id, results[k]["status"])
+                results[k]["edit_id"] = r.id
+            return results, report
 
     def set_enabled(self, edit_id: str, enabled: bool) -> ApplyReport:
         with self.editor.lock:
@@ -494,7 +607,26 @@ class EditSession:
         for pno in pages:
             self.page_rev[pno] = self.page_rev.get(pno, 0) + 1
         self._write_working_copy()
+        self._autosave()
         return ApplyReport(statuses, {p: self.page_rev[p] for p in pages})
+
+    def _autosave(self) -> None:
+        if self.recovery_path is None:
+            return
+        try:
+            if self.records:
+                self.recovery_path.parent.mkdir(parents=True, exist_ok=True)
+                self.save_project(self.recovery_path)
+            else:
+                self.recovery_path.unlink(missing_ok=True)
+        except OSError as e:  # recovery is best effort; never block an edit
+            import sys
+
+            print(f"[core] recovery autosave failed: {e}", file=sys.stderr, flush=True)
+
+    def discard_recovery(self) -> None:
+        if self.recovery_path is not None:
+            self.recovery_path.unlink(missing_ok=True)
 
     def _write_working_copy(self) -> None:
         self._work_seq += 1
@@ -565,6 +697,7 @@ class EditSession:
                 plain.unlink(missing_ok=True)
                 incremental = False
         os.replace(tmp, out)
+        self.discard_recovery()  # the edits are safe in the exported file now
         conflicts = [r.id for r in enabled if statuses.get(r.id) not in (None, "ok")]
         return {"path": str(out), "edits": len(enabled) - len(conflicts), "conflicts": conflicts,
                 "overflow": [r.id for r in enabled if r.allow_overflow],
@@ -598,6 +731,7 @@ class EditSession:
             else:
                 raise SessionError("unsupported", f"cannot save images as {ext or 'a file without extension'}")
         os.replace(tmp, out)
+        self.discard_recovery()
         conflicts = [r.id for r in enabled if self.statuses.get(r.id) not in (None, "ok")]
         return {"path": str(out), "edits": len(enabled) - len(conflicts), "conflicts": conflicts,
                 "overflow": [r.id for r in enabled if r.allow_overflow], "incremental": False,

@@ -140,6 +140,7 @@ class DocumentInfo(Model):
     is_signed: bool
     file_bytes: int
     scanned: bool = Field(False, description="PDF whose first page is an image without a text layer")
+    recovery_edits: int = Field(0, description="unsaved edits from an earlier session that can be restored")
 
 
 class DocParams(Model):
@@ -269,6 +270,47 @@ class CommitParams(EditParams):
 class CommitResult(EditCheck):
     edit_id: str | None
     changes: Changes
+
+
+class FindParams(Model):
+    doc_id: str
+    query: str = Field(min_length=1)
+    case_sensitive: bool = False
+    pages: list[int] | None = Field(None, description="0-based pages; None = whole document")
+
+
+class FindMatch(Model):
+    selection: Selection
+    context: str
+
+
+class FindResult(Model):
+    matches: list[FindMatch]
+    truncated: bool
+
+
+class ReplaceAllParams(Model):
+    doc_id: str
+    selections: list[Selection]
+    text: str
+    layout: LayoutName | None = None
+    allow_overflow: bool = False
+    dry_run: bool = True
+    acknowledge_signature: bool = False
+
+
+class ReplaceOutcome(Model):
+    index: int
+    status: EditStatusName
+    detail: str
+    text: str
+    fallback_font: str = ""
+    edit_id: str | None = None
+
+
+class ReplaceAllResult(Model):
+    results: list[ReplaceOutcome]
+    changes: Changes | None
 
 
 class ToggleParams(Model):
@@ -518,9 +560,13 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("edit.redo", DocParams, Changes, "thread", "redo"),
     Method("edit.set_enabled", ToggleParams, Changes, "thread", "turn one edit on or off"),
     Method("edit.history", DocParams, History, "thread", "list of edits"),
+    Method("edit.find", FindParams, FindResult, "thread", "find native text (normalised matching)"),
+    Method("edit.replace_all", ReplaceAllParams, ReplaceAllResult, "thread", "check or apply a batch replace"),
     Method("session.save_as", SaveAsParams, ExportReport, "thread", "export to a new file"),
     Method("project.save", ProjectSaveParams, PathResult, "thread", "save edits as a .reglyph project"),
     Method("project.open", ProjectOpenParams, ProjectOpened, "thread", "open a .reglyph project"),
+    Method("project.recover", DocParams, Changes, "thread", "restore unsaved edits from an earlier session"),
+    Method("project.discard_recovery", DocParams, Ok, "thread", "forget unsaved edits from an earlier session"),
     Method("ocr.status", Empty, OcrStatus, "inline", "OCR models and execution provider"),
     Method("fonts.status", Empty, FontsStatus, "inline", "local font index"),
     Method("fonts.rebuild", Empty, FontsRebuilt, "thread", "rescan installed fonts (incremental)"),

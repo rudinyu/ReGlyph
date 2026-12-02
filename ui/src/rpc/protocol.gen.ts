@@ -97,6 +97,8 @@ export interface DocumentInfo {
   file_bytes: number;
   /** PDF whose first page is an image without a text layer */
   scanned: boolean;
+  /** unsaved edits from an earlier session that can be restored */
+  recovery_edits: number;
 }
 
 export interface EditInfo {
@@ -123,6 +125,24 @@ export interface ExportReport {
   xmp: boolean;
   is_signed: boolean;
   ms: number;
+}
+
+export interface FindMatch {
+  selection: SelectionOutput;
+  context: string;
+}
+
+export interface FindParams {
+  doc_id: string;
+  query: string;
+  case_sensitive?: boolean;
+  /** 0-based pages; None = whole document */
+  pages?: number[] | null;
+}
+
+export interface FindResult {
+  matches: FindMatch[];
+  truncated: boolean;
 }
 
 export interface FontCandidate {
@@ -409,6 +429,30 @@ export interface RenderFitResult {
   ms: number;
 }
 
+export interface ReplaceAllParams {
+  doc_id: string;
+  selections: SelectionInput[];
+  text: string;
+  layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
+  allow_overflow?: boolean;
+  dry_run?: boolean;
+  acknowledge_signature?: boolean;
+}
+
+export interface ReplaceAllResult {
+  results: ReplaceOutcome[];
+  changes: Changes | null;
+}
+
+export interface ReplaceOutcome {
+  index: number;
+  status: "ok" | "missing_glyph" | "overflow" | "unsupported" | "conflict";
+  detail: string;
+  text: string;
+  fallback_font: string;
+  edit_id: string | null;
+}
+
 export interface SaveAsParams {
   doc_id: string;
   path: string;
@@ -533,12 +577,20 @@ export interface Methods {
   "edit.set_enabled": { params: ToggleParams; result: Changes };
   /** list of edits */
   "edit.history": { params: DocParams; result: History };
+  /** find native text (normalised matching) */
+  "edit.find": { params: FindParams; result: FindResult };
+  /** check or apply a batch replace */
+  "edit.replace_all": { params: ReplaceAllParams; result: ReplaceAllResult };
   /** export to a new file */
   "session.save_as": { params: SaveAsParams; result: ExportReport };
   /** save edits as a .reglyph project */
   "project.save": { params: ProjectSaveParams; result: PathResult };
   /** open a .reglyph project */
   "project.open": { params: ProjectOpenParams; result: ProjectOpened };
+  /** restore unsaved edits from an earlier session */
+  "project.recover": { params: DocParams; result: Changes };
+  /** forget unsaved edits from an earlier session */
+  "project.discard_recovery": { params: DocParams; result: Ok };
   /** OCR models and execution provider */
   "ocr.status": { params: Empty; result: OcrStatus };
   /** local font index */
