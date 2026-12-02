@@ -1,48 +1,45 @@
 # ReGlyph
 
-跨平台（macOS／Windows）的智慧型 PDF 與圖片文字編輯器：開啟檔案、點擊文字或數字、輸入新內容，系統自動匹配原始字型與排版，預覽後另存新檔。
+跨平台（macOS／Windows）的 PDF 與圖片文字編輯器：開啟檔案、點擊文字或數字、輸入新內容，系統自動匹配原本的字型與排版，預覽後另存新檔。全部在本機離線執行。
 
 > **Open → Click → Edit → Preview → Save**
 
-目前狀態：**MVP 開發中**，各階段進度見 [`docs/roadmap.md`](docs/roadmap.md)。 完整技術審查與架構設計見 [`docs/architecture-plan.md`](docs/architecture-plan.md)。
+*English: ReGlyph edits text in PDFs, scans and images while matching the original font and layout. It runs fully offline on macOS and Windows. Licensed AGPL-3.0-or-later.*
 
-## 已定案的技術方向
+目前版本：**0.1.0（第一個公開版本準備中）**。各階段的內容與實測見 [`docs/roadmap.md`](docs/roadmap.md)，品質量測見 [`docs/quality-report.md`](docs/quality-report.md)，完整設計見 [`docs/architecture-plan.md`](docs/architecture-plan.md)。
 
-| 項目 | 決定 |
-| --- | --- |
-| 授權 | AGPL-3.0-or-later（見 `LICENSE`） |
-| 介面 | Tauri 2 + React + TypeScript |
-| 核心 | Python 3.12，以 Tauri sidecar 執行，JSON-RPC 2.0 溝通 |
-| PDF 引擎 | PyMuPDF（MuPDF） |
-| 文字渲染 | 自建 FreeType + HarfBuzz 管線，預覽與匯出共用 |
-| OCR | PaddleOCR PP-OCRv5 → ONNX，於 ONNX Runtime 執行 |
-| 字型 | fontTools + SQLite 本機字型索引；不打包任何系統專有字型 |
-| 平台 | macOS（Apple Silicon、Intel）、Windows 10/11 x64；Windows ARM64 第 2 版 |
-| 隱私 | 全部本機離線運作，不上傳文件、不收集文件內容 |
+## 功能
 
-## 預計目錄結構
+- **原生 PDF**：直接改寫內容串流中的文字與數字，保留原本的嵌入字型與字距；缺字時自動用本機字型補上。數字保留原本的格式（千分位、小數位數、貨幣符號），可選擇對齊方式。
+- **掃描檔與圖片**：OCR（PP-OCRv5，繁中／簡中／英文）找到文字，從本機字型中找出最像的字型，以 Inverse Rendering 推算字級、字寬、旋轉、模糊與顏色，修補背景後畫上新文字，其餘像素維持原樣。
+- **尋找與全部取代**：先逐一檢查每一處，只取代可以安全取代的部分，整批算一步 Undo；也有命令列版本。
+- **安全**：永遠另存新檔，不覆蓋原檔；有數位簽章的 PDF 先警告；未儲存的編輯在當機或強制結束後可以還原；匯出的 PDF 在 XMP 中繼資料記錄修改。
+- **繁簡不互換**：OCR 讀成另一種書寫系統的字會標示出來讓使用者確認，絕不靜默轉換。
+- 介面提供繁體中文、簡體中文與英文。
 
-見 `docs/architecture-plan.md` 第 11 節。主要子專案：
+## 安裝
 
-- `core/`：Python 核心（文件、OCR、字型、渲染、Inverse Rendering、修復、排版、EditSession、RPC）
-- `ui/`：React + TypeScript 前端
-- `src-tauri/`：Tauri 2 外殼
+第一個正式版發布後，從 [GitHub Releases](https://github.com/rudinyu/ReGlyph/releases) 下載：macOS 為 DMG，Windows 為安裝程式。目前尚未發布已簽章的版本；可依下方說明從原始碼建置。
 
-## 下一步
+## 隱私
 
-2–3 週技術驗證（spike），詳見規劃文件第 18 節：
+- 文件只在本機處理，不上傳、不收集任何文件內容或使用資料。
+- 檢查更新預設關閉；開啟後每天最多一次，只下載 GitHub 上的版本檔（不送出任何資料）。
+- 字型只讀取電腦上已安裝的字型；不內附任何作業系統專有字型。
 
-1. 以 PyMuPDF 在 20 份真實中文 PDF 上完成「點擊數字 → 改值 → 匯出」最短路徑。
-2. Tauri + React 頁面檢視器可流暢捲動 300 頁 PDF，並打通 Python sidecar 的簽章與公證。
-3. PP-OCRv5 ONNX 在 M 系列 Mac 與無 GPU 的 Windows 筆電上的速度與準確率。
+## 限制
 
-## 授權
+無法每一份文件都改得看不出痕跡。ReGlyph 會在做不好時告知（信心度、標示、匯出報告），不會輸出看似成功但有瑕疵的結果。主要限制（詳見計畫書第 17 節與品質報告）：
 
-本專案以 GNU Affero General Public License v3.0 或更新版本發布。
+- 中文字少於 5 個字、或掃描低於 200 dpi 時，相近的黑體或宋體無法可靠區分。
+- 原字型不在本機時，替代字型的中文字面與筆畫風格可能看得出差異。
+- 只能修補單色或漸層背景；照片、底紋、浮水印上的文字會拒絕修改（第 2 版）。
+- 直排文字、跨行重排、表格結構、向量外框文字屬第 2 版範圍。
+- 修改有數位簽章的 PDF 必然使簽章失效（這是簽章的用途）。
 
 ## 命令列
 
-核心可不開視窗使用（開發環境：`uv run --project core reglyph …`；打包後：App 內的 `reglyph-core` 執行檔帶子指令）：
+核心可以不開視窗使用（開發環境：`uv run --project core reglyph …`；打包後：App 內的 `reglyph-core` 執行檔帶子指令）：
 
 ```bash
 reglyph find  報價單.pdf "NT$"
@@ -51,3 +48,32 @@ reglyph edit  報價單.pdf --find "12,345.67" --replace "12,500.00" -o 報價�
 ```
 
 `edit` 不會覆蓋原檔，先檢查每一處，只取代可以安全取代的部分；結束碼 0 = 全部取代，2 = 有略過，1 = 錯誤。
+
+## 從原始碼建置
+
+需要 [uv](https://docs.astral.sh/uv/)、pnpm、Node.js、Rust（rustup）。OCR 模型與測試字型的取得方式見 [`docs/dependencies.md`](docs/dependencies.md)。
+
+```bash
+tools/check.sh                 # 本機檢查（核心、介面、外殼、版本、授權），並把結果回報到 GitHub
+packaging/build_app.sh         # 建置 App（macOS：ReGlyph.app）
+packaging/release.sh           # 發行用的安裝檔、SBOM、授權文件與原始碼壓縮檔
+```
+
+品質量測：`tools/gen_testset/gen_dataset.py` 產生合成測試資料集，`core/bench/eval_dataset.py` 依計畫書第 14 節的指標評估（見品質報告）。
+
+## 技術
+
+| 項目 | 選擇 |
+| --- | --- |
+| 介面 | Tauri 2 + React + TypeScript |
+| 核心 | Python 3.12，以 Tauri sidecar 執行，JSON-RPC 2.0 溝通 |
+| PDF | PyMuPDF（MuPDF） |
+| 文字渲染 | FreeType + HarfBuzz，預覽與匯出共用 |
+| OCR | PaddleOCR PP-OCRv5 → ONNX Runtime |
+| 字型 | fontTools、FreeType 與 SQLite 本機字型索引 |
+
+## 參與與授權
+
+歡迎參與，請先讀 [`CONTRIBUTING.md`](CONTRIBUTING.md)（採 DCO，不使用 CLA）。安全問題請依 [`SECURITY.md`](SECURITY.md) 私下回報。
+
+本專案以 GNU Affero General Public License v3.0 或更新版本發布（見 `LICENSE`）；內含的第三方元件與授權見 `THIRD_PARTY_NOTICES.md`，安裝檔另附完整授權文字（`THIRD_PARTY_LICENSES.txt`）。

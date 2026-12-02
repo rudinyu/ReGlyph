@@ -123,7 +123,12 @@ class PdfEditor:
             raise UnsupportedFont(f"font resource /{resource} not found")
         key = (fonts[resource], resource)
         if key not in self._codecs:
-            self._codecs[key] = load_codec(self.doc, fonts[resource], resource)
+            try:
+                self._codecs[key] = load_codec(self.doc, fonts[resource], resource)
+            except UnsupportedFont:
+                raise
+            except Exception as e:  # noqa: BLE001  damaged font objects: MuPDF raises several types
+                raise UnsupportedFont(f"font /{resource} cannot be read: {e}") from e
         return self._codecs[key]
 
     def codec_for(self, pno: int, op: TextOp) -> FontCodec:
@@ -142,7 +147,10 @@ class PdfEditor:
         page = self.doc[pno]
         xrefs = page.get_contents()
         streams = [self.doc.xref_stream(x) or b"" for x in xrefs]
-        ops, notes = text_ops(streams)
+        try:
+            ops, notes = text_ops(streams)
+        except ValueError as e:  # damaged content stream: show the page, but edit nothing on it
+            ops, notes = [], [f"content stream not readable: {e}"]
         trace = page.get_texttrace()
         flat = [(si, span, ch) for si, span in enumerate(trace) for ch in span["chars"]]
         glyphs: list[GlyphInfo] = []
