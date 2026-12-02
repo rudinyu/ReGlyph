@@ -88,7 +88,46 @@ def test_level4_rerank_prefers_the_true_font(tmp_path):
     cands = sorted(idx.faces(), key=lambda f: f.postscript_name != "SourceHanSansTC-Regular")  # wrong one first
     ranked = rerank(img, TEXT, chars, cands, idx)
     assert Path(next(f for f in idx.faces() if f.id == ranked[0].face_id).path).name == KAI.name
-    assert ranked[0].result.residual < ranked[1].result.residual
+    assert ranked[0].appearance < ranked[1].appearance
+
+
+def test_rerank_keeps_a_blurred_ming_face(tmp_path):
+    """Blur takes a Ming (Sung) face's thin strokes below the ink threshold, so
+    its ink mask looks like a sans face's; the grayscale comparison still sees
+    them (phase 10 dataset: TW-Sung lines re-rendered in Source Han Sans)."""
+    from reglyph_core.fonts.index import FontIndex
+
+    sung = FONTS / "TW-Sung-98_1.ttf"
+    if not sung.exists():
+        pytest.skip("TW-Sung not installed")
+    d = tmp_path / "fonts"
+    d.mkdir()
+    for f in (SANS, sung):
+        (d / f.name).symlink_to(f)
+    idx = FontIndex(tmp_path / "f.sqlite", [d])
+    idx.rebuild()
+    img, chars = _scene(RenderParams(face(sung), 44, blur_sigma=1.0, color=(110, 30, 20)))
+    ranked = rerank(img, TEXT, chars, list(idx.faces()), idx)
+    assert Path(next(f for f in idx.faces() if f.id == ranked[0].face_id).path).name == sung.name
+
+
+def test_rotation_ignores_centred_punctuation():
+    """Taiwanese 、 and ： sit in the middle of their cells; their ink bottoms are
+    not the baseline (a 0.6 degree tilt was measured on a level line)."""
+    from reglyph_core.render.inverse import measure
+
+    sung = FONTS / "TW-Sung-98_1.ttf"
+    if not sung.exists():
+        pytest.skip("TW-Sung not installed")
+    text = "建物登記、戶役政、核發、建號：29.2%"
+    p = RenderParams(face(sung), 44, color=(20, 20, 20))
+    r = render(text, p)
+    img = composite(np.full((110, 900, 3), 240, np.uint8), r, p, (20.0, 72.0))
+    chars = [(ch, (20 + r.char_x[i], 10, 20 + (r.char_x[i + 1] if i + 1 < len(text) else r.advance), 100))
+             for i, ch in enumerate(text)]
+    m = measure(img, chars)
+    assert abs(m.rotation_deg) < 0.15
+    assert abs(m.ink_height - 44 * 0.8) < 44 * 0.2  # a Han character's height, not a mark's
 
 
 # ---------------------------------------------------------------- layout

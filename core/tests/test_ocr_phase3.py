@@ -187,6 +187,55 @@ def test_half_scale_reading_only_replaces_when_it_is_better():
     assert not better_reading(RecResult("營业額", 0.75, ()), RecResult("营业额", 0.80, ()))
 
 
+def _reading(text: str, starts: list[int], punct: dict[int, tuple[str, float]], frames: int = 80):
+    """A recogniser result with characters one frame wide at ``starts`` and, per
+    frame, punctuation probabilities (frame -> (mark, p))."""
+    from reglyph_core.ocr.ppocr_onnx import CTC_STRIDE, PUNCT_CLASSES, RecChar, RecResult
+
+    probs = np.zeros((frames, len(PUNCT_CLASSES)), np.float32)
+    for t, (mark, pr) in punct.items():
+        probs[t, PUNCT_CLASSES.index(mark)] = pr
+    chars = tuple(RecChar(c, 0.95, t * CTC_STRIDE, (t + 1) * CTC_STRIDE) for c, t in zip(text, starts))
+    return RecResult(text, 0.95, chars, tuple((t, t + 1) for t in starts), probs, 1.0)
+
+
+def test_dropped_punctuation_is_restored_from_the_models_own_evidence():
+    from reglyph_core.ocr.pipeline import restore_punct
+
+    # 本籍收件 read with a full cell between 籍 and 收 (the 、 the decode dropped)
+    starts = [3, 8, 18, 23]
+    out = restore_punct(_reading("本籍收件", starts, {13: ("、", 0.45)}))
+    assert "".join(c.char for c, _ in out) == "本籍、收件"
+    mark, alts = out[2]
+    assert alts == () and mark.confidence < 0.8 and 9 * 8 <= mark.x0 < mark.x1 <= 18 * 8
+    assert all(a is None for i, (_, a) in enumerate(out) if i != 2)
+    # too little evidence, or an ordinary gap: nothing is inserted
+    assert len(restore_punct(_reading("本籍收件", starts, {13: ("、", 0.04)}))) == 4
+    assert len(restore_punct(_reading("本籍收件", [3, 8, 13, 18], {10: ("、", 0.9)}))) == 4
+    # the evidence may come from the reading at the other scale
+    other = _reading("本籍收件", starts, {13: ("、", 0.6)})
+    assert len(restore_punct(_reading("本籍收件", starts, {}), [other])) == 5
+
+
+def test_a_dot_the_model_nearly_read_as_a_full_stop_becomes_one():
+    from reglyph_core.ocr.pipeline import restore_punct
+
+    starts = [3, 8, 13, 18, 23]
+    out = restore_punct(_reading("營業·編號", starts, {13: ("。", 0.4)}))
+    assert out[2][0].char == "。" and out[2][1] == ("·",)
+    kept = restore_punct(_reading("營業·編號", starts, {13: ("。", 0.05)}))
+    assert kept[2][0].char == "·" and kept[2][1] is None
+
+
+def test_corrected_characters_pass_the_protocol():
+    from reglyph_core.rpc import protocol as P
+
+    q = [[0, 0], [1, 0], [1, 1], [0, 1]]
+    for flag in ("lexicon", "restored_punctuation"):
+        c = P.OcrChar(char="謄", quad=q, confidence=0.7, flags=["low_confidence", flag], alternatives=["騰"])
+        assert flag in c.flags
+
+
 def test_line_boxes_hug_the_ink():
     """The detector grows its boxes on purpose; the line quad the app uses is the ink's."""
     import numpy as np
