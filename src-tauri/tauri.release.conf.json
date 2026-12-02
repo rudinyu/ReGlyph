@@ -3,7 +3,8 @@
   "bundle": {
     "active": true,
     "resources": {
-      "../packaging/dist/reglyph-core/": "reglyph-core/"
+      "../packaging/dist/reglyph-core/": "reglyph-core/",
+      "../packaging/dist/licenses/": "licenses/"
     },
     "category": "Productivity",
     "shortDescription": "Edit text in PDFs and images with matching fonts",

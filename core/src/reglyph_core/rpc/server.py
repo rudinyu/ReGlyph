@@ -30,7 +30,7 @@ from pydantic import ValidationError
 from .. import __version__
 from ..document.opener import content_key, probe
 from ..session.edit_session import EditSession, SessionError
-from ..text.script import CROSS_SCRIPT_MAX_CONF, FLAG, ScriptTally, counterparts, detect, other_script_chars
+from ..text.script import CROSS_SCRIPT_MAX_CONF, FLAG, ScriptTally, counterparts, detect, suspect_chars
 from ..workers import ocr as ocr_worker
 from ..fonts.index import FontIndex
 from ..workers.tile_cache import TileCache
@@ -770,7 +770,9 @@ class Server:
     def _ocr_cache_path(self, d: _Doc, page: int, models: str) -> Path:
         import hashlib
 
-        key = hashlib.sha1(f"{d.key}|{page}|{d.rev(page)}|{models}".encode()).hexdigest()[:20]
+        from ..ocr.pipeline import PIPELINE_VERSION
+
+        key = hashlib.sha1(f"{d.key}|{page}|{d.rev(page)}|{models}|{PIPELINE_VERSION}".encode()).hexdigest()[:20]
         return self.ocr_dir / f"{key}.json"
 
     def _flag(self, d: _Doc, lines: list[dict]) -> tuple[list[P.OcrLine], str]:
@@ -781,10 +783,10 @@ class Server:
         out = []
         for ln in lines:
             aligned = len(ln["chars"]) == len(ln["text"])
-            cross = set(other_script_chars(ln["text"], script)) if aligned else set()
+            cross = set(suspect_chars(ln["text"], script)) if aligned else set()
             chars = []
             for i, c in enumerate(ln["chars"]):
-                flags, alts, conf = [], [], c["confidence"]
+                flags, alts, conf = list(c.get("flags") or []), list(c.get("alternatives") or []), c["confidence"]
                 if i in cross:
                     flags.append(FLAG)
                     alts = counterparts(c["char"])

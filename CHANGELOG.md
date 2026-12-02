@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
+
+## 0.1.0 (unreleased)
+
+The first release: the plan's MVP (architecture plan section 13, phases 1–10).
+
+### Editing
+- Native PDF text and number editing in the content stream, keeping the embedded font and kerning; missing glyphs filled from installed fonts (embedded subsets, Type0 / Identity-H).
+- Number formats kept (thousands separators, decimals, currency); placement modes: keep start, keep end, decimal point, fit box.
+- Text in scans and images: PP-OCRv5 OCR (Traditional, Simplified, English), font matching against installed fonts, inverse rendering of size, width, tracking, rotation, blur and colour, plain/gradient background repair, edits written at the image's own resolution.
+- Find, and replace all with a check of every match first (one undo step); command line `reglyph find / edit / info`.
+- Undo/redo, edit history with on/off per edit, `.reglyph` projects, recovery of unsaved edits after a crash or forced quit.
+
+### Safety and privacy
+- Always Save As; the original file is never written. Warning before editing signed PDFs. Edit record in the PDF's XMP metadata.
+- Traditional and Simplified Chinese are never converted silently: characters OCR read in the other script are flagged with their counterparts.
+- Fully offline. Update checks are off by default; when enabled they download only the version file.
+
+### Platform
+- macOS (Apple Silicon) app and DMG; Windows installer settings (NSIS, MSI) prepared but not yet built.
+- Opens files from Finder ("Open With", double-click); menus in zh-TW, zh-CN and en-US.
+- Signed updates (Tauri updater with downgrade protection) for release builds.
+
+### Quality
+- Synthetic test dataset and evaluation against the plan's section 14 metrics (docs/quality-report.md).
+- License audit and CycloneDX SBOM of every shipped component; full third-party license texts in the app.
