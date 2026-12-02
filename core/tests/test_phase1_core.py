@@ -200,3 +200,57 @@ def test_worker_closes_least_recent_documents(tmp_path):
     for d in tiles._docs.values():
         d.close()
     tiles._docs.clear()
+
+
+# ---------------------------------------------------------------- process lifetime
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _children(pid: int) -> list[int]:
+    import subprocess
+
+    out = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout
+    return [int(x) for x in out.split()]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses pgrep and SIGKILL")
+def test_render_workers_exit_when_the_core_is_killed(tmp_path):
+    import signal
+
+    c = Client(tmp_path / "cache")
+    c.wait(lambda m: m.get("method") == "core.ready")
+    doc = c.call("session.open", path=str(_pdf(tmp_path / "a.pdf")))["result"]["doc_id"]
+    c.call("view.set_visible", doc_id=doc, first=0, last=0)
+    assert "result" in c.call("page.render_tile", doc_id=doc, page=0, scale=1.0)
+    kids = _children(c.p.pid)
+    assert len(kids) >= 2  # render workers (+ multiprocessing resource tracker)
+    os.kill(c.p.pid, signal.SIGKILL)  # a crash: the core cannot clean up
+    c.p.wait(5)
+    deadline = time.time() + 5
+    while time.time() < deadline and any(_alive(k) for k in kids):
+        time.sleep(0.1)
+    assert not [k for k in kids if _alive(k)], "orphaned core processes"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses pgrep")
+def test_core_exits_cleanly_when_stdin_closes(tmp_path):
+    c = Client(tmp_path / "cache")
+    c.wait(lambda m: m.get("method") == "core.ready")
+    doc = c.call("session.open", path=str(_pdf(tmp_path / "a.pdf")))["result"]["doc_id"]
+    c.call("view.set_visible", doc_id=doc, first=0, last=0)
+    c.call("page.render_tile", doc_id=doc, page=0, scale=1.0)
+    kids = _children(c.p.pid)
+    t = time.time()
+    c.p.stdin.close()  # what the shell does on quit
+    assert c.p.wait(2) == 0 and time.time() - t < 2
+    deadline = time.time() + 3
+    while time.time() < deadline and any(_alive(k) for k in kids):
+        time.sleep(0.1)
+    assert not [k for k in kids if _alive(k)]
