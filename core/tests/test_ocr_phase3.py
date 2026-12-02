@@ -1,0 +1,163 @@
+"""Phase 3: OCR pipeline, script flags and the ocr.* RPC methods."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pymupdf
+import pytest
+
+from reglyph_core.ocr.models import find_models
+from reglyph_core.ocr.pipeline import OcrPipeline, quad_iou
+
+from .test_rpc import Client
+
+
+def cer(ref: str, hyp: str) -> float:
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
+    from bench_spike_c import align
+
+    ref, hyp = ref.replace(" ", "").replace("　", ""), hyp.replace(" ", "").replace("　", "")
+    return align(ref, hyp)[0] / max(1, len(ref))
+
+FONTS = Path(os.environ.get("REGLYPH_TEST_FONT_DIR", Path.home() / "Library" / "Fonts"))
+pytestmark = pytest.mark.skipif(find_models() is None, reason="run tools/convert_models/convert.py first")
+
+LINES = ["臺灣營業收入報告", "合計金額 NT$ 12,345.67 元", "負責人：王大明　電話 02-2345-6789"]
+
+
+def scan_image(lines=LINES, font="SourceHanSansTC-Regular.otf", px=46, gap=40):
+    """A 300-dpi 'scan' with known line boxes (pixels)."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    path = FONTS / font
+    if not path.exists():
+        pytest.skip(f"font {font} not installed")
+    f = ImageFont.truetype(str(path), px)
+    w, h = 1700, 160 + len(lines) * (px + gap)
+    im = Image.new("RGB", (w, h), "white")
+    dr = ImageDraw.Draw(im)
+    boxes, y = [], 120
+    for text in lines:
+        dr.text((150, y), text, font=f, fill="black")
+        l, t, r, b = dr.textbbox((150, y), text, font=f)
+        boxes.append(((l, t), (r, t), (r, b), (l, b)))
+        y += px + gap
+    return cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2BGR), boxes
+
+
+@pytest.fixture(scope="module")
+def pipe():
+    m = find_models()
+    m.rec_providers = ["CPUExecutionProvider"]  # deterministic across machines
+    return OcrPipeline(m)
+
+
+def test_pipeline_finds_and_reads_every_line(pipe):
+    img, boxes = scan_image()
+    lines = pipe.run(img)
+    # the wide ideographic space splits the third line into two detections
+    texts = [ln.text for ln in lines]
+    assert len(texts) == 4, texts
+    assert cer(LINES[0], texts[0]) == 0
+    assert cer(LINES[1], texts[1]) <= 0.1  # the model sometimes drops thin punctuation (Spike C)
+    assert cer(LINES[2], texts[2] + texts[3]) <= 0.1
+    for ln, box in zip(lines[:2], boxes[:2]):
+        assert quad_iou(ln.quad, box) > 0.6
+        # character quads lie inside the line quad, left to right
+        xs = [c.quad[0][0] for c in ln.chars]
+        assert xs == sorted(xs) and ln.quad[0][0] - 2 <= xs[0] and xs[-1] <= ln.quad[1][0] + 2
+        assert all(0 < c.confidence <= 1 for c in ln.chars)
+
+
+def _scanned_pdf(tmp_path, lines=LINES) -> Path:
+    img, _ = scan_image(lines)
+    png = tmp_path / "scan.png"
+    cv2.imwrite(str(png), img)
+    doc = pymupdf.open()
+    page = doc.new_page(width=img.shape[1] * 72 / 300, height=img.shape[0] * 72 / 300)
+    page.insert_image(page.rect, filename=str(png))
+    out = tmp_path / "scan.pdf"
+    doc.save(str(out))
+    return out
+
+
+@pytest.fixture
+def client(tmp_path):
+    c = Client(tmp_path / "cache" / "tiles")
+    c.wait(lambda m: m.get("method") == "core.ready")
+    yield c
+    c.close()
+
+
+def ok(m):
+    assert "result" in m, m
+    return m["result"]
+
+
+def test_ocr_page_and_click_on_a_scanned_pdf(client, tmp_path):
+    info = ok(client.call("session.open", path=str(_scanned_pdf(tmp_path))))
+    doc = info["doc_id"]
+    page = ok(client.call("ocr.page", doc_id=doc, page=0, timeout=120))
+    assert not page["cached"] and page["script"] == "zh-Hant"
+    texts = [ln["text"] for ln in page["lines"]]
+    assert cer(LINES[0], texts[0]) == 0 and cer(LINES[1], texts[1]) <= 0.1
+    again = ok(client.call("ocr.page", doc_id=doc, page=0))
+    assert again["cached"] and [ln["text"] for ln in again["lines"]] == [ln["text"] for ln in page["lines"]]
+    # click in the middle of the second line (user space)
+    q = page["lines"][1]["quad"]
+    x, y = (q[0][0] + q[2][0]) / 2, (q[0][1] + q[2][1]) / 2
+    at = ok(client.call("ocr.at", doc_id=doc, page=0, x=x, y=y))
+    assert at["reason"] == "ok" and at["cached"] and at["line"]["text"] == texts[1]
+
+
+def test_click_without_page_cache_recognises_only_that_line(client, tmp_path):
+    pdf = _scanned_pdf(tmp_path)
+    doc = ok(client.call("session.open", path=str(pdf)))["doc_id"]
+    h = pymupdf.open(str(pdf))[0].rect.height
+    # first line sits about 120 px from the top at 300 dpi -> ~29 pt + half a line
+    at = ok(client.call("ocr.at", doc_id=doc, page=0, x=80, y=h - 35, timeout=120))
+    assert at["reason"] == "ok" and not at["cached"]
+    assert at["line"]["text"].replace(" ", "") == "臺灣營業收入報告"
+    blank = ok(client.call("ocr.at", doc_id=doc, page=0, x=5, y=5))
+    assert blank["reason"] == "no_text" and blank["line"] is None
+
+
+def test_cross_script_characters_are_flagged_not_converted(client, tmp_path):
+    lines = ["臺灣營業收入報告書", "戶籍謄本申請說明", "營业額"]  # 业 is the Simplified form of 業
+    doc = ok(client.call("session.open", path=str(_scanned_pdf(tmp_path, lines))))["doc_id"]
+    page = ok(client.call("ocr.page", doc_id=doc, page=0, timeout=120))
+    assert page["script"] == "zh-Hant"
+    last = page["lines"][-1]
+    assert last["text"] == "營业額"  # recognised as seen, never converted
+    flagged = [c for c in last["chars"] if "cross_script" in c["flags"]]
+    assert [c["char"] for c in flagged] == ["业"] and flagged[0]["alternatives"] == ["業"]
+    assert flagged[0]["confidence"] <= 0.5 and "low_confidence" in flagged[0]["flags"]
+
+
+def test_no_ocr_on_native_pdf_text(client, testset):
+    path, _ = testset["cff_identity_h"]
+    with pymupdf.open(str(path)) as d:
+        has_images = bool(d[0].get_images())
+    doc = ok(client.call("session.open", path=str(path)))["doc_id"]
+    at = ok(client.call("ocr.at", doc_id=doc, page=0, x=100, y=100))
+    if not has_images:
+        assert at["reason"] == "native_text"
+    else:  # the test PDF has a picture: OCR runs there, but finds no text at this point
+        assert at["reason"] in ("no_text", "ok")
+
+
+def test_models_missing_is_reported(tmp_path):
+    env = dict(os.environ, REGLYPH_MODEL_DIR=str(tmp_path / "none"))
+    import subprocess
+    import sys
+
+    out = subprocess.run([sys.executable, "-c",
+                          "from reglyph_core.ocr.models import find_models; print(find_models())"],
+                         env=env, capture_output=True, text=True)
+    assert out.stdout.strip() == "None"

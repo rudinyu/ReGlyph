@@ -42,6 +42,18 @@ packaging/build_app.sh        # sidecar + ReGlyph.app，並檢查簽章
 
 排除 PyMuPDF 內附的 `layout` 模型（49 MB）與 PIL、pyyaml、psutil 等未使用的選用套件後，sidecar 從 147 MB 降到 77 MB。
 
+### 第 3 階段（加入 OCR，2026-12-02）
+
+| 項目 | 數值 |
+| --- | --- |
+| sidecar（onedir，未壓縮） | 310 MB；壓縮後 162 MB |
+| 其中 OCR 模型 | 85 MB（行動版偵測＋伺服器版辨識） |
+| 其中 ONNX Runtime | 75 MB |
+| 其中 OpenCV headless | 64 MB |
+| sidecar 冷啟動到 `core.ready` | 約 2.5 s（第一次執行；之後約 1 s） |
+
+OpenCV 只用到少數函式（縮放、輪廓、透視轉換），之後可評估改用更小的組建（第 8 階段）。
+
 ## 簽章與公證（macOS）
 
 **需要專案負責人提供 Apple Developer ID**，目前尚未取得，所以本機建置一律使用 ad-hoc 簽章：可在本機執行，但不能公證，其他電腦會被 Gatekeeper 擋下。

@@ -73,10 +73,13 @@ def main() -> None:
         call(2, "view.set_visible", doc_id=info["doc_id"], first=0, last=0)
         tile = call(3, "page.render_tile", doc_id=info["doc_id"], page=0, scale=2.0, tx=0, ty=0)
         assert Path(tile["file"]).read_bytes()[:4] == b"\x89PNG", tile
+        status = call(4, "ocr.status")
+        assert status["available"], status  # models were bundled
         p.stdin.close()
         p.wait(15)
         print(f"smoke ok: core {ready['params']['version']}, startup {startup * 1000:.0f} ms, "
-              f"{info['page_count']} page, tile {tile['w']}x{tile['h']}")
+              f"{info['page_count']} page, tile {tile['w']}x{tile['h']}, OCR {status['models']} "
+              f"on {status['providers'][0]}")
 
 
 if __name__ == "__main__":

@@ -29,6 +29,8 @@ from pydantic import ValidationError
 from .. import __version__
 from ..document.opener import content_key, probe
 from ..session.edit_session import EditSession, SessionError
+from ..text.script import CROSS_SCRIPT_MAX_CONF, FLAG, ScriptTally, counterparts, detect, other_script_chars
+from ..workers import ocr as ocr_worker
 from ..workers.tile_cache import TileCache
 from ..workers.tiles import TileSpec, render_tile, warm
 from . import protocol as P
@@ -63,6 +65,8 @@ class _Doc:
     visible: tuple[int, int] = (0, 0)
     session: EditSession | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
+    scanned: bool = False
+    script: ScriptTally = field(default_factory=ScriptTally)  # from OCR results (plan section 5)
 
     @property
     def render_path(self) -> str:
@@ -112,6 +116,11 @@ class Server:
         self.docs: dict[str, _Doc] = {}
         self.cache = TileCache(root, cache_limit_bytes, protect=lambda: {d.key for d in self.docs.values()})
         self.cache.sweep_tmp()
+        self.ocr_dir = root.parent / "ocr"
+        self.ocr_dir.mkdir(parents=True, exist_ok=True)
+        self._ocr_pool: cf.ProcessPoolExecutor | None = None
+        self._ocr_lock = threading.Lock()
+        self._ocr_warm_future: cf.Future | None = None
         self.work_dir = root.parent / "work"
         self.preview_dir = root.parent / "previews"
         for dd in (self.work_dir, self.preview_dir):
@@ -176,6 +185,8 @@ class Server:
         # stdin closed: the shell is gone or shutting us down.
         self.requests.shutdown(wait=False, cancel_futures=True)
         self.pool.shutdown(wait=False, cancel_futures=True)
+        if self._ocr_pool is not None:
+            self._ocr_pool.shutdown(wait=False, cancel_futures=True)
 
     # ------------------------------------------------------------ dispatch
 
@@ -301,8 +312,11 @@ class Server:
         with self._cv:
             old = self.docs.get(doc_id)
             if old is None or old.path != str(path):
-                self.docs[doc_id] = _Doc(doc_id, str(path), key, info["pages"], info["kind"])
+                self.docs[doc_id] = _Doc(doc_id, str(path), key, info["pages"], info["kind"],
+                                         scanned=info.get("scanned", False))
             d = self.docs[doc_id]
+        if d.kind == "image" or d.scanned:
+            self._ocr_warm()
         for _ in range(self.n_workers):  # open the document in every render worker up front
             self.pool.submit(warm, d.render_path)
         return self._info(d, path, info["is_signed"], size)
@@ -310,7 +324,7 @@ class Server:
     def _info(self, d: _Doc, path: Path, is_signed: bool, size: int) -> P.DocumentInfo:
         return P.DocumentInfo(doc_id=d.doc_id, name=path.name, kind=d.kind, page_count=len(d.pages),
                               pages=[P.PageSize(w=w, h=h, to_user=tu, to_view=tv) for w, h, tu, tv in d.pages],
-                              is_signed=is_signed, file_bytes=size)
+                              is_signed=is_signed, file_bytes=size, scanned=d.scanned)
 
     # ------------------------------------------------------------ edit methods (phase 2)
 
@@ -412,6 +426,144 @@ class Server:
         rep = s.load_records(records, manifest.get("signature_warning_acknowledged", False))
         return P.ProjectOpened(info=info, changes=self._changes(d, s, rep.page_revs))
 
+    # ------------------------------------------------------------ OCR (phase 3)
+
+    def _ocr(self) -> cf.ProcessPoolExecutor:
+        with self._ocr_lock:
+            if self._ocr_pool is None:
+                n = int(os.environ.get("REGLYPH_OCR_WORKERS", "1"))
+                self._ocr_pool = cf.ProcessPoolExecutor(max_workers=max(1, n), mp_context=mp.get_context("spawn"),
+                                                        initializer=ocr_worker.init_worker)
+            return self._ocr_pool
+
+    def _ocr_warm(self) -> None:
+        # Load the models and let Core ML compile before the first click needs them.
+        from ..ocr.models import find_models
+
+        with self._ocr_lock:
+            if self._ocr_warm_future is not None or find_models() is None:
+                return
+        fut = self._ocr().submit(ocr_worker.warm)
+        with self._ocr_lock:
+            self._ocr_warm_future = fut
+
+    def _wait(self, fut: cf.Future, ctx: RequestContext):
+        while True:
+            try:
+                return fut.result(timeout=0.1)
+            except cf.TimeoutError:
+                ctx.check()  # cancelled: stop waiting (a page result is still cached when it arrives)
+
+    def _ocr_cache_path(self, d: _Doc, page: int, models: str) -> Path:
+        import hashlib
+
+        key = hashlib.sha1(f"{d.key}|{page}|{d.rev(page)}|{models}".encode()).hexdigest()[:20]
+        return self.ocr_dir / f"{key}.json"
+
+    def _flag(self, d: _Doc, lines: list[dict]) -> tuple[list[P.OcrLine], str]:
+        # Low-confidence and cross-script flags. Nothing is ever converted.
+        script = d.script.script
+        if script == "und":
+            script = detect(ln["text"] for ln in lines)
+        out = []
+        for ln in lines:
+            aligned = len(ln["chars"]) == len(ln["text"])
+            cross = set(other_script_chars(ln["text"], script)) if aligned else set()
+            chars = []
+            for i, c in enumerate(ln["chars"]):
+                flags, alts, conf = [], [], c["confidence"]
+                if i in cross:
+                    flags.append(FLAG)
+                    alts = counterparts(c["char"])
+                    conf = min(conf, CROSS_SCRIPT_MAX_CONF)
+                if conf < 0.8:
+                    flags.insert(0, "low_confidence")
+                chars.append(P.OcrChar(char=c["char"], quad=c["quad"], confidence=round(conf, 4),
+                                       flags=flags, alternatives=alts))
+            out.append(P.OcrLine(text=ln["text"], quad=ln["quad"], confidence=ln["confidence"], chars=chars,
+                                 orientation=ln["orientation"], reading_order=ln["reading_order"]))
+        return out, script
+
+    def rpc_ocr_status(self, mid, p: P.Empty):
+        from ..ocr.models import find_models
+
+        m = find_models()
+        f = self._ocr_warm_future
+        warm = bool(f and f.done() and f.exception() is None)
+        return P.OcrStatus(available=m is not None, models=m.id if m else "",
+                           providers=m.rec_providers if m else [], warm=warm)
+
+    def rpc_ocr_page(self, p: P.OcrPageParams, ctx: RequestContext):
+        import json as _json
+
+        from ..ocr.models import find_models
+
+        d = self._doc(p.doc_id)
+        if p.page >= len(d.pages):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        models = find_models()
+        if models is None:
+            raise RpcFailure(ErrorCode.UNSUPPORTED, "OCR models are not installed")
+        t = time.perf_counter()
+        cache = self._ocr_cache_path(d, p.page, models.id)
+        cached = cache.exists()
+        if cached:
+            res = _json.loads(cache.read_text("utf-8"))
+        else:
+            ctx.progress(0, 1, "ocr")
+            job = ocr_worker.OcrJob(d.render_path, p.page, None, None)
+            res = self._wait(self._ocr().submit(ocr_worker.run, job), ctx)
+            tmp = cache.with_suffix(".tmp")
+            tmp.write_text(_json.dumps(res, ensure_ascii=False), "utf-8")
+            os.replace(tmp, cache)
+            for ln in res["lines"]:
+                d.script.add(ln["text"])
+            ctx.progress(1, 1, "ocr")
+        lines, script = self._flag(d, res["lines"])
+        return P.OcrPageResult(lines=lines, script=script, cached=cached,
+                               ms=round((time.perf_counter() - t) * 1000, 1))
+
+    def rpc_ocr_at(self, p: P.OcrAtParams, ctx: RequestContext):
+        import json as _json
+
+        import pymupdf
+
+        from ..ocr.models import find_models
+
+        d = self._doc(p.doc_id)
+        if p.page >= len(d.pages):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        t = time.perf_counter()
+
+        def done(line, reason, cached=False):
+            lines, script = self._flag(d, [line] if line else [])
+            return P.OcrAtResult(line=lines[0] if lines else None, reason=reason, script=script, cached=cached,
+                                 ms=round((time.perf_counter() - t) * 1000, 1))
+
+        models = find_models()
+        if models is None:
+            return done(None, "models_missing")
+        w, h, _to_user, to_view = d.pages[p.page]
+        a, b, c, dd, e, f = to_view
+        mx, my = a * p.x + c * p.y + e, b * p.x + dd * p.y + f  # user -> MuPDF page space
+        if d.kind == "pdf" and not d.scanned:
+            with pymupdf.open(d.render_path) as doc:
+                if not doc[p.page].get_images():
+                    return done(None, "native_text")  # plan section 5: no OCR on native PDF text
+        cache = self._ocr_cache_path(d, p.page, models.id)  # a whole-page result may exist
+        if cache.exists():
+            for ln in _json.loads(cache.read_text("utf-8"))["lines"]:
+                if _contains(ln["quad"], (p.x, p.y)):
+                    return done(ln, "ok", cached=True)
+        band = 72.0  # detect in a band one inch above and below; recognise only the clicked line
+        job = ocr_worker.OcrJob(d.render_path, p.page, (0.0, my - band, w, my + band), None, (mx, my))
+        res = self._wait(self._ocr().submit(ocr_worker.run, job), ctx)
+        if not res["lines"]:
+            return done(None, "no_text")
+        line = res["lines"][0]
+        d.script.add(line["text"])
+        return done(line, "ok")
+
     def _prune_previews(self, keep: int = 40) -> None:
         files = sorted(self.preview_dir.glob("preview_*.png"), key=lambda f: f.stat().st_mtime)
         for f in files[:-keep]:
@@ -475,6 +627,20 @@ class Server:
 
 
 _DEFERRED = object()
+
+
+def _contains(quad, pt) -> bool:
+    # point inside a convex quad (either winding)
+    sign = 0
+    for i in range(4):
+        (x0, y0), (x1, y1) = quad[i], quad[(i + 1) % 4]
+        cross = (x1 - x0) * (pt[1] - y0) - (y1 - y0) * (pt[0] - x0)
+        if cross:
+            s = 1 if cross > 0 else -1
+            if sign and s != sign:
+                return False
+            sign = s
+    return True
 
 _SESSION_ERRORS = {"refused": ErrorCode.REFUSED, "not_found": ErrorCode.NOT_FOUND,
                    "unsupported": ErrorCode.UNSUPPORTED, "invalid_params": ErrorCode.INVALID_PARAMS}
