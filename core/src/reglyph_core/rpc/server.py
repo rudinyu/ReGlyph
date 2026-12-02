@@ -28,6 +28,7 @@ from pydantic import ValidationError
 
 from .. import __version__
 from ..document.opener import content_key, probe
+from ..session.edit_session import EditSession, SessionError
 from ..workers.tile_cache import TileCache
 from ..workers.tiles import TileSpec, render_tile, warm
 from . import protocol as P
@@ -55,10 +56,20 @@ def default_render_workers() -> int:
 @dataclass
 class _Doc:
     doc_id: str
-    path: str
+    path: str  # the original file (never written)
     key: str
-    pages: list[tuple[float, float]]
+    pages: list[tuple]
+    kind: str = "pdf"
     visible: tuple[int, int] = (0, 0)
+    session: EditSession | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    @property
+    def render_path(self) -> str:
+        return str(self.session.work_path) if self.session else self.path
+
+    def rev(self, page: int) -> int:
+        return self.session.page_rev.get(page, 0) if self.session else 0
 
 
 @dataclass(order=True)
@@ -101,6 +112,12 @@ class Server:
         self.docs: dict[str, _Doc] = {}
         self.cache = TileCache(root, cache_limit_bytes, protect=lambda: {d.key for d in self.docs.values()})
         self.cache.sweep_tmp()
+        self.work_dir = root.parent / "work"
+        self.preview_dir = root.parent / "previews"
+        for dd in (self.work_dir, self.preview_dir):
+            dd.mkdir(parents=True, exist_ok=True)
+            for f in dd.iterdir():  # leftovers of a previous run
+                f.unlink(missing_ok=True)
         self.n_workers = workers or default_render_workers()
         self.pool = cf.ProcessPoolExecutor(max_workers=self.n_workers, mp_context=mp.get_context("spawn"),
                                            initializer=_worker_init)
@@ -237,8 +254,10 @@ class Server:
 
     def rpc_session_close(self, mid, p: P.DocParams):
         with self._cv:
-            self.docs.pop(p.doc_id, None)
+            d = self.docs.pop(p.doc_id, None)
             self._cv.notify()
+        if d is not None and d.session is not None:
+            self.requests.submit(d.session.close)
         return P.Ok()
 
     def rpc_view_set_visible(self, mid, p: P.VisibleParams):
@@ -251,7 +270,10 @@ class Server:
         d = self._doc(p.doc_id)
         if p.page >= len(d.pages):
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
-        spec = TileSpec(d.path, d.key, p.page, p.scale, p.tx, p.ty, p.tile_px, p.fmt)
+        rev = d.rev(p.page)
+        if p.rev < rev:
+            raise RpcFailure(ErrorCode.STALE, "page changed; request the new revision")
+        spec = TileSpec(d.render_path, d.key, p.page, p.scale, p.tx, p.ty, p.tile_px, p.fmt, rev)
         hit = self.cache.hit(spec.file_name())
         if hit is not None:  # cheap stat + utime, answer inline
             self.stats["cached"] += 1
@@ -273,13 +295,123 @@ class Server:
         key += "_v0"  # edit version; bumps once documents can be edited (phase 2)
         doc_id = key
         with self._cv:
-            self.docs[doc_id] = _Doc(doc_id, str(path), key, info["pages"])
+            old = self.docs.get(doc_id)
+            if old is None or old.path != str(path):
+                self.docs[doc_id] = _Doc(doc_id, str(path), key, info["pages"], info["kind"])
+            d = self.docs[doc_id]
         for _ in range(self.n_workers):  # open the document in every render worker up front
-            self.pool.submit(warm, str(path))
-        return P.DocumentInfo(doc_id=doc_id, name=path.name, kind=info["kind"],
-                              page_count=len(info["pages"]),
-                              pages=[P.PageSize(w=w, h=h) for w, h in info["pages"]],
-                              is_signed=info["is_signed"], file_bytes=size)
+            self.pool.submit(warm, d.render_path)
+        return self._info(d, path, info["is_signed"], size)
+
+    def _info(self, d: _Doc, path: Path, is_signed: bool, size: int) -> P.DocumentInfo:
+        return P.DocumentInfo(doc_id=d.doc_id, name=path.name, kind=d.kind, page_count=len(d.pages),
+                              pages=[P.PageSize(w=w, h=h, to_user=tu, to_view=tv) for w, h, tu, tv in d.pages],
+                              is_signed=is_signed, file_bytes=size)
+
+    # ------------------------------------------------------------ edit methods (phase 2)
+
+    def _session(self, doc_id: str) -> tuple[_Doc, EditSession]:
+        d = self._doc(doc_id)
+        with d.lock:
+            if d.session is None:
+                if d.kind != "pdf":
+                    raise RpcFailure(ErrorCode.UNSUPPORTED, "image text editing arrives in a later version")
+                try:
+                    d.session = EditSession(Path(d.path), self.work_dir)
+                except SessionError as e:
+                    raise _failure(e) from e
+        return d, d.session
+
+    def _changes(self, d: _Doc, s: EditSession, page_revs: dict[int, int]) -> P.Changes:
+        if page_revs:
+            for _ in range(self.n_workers):
+                self.pool.submit(warm, d.render_path)
+        return P.Changes(page_revs={str(k): v for k, v in page_revs.items()}, history=_history(s))
+
+    def rpc_edit_select(self, p: P.SelectParams, ctx: RequestContext):
+        d, s = self._session(p.doc_id)
+        try:
+            sel = s.select(p.page, p.x, p.y, p.mode)
+        except SessionError as e:
+            raise _failure(e) from e
+        return P.SelectResult(selection=P.Selection(**_sel_dict(sel)) if sel else None)
+
+    def rpc_edit_preview(self, p: P.PreviewParams, ctx: RequestContext):
+        d, s = self._session(p.doc_id)
+        ctx.check()
+        r = s.preview(_to_sel(p.selection), p.text, p.layout, p.scale, self.preview_dir, p.allow_overflow)
+        ctx.check()
+        self._prune_previews()
+        rect = r.pop("rect", None)
+        return P.PreviewResult(**r, rect=list(rect) if rect else None)
+
+    def rpc_edit_commit(self, p: P.CommitParams, ctx: RequestContext):
+        d, s = self._session(p.doc_id)
+        if s.is_signed and not (p.acknowledge_signature or s.signature_warning_acknowledged):
+            raise RpcFailure(ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED,
+                             "this document is digitally signed; editing invalidates the signature")
+        if s.is_signed:
+            s.signature_warning_acknowledged = True
+        res, rep = s.commit(_to_sel(p.selection), p.text, p.layout, p.allow_overflow)
+        return P.CommitResult(**res if "edit_id" in res else dict(res, edit_id=None),
+                              changes=self._changes(d, s, rep.page_revs))
+
+    def rpc_edit_undo(self, p: P.DocParams, ctx: RequestContext):
+        d, s = self._session(p.doc_id)
+        return self._changes(d, s, s.undo().page_revs)
+
+    def rpc_edit_redo(self, p: P.DocParams, ctx: RequestContext):
+        d, s = self._session(p.doc_id)
+        return self._changes(d, s, s.redo().page_revs)
+
+    def rpc_edit_set_enabled(self, p: P.ToggleParams, ctx: RequestContext):
+        d, s = self._session(p.doc_id)
+        try:
+            rep = s.set_enabled(p.edit_id, p.enabled)
+        except SessionError as e:
+            raise _failure(e) from e
+        return self._changes(d, s, rep.page_revs)
+
+    def rpc_edit_history(self, p: P.DocParams, ctx: RequestContext):
+        d = self._doc(p.doc_id)
+        if d.session is None:
+            return P.History(edits=[], can_undo=False, can_redo=False)
+        return _history(d.session)
+
+    def rpc_session_save_as(self, p: P.SaveAsParams, ctx: RequestContext):
+        d, s = self._session(p.doc_id)
+        try:
+            return P.ExportReport(**s.save_as(Path(p.path), p.xmp))
+        except SessionError as e:
+            raise _failure(e) from e
+
+    def rpc_project_save(self, p: P.ProjectSaveParams, ctx: RequestContext):
+        d, s = self._session(p.doc_id)
+        return P.PathResult(path=s.save_project(Path(p.path)))
+
+    def rpc_project_open(self, p: P.ProjectOpenParams, ctx: RequestContext):
+        try:
+            manifest, records = EditSession.read_project(Path(p.path).expanduser())
+        except (SessionError, FileNotFoundError) as e:
+            raise RpcFailure(ErrorCode.UNSUPPORTED if isinstance(e, SessionError) else ErrorCode.NOT_FOUND,
+                             str(e)) from e
+        src = Path(p.source_path or manifest["source_path"]).expanduser().resolve()
+        if not src.exists():
+            raise RpcFailure(ErrorCode.SOURCE_CHANGED, f"the original file is missing: {src.name}",
+                             {"source_path": str(src), "reason": "missing"})
+        info = self.rpc_session_open(P.OpenParams(path=str(src)), ctx)
+        d = self._doc(info.doc_id)
+        if not d.key.startswith(manifest["source_sha256"][:16]):
+            raise RpcFailure(ErrorCode.SOURCE_CHANGED, f"{src.name} was modified after the project was saved",
+                             {"source_path": str(src), "reason": "modified"})
+        d, s = self._session(info.doc_id)
+        rep = s.load_records(records, manifest.get("signature_warning_acknowledged", False))
+        return P.ProjectOpened(info=info, changes=self._changes(d, s, rep.page_revs))
+
+    def _prune_previews(self, keep: int = 40) -> None:
+        files = sorted(self.preview_dir.glob("preview_*.png"), key=lambda f: f.stat().st_mtime)
+        for f in files[:-keep]:
+            f.unlink(missing_ok=True)
 
     def rpc_bench_write_report(self, p: P.BenchReportParams, ctx: RequestContext):
         report = dict(p.report, core_stats=self.rpc_core_stats(None, P.Empty()).model_dump())
@@ -339,6 +471,36 @@ class Server:
 
 
 _DEFERRED = object()
+
+_SESSION_ERRORS = {"refused": ErrorCode.REFUSED, "not_found": ErrorCode.NOT_FOUND,
+                   "unsupported": ErrorCode.UNSUPPORTED, "invalid_params": ErrorCode.INVALID_PARAMS}
+
+
+def _failure(e: SessionError) -> RpcFailure:
+    return RpcFailure(_SESSION_ERRORS.get(e.code, ErrorCode.INTERNAL), str(e))
+
+
+def _history(s: EditSession) -> P.History:
+    h = s.history()
+    keys = P.EditInfo.model_fields
+    return P.History(edits=[P.EditInfo(**{k: v for k, v in e.items() if k in keys}) for e in h["edits"]],
+                     can_undo=h["can_undo"], can_redo=h["can_redo"])
+
+
+def _sel_dict(sel) -> dict:
+    from dataclasses import asdict
+
+    out = asdict(sel)
+    out["rect"] = list(out["rect"])
+    return out
+
+
+def _to_sel(m: P.Selection):
+    from ..session.edit_session import Selection
+
+    d = m.model_dump()
+    d["rect"] = tuple(d["rect"])
+    return Selection(**d)
 
 
 def _short(e: ValidationError) -> str:
