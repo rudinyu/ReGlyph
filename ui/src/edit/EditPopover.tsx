@@ -35,7 +35,7 @@ export function EditPopover({ info, selection, zoom, scale, onCommitted, onClose
   const composing = useRef(false);
   const input = useRef<HTMLInputElement>(null);
 
-  useEffect(() => { input.current?.select(); }, []);
+  useEffect(() => { input.current?.focus(); input.current?.select(); }, []);
 
   // Live preview, debounced; a newer keystroke cancels the older request.
   useEffect(() => {

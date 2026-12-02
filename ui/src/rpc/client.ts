@@ -79,3 +79,4 @@ export const core = {
 
 export const launchConfig = () => invoke<LaunchConfig>("launch_config");
 export const exitApp = () => invoke<void>("exit_app");
+export const setUnsaved = (unsaved: boolean) => invoke<void>("set_unsaved", { unsaved });

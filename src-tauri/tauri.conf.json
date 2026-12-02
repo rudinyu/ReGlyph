@@ -6,14 +6,34 @@
   "build": {
     "devUrl": "http://localhost:1420",
     "frontendDist": "../ui/dist",
-    "beforeDevCommand": { "script": "pnpm dev", "cwd": "../ui", "wait": false },
-    "beforeBuildCommand": { "script": "pnpm build", "cwd": "../ui" }
+    "beforeDevCommand": {
+      "script": "pnpm dev",
+      "cwd": "../ui",
+      "wait": false
+    },
+    "beforeBuildCommand": {
+      "script": "pnpm build",
+      "cwd": "../ui"
+    }
   },
   "app": {
-    "windows": [{ "label": "main", "title": "ReGlyph", "width": 1100, "height": 900 }],
+    "windows": [
+      {
+        "label": "main",
+        "title": "ReGlyph",
+        "width": 1100,
+        "height": 900,
+        "acceptFirstMouse": true
+      }
+    ],
     "security": {
       "csp": "default-src 'self'; img-src 'self' tile: http://tile.localhost data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
     }
   },
-  "bundle": { "active": false, "icon": ["icons/icon.png"] }
+  "bundle": {
+    "active": false,
+    "icon": [
+      "icons/icon.png"
+    ]
+  }
 }
