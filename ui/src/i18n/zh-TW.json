@@ -116,5 +116,12 @@
  "status_conflict": "已變更",
  "recoverTitle": "尚未儲存的修改",
  "recoverPrompt": "{name} 有 {n} 項上次未儲存的修改，要還原嗎？",
- "replaceAll": "全部取代"
+ "replaceAll": "全部取代",
+ "unsavedOpen": "有尚未儲存的編輯。仍要開啟其他檔案嗎？",
+ "updateAvailable": "ReGlyph {version} 已推出（目前為 {current}）。要現在下載並安裝嗎？完成後會重新啟動。",
+ "updateTitle": "軟體更新",
+ "upToDate": "ReGlyph {current} 已是最新版本。",
+ "updatesNotConfigured": "此版本無法自動更新。新版本發布於 GitHub Releases。",
+ "updateFailed": "無法檢查更新：{msg}",
+ "updateDownloading": "正在下載更新… {pct}%"
 }

@@ -14,8 +14,9 @@
 | 5 | Inverse Rendering、排版模式 | 完成（PR #6） |
 | 6 | 圖片文字編輯、背景修復（單色背景） | 完成（PR #7） |
 | 7 | 搜尋取代、批次預覽、命令列介面 | 完成（PR #8） |
-| 8 | 效能最佳化 | 進行中（分支 `phase8/performance`） |
-| 9–10 | 安裝程式完善、測試資料集與發行 | 未開始 |
+| 8 | 效能最佳化 | 完成（PR #9） |
+| 9 | 安裝程式完善、自動更新 | 進行中（分支 `phase9/installer`；正式簽章、Windows 建置待憑證與機器） |
+| 10 | 測試資料集、授權審查、發行 | 未開始 |
 
 ## 第 1 階段
 
@@ -161,3 +162,20 @@ GUI 實測（2026-12-02，打包後的 ReGlyph.app，經使用者同意開啟視
 - **GPU 與 Rust**：量測後的熱點都在 Python 內以演算法解決（OpenCV 與 FreeType 本身已是原生程式碼），目前不需要 GPU 執行器或 Rust 重寫；依第 1 節的原則，等有量測證據再搬。
 
 延後：影像中文字的搜尋（以 OCR 快取實作，需要先有整頁 OCR 結果的快取策略）；記憶體量測（300 頁文件常駐量）與捲動畫格時間需在 App 內以真實文件量測，待第 10 階段的測試資料集。
+
+## 第 9 階段
+
+已完成：
+
+- **從 Finder／檔案總管開啟**：雙擊、「打開方式」、`open -a`、Windows 命令列與第二次啟動（single-instance）都會開啟檔案。外殼先排隊，介面就緒後交出。macOS 把 PDF 與圖片登記為「替代」編輯器，不搶預設程式；Windows 只登記 `.reglyph`（Tauri 的 NSIS 會把登記的副檔名設成預設程式）。
+- **開啟其他檔案前詢問**：有未儲存的編輯時，用任何方式開啟其他檔案都先詢問（第 7 階段的 App 測試發現原本會直接切換；編輯仍保留在還原檔中，但使用者沒有被告知）。
+- **自動更新**（第 15 節第 5 點）：Tauri updater，更新包以公鑰驗證、`requireSignedVersion` 防降級。只有發行腳本建置的版本帶公鑰與端點；檢查只下載 GitHub Releases 上的 `latest.json`，不送出任何資料。自動檢查**預設關閉**（產品可完全離線），使用者在選單開啟後每天最多一次；「檢查更新…」隨時可用。
+- **選單在地化**：選單依介面語言顯示繁中、簡中或英文（介面啟動後告知外殼），規則與介面相同，不跨書寫系統回退。
+- **DMG**：`packaging/macos/make_dmg.sh` 以 `hdiutil` 製作，不操作 Finder、不開視窗；`packaging/macos/notarize.sh` 公證並裝訂（有憑證時）。
+- **單一版本號**：`tools/version.py` 讀寫外殼、介面、核心與兩個 lockfile 的版本，`tools/check.sh` 檢查一致（原本外殼 0.0.1、核心 0.1.0，統一為 0.1.0）。
+- **授權審查與 SBOM**：`tools/license_audit.py` 收集安裝檔內的 Python、Rust（依目標平台、只算正式相依）、JavaScript 套件與 OCR 模型，以第 16 節的相容表檢查 SPDX 運算式，產生 CycloneDX 1.5 SBOM；無法判讀或不相容時失敗，例外須在 `tools/license_overrides.json` 寫明理由。目前 318 個元件全數相容。已加入 `tools/check.sh`。
+- **發行腳本**：`packaging/release.sh` 產生 DMG／安裝檔、更新包與 `latest.json`（`tools/updater_manifest.py` 合併各平台）、SBOM、對應原始碼壓縮檔（AGPL）、授權文件與 `SHA256SUMS`，不上傳。
+- **Windows 安裝檔設定**：NSIS（目前使用者安裝、繁中／簡中／英文）與 MSI（三種語言）。
+
+待專案負責人提供：Apple Developer ID 與公證帳號、Windows 電腦與 Authenticode 簽章、更新簽章金鑰（步驟見 `docs/packaging.md`）；Intel Mac 版需 x86_64 Python 環境建置 sidecar。
+

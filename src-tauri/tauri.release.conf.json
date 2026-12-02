@@ -2,12 +2,24 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "active": true,
-    "targets": ["app"],
-    "resources": { "../packaging/dist/reglyph-core/": "reglyph-core/" },
+    "resources": {
+      "../packaging/dist/reglyph-core/": "reglyph-core/"
+    },
     "category": "Productivity",
     "shortDescription": "Edit text in PDFs and images with matching fonts",
     "copyright": "AGPL-3.0-or-later",
-    "macOS": { "minimumSystemVersion": "12.0", "hardenedRuntime": true },
-    "windows": { "webviewInstallMode": { "type": "downloadBootstrapper" } }
+    "macOS": {
+      "minimumSystemVersion": "12.0",
+      "hardenedRuntime": true
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    },
+    "licenseFile": "../LICENSE",
+    "publisher": "ReGlyph contributors",
+    "homepage": "https://github.com/rudinyu/ReGlyph",
+    "longDescription": "Open a PDF or image, click text, edit it, and save: fonts and layout are matched automatically. Works offline."
   }
 }
