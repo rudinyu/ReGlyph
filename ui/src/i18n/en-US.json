@@ -113,5 +113,8 @@
  "status_missing_glyph": "missing glyph",
  "status_overflow": "too wide",
  "status_unsupported": "not editable",
- "status_conflict": "changed"
+ "status_conflict": "changed",
+ "recoverTitle": "Unsaved edits",
+ "recoverPrompt": "{name} has {n} unsaved edits from your last session. Restore them?",
+ "replaceAll": "Replace all"
 }

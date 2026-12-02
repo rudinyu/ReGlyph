@@ -97,6 +97,8 @@ export interface DocumentInfo {
   file_bytes: number;
   /** PDF whose first page is an image without a text layer */
   scanned: boolean;
+  /** unsaved edits from an earlier session that can be restored */
+  recovery_edits: number;
 }
 
 export interface EditInfo {
@@ -585,6 +587,10 @@ export interface Methods {
   "project.save": { params: ProjectSaveParams; result: PathResult };
   /** open a .reglyph project */
   "project.open": { params: ProjectOpenParams; result: ProjectOpened };
+  /** restore unsaved edits from an earlier session */
+  "project.recover": { params: DocParams; result: Changes };
+  /** forget unsaved edits from an earlier session */
+  "project.discard_recovery": { params: DocParams; result: Ok };
   /** OCR models and execution provider */
   "ocr.status": { params: Empty; result: OcrStatus };
   /** local font index */

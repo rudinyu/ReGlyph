@@ -123,6 +123,8 @@ class Server:
         self._fonts_lock = threading.Lock()
         if os.environ.get("REGLYPH_FONT_SCAN", "1") != "0":
             threading.Thread(target=self._build_fonts, name="font-index", daemon=True).start()
+        self.recovery_dir = root.parent / "recovery"  # kept across runs (unlike work/ and previews/)
+        self.recovery_dir.mkdir(parents=True, exist_ok=True)
         self.ocr_dir = root.parent / "ocr"
         self.ocr_dir.mkdir(parents=True, exist_ok=True)
         self._ocr_pool: cf.ProcessPoolExecutor | None = None
@@ -328,10 +330,44 @@ class Server:
             self.pool.submit(warm, d.render_path)
         return self._info(d, path, info["is_signed"], size)
 
+    def _recovery_path(self, d: _Doc) -> Path:
+        return self.recovery_dir / f"{d.key}.reglyph"
+
+    def _recovery_edits(self, d: _Doc) -> int:
+        # Only offered for a document not yet being edited in this run of the core.
+        f = self._recovery_path(d)
+        if d.session is not None or not f.exists():
+            return 0
+        try:
+            _manifest, records = EditSession.read_project(f)
+        except SessionError:
+            f.unlink(missing_ok=True)
+            return 0
+        return len(records)
+
     def _info(self, d: _Doc, path: Path, is_signed: bool, size: int) -> P.DocumentInfo:
         return P.DocumentInfo(doc_id=d.doc_id, name=path.name, kind=d.kind, page_count=len(d.pages),
                               pages=[P.PageSize(w=w, h=h, to_user=tu, to_view=tv) for w, h, tu, tv in d.pages],
-                              is_signed=is_signed, file_bytes=size, scanned=d.scanned)
+                              is_signed=is_signed, file_bytes=size, scanned=d.scanned,
+                              recovery_edits=self._recovery_edits(d))
+
+    def rpc_project_recover(self, p: P.DocParams, ctx: RequestContext):
+        d = self._doc(p.doc_id)
+        f = self._recovery_path(d)
+        if not f.exists():
+            raise RpcFailure(ErrorCode.NOT_FOUND, "no unsaved edits to restore")
+        manifest, records = EditSession.read_project(f)
+        d, s = self._session(p.doc_id)
+        rep = s.load_records(records, manifest.get("signature_warning_acknowledged", False))
+        return self._changes(d, s, rep.page_revs)
+
+    def rpc_project_discard_recovery(self, p: P.DocParams, ctx: RequestContext):
+        d = self._doc(p.doc_id)
+        if d.session is not None:
+            d.session.discard_recovery()
+        else:
+            self._recovery_path(d).unlink(missing_ok=True)
+        return P.Ok()
 
     # ------------------------------------------------------------ edit methods (phase 2)
 
@@ -340,7 +376,8 @@ class Server:
         with d.lock:
             if d.session is None:
                 try:
-                    d.session = EditSession(Path(d.path), self.work_dir, font_index=self.fonts)
+                    d.session = EditSession(Path(d.path), self.work_dir, font_index=self.fonts,
+                                            recovery_path=self._recovery_path(d))
                 except SessionError as e:
                     raise _failure(e) from e
         return d, d.session
