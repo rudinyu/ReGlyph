@@ -395,6 +395,27 @@ class Server:
             raise _failure(e) from e
         return self._changes(d, s, rep.page_revs)
 
+    def rpc_edit_find(self, p: P.FindParams, ctx: RequestContext):
+        d, s = self._session(p.doc_id)
+        matches, truncated = s.find(p.query, p.case_sensitive, p.pages, cancelled=ctx.cancelled)
+        ctx.check()
+        return P.FindResult(matches=[P.FindMatch(selection=P.Selection(**_sel_dict(m.selection)), context=m.context)
+                                     for m in matches], truncated=truncated)
+
+    def rpc_edit_replace_all(self, p: P.ReplaceAllParams, ctx: RequestContext):
+        d, s = self._session(p.doc_id)
+        if not p.dry_run and s.is_signed and not (p.acknowledge_signature or s.signature_warning_acknowledged):
+            raise RpcFailure(ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED,
+                             "this document is digitally signed; editing invalidates the signature")
+        if not p.dry_run and s.is_signed:
+            s.signature_warning_acknowledged = True
+        results, rep = s.replace_all([_to_sel(x) for x in p.selections], p.text, p.layout, p.allow_overflow,
+                                     p.dry_run)
+        keys = P.ReplaceOutcome.model_fields
+        outs = [P.ReplaceOutcome(**{k: v for k, v in r.items() if k in keys}) for r in results]
+        changes = None if p.dry_run else self._changes(d, s, rep.page_revs)
+        return P.ReplaceAllResult(results=outs, changes=changes)
+
     def rpc_edit_history(self, p: P.DocParams, ctx: RequestContext):
         d = self._doc(p.doc_id)
         if d.session is None:
