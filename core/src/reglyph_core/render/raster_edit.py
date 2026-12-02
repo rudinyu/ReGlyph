@@ -214,6 +214,71 @@ def _fit_matches(ink, line_region, geo: LineGeometry, old_text: str, idx: list[i
     return bool(union) and (a & r).sum() / union >= FIT_MATCH_IOU
 
 
+def _token_boxes(ink: np.ndarray, boxes, text: str, changed: list[int], band: tuple[int, int],
+                 line_h: float) -> dict[int, tuple[float, float]] | None:
+    """Per-character column extents, from the ink, for the tokens (runs of
+    characters between spaces) that hold the changed characters. OCR boxes come
+    from CTC frames and drift by up to half a character on Latin text (a
+    phone number's 8 sat on its ')'), so each token's ink is cut into column
+    runs and assigned left to right: the widest run is split at its thinnest
+    column while there are fewer runs than characters, and the closest runs
+    merged while there are more. None when a token cannot be segmented."""
+    H, W = ink.shape
+    clean = cv2.bitwise_and(ink, cv2.bitwise_not(inpaint.rules(ink, line_h)))[band[0]:band[1]] > 0
+    colsum = clean.sum(axis=0)
+    out: dict[int, tuple[float, float]] = {}
+    i = 0
+    while i < len(text):
+        if text[i].isspace():
+            i += 1
+            continue
+        j = i
+        while j < len(text) and not text[j].isspace():
+            j += 1
+        if any(i <= k < j for k in changed):
+            # the token's extent: from the blank gap before its first box to the one after its last
+            gap = max(2, int(0.25 * line_h))
+            lo, hi = int(boxes[i][0]), int(np.ceil(boxes[j - 1][2]))
+
+            def blank_run_at(x: int, step: int) -> int:
+                run = 0
+                while 0 <= x < W:
+                    run = run + 1 if colsum[x] == 0 else 0
+                    if run >= gap:
+                        return x - step * (run - 1)
+                    x += step
+                return max(0, min(W - 1, x - step))
+
+            lo = blank_run_at(min(W - 1, max(0, lo + int(0.3 * line_h))), -1)
+            hi = blank_run_at(min(W - 1, max(0, hi - int(0.3 * line_h))), 1)
+            runs, start = [], None
+            for x in range(lo, hi + 1):
+                on = x < W and colsum[x] > 0
+                if on and start is None:
+                    start = x
+                elif not on and start is not None:
+                    runs.append([start, x])
+                    start = None
+            n = j - i
+            while runs and len(runs) > n:  # a glyph broken in two (hairlines): merge the closest pair
+                k = int(np.argmin([runs[m + 1][0] - runs[m][1] for m in range(len(runs) - 1)]))
+                runs[k:k + 2] = [[runs[k][0], runs[k + 1][1]]]
+            while runs and len(runs) < n:  # glyphs touching: split the widest at its thinnest column
+                k = int(np.argmax([r[1] - r[0] for r in runs]))
+                a, b = runs[k]
+                if b - a < 4:
+                    return None
+                inner = colsum[a + 1:b - 1]
+                cut = a + 1 + int(np.argmin(inner))
+                runs[k:k + 1] = [[a, cut], [cut, b]]
+            if len(runs) != n:
+                return None
+            for k, (a, b) in enumerate(runs):
+                out[i + k] = (float(a), float(b))
+        i = j
+    return out
+
+
 def _ownership(ink: np.ndarray, boxes, text: str, changed: set[int], band: tuple[int, int],
                line_h: float) -> tuple[np.ndarray, np.ndarray]:
     """Which ink is the changed characters' (to erase) and which the others'
@@ -257,6 +322,10 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
     H, W = crop.shape[:2]
     ys = np.nonzero(line_region.any(axis=1))[0]
     band = (int(ys.min()), int(ys.max()) + 1) if len(ys) else (0, H)
+    seg = _token_boxes(ink, boxes, old_text, slots, band, line_h)
+    if seg is None:
+        return None  # cannot tell the glyphs apart: the caller places by the fitted line instead
+    boxes = [(seg[i][0], b[1], seg[i][1], b[3]) if i in seg else b for i, b in enumerate(boxes)]
     region, keep = _ownership(ink, boxes, old_text, set(slots), band, line_h)
     seed = zlib.crc32(f"{geo.quad}|{old_text}|{new_text}".encode())
     try:
@@ -345,7 +414,9 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         base_y = o[1] - (cx - o[0]) * tan  # the fitted baseline under this slot
         rows = np.nonzero(ink[band[0]:band[1], bx0:bx1].any(axis=1))[0]
         if len(rows) and _kind(old_text[i]):  # digits and Han: the old glyph's ink bottom says where the baseline is
-            base_y = band[0] + rows[-1] + 1 - ink_bottom(old_r)
+            from_ink = band[0] + rows[-1] + 1 - ink_bottom(old_r)
+            if abs(from_ink - base_y) <= 0.25 * line_h:  # else the ink is not that glyph's: keep the fitted line
+                base_y = from_ink
         if ch in bank:
             alpha, dx, dy = bank[ch]
             h, w = alpha.shape
@@ -403,8 +474,10 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
     if slots and _fit_matches(ink, line_region, geo, old_text, slots, p, o, off, line_h):
         slots = None  # the fitted font reproduces these glyphs: its pen positions are exact
     if slots:
-        return _apply_slots(pixels, crop, ink, line_region, geo, old_text, new_text, slots, p, o, off,
-                            (x0, y0, x1, y1), line_h, use_bank, dry_run)
+        res = _apply_slots(pixels, crop, ink, line_region, geo, old_text, new_text, slots, p, o, off,
+                           (x0, y0, x1, y1), line_h, use_bank, dry_run)
+        if res is not None:
+            return res
     pl = place(old_text, new_text, p, o, mode, max(0.0, free_left), max(0.0, free_right))
     if pl.overflow_px > 0.5 and not allow_overflow:
         return RasterOutcome("overflow", f"the new text needs {pl.overflow_px:.0f} px more than the free space",
