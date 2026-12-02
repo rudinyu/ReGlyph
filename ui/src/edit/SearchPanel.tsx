@@ -56,7 +56,7 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
         const n = r.results.filter((x) => x.edit_id).length;
         onApplied(r.changes);
         setNote(t("replacedN", { n, total: matches.length }));
-        setMatches(null); onMatches([]);
+        setMatches(null); setChecks(null); onMatches([]);
       }
     } catch (e) {
       if (e instanceof RpcError && e.code === ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED) {
@@ -90,7 +90,7 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
           <button onClick={() => void find()} disabled={!query || busy}>{t("find")}</button>
           <button onClick={() => void replaceAll(true)} disabled={!matches?.length || busy}>{t("checkAll")}</button>
           <button className="primary" disabled={!checks || okCount === 0 || busy}
-            onClick={() => void replaceAll(false)}>{t("replaceAllN", { n: okCount })}</button>
+            onClick={() => void replaceAll(false)}>{checks ? t("replaceAllN", { n: okCount }) : t("replaceAll")}</button>
         </div>
         <p className="muted">{t("searchNativeOnly")}</p>
       </div>

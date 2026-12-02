@@ -85,6 +85,17 @@ export function App() {
         setBanner(null); setPage(0); setPageInput("1"); setMode({ kind: "fit-width" });
         setSelection(null); setHistory(EMPTY_HISTORY); setRevs({}); setDirty(false);
         setOcr(null); setOcrPages({});
+        // Unsaved edits from a session that ended without saving (AppleScript quit, logout, crash)
+        if (d.recovery_edits > 0) {
+          const restore = await ask(t("recoverPrompt", { n: d.recovery_edits, name: d.name }),
+                                    { title: t("recoverTitle"), kind: "info" });
+          if (restore) {
+            const c = await call("project.recover", { doc_id: d.doc_id });
+            applyChangesRef.current(c);
+          } else {
+            await call("project.discard_recovery", { doc_id: d.doc_id });
+          }
+        }
       }
     } catch (e) {
       if (!(e instanceof RpcError && e.code === ErrorCode.CANCELLED)) setBanner({ kind: "error", text: describe(e, name) });
@@ -93,6 +104,7 @@ export function App() {
     }
   }, []);
 
+  const applyChangesRef = useRef<(c: Changes) => void>(() => undefined);
   const applyChanges = useCallback((c: Changes) => {
     setHistory(c.history);
     setRevs((r) => {
@@ -101,6 +113,12 @@ export function App() {
       return next;
     });
     if (Object.keys(c.page_revs).length) setDirty(true);
+  }, []);
+  applyChangesRef.current = applyChanges;
+
+  const discardRecovery = useCallback(async () => {
+    const d = current.current.info;
+    if (d) await call("project.discard_recovery", { doc_id: d.doc_id }).catch(() => undefined);
   }, []);
 
   const openProject = useCallback(async (p: string) => {
@@ -286,7 +304,10 @@ export function App() {
   useEffect(() => { void setUnsaved(dirty).catch(() => undefined); }, [dirty]);
   useEffect(() => {
     const sub = listen("app://quit-requested", async () => {
-      if (await ask(t("unsavedClose"), { title: t("unsavedTitle"), kind: "warning" })) await exitApp();
+      if (await ask(t("unsavedClose"), { title: t("unsavedTitle"), kind: "warning" })) {
+        await discardRecovery();  // the user chose to drop these edits
+        await exitApp();
+      }
     });
     return () => { void sub.then((u) => u()); };
   }, []);
@@ -295,7 +316,10 @@ export function App() {
     const sub = win.onCloseRequested(async (ev) => {
       if (!dirtyRef.current) return;
       ev.preventDefault();
-      if (await ask(t("unsavedClose"), { title: t("unsavedTitle"), kind: "warning" })) await win.destroy();
+      if (await ask(t("unsavedClose"), { title: t("unsavedTitle"), kind: "warning" })) {
+        await discardRecovery();
+        await win.destroy();
+      }
     });
     return () => { void sub.then((u) => u()); };
   }, []);

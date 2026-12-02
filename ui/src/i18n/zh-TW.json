@@ -113,5 +113,8 @@
  "status_missing_glyph": "缺字",
  "status_overflow": "太寬",
  "status_unsupported": "無法編輯",
- "status_conflict": "已變更"
+ "status_conflict": "已變更",
+ "recoverTitle": "尚未儲存的修改",
+ "recoverPrompt": "{name} 有 {n} 項上次未儲存的修改，要還原嗎？",
+ "replaceAll": "全部取代"
 }

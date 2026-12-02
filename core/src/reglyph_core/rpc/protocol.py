@@ -140,6 +140,7 @@ class DocumentInfo(Model):
     is_signed: bool
     file_bytes: int
     scanned: bool = Field(False, description="PDF whose first page is an image without a text layer")
+    recovery_edits: int = Field(0, description="unsaved edits from an earlier session that can be restored")
 
 
 class DocParams(Model):
@@ -564,6 +565,8 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("session.save_as", SaveAsParams, ExportReport, "thread", "export to a new file"),
     Method("project.save", ProjectSaveParams, PathResult, "thread", "save edits as a .reglyph project"),
     Method("project.open", ProjectOpenParams, ProjectOpened, "thread", "open a .reglyph project"),
+    Method("project.recover", DocParams, Changes, "thread", "restore unsaved edits from an earlier session"),
+    Method("project.discard_recovery", DocParams, Ok, "thread", "forget unsaved edits from an earlier session"),
     Method("ocr.status", Empty, OcrStatus, "inline", "OCR models and execution provider"),
     Method("fonts.status", Empty, FontsStatus, "inline", "local font index"),
     Method("fonts.rebuild", Empty, FontsRebuilt, "thread", "rescan installed fonts (incremental)"),
