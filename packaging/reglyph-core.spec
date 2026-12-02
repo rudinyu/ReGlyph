@@ -15,10 +15,15 @@ for f in MODEL_FILES:
         raise SystemExit(f"missing models/{f}: run tools/convert_models/convert.py first")
 SCRIPT_TABLES = os.path.join(ROOT, "core", "src", "reglyph_core", "text", "script_tables.json")
 
+from PyInstaller.utils.hooks import collect_dynamic_libs
+
+# freetype-py loads its bundled FreeType library with ctypes; PyInstaller cannot see that import.
+FREETYPE_LIBS = collect_dynamic_libs("freetype")
+
 a = Analysis(
     [os.path.join(HERE, "reglyph_core_main.py")],
     pathex=[],
-    binaries=[],
+    binaries=FREETYPE_LIBS,
     datas=[(os.path.join(MODELS, f), "models") for f in MODEL_FILES]
           + [(SCRIPT_TABLES, "reglyph_core/text")],
     # Worker processes are started with the spawn method and import these by name.
