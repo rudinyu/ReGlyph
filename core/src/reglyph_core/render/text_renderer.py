@@ -108,8 +108,12 @@ def _glyph_bitmap(face: FaceRef, gid: int, size_ss: float, h_scale: float, skew:
     ft.load_glyph(gid, freetype.FT_LOAD_NO_HINTING | freetype.FT_LOAD_NO_BITMAP | freetype.FT_LOAD_RENDER)
     g = ft.glyph
     bm = g.bitmap
-    arr = np.array(bm.buffer, np.uint8).reshape(bm.rows, bm.pitch)[:, :bm.width] if bm.rows else \
-        np.zeros((0, 0), np.uint8)
+    if not bm.rows or not bm.width:
+        return np.zeros((0, 0), np.uint8), g.bitmap_left, g.bitmap_top
+    # Read FreeType's buffer directly: freetype-py's ``bitmap.buffer`` builds a
+    # Python list of every byte, which was most of the rendering time.
+    raw = np.ctypeslib.as_array(bm._FT_Bitmap.buffer, shape=(bm.rows * abs(bm.pitch),))
+    arr = raw.reshape(bm.rows, abs(bm.pitch))[:, :bm.width].copy()
     return arr, g.bitmap_left, g.bitmap_top
 
 
