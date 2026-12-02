@@ -96,7 +96,7 @@
  "tracking": "spacing",
  "rasterFitting": "matching font, size and colour…",
  "rasterBanked": "{n} characters reused from the image",
- "rasterComplex": "The background here is textured; only plain or gradient backgrounds can be repaired in this version.",
+ "rasterComplex": "The background here is too complex (a photo, for example): there is no clean background nearby to repair it with.",
  "rasterOverflow": "The new text reaches {px} px into the next text.",
  "search": "Find",
  "findPlaceholder": "Find",
@@ -123,5 +123,6 @@
  "upToDate": "ReGlyph {current} is the latest version.",
  "updatesNotConfigured": "This build cannot update itself. New versions are published on GitHub Releases.",
  "updateFailed": "Could not check for updates: {msg}",
- "updateDownloading": "Downloading update… {pct}%"
+ "updateDownloading": "Downloading update… {pct}%",
+ "rasterStamp": "This text lies under a stamp or seal and cannot be changed."
 }

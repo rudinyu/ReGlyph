@@ -96,7 +96,7 @@
  "tracking": "字距",
  "rasterFitting": "正在比對字型、字級與顏色…",
  "rasterBanked": "{n} 個字取自原圖",
- "rasterComplex": "這裡的背景有紋理；目前只能修補單色或漸層背景。",
+ "rasterComplex": "這裡的背景太複雜（例如照片），附近找不到可以拿來修補的乾淨背景。",
  "rasterOverflow": "新文字會蓋到後面的文字 {px} px。",
  "search": "尋找",
  "findPlaceholder": "尋找",
@@ -123,5 +123,6 @@
  "upToDate": "ReGlyph {current} 已是最新版本。",
  "updatesNotConfigured": "此版本無法自動更新。新版本發布於 GitHub Releases。",
  "updateFailed": "無法檢查更新：{msg}",
- "updateDownloading": "正在下載更新… {pct}%"
+ "updateDownloading": "正在下載更新… {pct}%",
+ "rasterStamp": "這段文字壓在印章下，不能修改。"
 }

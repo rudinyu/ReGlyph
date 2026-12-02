@@ -22,6 +22,12 @@ cell wider than the line's pitch, with 、。， probable in that gap at either
 scale, gets the mark back; a "·" the model nearly read as "。" becomes "。"
 (Taiwanese fonts centre 。). Restored marks are flagged, with what was read.
 
+The detector boxes neighbouring table cells as one line when no rule
+separates them (數量 24 | 單價 982.70, 技術 | 無). A detected line is split
+where a blank run is at least ``COLUMN_GAP`` times its ink height (word
+spaces are ~0.4, the gap around a centred 、 ~0.45; cell gaps measured
+0.83-1.07), and each piece is recognised as its own line.
+
 A small lexicon fixes look-alike misreadings that make no word in context
 (騰本 -> 謄本); the corrected characters keep a flag and the original
 reading as an alternative, so the user sees them.
@@ -41,7 +47,8 @@ import numpy as np
 
 from .ppocr_onnx import CTC_STRIDE, PUNCT_CLASSES, PpOcrDetector, PpOcrRecognizer, RecChar, RecResult
 
-PIPELINE_VERSION = 3  # bump when the same image can give different text (OCR caches are keyed by it)
+PIPELINE_VERSION = 5  # bump when the same image can give different text (OCR caches are keyed by it)
+COLUMN_GAP = 0.7  # blank run / ink height at which one detected line is two cells
 HALF_SCALE_MIN_H = 36  # crops at least this tall are also read at half size
 PUNCT = set("、，。；：·,.;:")
 # (misread, corrected): only where the misread is not a word.
@@ -251,6 +258,38 @@ def drop_overlapping(boxes: list[np.ndarray], max_shared: float = 0.3) -> list[n
     return keep
 
 
+def trim_overlaps(boxes: list[np.ndarray]) -> list[np.ndarray]:
+    """Two boxes on one row that overlap a little (less than drop_overlapping
+    removes): the smaller one is cut back to where the larger ends, or its crop
+    would hold part of the neighbour's glyph (務 | 無 read as 务無)."""
+    out = [b.copy() for b in boxes]
+    for i, b in enumerate(out):
+        bx0, bx1 = b[:, 0].min(), b[:, 0].max()
+        by0, by1 = b[:, 1].min(), b[:, 1].max()
+        for j, o in enumerate(out):
+            if j == i:
+                continue
+            ox0, ox1 = o[:, 0].min(), o[:, 0].max()
+            oy0, oy1 = o[:, 1].min(), o[:, 1].max()
+            if (ox1 - ox0) <= (bx1 - bx0):  # only the smaller box is cut
+                continue
+            v = min(by1, oy1) - max(by0, oy0)
+            if v < 0.5 * min(by1 - by0, oy1 - oy0):
+                continue
+            w = bx1 - bx0
+            if ox0 < bx0 < ox1 < bx1:  # the larger box reaches into this one's left part
+                u0 = (ox1 - bx0) / w
+                if u0 < 0.5:
+                    b = np.array(sub_quad(b, u0, 1.0, 0.0, 1.0), np.float32)
+            elif bx0 < ox0 < bx1 < ox1:  # ... or into its right part
+                u1 = (ox0 - bx0) / w
+                if u1 > 0.5:
+                    b = np.array(sub_quad(b, 0.0, u1, 0.0, 1.0), np.float32)
+            bx0, bx1 = b[:, 0].min(), b[:, 0].max()
+        out[i] = b
+    return out
+
+
 def reading_order(boxes: list[np.ndarray]) -> list[np.ndarray]:
     """Top to bottom; boxes whose vertical centres are within half a line height
     form one row, read left to right."""
@@ -320,6 +359,105 @@ def ink_extent(crop: np.ndarray) -> tuple[float, float, float, float]:
     return lft, rgt, t, btm
 
 
+def column_pieces(crop: np.ndarray) -> list[tuple[float, float]]:
+    """Fractions (u0, u1) along a rectified line crop of the pieces separated
+    by column gaps; one piece (0, 1) when there is none."""
+    h, w = crop.shape[:2]
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+    _, b = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    if (b > 0).mean() > 0.5:
+        return [(0.0, 1.0)]
+    n = max(15, 3 * h)
+    rules = cv2.morphologyEx(b, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (n, 1)))
+    b = cv2.bitwise_and(b, cv2.bitwise_not(cv2.dilate(rules, np.ones((3, 3), np.uint8))))
+    rows = np.nonzero((b > 0).sum(axis=1) >= 1)[0]
+    if len(rows) < 2:
+        return [(0.0, 1.0)]
+    ink_h = rows[-1] - rows[0] + 1
+    cols = (b > 0).any(axis=0)
+    xs = np.nonzero(cols)[0]
+    if not len(xs):
+        return [(0.0, 1.0)]
+    cuts, gaps, run = [], [], 0
+    for x in range(xs[0], xs[-1] + 1):
+        if cols[x]:
+            if run >= COLUMN_GAP * ink_h:
+                cuts.append(x - run / 2)
+                gaps.append(run)
+            run = 0
+        else:
+            run += 1
+    if not cuts:
+        return [(0.0, 1.0)]
+    # A word set with wide letter spacing (數　量, 合　計) is single characters
+    # at even distances, not cells: keep it one line.
+    bounds = [xs[0]] + [int(c) for c in cuts] + [xs[-1] + 1]
+    widths = []
+    for a, z in zip(bounds, bounds[1:]):
+        ink = np.nonzero(cols[a:z])[0]
+        widths.append(ink[-1] - ink[0] + 1 if len(ink) else 0)
+    if all(wd <= 1.3 * ink_h for wd in widths) and max(gaps) <= 1.6 * min(gaps):
+        return [(0.0, 1.0)]
+    edges = [0.0] + [c / w for c in cuts] + [1.0]
+    return [(edges[i], edges[i + 1]) for i in range(len(edges) - 1)]
+
+
+SPACED_MAX_GAP = 6.0  # character heights
+
+
+def _box(q) -> tuple[float, float, float, float]:
+    xs, ys = [p[0] for p in q], [p[1] for p in q]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _is_han(c: str) -> bool:
+    return "\u3400" <= c <= "\u9fff"
+
+
+def merge_spaced_chars(lines: list) -> list:
+    """Join single Han characters that stand alone on one row, set with very
+    wide spacing across a cell (合　　　計): the detector boxes each one
+    separately. Joined only when they are the same size, at most
+    SPACED_MAX_GAP character heights apart, and no other text lies between."""
+    single = [ln for ln in lines if ln.orientation == 0 and len(ln.text) == 1 and _is_han(ln.text)]
+    if len(single) < 2:
+        return lines
+    boxes = {id(ln): _box(ln.quad) for ln in lines}
+    single.sort(key=lambda ln: (boxes[id(ln)][1], boxes[id(ln)][0]))
+    groups: list[list] = []
+    for ln in sorted(single, key=lambda ln: boxes[id(ln)][0]):
+        b = boxes[id(ln)]
+        h = b[3] - b[1]
+        for g in groups:
+            lb = boxes[id(g[-1])]
+            lh = lb[3] - lb[1]
+            overlap = min(lb[3], b[3]) - max(lb[1], b[1])
+            gap = b[0] - lb[2]
+            between = [o for o in lines if o not in g and o is not ln and o.orientation == 0
+                       and boxes[id(o)][0] < b[0] and boxes[id(o)][2] > lb[2]
+                       and min(boxes[id(o)][3], b[3]) - max(boxes[id(o)][1], b[1]) > 0.3 * h]
+            if (overlap > 0.7 * min(h, lh) and abs(h - lh) < 0.25 * max(h, lh)
+                    and 0 <= gap <= SPACED_MAX_GAP * max(h, lh) and not between):
+                g.append(ln)
+                break
+        else:
+            groups.append([ln])
+    merged_ids, out_merged = set(), []
+    for g in groups:
+        if len(g) < 2:
+            continue
+        b0, b1 = boxes[id(g[0])], boxes[id(g[-1])]
+        quad = (g[0].quad[0], g[-1].quad[1], g[-1].quad[2], g[0].quad[3])
+        chars = tuple(c for ln in g for c in ln.chars)
+        conf = round(min(ln.confidence for ln in g), 4)
+        out_merged.append((g[0], OcrLine("".join(ln.text for ln in g), quad, conf, chars, 0, g[0].reading_order)))
+        merged_ids.update(id(ln) for ln in g)
+    if not out_merged:
+        return lines
+    first = {id(a): m for a, m in out_merged}
+    return [first.get(id(ln), ln) for ln in lines if id(ln) not in merged_ids or id(ln) in first]
+
+
 def char_quads(quad: np.ndarray, crop_w: int, spans: list[tuple[float, float]]) -> list[Quad]:
     """Map horizontal extents within the rectified crop back onto the line quad."""
     out = []
@@ -358,9 +496,19 @@ class OcrPipeline:
         h, w = img.shape[:2]
         prob = self.det.prob_map(img)
         boxes = boxes_from_prob(prob, self.params, w / prob.shape[1], h / prob.shape[0])
-        return reading_order(drop_overlapping(boxes))
+        return reading_order(trim_overlaps(drop_overlapping(boxes)))
 
     def recognize_quads(self, img: np.ndarray, quads: list[np.ndarray], batch: int = 8) -> list[OcrLine]:
+        # neighbouring table cells detected as one line: split at column gaps
+        split = []
+        for q in quads:
+            c = crop_quad(img, q)
+            if c.shape[0] < 1.5 * c.shape[1]:
+                for u0, u1 in column_pieces(c):
+                    split.append(np.array(sub_quad(q, u0, u1, 0.0, 1.0), np.float32) if (u0, u1) != (0.0, 1.0) else q)
+            else:
+                split.append(q)
+        quads = split
         crops = []
         for q in quads:
             c = crop_quad(img, q)
@@ -399,8 +547,8 @@ class OcrPipeline:
                 chars = apply_lexicon(chars)
                 text = "".join(c.char for c in chars)
                 lines[i] = OcrLine(text, sub_quad(q, lf, rt, tp, bt), round(r.confidence, 4), tuple(chars), 0, i)
-        return [ln for ln in lines if ln is not None and
-                (ln.orientation != 0 or (ln.text.strip() and ln.confidence >= self.params.min_line_conf))]
+        return merge_spaced_chars([ln for ln in lines if ln is not None and
+                                   (ln.orientation != 0 or (ln.text.strip() and ln.confidence >= self.params.min_line_conf))])
 
     def run(self, img: np.ndarray) -> list[OcrLine]:
         if img.ndim == 2:
