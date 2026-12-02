@@ -1,0 +1,237 @@
+"""Embed glyphs that a PDF's subset font lacks, from the full installed font
+(architecture plan section 4, step 4).
+
+The full font is found by the subset's PostScript name in the local font
+index. fontTools makes a new subset holding just the glyphs needed (never
+MuPDF's ``subset_fonts()``: Spike A finding 1), keeping glyph IDs so codes
+stay stable when more glyphs are added later. It is embedded as a separate
+Type0 font with Identity-H encoding; the original subset is left untouched.
+
+Codes are what the content stream will contain:
+* TrueType (glyf): code = GID, CIDToGIDMap /Identity.
+* CID-keyed CFF (e.g. Source Han Sans): code = the glyph's CID (glyph name
+  ``cidNNNNN``), which the font's charset maps to the GID (Spike A finding 2).
+* Name-keyed CFF: code = GID.
+/W is always keyed by code.
+
+Embedding is refused when the font's OS/2 fsType forbids it, or forbids
+subsetting (plan section 16).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import string
+from dataclasses import dataclass, field
+
+import pymupdf
+
+from .index import FontFace, FontIndex
+
+SUBSET_TAG_CHARS = string.ascii_uppercase
+
+
+class FallbackError(Exception):
+    pass
+
+
+@dataclass
+class EmbeddedFallback:
+    """A fallback font embedded in one document; grows as more characters are needed."""
+
+    face: FontFace
+    chars: set[str] = field(default_factory=set)
+    codes: dict[str, int] = field(default_factory=dict)  # char -> code
+    widths: dict[int, float] = field(default_factory=dict)  # code -> width in 1/1000 em
+    xrefs: dict[str, int] = field(default_factory=dict)  # type0, cid, desc, file, tounicode
+    resources: dict[int, str] = field(default_factory=dict)  # page xref -> resource name
+
+    @property
+    def code_len(self) -> int:
+        return 2
+
+
+def _tag(chars: set[str], ps: str) -> str:
+    h = hashlib.sha256((ps + "".join(sorted(chars))).encode("utf-8")).digest()
+    return "".join(SUBSET_TAG_CHARS[b % 26] for b in h[:6])
+
+
+def _load_full(face: FontFace):
+    from fontTools.ttLib import TTFont
+
+    return TTFont(face.path, fontNumber=face.index, lazy=False)
+
+
+def _subset(face: FontFace, chars: set[str]) -> tuple[bytes, dict[str, int], dict[int, float], bool, dict]:
+    """New subset program and, per character, its code and width."""
+    import logging
+
+    from fontTools import subset
+
+    logging.getLogger("fontTools").setLevel(logging.ERROR)
+    font = _load_full(face)
+    cmap = font.getBestCmap() or {}
+    missing = [c for c in chars if ord(c) not in cmap and not c.isspace()]
+    if missing:
+        raise FallbackError(f"{face.postscript_name} has no glyph for {''.join(missing)}")
+    upm = font["head"].unitsPerEm
+    order = font.getGlyphOrder()
+    cff = "CFF " in font
+    cid_keyed = cff and font["CFF "].cff.topDictIndex[0].ROS is not None if cff else False
+    hmtx = font["hmtx"].metrics
+    names = {c: cmap.get(ord(c), ".notdef") for c in chars}
+    opts = subset.Options()
+    opts.retain_gids = True
+    opts.notdef_outline = True
+    opts.name_IDs = ["*"]
+    opts.layout_features = []  # no shaping in a PDF content stream
+    opts.hinting = True
+    opts.desubroutinize = False
+    sub = subset.Subsetter(opts)
+    sub.populate(unicodes=[ord(c) for c in chars if not c.isspace()] + [32])
+    sub.subset(font)
+    buf = io.BytesIO()
+    font.save(buf)
+    font.close()
+    codes, widths = {}, {}
+    for c, gname in names.items():
+        gid = order.index(gname) if gname in order else 0
+        code = int(gname[3:]) if cid_keyed and gname.startswith("cid") else gid
+        codes[c] = code
+        widths[code] = round(hmtx.get(gname, (upm, 0))[0] * 1000 / upm, 1)
+    metrics = {"upm": upm}
+    return buf.getvalue(), codes, widths, cff, metrics
+
+
+def _w_array(widths: dict[int, float]) -> str:
+    return "[" + " ".join(f"{c} [{w:g}]" for c, w in sorted(widths.items())) + "]"
+
+
+def _tounicode(codes: dict[str, int]) -> bytes:
+    lines = [f"<{code:04X}> <{ch.encode('utf-16-be').hex().upper()}>" for ch, code in sorted(codes.items(),
+                                                                                         key=lambda kv: kv[1])]
+    body = []
+    for i in range(0, len(lines), 100):
+        chunk = lines[i:i + 100]
+        body.append(f"{len(chunk)} beginbfchar\n" + "\n".join(chunk) + "\nendbfchar")
+    return ("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+            "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+            "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
+            "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n" + "\n".join(body) +
+            "\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n").encode("ascii")
+
+
+class FallbackFonts:
+    """Fallback fonts embedded in one open document."""
+
+    def __init__(self, doc: pymupdf.Document, index: FontIndex | None):
+        self.doc = doc
+        self.index = index
+        self._by_face: dict[int, EmbeddedFallback] = {}
+
+    def find_face(self, postscript_name: str) -> FontFace | None:
+        if self.index is None:
+            return None
+        return self.index.by_postscript_name(postscript_name)
+
+    def prepare(self, page: pymupdf.Page, postscript_name: str, text: str) -> EmbeddedFallback:
+        """Make sure the fallback for ``postscript_name`` holds every character of
+        ``text`` and is a font resource of ``page``. Raises FallbackError."""
+        face = self.find_face(postscript_name)
+        if face is None:
+            raise FallbackError(f"the full font {postscript_name} is not installed on this computer")
+        if not face.embeddable:
+            raise FallbackError(f"the licence of {postscript_name} does not allow embedding it (fsType {face.fs_type})")
+        fb = self._by_face.get(face.id)
+        if fb is None:
+            fb = EmbeddedFallback(face)
+            self._by_face[face.id] = fb
+        need = {c for c in text if not c.isspace() or c == " "}
+        if not need <= fb.chars:
+            self._write(fb, fb.chars | need)
+        if page.xref not in fb.resources:
+            fb.resources[page.xref] = self._add_resource(page, fb.xrefs["type0"])
+        return fb
+
+    def _write(self, fb: EmbeddedFallback, chars: set[str]) -> None:
+        data, codes, widths, cff, m = _subset(fb.face, chars)
+        doc = self.doc
+        if not fb.xrefs:
+            fb.xrefs = {k: doc.get_new_xref() for k in ("type0", "cid", "desc", "file", "tounicode")}
+            for k in ("file", "tounicode"):
+                doc.update_object(fb.xrefs[k], "<<>>")
+        x = fb.xrefs
+        tag = _tag(chars, fb.face.postscript_name)
+        base = f"{tag}+{fb.face.postscript_name}"
+        upm = m["upm"]
+        f = fb.face
+        scale = 1000 / upm
+        if cff:
+            doc.update_object(x["file"], "<< /Subtype /OpenType >>")
+        doc.update_stream(x["file"], data)
+        if not cff:
+            doc.xref_set_key(x["file"], "Length1", str(len(data)))
+        doc.update_stream(x["tounicode"], _tounicode(codes))
+        flags = 4 | (64 if f.italic else 0)
+        doc.update_object(x["desc"], (
+            f"<< /Type /FontDescriptor /FontName /{base} /Flags {flags} /FontBBox [-1000 -1000 2000 2000] "
+            f"/ItalicAngle 0 /Ascent {round(f.ascender * scale)} /Descent {round(f.descender * scale)} "
+            f"/CapHeight {round((f.cap_height or f.ascender) * scale)} /StemV 80 "
+            f"/{'FontFile3' if cff else 'FontFile2'} {x['file']} 0 R >>"))
+        sub = "CIDFontType0" if cff else "CIDFontType2"
+        gidmap = "" if cff else " /CIDToGIDMap /Identity"
+        doc.update_object(x["cid"], (
+            f"<< /Type /Font /Subtype /{sub} /BaseFont /{base} "
+            f"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
+            f"/FontDescriptor {x['desc']} 0 R /DW 1000 /W {_w_array(widths)}{gidmap} >>"))
+        doc.update_object(x["type0"], (
+            f"<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H "
+            f"/DescendantFonts [{x['cid']} 0 R] /ToUnicode {x['tounicode']} 0 R >>"))
+        fb.chars, fb.codes, fb.widths = set(chars), codes, widths
+
+    def _add_resource(self, page: pymupdf.Page, font_xref: int) -> str:
+        doc = self.doc
+        existing = {f[4] for f in page.get_fonts(full=True)}
+        i = 1
+        while f"RGF{i}" in existing:
+            i += 1
+        name = f"RGF{i}"
+        t, v = doc.xref_get_key(page.xref, "Resources")
+        if t == "null":
+            raise FallbackError("this page inherits its resources; adding a font is not supported yet")
+        res_xref = int(v.split()[0]) if t == "xref" else page.xref
+        prefix = "" if t == "xref" else "Resources/"
+        ft, fv = doc.xref_get_key(res_xref, prefix + "Font")
+        if ft == "xref":
+            doc.xref_set_key(int(fv.split()[0]), name, f"{font_xref} 0 R")
+        elif ft == "dict":
+            doc.xref_set_key(res_xref, f"{prefix}Font/{name}", f"{font_xref} 0 R")
+        else:
+            doc.xref_set_key(res_xref, prefix + "Font", f"<< /{name} {font_xref} 0 R >>")
+        return name
+
+
+_measure_cache: dict[int, tuple[dict[int, str], dict[str, int], int]] = {}
+
+
+def measure(face: FontFace, text: str) -> dict[str, float] | None:
+    """Advance width (1/1000 em) of each character in the full font, or None if one is missing."""
+    cached = _measure_cache.get(face.id)
+    if cached is None:
+        font = _load_full(face)
+        cached = (font.getBestCmap() or {}, {k: v[0] for k, v in font["hmtx"].metrics.items()},
+                  font["head"].unitsPerEm)
+        font.close()
+        _measure_cache[face.id] = cached
+    cmap, adv, upm = cached
+    out = {}
+    for c in set(text):
+        g = cmap.get(ord(c))
+        if g is None:
+            if c.isspace():
+                out[c] = 250.0
+                continue
+            return None
+        out[c] = adv.get(g, upm) * 1000 / upm
+    return out

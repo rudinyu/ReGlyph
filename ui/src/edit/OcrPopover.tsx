@@ -1,6 +1,6 @@
-import { useState } from "react";
-import type { DocumentInfo } from "../rpc/client";
-import type { OcrLine } from "../rpc/protocol.gen";
+import { useEffect, useState } from "react";
+import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
+import type { FontMatchResult, OcrLine } from "../rpc/protocol.gen";
 import { t } from "../i18n";
 import { userRectToCss } from "./geometry";
 
@@ -25,6 +25,16 @@ function quadRect(q: number[][]): number[] {
  */
 export function OcrPopover({ info, page, line, script, zoom, onClose }: Props) {
   const [copied, setCopied] = useState(false);
+  const [fonts, setFonts] = useState<FontMatchResult | "busy" | "error">("busy");
+
+  // Similar installed fonts (plan section 6), found in the background; closing cancels it.
+  useEffect(() => {
+    const abort = new AbortController();
+    call("fonts.match", { doc_id: info.doc_id, page, line }, { signal: abort.signal })
+      .then(setFonts)
+      .catch((e) => { if (!(e instanceof RpcError && e.code === ErrorCode.CANCELLED)) setFonts("error"); });
+    return () => abort.abort();
+  }, [info.doc_id, page, line]);
   const box = userRectToCss(info, page, quadRect(line.quad), zoom);
   const flagged = line.chars.filter((c) => c.flags.length);
   const cross = line.chars.filter((c) => c.flags.includes("cross_script"));
@@ -59,6 +69,26 @@ export function OcrPopover({ info, page, line, script, zoom, onClose }: Props) {
           </div>
         )}
         {flagged.length > cross.length && <div className="row small muted">{t("ocrLowConfidence")}</div>}
+        <div className="fonts small">
+          <strong>{t("fontsTitle")}</strong>
+          {fonts === "busy" && <span className="muted"> {t("fontsMatching")}</span>}
+          {fonts === "error" && <span className="muted"> {t("fontsNone")}</span>}
+          {typeof fonts === "object" && (fonts.candidates.length === 0
+            ? <span className="muted"> {t("fontsNone")}</span>
+            : <>
+                <ol>
+                  {fonts.candidates.map((c) => (
+                    <li key={c.postscript_name} title={c.postscript_name}>
+                      {c.family} {c.style !== "Regular" ? c.style : ""}
+                      <span className="muted"> {Math.round(c.score * 100)}</span>
+                      {!c.embeddable && <span className="badge warn" title={t("notEmbeddable")}>!</span>}
+                    </li>
+                  ))}
+                </ol>
+                <div className="muted">{t("fontsSize", { pt: fonts.size_pt.toFixed(1) })}
+                  {fonts.close && <> · {t("fontsClose")}</>}</div>
+              </>)}
+        </div>
         <div className="row small">
           <span className="muted">{t("ocrEditLater")}</span>
           <span className="spacer" />

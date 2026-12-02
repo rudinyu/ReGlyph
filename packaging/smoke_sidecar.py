@@ -75,6 +75,8 @@ def main() -> None:
         assert Path(tile["file"]).read_bytes()[:4] == b"\x89PNG", tile
         status = call(4, "ocr.status")
         assert status["available"], status  # models were bundled
+        fonts = call(5, "fonts.status")  # font index module is bundled and answers
+        assert fonts["faces"] >= 0, fonts
         p.stdin.close()
         p.wait(15)
         print(f"smoke ok: core {ready['params']['version']}, startup {startup * 1000:.0f} ms, "

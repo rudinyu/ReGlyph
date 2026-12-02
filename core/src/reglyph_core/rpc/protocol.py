@@ -228,6 +228,7 @@ class EditCheck(Model):
     width_delta_pt: float
     overflow_pt: float
     missing: list[str]
+    fallback_font: str = Field("", description="installed font supplying glyphs the embedded subset lacks")
 
 
 class PreviewResult(EditCheck):
@@ -365,6 +366,44 @@ class OcrPageResult(Model):
     ms: float
 
 
+class FontsStatus(Model):
+    faces: int
+    building: bool
+    last_ms: int
+    error: str = ""
+
+
+class FontsRebuilt(Model):
+    files: int
+    scanned: int
+    removed: int
+    faces: int
+    ms: int
+
+
+class FontMatchParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+    line: OcrLine
+
+
+class FontCandidate(Model):
+    postscript_name: str
+    family: str
+    style: str
+    score: float
+    embeddable: bool
+
+
+class FontMatchResult(Model):
+    candidates: list[FontCandidate]
+    margin: float = Field(description="score gap between the first and second candidate")
+    close: bool = Field(description="the top candidates look practically the same")
+    considered: int
+    size_pt: float = Field(description="measured font size")
+    ms: float
+
+
 class OcrStatus(Model):
     available: bool
     models: str
@@ -417,6 +456,9 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("project.save", ProjectSaveParams, PathResult, "thread", "save edits as a .reglyph project"),
     Method("project.open", ProjectOpenParams, ProjectOpened, "thread", "open a .reglyph project"),
     Method("ocr.status", Empty, OcrStatus, "inline", "OCR models and execution provider"),
+    Method("fonts.status", Empty, FontsStatus, "inline", "local font index"),
+    Method("fonts.rebuild", Empty, FontsRebuilt, "thread", "rescan installed fonts (incremental)"),
+    Method("fonts.match", FontMatchParams, FontMatchResult, "thread", "installed fonts that look like an OCR line"),
     Method("ocr.at", OcrAtParams, OcrAtResult, "thread", "recognise the text line under a point"),
     Method("ocr.page", OcrPageParams, OcrPageResult, "thread", "recognise a whole page (cached)"),
 ]}
