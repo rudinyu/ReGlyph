@@ -8,6 +8,7 @@ mod core_client;
 use core_client::{CoreCommand, CoreHost, HostEvent, ERR_CORE_EXITED};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::http::{Response, StatusCode, Uri};
 use tauri::{AppHandle, Emitter, Manager};
@@ -78,8 +79,19 @@ fn launch_config(app: AppHandle) -> Value {
     })
 }
 
+/// Whether the UI has edits that are not saved; quitting then asks first.
+#[derive(Default)]
+struct Unsaved(AtomicBool);
+
 #[tauri::command]
-fn exit_app(app: AppHandle) {
+fn set_unsaved(state: tauri::State<'_, Unsaved>, unsaved: bool) {
+    state.0.store(unsaved, Ordering::SeqCst);
+}
+
+/// Quit now (after the UI confirmed, or with nothing unsaved).
+#[tauri::command]
+fn exit_app(app: AppHandle, state: tauri::State<'_, Unsaved>) {
+    state.0.store(false, Ordering::SeqCst);
     app.exit(0);
 }
 
@@ -202,6 +214,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(tags.clone())
+        .manage(Unsaved::default())
         .setup(move |app| {
             let handle = app.handle().clone();
             let cmd = CoreCommand::resolve(app.path().resource_dir().ok().as_deref())?;
@@ -223,15 +236,23 @@ fn main() {
                 responder.respond(resp);
             });
         })
-        .invoke_handler(tauri::generate_handler![rpc, rpc_cancel, launch_config, exit_app])
+        .invoke_handler(tauri::generate_handler![rpc, rpc_cancel, launch_config, exit_app, set_unsaved])
         .build(tauri::generate_context!())
         .expect("error while building ReGlyph")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(|app, event| match event {
+            // Cmd+Q, the app menu, AppleScript `quit`: keep unsaved edits unless the UI confirms.
+            tauri::RunEvent::ExitRequested { api, code: None, .. }
+                if app.state::<Unsaved>().0.load(Ordering::SeqCst) =>
+            {
+                api.prevent_exit();
+                let _ = app.emit("app://quit-requested", ());
+            }
+            tauri::RunEvent::Exit => {
                 if let Some(h) = app.try_state::<Arc<CoreHost>>() {
                     h.shutdown();
                 }
             }
+            _ => {}
         });
 }
 

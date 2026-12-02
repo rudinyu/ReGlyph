@@ -16,8 +16,8 @@ export function HistoryPanel({ history, onToggle, onUndo, onRedo, onGoTo }: Prop
       <div className="history-head">
         <strong>{t("history")}</strong>
         <span className="spacer" />
-        <button onClick={onUndo} disabled={!history.can_undo} title={t("undo")}>↶</button>
-        <button onClick={onRedo} disabled={!history.can_redo} title={t("redo")}>↷</button>
+        <button onClick={onUndo} disabled={!history.can_undo}>↶ {t("undo")}</button>
+        <button onClick={onRedo} disabled={!history.can_redo}>↷ {t("redo")}</button>
       </div>
       {history.edits.length === 0 && <p className="muted">{t("noEdits")}</p>}
       <ol>
