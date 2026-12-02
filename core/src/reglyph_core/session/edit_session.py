@@ -140,6 +140,9 @@ class EditSession:
         self._undo: list[_Cmd] = []
         self._redo: list[_Cmd] = []
         self.page_rev: dict[int, int] = {}
+        # Page revisions restart at 1 in every session, so cached tiles of edited
+        # pages are also keyed by this session (a new run must not reuse them).
+        self.token = uuid.uuid4().hex[:8]
         self.work_dir = Path(work_dir)
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self._work_seq = 0
