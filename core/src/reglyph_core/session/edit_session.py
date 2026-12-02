@@ -215,7 +215,8 @@ class EditSession:
         geo = LineGeometry(tuple(tuple(p) for p in rec_raster["quad"]),
                            tuple((c, tuple(b), conf) for c, b, conf in rec_raster["chars"]))
         return apply(im.pixels, geo, old_text, new_text, params_from_dict(rec_raster["params"]),
-                     tuple(rec_raster["origin"]), layout, allow_overflow, rec_raster.get("bank", True), dry_run)
+                     tuple(rec_raster["origin"]), layout, allow_overflow, rec_raster.get("bank", True), dry_run,
+                     rec_raster.get("span", False))  # edits recorded before span editing replay as before
 
     def raster_preview(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str,
                        allow_overflow: bool, out_dir: Path) -> dict:

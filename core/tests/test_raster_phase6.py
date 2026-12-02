@@ -100,7 +100,7 @@ def test_edit_image_text_end_to_end(client, tmp_path, kind):
     new = OLD.replace("12,345.67", "99,999.00")
     pv = ok(client.call("raster.preview", doc_id=doc, page=0, line=line, text=new,
                         fonts=["SourceHanSansTC-Regular"], timeout=180))
-    assert pv["status"] == "ok" and Path(pv["file"]).exists() and pv["banked"] >= 8
+    assert pv["status"] == "ok" and Path(pv["file"]).exists()
     res = ok(client.call("raster.commit", doc_id=doc, page=0, line=line, text=new,
                          fonts=["SourceHanSansTC-Regular"], timeout=180))
     assert res["status"] == "ok" and res["changes"]["page_revs"] == {"0": 1}
@@ -118,6 +118,57 @@ def test_edit_image_text_end_to_end(client, tmp_path, kind):
     ok(client.call("edit.undo", doc_id=doc, timeout=120))
     back = ocr_line(client, doc)
     assert "12" in back["text"] and "99,999" not in back["text"]
+
+
+def _apply_scene(rotation: float, new_text: str, span: bool = True):
+    """A line drawn with known parameters, edited by raster_edit.apply directly,
+    and the ideal result (the new text drawn with the same parameters)."""
+    from reglyph_core.render.raster_edit import LineGeometry, apply
+
+    p = RenderParams(FaceRef(str(SANS)), 46, rotation_deg=rotation, color=(40, 35, 30))
+    origin = (90.3, 150.6)
+    bg = np.full((260, 1500, 3), (232, 236, 240), np.uint8)
+    r = render(OLD, p)
+    img = composite(bg, r, p, origin)
+    ideal = composite(bg, render(new_text, p), p, origin)
+    a = np.radians(rotation)
+
+    def pen(d):
+        return origin[0] + d * np.cos(a), origin[1] - d * np.sin(a)
+
+    chars = []
+    for i, ch in enumerate(OLD):
+        d0, d1 = r.char_x[i], (r.char_x[i + 1] if i + 1 < len(OLD) else r.advance)
+        (xa, ya), (xb, yb) = pen(d0), pen(d1)
+        chars.append((ch, (min(xa, xb), min(ya, yb) - 40, max(xa, xb), max(ya, yb) + 8), 0.99))
+    (lx, ly), (rx, ry) = pen(0), pen(r.advance)
+    quad = ((lx, ly - 40), (rx, ry - 40), (rx, ry + 8), (lx, ly + 8))
+    o, out = apply(img, LineGeometry(quad, tuple(chars)), OLD, new_text, p, origin, "align_left", span=span)
+    assert o.status == "ok"
+    return img, out, ideal, r, pen
+
+
+@pytest.mark.parametrize("rotation", [0.0, 1.5])
+def test_only_the_changed_characters_are_redrawn(rotation):
+    """Changing the number keeps every other pixel of the line (the scan itself),
+    and the new digits sit on the tilted baseline where the ideal ones are."""
+    new = OLD.replace("12,345.67", "76,543.21")
+    img, out, ideal, r, pen = _apply_scene(rotation, new)
+    i0, i1 = OLD.index("1"), OLD.index("7") + 1
+    xa = pen(r.char_x[i0])[0] - 2
+    xb = pen(r.char_x[i1])[0] + 2
+    left, right = (slice(None), slice(0, int(xa))), (slice(None), slice(int(np.ceil(xb)), None))
+    assert np.array_equal(out[left], img[left]) and np.array_equal(out[right], img[right])
+    mid = (slice(None), slice(int(xa), int(np.ceil(xb))))
+    g = [cv2.cvtColor(x[mid], cv2.COLOR_BGR2GRAY).astype(np.float32) for x in (out, ideal, img)]
+    err = np.abs(g[0] - g[1]).mean()
+    assert err < 0.25 * np.abs(g[2] - g[1]).mean()  # far closer to the ideal than the old number is
+
+    def centroid_y(x):
+        ink = x < 140
+        return np.nonzero(ink)[0].mean()
+
+    assert abs(centroid_y(g[0]) - centroid_y(g[1])) < 1.0
 
 
 def test_saved_png_has_the_edit_and_keeps_resolution(client, tmp_path):
@@ -201,3 +252,75 @@ def test_font_match_on_a_ruled_scan_finds_the_font(tmp_path):
     assert r.candidates[0].face.postscript_name == "SourceHanSansTC-Regular"
     assert r.candidates[0].score - r.candidates[1].score > 0.1
     assert abs(r.px_per_em - 46) / 46 < 0.05
+
+
+def _paper(kind: str, H: int = 300, W: int = 1500) -> np.ndarray:
+    rng = np.random.default_rng(0)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    base = np.full((H, W), 225.0, np.float32)
+    if kind == "weave":
+        base += 12 * np.sin(xx * 2 * np.pi / 7) * np.sin(yy * 2 * np.pi / 7) + 8 * np.sin((xx + yy) * 2 * np.pi / 23)
+    else:
+        b = cv2.GaussianBlur(rng.normal(0, 1, (H, W)).astype(np.float32), (0, 0), 2 if kind == "fibres" else 3)
+        base += b / b.std() * (16 if kind == "fibres" else 30)
+    base += rng.normal(0, 3, (H, W))
+    return np.clip(np.stack([base, base + 4, base - 6], -1), 0, 255).astype(np.uint8)
+
+
+@pytest.mark.parametrize("kind,ok_", [("weave", True), ("fibres", True), ("blotches", False)])
+def test_textured_paper_is_repaired_like_a_clone_stamp(kind, ok_):
+    """Woven or fibrous paper is covered with clean patches from beside the text
+    (the pattern continues); a background where no patch matches is refused."""
+    from reglyph_core.render.raster_edit import LineGeometry, apply
+
+    p = RenderParams(FaceRef(str(SANS)), 46, color=(40, 35, 30))
+    origin = (90.3, 150.6)
+    bg = _paper(kind)
+    r = render(OLD, p)
+    img = composite(bg, r, p, origin)
+    new = OLD.replace("12,345.67", "76,543.21")
+    ideal = composite(bg, render(new, p), p, origin)
+    chars = []
+    for i, ch in enumerate(OLD):
+        d0, d1 = r.char_x[i], (r.char_x[i + 1] if i + 1 < len(OLD) else r.advance)
+        chars.append((ch, (origin[0] + d0, origin[1] - 40, origin[0] + d1, origin[1] + 8), 0.99))
+    quad = ((origin[0], origin[1] - 40), (origin[0] + r.advance, origin[1] - 40),
+            (origin[0] + r.advance, origin[1] + 8), (origin[0], origin[1] + 8))
+    o, out = apply(img, LineGeometry(quad, tuple(chars)), OLD, new, p, origin, "align_left", span=True)
+    if not ok_:
+        assert o.status == "complex_background" and out is None
+        return
+    assert o.status == "ok"
+    i0, i1 = OLD.index("1"), OLD.index("7") + 1
+    xa, xb = int(origin[0] + r.char_x[i0]) - 4, int(origin[0] + r.char_x[i1]) + 4
+    assert np.array_equal(out[:, :xa - 12], img[:, :xa - 12])  # left of the number: untouched
+    g = [cv2.GaussianBlur(cv2.cvtColor(x, cv2.COLOR_BGR2GRAY), (0, 0), 1)[100:170, xa:xb].astype(np.float32)
+         for x in (out, ideal, img)]
+    assert np.abs(g[0] - g[1]).mean() < 0.4 * np.abs(g[2] - g[1]).mean()
+
+
+@pytest.mark.parametrize("over_number", [True, False])
+def test_text_under_a_seal_is_not_changed(over_number):
+    """A red seal over the characters to change: refused (it would mean
+    repainting the seal). A seal elsewhere on the line does not matter."""
+    from reglyph_core.render.raster_edit import LineGeometry, apply
+
+    p = RenderParams(FaceRef(str(SANS)), 46, color=(40, 35, 30))
+    origin = (90.3, 150.6)
+    r = render(OLD, p)
+    img = composite(np.full((300, 1500, 3), (232, 236, 240), np.uint8), r, p, origin)
+    cx = origin[0] + (r.char_x[OLD.index("3")] if over_number else r.char_x[1])
+    seal = img.copy()
+    cv2.circle(seal, (int(cx), 135), 60, (40, 40, 210), 6)
+    cv2.putText(seal, "OK", (int(cx) - 30, 150), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (40, 40, 210), 4)
+    img = cv2.addWeighted(img, 0.35, seal, 0.65, 0)
+    chars = []
+    for i, ch in enumerate(OLD):
+        d0, d1 = r.char_x[i], (r.char_x[i + 1] if i + 1 < len(OLD) else r.advance)
+        chars.append((ch, (origin[0] + d0, origin[1] - 40, origin[0] + d1, origin[1] + 8), 0.99))
+    quad = ((origin[0], origin[1] - 40), (origin[0] + r.advance, origin[1] - 40),
+            (origin[0] + r.advance, origin[1] + 8), (origin[0], origin[1] + 8))
+    o, out = apply(img, LineGeometry(quad, tuple(chars)), OLD, OLD.replace("12,345.67", "76,543.21"), p, origin,
+                   "align_left", span=True)
+    assert o.status == ("stamp" if over_number else "ok")
+    assert (out is None) == over_number

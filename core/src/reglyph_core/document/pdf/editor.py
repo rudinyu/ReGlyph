@@ -309,8 +309,13 @@ class PdfEditor:
             old_codes = [items[i][1] for i in g_pos[a.start:a.end]]
             inner_kerns = sum(it[1] for it in items[first:last + 1] if it[0] == "k")
 
+            # glyphs the PDF gives no width (unused in the original subset): their
+            # real advance from the program, written into the font when applied
+            fill = {c: codec.program_width(c) for c in set(new_codes) if codec.width_is_missing(c)}
+
             def adv(code: int) -> float:  # TJ units (1/1000 of the font size, before Tz)
-                w = codec.width(code) + st.char_spacing * 1000 / st.size
+                w = fill.get(code) or codec.width(code)
+                w += st.char_spacing * 1000 / st.size
                 if codec.code_len == 1 and code == 32:
                     w += st.word_spacing * 1000 / st.size
                 return w
@@ -382,12 +387,54 @@ class PdfEditor:
                 return self._replace_with_fallback(pno, m, op, a, codec, items, first, last, new_text,
                                                    pre, post, gap, delta * unit_pt, over, changed)
 
+            if fill:
+                self._fill_widths(codec, fill)
             as_array = needs_kerns or op.operator == "TJ"
             data = self.doc.xref_stream(m.stream_xrefs[op.stream_index]) or b""
             operand = self._build_operand(data, op, codec, items, first, last, new_codes, pre, post, gap, as_array)
             self._write(pno, op, operand, "TJ" if as_array else op.operator)
             return EditOutcome(EditStatus.OK, width_delta_pt=delta * unit_pt, overflow_pt=over,
                                anchor=new_anchor, rect_mu=changed)
+
+    def _fill_widths(self, codec: FontCodec, fill: dict[int, float]) -> None:
+        """Write real advances for glyphs the font declared without one. Only
+        widths that were 0 (or absent) change, so no existing text moves, and
+        writing them again is harmless (undo keeps them)."""
+        doc, xref = self.doc, codec.xref
+        if codec.subtype == "TrueType":
+            t, v = doc.xref_get_key(xref, "Widths")
+            target = int(v.split()[0]) if t == "xref" else None
+            nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", doc.xref_object(target) if target else v)]
+            for code, w in fill.items():
+                k = code - codec.first_char
+                if 0 <= k < len(nums) and nums[k] == 0:
+                    nums[k] = round(w)
+            arr = "[" + " ".join(_fmt_num(n).decode() for n in nums) + "]"
+            if target:
+                doc.update_object(target, arr)
+            else:
+                doc.xref_set_key(xref, "Widths", arr)
+        else:  # Type0: add "cid [w]" entries to the descendant's /W
+            m = re.search(r"(\d+) 0 R", doc.xref_get_key(xref, "DescendantFonts")[1])
+            if not m:
+                return
+            dx = int(m.group(1))
+            t, v = doc.xref_get_key(dx, "W")
+            target = int(v.split()[0]) if t == "xref" else None
+            body = (doc.xref_object(target) if target else (v if t == "array" else "[]")).strip()[1:-1]
+            body += "".join(f" {c} [{round(w)}]" for c, w in sorted(fill.items()))
+            if target:
+                doc.update_object(target, f"[{body.strip()}]")
+            else:
+                doc.xref_set_key(dx, "W", f"[{body.strip()}]")
+        for c, w in fill.items():
+            codec.widths[c] = float(round(w))
+        # MuPDF caches loaded fonts (with their widths) in its global store: drop
+        # it, or the page would still render the old 0 width (overlapping glyphs)
+        # until the file is reopened, while the saved file is right
+        pymupdf.TOOLS.store_shrink(100)
+        for pno in list(self._pages):
+            self.invalidate(pno)
 
     def _free_space(self, m: PageModel, a: Anchor, sx0: float, sx1: float) -> tuple[float, float]:
         """Distance from the selection to the nearest other glyph on the same line, each side."""

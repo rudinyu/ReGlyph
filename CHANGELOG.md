@@ -13,7 +13,13 @@ The first release: the plan's MVP (architecture plan section 13, phases 1–10).
 - Find, and replace all with a check of every match first (one undo step); command line `reglyph find / edit / info`.
 - Undo/redo, edit history with on/off per edit, `.reglyph` projects, recovery of unsaved edits after a crash or forced quit.
 
+### Image edits
+- Only the characters that change are erased and redrawn; the rest of the line keeps the scan's own pixels. Same-length edits (numbers) are replaced slot by slot at the old glyphs' positions, sizes, colour and blur, measured from the image.
+- New text is blended like ink on paper (multiply) with the image's own grain; textured paper is repaired by cloning clean patches from beside the text; text under a stamp or seal is not changed.
+- OCR of image documents runs at their own resolution (it ran on a ~3x upscaled copy); neighbouring table cells are split into separate lines, words set with wide letter spacing stay whole.
+
 ### Fixed
+- PDFs exported from Word: fonts without /ToUnicode could not be edited, and digits unused in the font subset were drawn on top of each other.
 - OCR results containing a lexicon-corrected character (謄) failed protocol validation.
 
 ### Safety and privacy

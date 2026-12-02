@@ -389,7 +389,7 @@ export interface RasterEditParams {
 }
 
 export interface RasterPreviewResult {
-  status: "ok" | "overflow" | "complex_background";
+  status: "ok" | "overflow" | "complex_background" | "stamp";
   detail: string;
   overflow_px: number;
   /** characters copied from the image itself (glyph bank) */
