@@ -54,6 +54,8 @@ export interface CommitResult {
   width_delta_pt: number;
   overflow_pt: number;
   missing: string[];
+  /** installed font supplying glyphs the embedded subset lacks */
+  fallback_font: string;
   edit_id: string | null;
   changes: Changes;
 }
@@ -123,6 +125,47 @@ export interface ExportReport {
   ms: number;
 }
 
+export interface FontCandidate {
+  postscript_name: string;
+  family: string;
+  style: string;
+  score: number;
+  embeddable: boolean;
+}
+
+export interface FontMatchParams {
+  doc_id: string;
+  page: number;
+  line: OcrLineInput;
+}
+
+export interface FontMatchResult {
+  candidates: FontCandidate[];
+  /** score gap between the first and second candidate */
+  margin: number;
+  /** the top candidates look practically the same */
+  close: boolean;
+  considered: number;
+  /** measured font size */
+  size_pt: number;
+  ms: number;
+}
+
+export interface FontsRebuilt {
+  files: number;
+  scanned: number;
+  removed: number;
+  faces: number;
+  ms: number;
+}
+
+export interface FontsStatus {
+  faces: number;
+  building: boolean;
+  last_ms: number;
+  error: string;
+}
+
 export interface History {
   edits: EditInfo[];
   can_undo: boolean;
@@ -143,14 +186,23 @@ export interface OcrAtParams {
 }
 
 export interface OcrAtResult {
-  line: OcrLine | null;
+  line: OcrLineOutput | null;
   reason: "ok" | "no_text" | "native_text" | "models_missing";
   script: "zh-Hant" | "zh-Hans" | "und";
   cached: boolean;
   ms: number;
 }
 
-export interface OcrChar {
+export interface OcrCharInput {
+  char: string;
+  quad: number[][];
+  confidence: number;
+  flags?: ("low_confidence" | "cross_script")[];
+  /** candidates, e.g. the other script's form */
+  alternatives?: string[];
+}
+
+export interface OcrCharOutput {
   char: string;
   quad: number[][];
   confidence: number;
@@ -159,14 +211,27 @@ export interface OcrChar {
   alternatives: string[];
 }
 
-export interface OcrLine {
+export type OcrChar = OcrCharOutput;
+
+export interface OcrLineInput {
   text: string;
   quad: number[][];
   confidence: number;
-  chars: OcrChar[];
+  chars: OcrCharInput[];
+  orientation?: 0 | 90;
+  reading_order?: number;
+}
+
+export interface OcrLineOutput {
+  text: string;
+  quad: number[][];
+  confidence: number;
+  chars: OcrCharOutput[];
   orientation: 0 | 90;
   reading_order: number;
 }
+
+export type OcrLine = OcrLineOutput;
 
 export interface OcrPageParams {
   doc_id: string;
@@ -174,7 +239,7 @@ export interface OcrPageParams {
 }
 
 export interface OcrPageResult {
-  lines: OcrLine[];
+  lines: OcrLineOutput[];
   script: "zh-Hant" | "zh-Hans" | "und";
   cached: boolean;
   ms: number;
@@ -231,6 +296,8 @@ export interface PreviewResult {
   width_delta_pt: number;
   overflow_pt: number;
   missing: string[];
+  /** installed font supplying glyphs the embedded subset lacks */
+  fallback_font: string;
   file: string | null;
   /** PDF user space area the image covers */
   rect: number[] | null;
@@ -393,6 +460,12 @@ export interface Methods {
   "project.open": { params: ProjectOpenParams; result: ProjectOpened };
   /** OCR models and execution provider */
   "ocr.status": { params: Empty; result: OcrStatus };
+  /** local font index */
+  "fonts.status": { params: Empty; result: FontsStatus };
+  /** rescan installed fonts (incremental) */
+  "fonts.rebuild": { params: Empty; result: FontsRebuilt };
+  /** installed fonts that look like an OCR line */
+  "fonts.match": { params: FontMatchParams; result: FontMatchResult };
   /** recognise the text line under a point */
   "ocr.at": { params: OcrAtParams; result: OcrAtResult };
   /** recognise a whole page (cached) */

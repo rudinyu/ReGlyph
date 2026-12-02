@@ -76,5 +76,12 @@
  "ocrNone": "這裡沒有找到文字。",
  "ocrModelsMissing": "尚未安裝 OCR 模型。",
  "ocrPageDone": "第 {n} 頁：辨識出 {lines} 行",
- "onePage": "1 頁"
+ "onePage": "1 頁",
+ "fallbackFont": "內嵌字型缺少的字，改用本機安裝的 {font}。",
+ "fontsTitle": "相似的本機字型",
+ "fontsMatching": "搜尋中…",
+ "fontsNone": "沒有本機字型涵蓋這些字",
+ "fontsClose": "前幾名看起來幾乎一樣",
+ "fontsSize": "字級約 {pt} pt",
+ "notEmbeddable": "授權不允許嵌入 PDF"
 }

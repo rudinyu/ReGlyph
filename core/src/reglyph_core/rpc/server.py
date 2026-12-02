@@ -31,6 +31,7 @@ from ..document.opener import content_key, probe
 from ..session.edit_session import EditSession, SessionError
 from ..text.script import CROSS_SCRIPT_MAX_CONF, FLAG, ScriptTally, counterparts, detect, other_script_chars
 from ..workers import ocr as ocr_worker
+from ..fonts.index import FontIndex
 from ..workers.tile_cache import TileCache
 from ..workers.tiles import TileSpec, render_tile, warm
 from . import protocol as P
@@ -116,6 +117,11 @@ class Server:
         self.docs: dict[str, _Doc] = {}
         self.cache = TileCache(root, cache_limit_bytes, protect=lambda: {d.key for d in self.docs.values()})
         self.cache.sweep_tmp()
+        self.fonts = FontIndex(root.parent / "fonts.sqlite")
+        self._fonts_state = {"building": False, "last_ms": 0, "error": ""}
+        self._fonts_lock = threading.Lock()
+        if os.environ.get("REGLYPH_FONT_SCAN", "1") != "0":
+            threading.Thread(target=self._build_fonts, name="font-index", daemon=True).start()
         self.ocr_dir = root.parent / "ocr"
         self.ocr_dir.mkdir(parents=True, exist_ok=True)
         self._ocr_pool: cf.ProcessPoolExecutor | None = None
@@ -335,7 +341,7 @@ class Server:
                 if d.kind != "pdf":
                     raise RpcFailure(ErrorCode.UNSUPPORTED, "image text editing arrives in a later version")
                 try:
-                    d.session = EditSession(Path(d.path), self.work_dir)
+                    d.session = EditSession(Path(d.path), self.work_dir, font_index=self.fonts)
                 except SessionError as e:
                     raise _failure(e) from e
         return d, d.session
@@ -425,6 +431,74 @@ class Server:
         d, s = self._session(info.doc_id)
         rep = s.load_records(records, manifest.get("signature_warning_acknowledged", False))
         return P.ProjectOpened(info=info, changes=self._changes(d, s, rep.page_revs))
+
+    # ------------------------------------------------------------ fonts (phase 4)
+
+    def _build_fonts(self, ctx: RequestContext | None = None) -> dict:
+        with self._fonts_lock:  # one scan at a time
+            self._fonts_state["building"] = True
+            try:
+                if ctx is None:
+                    time.sleep(2.0)  # let the first document open first
+                r = self.fonts.rebuild(ctx.progress if ctx else None, ctx.cancelled if ctx else None)
+                self._fonts_state.update(last_ms=r["ms"], error="")
+                return r
+            except Exception as e:  # noqa: BLE001
+                self._fonts_state["error"] = f"{type(e).__name__}: {e}"
+                print(f"[core] font index: {e}", file=sys.stderr, flush=True)
+                raise
+            finally:
+                self._fonts_state["building"] = False
+
+    def rpc_fonts_status(self, mid, p: P.Empty):
+        s = self._fonts_state
+        return P.FontsStatus(faces=self.fonts.count(), building=s["building"], last_ms=s["last_ms"], error=s["error"])
+
+    def rpc_fonts_rebuild(self, p: P.Empty, ctx: RequestContext):
+        return P.FontsRebuilt(**self._build_fonts(ctx))
+
+    def rpc_fonts_match(self, p: P.FontMatchParams, ctx: RequestContext):
+        import cv2
+        import numpy as np
+        import pymupdf
+
+        from ..fonts.match import CharBox, match
+
+        d = self._doc(p.doc_id)
+        if p.page >= len(d.pages):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        t = time.perf_counter()
+        _w, _h, _to_user, to_view = d.pages[p.page]
+        a, b, c, dd, e, f = to_view
+
+        def mu(pt):  # user space -> MuPDF page space
+            return a * pt[0] + c * pt[1] + e, b * pt[0] + dd * pt[1] + f
+
+        pts = [mu(q) for q in p.line.quad]
+        xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+        pad = (max(ys) - min(ys)) * 0.3
+        clip = pymupdf.Rect(min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad)
+        scale = 300 / 72
+        with pymupdf.open(d.render_path) as doc:
+            pix = doc[p.page].get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip & doc[p.page].rect,
+                                         alpha=False, colorspace=pymupdf.csGRAY)
+        gray = np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w)
+        chars = []
+        for ch in p.line.chars:
+            cp = [mu(q) for q in ch.quad]
+            cx, cy = [q[0] for q in cp], [q[1] for q in cp]
+            chars.append(CharBox(ch.char, ((min(cx) - clip.x0) * scale, (min(cy) - clip.y0) * scale,
+                                           (max(cx) - clip.x0) * scale, (max(cy) - clip.y0) * scale)))
+        script = d.script.script
+        try:
+            r = match(self.fonts, cv2.GaussianBlur(gray, (3, 3), 0) if min(gray.shape) > 8 else gray, chars,
+                      script, cancelled=ctx.cancelled, snap_boxes=True)
+        except InterruptedError:
+            raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
+        cands = [P.FontCandidate(postscript_name=c.face.postscript_name, family=c.face.family, style=c.face.style,
+                                 score=c.score, embeddable=c.face.embeddable) for c in r.candidates]
+        return P.FontMatchResult(candidates=cands, margin=r.margin, close=r.close, considered=r.considered,
+                                 size_pt=round(r.px_per_em / scale, 2), ms=round((time.perf_counter() - t) * 1000, 1))
 
     # ------------------------------------------------------------ OCR (phase 3)
 

@@ -76,3 +76,7 @@ button.primary:disabled { opacity: .5; }
 .ocr-text .cross { color: #b3261e; text-decoration: underline wavy #d93025; }
 .edit-popover .spacer { flex: 1; }
 .ocr-page-line { position: absolute; outline: 1px solid rgba(31, 157, 107, .55); }
+.edit-popover .fonts { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.edit-popover .fonts ol { margin: 2px 0 0; padding-left: 20px; }
+.edit-popover .badge { font-size: 10px; padding: 0 4px; border-radius: 3px; margin-left: 4px; }
+.edit-popover .badge.warn { background: #fff3c4; color: #5a4500; }
