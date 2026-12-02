@@ -64,7 +64,7 @@ def test_params_are_validated(client, tmp_path):
 def test_open_reports_document_info(client, tmp_path):
     info = client.call("session.open", path=str(_pdf(tmp_path / "doc.pdf", 3)))["result"]
     assert info["name"] == "doc.pdf" and info["kind"] == "pdf" and info["page_count"] == 3
-    assert info["pages"][0] == {"w": 300.0, "h": 400.0} and info["is_signed"] is False
+    assert (info["pages"][0]["w"], info["pages"][0]["h"]) == (300.0, 400.0) and info["is_signed"] is False
     assert info["file_bytes"] == (tmp_path / "doc.pdf").stat().st_size
     # same content under another name -> same document id (cache key is the content)
     (tmp_path / "copy.pdf").write_bytes((tmp_path / "doc.pdf").read_bytes())
@@ -76,7 +76,9 @@ def test_open_image(client, tmp_path):
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 200, 100), False)
     pix.clear_with(255)
     pix.save(str(tmp_path / "scan.png"))
-    info = client.call("session.open", path=str(tmp_path / "scan.png"))["result"]
+    m = client.call("session.open", path=str(tmp_path / "scan.png"))
+    assert "result" in m, m
+    info = m["result"]
     assert info["kind"] == "image" and info["page_count"] == 1
     r = client.call("page.render_tile", doc_id=info["doc_id"], page=0, scale=1.0)["result"]
     assert Path(r["file"]).exists()
