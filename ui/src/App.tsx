@@ -152,6 +152,7 @@ export function App() {
     if (!d) return;
     const pg = page;
     const abort = new AbortController();
+    setOcr(null);
     setRecognizing({ page: pg, abort });
     try {
       const r = await call("ocr.page", { doc_id: d.doc_id, page: pg }, { signal: abort.signal });
@@ -253,6 +254,7 @@ export function App() {
   // Keyboard shortcuts.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { setOcr(null); return; }  // the edit popover handles its own Esc
       const mod = isMac ? e.metaKey : e.ctrlKey;
       if (!mod) return;
       const k = e.key.toLowerCase();
@@ -335,13 +337,13 @@ export function App() {
           {opening
             ? <>{opening.pct === null ? t("loading", { name: opening.name }) : t("hashing", { name: opening.name, pct: opening.pct })}
                 <button className="link" onClick={() => opening.abort.abort()}>{t("cancel")}</button></>
-            : info ? `${dirty ? "● " : ""}${info.name} · ${t("pages", { n: info.page_count })}` : ""}
+            : info ? `${dirty ? "● " : ""}${info.name} · ${info.page_count === 1 ? t("onePage") : t("pages", { n: info.page_count })}` : ""}
         </span>
         {info && (info.kind === "image" || info.scanned) && (recognizing
           ? <span className="status">{t("recognizing", { n: recognizing.page + 1 })}
               <button className="link" onClick={() => recognizing.abort.abort()}>{t("cancel")}</button></span>
           : <button onClick={() => void recognizePage()}>{t("recognizePage")}</button>)}
-        {info?.kind === "pdf" && (
+        {info?.kind === "pdf" && !info.scanned && (
           <button onClick={() => setShowHistory((v) => !v)} aria-pressed={showHistory}>{t("showHistory")}</button>
         )}
       </div>
@@ -363,18 +365,21 @@ export function App() {
                   onCommitted={(c) => { applyChanges(c); setSelection(null); }}
                   onClose={() => setSelection(null)}
                   onError={(m) => setBanner({ kind: "error", text: t("error", { msg: m }) })} />
-              ) : ocr && ocr.page === pg ? (
-                <OcrPopover key={`${pg}_${ocr.line.reading_order}_${ocr.line.text}`} info={info} page={pg}
-                  line={ocr.line} script={ocr.script} zoom={zoom} onClose={() => setOcr(null)} />
-              ) : ocrPages[pg] ? (
-                <>{ocrPages[pg].map((ln, i) => {
-                  const xs = ln.quad.map((p) => p[0]), ys = ln.quad.map((p) => p[1]);
-                  return <div key={i} className="ocr-page-line" title={ln.text}
-                    style={userRectToCss(info, pg, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], zoom)} />;
-                })}</>
+              ) : (ocr && ocr.page === pg) || ocrPages[pg] ? (
+                <>
+                  {(ocrPages[pg] ?? []).map((ln, i) => {
+                    const xs = ln.quad.map((p) => p[0]), ys = ln.quad.map((p) => p[1]);
+                    return <div key={i} className="ocr-page-line" title={ln.text}
+                      style={userRectToCss(info, pg, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], zoom)} />;
+                  })}
+                  {ocr && ocr.page === pg && (
+                    <OcrPopover key={`${pg}_${ocr.line.reading_order}_${ocr.line.text}`} info={info} page={pg}
+                      line={ocr.line} script={ocr.script} zoom={zoom} onClose={() => setOcr(null)} />
+                  )}
+                </>
               ) : null} />
           : <div className="empty">{t("emptyHint", { key: `${MOD}O` })}</div>}
-        {info?.kind === "pdf" && showHistory && (
+        {info?.kind === "pdf" && !info.scanned && showHistory && (
           <HistoryPanel history={history} onUndo={undo} onRedo={redo}
             onGoTo={(pg) => view.current?.scrollToPage(pg)}
             onToggle={(id, enabled) => void historyCall(() => call("edit.set_enabled", { doc_id: info.doc_id, edit_id: id, enabled }))} />
