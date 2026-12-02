@@ -22,6 +22,16 @@ fitted baseline, scaled so its ink height and width follow the line's other
 digits (or Han characters) rather than the fitted font's. Nothing else moves, so a substitute font's different
 advance widths cannot shift or cut the characters around it.
 
+New glyphs are blended the way ink sits on paper: the ink multiplies what is
+underneath (``Ink.draw``), so the paper's tint and grain show through the
+strokes, and the strokes get the image's own grain (measured beside the
+line, seeded so a replayed edit is identical). Nothing to set: both come
+from the image.
+
+Text under a stamp or seal (saturated ink of another colour than the text,
+over the characters to change) is not edited: changing it would mean
+repainting the seal, and a seal stands for whoever approved what is under it.
+
 Positions follow the tilted baseline: a character ``d`` pixels along the line
 sits at ``origin + d * (cos a, -sin a)``.
 
@@ -51,7 +61,7 @@ class LineGeometry:
 
 @dataclass
 class RasterOutcome:
-    status: str  # ok | overflow | complex_background | missing_glyph
+    status: str  # ok | overflow | complex_background | stamp | missing_glyph
     detail: str = ""
     overflow_px: float = 0.0
     bbox: tuple[int, int, int, int] | None = None  # changed area, image pixels
@@ -69,6 +79,106 @@ def params_from_dict(d: dict) -> RenderParams:
                         d["rotation_deg"], d["skew_deg"], tuple(d["color"]), d["opacity"], d["blur_sigma"])
 
 
+class Ink:
+    """Draws glyph coverage onto the image like ink on paper (multiply), with
+    the image's grain. ``paper``: the background colour beside the line;
+    ``grain``: the spread of fine noise there (gray levels)."""
+
+    def __init__(self, crop: np.ndarray, ink: np.ndarray, near: np.ndarray, seed: int, blur: float = 0.0,
+                 strokes: np.ndarray | None = None):
+        bg = (ink == 0) & (near > 0)
+        self.paper = np.median(crop[bg], axis=0).astype(np.float32) if bg.sum() >= 20 else np.full(3, 255.0, np.float32)
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        fine = gray - cv2.GaussianBlur(gray, (0, 0), 1.5)
+        # the grain the old strokes show (inside them, away from their edges);
+        # the paper's when there are too few stroke pixels
+        inner = None
+        if strokes is not None:
+            inner = cv2.erode(strokes.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        src = inner if inner is not None and inner.sum() >= 30 else bg
+        self.grain = float(np.std(fine[src])) if src.sum() >= 20 else 0.0
+        self.blur = blur
+        self.rng = np.random.default_rng(seed)
+
+    def _noise(self, shape) -> np.ndarray:
+        """Grain like the image's: blurred as much as the image, then scaled so its
+        fine part has the measured spread."""
+        n = self.rng.normal(0, 1, shape).astype(np.float32)
+        if self.blur > 0.3:
+            n = cv2.GaussianBlur(n, (0, 0), self.blur)
+        f = n - cv2.GaussianBlur(n, (0, 0), 1.5)
+        sd = float(f.std()) or 1.0
+        return n * (self.grain / sd)
+
+    def draw_alpha(self, out: np.ndarray, alpha: np.ndarray, x: int, y: int, color) -> np.ndarray:
+        h, w = alpha.shape
+        H, W = out.shape[:2]
+        x0, y0, x1, y1 = max(0, x), max(0, y), min(W, x + w), min(H, y + h)
+        if x1 <= x0 or y1 <= y0:
+            return out
+        a = alpha[y0 - y:y1 - y, x0 - x:x1 - x, None].astype(np.float32)
+        reg = out[y0:y1, x0:x1].astype(np.float32)
+        ratio = np.clip(np.array(color, np.float32) / np.maximum(self.paper, 1.0), 0, 1.5)
+        res = reg * (1 - a * (1 - ratio))  # multiply: the paper under the ink stays
+        if self.grain > 0.5:
+            res += self._noise(res.shape[:2])[..., None] * a
+        out[y0:y1, x0:x1] = np.clip(res, 0, 255).astype(np.uint8)
+        return out
+
+    def draw(self, out: np.ndarray, r, p: RenderParams, at: tuple[float, float]) -> np.ndarray:
+        """A rendering with its baseline start at ``at`` (sub-pixel), like composite()."""
+        fx, fy = at[0] - r.origin[0], at[1] - r.origin[1]
+        ix, iy = int(np.floor(fx)), int(np.floor(fy))
+        m = np.float32([[1, 0, fx - ix], [0, 1, fy - iy]])
+        cov = cv2.warpAffine(r.coverage, m, (r.coverage.shape[1] + 1, r.coverage.shape[0] + 1)) * p.opacity
+        return self.draw_alpha(out, cov, ix, iy, p.color)
+
+
+STAMP_MIN_FRACTION = 0.03
+
+
+def _paper(crop: np.ndarray, ink: np.ndarray, line_region: np.ndarray):
+    bg = (ink == 0) & (cv2.dilate(line_region, np.ones((9, 9), np.uint8)) > 0)
+    return np.median(crop[bg], axis=0) if bg.sum() >= 20 else np.full(3, 255.0)
+
+
+def _cells(boxes, idx, band, shape) -> np.ndarray:
+    m = np.zeros(shape[:2], np.uint8)
+    for i in idx:
+        b = boxes[i]
+        m[band[0]:band[1], max(0, int(b[0])):max(0, int(np.ceil(b[2])))] = 255
+    return m
+
+
+def _line_ink_color(crop: np.ndarray, ink: np.ndarray, line_region: np.ndarray):
+    """The text's own ink colour: the darkest third of the line's ink pixels."""
+    sel = (ink > 0) & (line_region > 0)
+    if sel.sum() < 20:
+        return None
+    px = crop[sel].astype(np.float32)
+    lum = px.mean(axis=1)
+    return np.median(px[lum <= np.percentile(lum, 33)], axis=0)
+
+
+def _under_stamp(crop: np.ndarray, region: np.ndarray, text_color, paper) -> bool:
+    """Whether a stamp or seal covers the area to change: saturated pixels there
+    that are not a mix of the paper and the text's ink (anti-aliased edges of
+    coloured text are such a mix; a red seal over black or blue text is not)."""
+    if text_color is None:
+        return False
+    sel = cv2.dilate(region, np.ones((5, 5), np.uint8)) > 0
+    if not sel.any():
+        return False
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    px = crop[sel].astype(np.float32)
+    pa, tx = np.asarray(paper, np.float32), np.asarray(text_color, np.float32)
+    d = tx - pa
+    t = np.clip(((px - pa) @ d) / max(float(d @ d), 1.0), 0, 1)
+    off_mix = np.linalg.norm(px - (pa + t[:, None] * d), axis=1) > 60
+    n = int(((hsv[..., 1][sel] > 90) & off_mix).sum())
+    return n >= max(30, STAMP_MIN_FRACTION * int(sel.sum()))
+
+
 def _pen(origin: tuple[float, float], d: float, rotation_deg: float) -> tuple[float, float]:
     """Where the pen is ``d`` pixels along a baseline starting at ``origin``
     (the renderer rotates counter-clockwise around the baseline start)."""
@@ -76,10 +186,15 @@ def _pen(origin: tuple[float, float], d: float, rotation_deg: float) -> tuple[fl
     return origin[0] + d * math.cos(a), origin[1] - d * math.sin(a)
 
 
-def _ink(crop: np.ndarray) -> np.ndarray:
+def _ink(crop: np.ndarray, rows: slice | None = None) -> np.ndarray:
+    """Ink mask of the crop, with Otsu's threshold taken from ``rows`` (the
+    line's own band): the extra background kept for texture patches must not
+    move the threshold."""
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-    if (ink > 0).mean() > 0.5:
+    t, _ = cv2.threshold(gray[rows] if rows is not None else gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    _, ink = cv2.threshold(gray, t, 255, cv2.THRESH_BINARY_INV)
+    band = ink[rows] if rows is not None else ink
+    if (band > 0).mean() > 0.5:
         ink = 255 - ink
     return ink
 
@@ -327,6 +442,9 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         return None  # cannot tell the glyphs apart: the caller places by the fitted line instead
     boxes = [(seg[i][0], b[1], seg[i][1], b[3]) if i in seg else b for i, b in enumerate(boxes)]
     region, keep = _ownership(ink, boxes, old_text, set(slots), band, line_h)
+    if _under_stamp(crop, region | _cells(boxes, slots, band, crop.shape), _line_ink_color(crop, ink, line_region),
+                    _paper(crop, ink, line_region)):
+        return RasterOutcome("stamp", "the text to change lies under a stamp or seal"), None
     seed = zlib.crc32(f"{geo.quad}|{old_text}|{new_text}".encode())
     try:
         cleaned = inpaint.erase(crop, region, ink, line_h, seed, keep=keep)
@@ -358,6 +476,8 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         blur = _local_blur(gray, slot_ink, abs(bg_lum - float(np.mean(color_t))))
     p = p.with_(color=color_t, blur_sigma=blur, rotation_deg=rot)
     tan = math.tan(math.radians(rot))
+    inkpen = Ink(crop, ink, cv2.dilate(line_region, np.ones((int(line_h) | 1, int(line_h) | 1), np.uint8)), seed + 1,
+                 blur=p.blur_sigma, strokes=slot_ink)
     # How the line's own glyphs compare with the fitted font, by kind: their ink
     # height and width over the rendering's. A substitute font (the original not
     # installed) has other proportions; the new glyphs take the line's.
@@ -390,7 +510,6 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             return p
         return p.with_(size_px=p.size_px * ky, h_scale=p.h_scale * kx / ky)
     out = cleaned
-    color = np.array(p.color, np.float32)
     banked = 0
     def ink_bottom(r) -> float:  # ink bottom of a rendering, relative to its baseline
         rows = np.nonzero((r.coverage > 0.5).any(axis=1))[0]
@@ -410,6 +529,13 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         old_cx = bx0 + (cols[0] + cols[-1] + 1) / 2 if len(cols) else (b[0] + b[2]) / 2
         old_r = render(old_text[i], p)
         pen_x = old_cx - ink_cx(old_r)
+        centre = None
+        if (i in seg and i - 1 in seg and i + 1 in seg and _kind(ch) == "digit" and _kind(old_text[i]) == "digit"
+                and old_text[i - 1].isdigit() and old_text[i + 1].isdigit()):  # punctuation beside: gaps are not cells
+            # a digit between neighbours: centred in its cell (from the gaps on
+            # each side), as tabular figures are; a substitute font's own
+            # offsets (a narrow 1) would leave uneven gaps
+            centre = ((seg[i - 1][1] + seg[i][0]) / 2 + (seg[i][1] + seg[i + 1][0]) / 2) / 2
         cx = (b[0] + b[2]) / 2
         base_y = o[1] - (cx - o[0]) * tan  # the fitted baseline under this slot
         rows = np.nonzero(ink[band[0]:band[1], bx0:bx1].any(axis=1))[0]
@@ -422,16 +548,16 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             h, w = alpha.shape
             ax, ay = int(round(pen_x + dx)), int(round(base_y + dy))
             if 0 <= ax and 0 <= ay and ax + w <= out.shape[1] and ay + h <= out.shape[0]:
-                reg = out[ay:ay + h, ax:ax + w].astype(np.float32)
-                a_ = alpha[:, :, None]
-                out[ay:ay + h, ax:ax + w] = np.clip(reg * (1 - a_) + color * a_, 0, 255).astype(np.uint8)
+                out = inkpen.draw_alpha(out, alpha, ax, ay, p.color)
                 banked += 1
                 continue
         q = calibrated(ch)
         r = render(ch, q)
         # same pen origin; a glyph scaled to the line's proportions keeps its ink centred where it was
         at = pen_x if q is p else pen_x + ink_cx(render(ch, p)) - ink_cx(r)
-        out = composite(out, r, q, (at, base_y))
+        if centre is not None:
+            at = centre - ink_cx(r)
+        out = inkpen.draw(out, r, q, (at, base_y))
     result = pixels.copy()
     result[y0:y1, x0:x1] = out
     return RasterOutcome("ok", bbox=(x0, y0, x1, y1), banked=banked), result
@@ -452,11 +578,13 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
     H, W = pixels.shape[:2]
     x0 = int(max(0, q[:, 0].min() - grow - line_h))
     x1 = int(min(W, q[:, 0].max() + grow + line_h))
-    y0 = int(max(0, q[:, 1].min() - line_h))
-    y1 = int(min(H, q[:, 1].max() + line_h))
+    # two line heights above and below: room for clean background patches (textured paper)
+    y0 = int(max(0, q[:, 1].min() - 2 * line_h))
+    y1 = int(min(H, q[:, 1].max() + 2 * line_h))
     crop = pixels[y0:y1, x0:x1].copy()
     off = (x0, y0)
-    ink = _ink(crop)
+    inner = slice(int(max(0, q[:, 1].min() - line_h - y0)), int(min(y1, q[:, 1].max() + line_h) - y0))
+    ink = _ink(crop, inner)
     qc = q - off
     line_region = np.zeros(crop.shape[:2], np.uint8)
     cv2.fillPoly(line_region, [np.round(qc).astype(np.int32)], 255)
@@ -524,6 +652,9 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
     else:
         region = line_region
     region = cv2.dilate(region, np.ones((3, 3), np.uint8))
+    if _under_stamp(crop, region if span else line_region, _line_ink_color(crop, ink, line_region),
+                    _paper(crop, ink, line_region)):
+        return RasterOutcome("stamp", "the text to change lies under a stamp or seal"), None
     keep = None
     if span and len(geo.chars) == len(old_text):
         # the unchanged characters' ink (by pieces) is never erased, even where
@@ -545,7 +676,8 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
     bank = _bank(crop, ink, geo, old_text, p, o, off, p.color, bg_lum) if use_bank else {}
     out = cleaned
     banked = 0
-    color = np.array(p.color, np.float32)
+    inkpen = Ink(crop, ink, cv2.dilate(line_region, np.ones((int(line_h) | 1, int(line_h) | 1), np.uint8)), seed + 1,
+                 blur=q2.blur_sigma, strokes=(ink > 0) & (line_region > 0))
     start = (pl.origin[0] + shift, pl.origin[1])
     for i, ch in enumerate(new_text):
         if ch.isspace() or i not in redraw_new:
@@ -556,13 +688,11 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
             ax, ay = int(round(cx + dx)), int(round(cy + dy))
             h, w = alpha.shape
             if 0 <= ax and 0 <= ay and ax + w <= out.shape[1] and ay + h <= out.shape[0]:
-                reg = out[ay:ay + h, ax:ax + w].astype(np.float32)
-                a_ = alpha[:, :, None]
-                out[ay:ay + h, ax:ax + w] = np.clip(reg * (1 - a_) + color * a_, 0, 255).astype(np.uint8)
+                out = inkpen.draw_alpha(out, alpha, ax, ay, p.color)
                 banked += 1
                 continue
         r = render(ch, q2)
-        out = composite(out, r, q2, (cx, cy))
+        out = inkpen.draw(out, r, q2, (cx, cy))
     result = pixels.copy()
     result[y0:y1, x0:x1] = out
     return RasterOutcome("ok", overflow_px=pl.overflow_px, bbox=(x0, y0, x1, y1), banked=banked), result
