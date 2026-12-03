@@ -23,6 +23,9 @@ The first release: the plan's MVP (architecture plan section 13, phases 1–10).
 - OCR of image documents runs at their own resolution (it ran on a ~3x upscaled copy); neighbouring table cells are split into separate lines, words set with wide letter spacing stay whole.
 
 ### Fixed
+- Image edits on small print whose OCR boxes sat half a character off: a borrowed or reused digit could be cut in half, or leave a stroke of the old one behind. Characters are now told apart by the line's ink, and a digit the line already has is copied pixel for pixel in same-length number edits.
+- Image edits in the app never borrowed a digit from another line unless the whole page had been OCRed: clicking reads only that line, so a font drew the new digit instead. The page is now read when a digit has to be borrowed.
+- Image edits: whether a line is level is judged from its digits' ink, not the OCR quad (which can lean on level text), and erasing a character no longer shaves the soft edge of the one beside it.
 - Image edits: a character copied from the image no longer gets extra grain added over its own (a copied 1 looked speckled), and a level line whose font fit came out tilted by less than a pixel is taken as level, so the copy is not rounded a pixel up or down.
 - Image edits: a glyph borrowed from another line could bring part of the character beside it (close-set print, offset OCR boxes), leaving a stray stroke and pushing the new digit away from its neighbour. A neighbour's ink reaching into the cut is now removed.
 - Image edits on close lines photographed slightly askew: the font fit could come out several times too large, and a new glyph drawn with a font took that size and position. When the line's own glyphs agree on the size, they win, and the new glyph is placed where the old glyph's ink was.

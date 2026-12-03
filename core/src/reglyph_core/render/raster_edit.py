@@ -188,13 +188,28 @@ def _pen(origin: tuple[float, float], d: float, rotation_deg: float) -> tuple[fl
     return origin[0] + d * math.cos(a), origin[1] - d * math.sin(a)
 
 
-def _level(quad: np.ndarray, p: RenderParams, origin: tuple[float, float]):
-    """A level line fitted with a tilt under one pixel over its width: take it
-    as level (baseline kept at mid-line). Such a tilt is noise of the fit, yet
-    it rounds a glyph copied along the line up or down by a whole pixel."""
-    dx, dy = float(quad[1][0] - quad[0][0]), float(quad[1][1] - quad[0][1])
-    rise = math.sin(math.radians(p.rotation_deg)) * dx
-    if abs(dy) >= 0.5 or not 0 < abs(rise) < 1:
+def _level(pixels: np.ndarray, geo: LineGeometry, p: RenderParams, origin: tuple[float, float]):
+    """A line whose digits stand on one pixel row, fitted with a tilt under one
+    pixel over its width: take it as level (baseline kept at mid-line). Such a
+    tilt is noise of the fit (the OCR quad of a level line can lean too), yet it
+    rounds a glyph copied along the line up or down by a whole pixel."""
+    q = np.array(geo.quad, np.float32)
+    rise = math.sin(math.radians(p.rotation_deg)) * float(q[1][0] - q[0][0])
+    if not 0 < abs(rise) < 1:
+        return p, origin
+    x0, y0 = (int(max(0, v)) for v in q.min(axis=0))
+    x1, y1 = (int(math.ceil(v)) for v in q.max(axis=0))
+    crop = pixels[y0:y1, x0:x1]
+    if not crop.size:
+        return p, origin
+    ink = _ink(crop)
+    bottoms = []
+    for ch, box, _ in geo.chars:
+        if ch.isdigit():
+            rows = np.nonzero(ink[:, max(0, int(box[0]) + 1 - x0):max(0, int(box[2]) - x0)].any(axis=1))[0]
+            if len(rows):
+                bottoms.append(rows[-1])
+    if len(bottoms) < 3 or np.ptp(bottoms) > 1:
         return p, origin
     return p.with_(rotation_deg=0.0), (origin[0], origin[1] - rise / 2)
 
@@ -308,6 +323,39 @@ def _drop_neighbours(alpha: np.ndarray, strip: np.ndarray, window: tuple[int, in
     alpha[(near & ~(mask & ~drop))[:, c0 - w0:c1 - w0]] = 0
 
 
+def _ink_columns(pixels: np.ndarray, quad: np.ndarray, chars, lh: float) -> dict[int, tuple[float, float]] | None:
+    """Each character's columns (image pixels) read from the line's ink, or
+    None when its ink cannot be told apart. OCR boxes can sit half a character
+    off, and a window placed by them cuts a glyph in half."""
+    H, W = pixels.shape[:2]
+    x0, x1 = int(max(0, quad[:, 0].min() - lh)), int(min(W, quad[:, 0].max() + lh))
+    y0, y1 = int(max(0, quad[:, 1].min())), int(min(H, math.ceil(quad[:, 1].max())))
+    if x1 - x0 < 4 or y1 - y0 < 4 or not chars:
+        return None
+    boxes = [(b[0] - x0, b[1] - y0, b[2] - x0, b[3] - y0) for _, b, _ in chars]
+    seg = _token_boxes(_ink(pixels[y0:y1, x0:x1]), boxes, "".join(c for c, _, _ in chars),
+                       list(range(len(chars))), (0, y1 - y0), lh)
+    if seg is None:
+        return None
+    seg = {k: (a + x0, b + x0) for k, (a, b) in seg.items()}
+    mids = [(b[0] + b[2]) / 2 for _, b, _ in chars]
+    if len(mids) > 1:
+        # stray ink beside the line (half a colon) counted as a character shifts
+        # every column by one: each must stay near its box and no wider than a cell
+        pitch = float(np.median(np.diff(mids)))
+        if any(b - a > 1.6 * pitch or abs((a + b) / 2 - mids[k]) > 0.8 * pitch for k, (a, b) in seg.items()):
+            return None
+    return seg
+
+
+def _cell_window(seg: dict, k: int, lh: float, W: int) -> tuple[int, int]:
+    """Columns out to the middle of the blank beside character ``k``."""
+    a, b = seg[k]
+    left = (seg[k - 1][1] + a) / 2 if k - 1 in seg else a - 0.1 * lh
+    right = (b + seg[k + 1][0]) / 2 if k + 1 in seg else b + 0.1 * lh
+    return int(max(0, math.floor(min(left, a)))), int(min(W, math.ceil(max(right, b))))
+
+
 def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = DONOR_MIN_CONF) -> dict[str, dict]:
     """Glyphs for characters a line does not have, cut from other lines of the
     same page (the document's own print head or typeface beats any font).
@@ -327,6 +375,7 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
         if lh < 8:
             continue
         ys = q[:, 1]
+        seg = _ink_columns(pixels, q, chars, lh) if any(c in wanted for c, _, _ in chars) else None
         r0, r1 = int(max(0, ys.min() - 0.15 * lh)), int(min(H, ys.max() + 0.15 * lh))
         for k, (ch, box, conf) in enumerate(chars):
             if ch not in wanted or conf < min_conf or (ch in found and found[ch][0] >= conf):
@@ -335,6 +384,9 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
             left = (chars[k - 1][1][0] + chars[k - 1][1][2]) / 2 if k > 0 else box[0] - 0.4 * lh
             right = (chars[k + 1][1][0] + chars[k + 1][1][2]) / 2 if k + 1 < len(chars) else box[2] + 0.4 * lh
             c0, c1 = int(max(0, left)), int(min(W, right))
+            cut = seg is not None and k in seg
+            if cut:
+                c0, c1 = _cell_window(seg, k, lh, W)
             if c1 - c0 < 2 or r1 - r0 < 4:
                 continue
             gray = cv2.cvtColor(pixels[r0:r1, c0:c1], cv2.COLOR_BGR2GRAY).astype(np.float32)
@@ -344,7 +396,8 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
                 continue
             alpha = np.clip((paper - gray) / (paper - dark), 0, 1)
             alpha[alpha < 0.12] = 0
-            _drop_neighbours(alpha, pixels[r0:r1], (c0, c1), paper, dark, chars, k, lh)
+            if not cut:
+                _drop_neighbours(alpha, pixels[r0:r1], (c0, c1), paper, dark, chars, k, lh)
             on = alpha > 0.3
             # runs of inked columns, split at gaps wider than a dot spacing
             # (dot-matrix glyphs are dots: columns, not connected pieces, hold
@@ -363,6 +416,8 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
             bx0, bx1 = box[0] - c0, box[2] - c0
             lo, hi = max(runs, key=lambda r_: (min(r_[1] + 1, bx1) - max(r_[0], bx0),
                                                -abs((r_[0] + r_[1]) / 2 - (bx0 + bx1) / 2)))
+            if cut:  # the window holds this glyph only, hairline breaks and all
+                lo, hi = idx[0], idx[-1]
             alpha[:, :lo] = 0
             alpha[:, hi + 1:] = 0
             on = alpha > 0.3
@@ -579,7 +634,7 @@ def _token_boxes(ink: np.ndarray, boxes, text: str, changed: list[int], band: tu
 
 
 def _ownership(ink: np.ndarray, boxes, text: str, changed: set[int], band: tuple[int, int],
-               line_h: float) -> tuple[np.ndarray, np.ndarray]:
+               line_h: float, exact=()) -> tuple[np.ndarray, np.ndarray]:
     """Which ink is the changed characters' (to erase) and which the others'
     (to keep). OCR boxes overlap at their edges, so ink is assigned by pieces:
     each connected piece goes to the character whose box centre is nearest; a
@@ -592,6 +647,9 @@ def _ownership(ink: np.ndarray, boxes, text: str, changed: set[int], band: tuple
     solid = [i for i in range(len(text)) if not text[i].isspace()]
     centres = np.array([(boxes[i][0] + boxes[i][2]) / 2 for i in solid], np.float32)
     owner_of_col = np.array([solid[int(np.argmin(np.abs(centres - x)))] for x in range(W)]) if solid else None
+    for i in exact:  # columns read from the ink: a narrow neighbour (a point) must not claim into them
+        if owner_of_col is not None:
+            owner_of_col[max(0, int(boxes[i][0])):max(0, int(math.ceil(boxes[i][2])))] = i
     region = np.zeros((H, W), np.uint8)
     keep = np.zeros((H, W), np.uint8)
     if owner_of_col is None:
@@ -626,7 +684,7 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
     if seg is None:
         return None  # cannot tell the glyphs apart: the caller places by the fitted line instead
     boxes = [(seg[i][0], b[1], seg[i][1], b[3]) if i in seg else b for i, b in enumerate(boxes)]
-    region, keep = _ownership(ink, boxes, old_text, set(slots), band, line_h)
+    region, keep = _ownership(ink, boxes, old_text, set(slots), band, line_h, exact=seg)
     if _under_stamp(crop, region | _cells(boxes, slots, band, crop.shape), _line_ink_color(crop, ink, line_region),
                     _paper(crop, ink, line_region)):
         return RasterOutcome("stamp", "the text to change lies under a stamp or seal"), None
@@ -746,6 +804,41 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         cols = np.nonzero((r.coverage > 0.5).any(axis=0))[0]
         return ((cols[0] + cols[-1] + 1) / 2 if len(cols) else r.coverage.shape[1] / 2) - r.origin[0]
 
+    bottoms = {}  # the lowest ink row of each digit the ink told apart
+    for k, (a_, b_) in seg.items():
+        rows_ = np.nonzero(ink[band[0]:band[1], int(a_):int(math.ceil(b_))].any(axis=1))[0]
+        if old_text[k].isdigit() and len(rows_):
+            bottoms[k] = (a_ + b_) / 2, band[0] + rows_[-1]
+    slope = 0.0
+    if len(bottoms) >= 3 and np.ptp([y for _, y in bottoms.values()]) > 1:
+        slope = float(np.polyfit(*zip(*bottoms.values()), 1)[0])
+
+    def own_copy(out: np.ndarray, i: int, at_x: float) -> np.ndarray | None:
+        """The new digit copied from where this line already has it: its own
+        pixels, moved along the line, whatever font was fitted."""
+        have = [k for k in bottoms if old_text[k] == new_text[i]]
+        if not have or i not in bottoms or len(bottoms) < 3:
+            return None
+        k = min(have, key=lambda k_: abs(k_ - i))
+        widths = [b_ - a_ for j, (a_, b_) in seg.items() if j in bottoms and old_text[j] != "1"]
+        if new_text[i] != "1" and widths and not 0.7 <= (seg[k][1] - seg[k][0]) / np.median(widths) <= 1.4:
+            return None  # these columns are not one digit
+        c0, c1 = _cell_window(seg, k, line_h, W)
+        r0, r1 = max(0, band[0] - 2), min(H, band[1] + 2)
+        cell = gray[r0:r1, c0:c1].astype(np.float32)
+        dark = float(np.percentile(cell, 3))
+        if bg_lum - dark < 40:
+            return None
+        alpha = np.clip((bg_lum - cell) / (bg_lum - dark), 0, 1)
+        alpha[alpha < 0.04] = 0
+        color = tuple(int(v) for v in np.median(crop[r0:r1, c0:c1][cell <= np.percentile(cell, 6)], axis=0))
+        cols_ = np.nonzero((alpha > 0.3).any(axis=0))[0]
+        if not len(cols_):
+            return None
+        ax = int(round(at_x - (cols_[0] + cols_[-1] + 1) / 2))
+        ay = r0 + int(round(slope * (bottoms[i][0] - bottoms[k][0])))
+        return inkpen.draw_alpha(out, alpha, ax, ay, color, copied=True)
+
     for i in slots:
         ch = new_text[i]
         b = boxes[i]
@@ -770,6 +863,11 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             from_ink = band[0] + rows[-1] + 1 - ink_bottom(old_r)
             if abs(from_ink - base_y) <= 0.25 * line_h:  # else the ink is not that glyph's: keep the fitted line
                 base_y = from_ink
+        copy = own_copy(out, i, centre if centre is not None else old_cx) if ch.isdigit() else None
+        if copy is not None:
+            out = copy
+            banked += 1
+            continue
         if ch in bank:
             alpha, dx, dy = bank[ch]
             h, w = alpha.shape
@@ -832,7 +930,7 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
         if own:
             donors = {**(donors or {}), **own}
     if span:
-        p, origin = _level(q, p, origin)
+        p, origin = _level(pixels, geo, p, origin)
     old = render(old_text, p)
     old_w = old.advance
     new_w = render(new_text, p).advance
@@ -924,7 +1022,10 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
         ys_ = np.nonzero(line_region.any(axis=1))[0]
         band = (int(ys_.min()), int(ys_.max()) + 1) if len(ys_) else (0, crop.shape[0])
         boxes_ = [tuple(v - (off[k % 2]) for k, v in enumerate(b)) for _, b, _ in geo.chars]
-        _, keep = _ownership(ink, boxes_, old_text, redraw_old, band, line_h)
+        own, keep = _ownership(ink, boxes_, old_text, redraw_old, band, line_h)
+        # ... nor their soft edges, which the ink mask leaves out
+        soft = cv2.bitwise_and(cv2.dilate(keep, np.ones((3, 3), np.uint8)), cv2.bitwise_not(own))
+        keep = cv2.bitwise_or(keep, soft)
         region = cv2.bitwise_and(region, cv2.bitwise_not(keep))
     seed = zlib.crc32(f"{geo.quad}|{old_text}|{new_text}".encode())
     try:
