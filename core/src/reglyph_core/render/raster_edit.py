@@ -336,6 +336,7 @@ def _stroke_width(mask: np.ndarray) -> float:
 
 
 WEIGHT_TOLERANCE = 0.2  # stroke width differences below this are left alone
+WEIGHT_MIN_LINE_PX = 32  # shorter lines (150 dpi and below): strokes too few pixels wide to measure
 
 
 def _match_weight(coverage: np.ndarray, width_ratio: float, density: float) -> np.ndarray:
@@ -645,7 +646,7 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
     # calibrated rendering of the same characters
     weight = None
     sw_old, sw_ren, dens = [], [], []
-    for i, ch in enumerate(old_text):
+    for i, ch in enumerate(old_text if line_h >= WEIGHT_MIN_LINE_PX else ""):
         if not _kind(ch) or i in slots:
             continue
         b = boxes[i]
