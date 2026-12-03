@@ -247,6 +247,134 @@ def _bank(crop, ink, geo: LineGeometry, old_text, p: RenderParams, origin, off, 
     return {c: (a, dx, dy) for c, (_, a, dx, dy) in bank.items()}
 
 
+DONOR_MIN_CONF = 0.85
+
+
+def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str]) -> dict[str, dict]:
+    """Glyphs for characters a line does not have, cut from other lines of the
+    same page (the document's own print head or typeface beats any font).
+
+    ``lines``: (quad, chars) in page-image pixels, chars as (char, box, conf).
+    Each glyph is the ink between the midpoints to its neighbours, as alpha
+    (0 = paper, 1 = the line's darkest ink) in a tight box, PNG-encoded so an
+    edit record can carry it and replay it exactly. Returns char -> {"png",
+    "line_h", "ink_h"}; the most confident reading of each char wins."""
+    import base64
+
+    found: dict[str, tuple[float, dict]] = {}
+    H, W = pixels.shape[:2]
+    for quad, chars in lines:
+        q = np.array(quad, np.float32)
+        lh = float(max(np.linalg.norm(q[0] - q[3]), np.linalg.norm(q[1] - q[2])))
+        if lh < 8:
+            continue
+        ys = q[:, 1]
+        r0, r1 = int(max(0, ys.min() - 0.15 * lh)), int(min(H, ys.max() + 0.15 * lh))
+        for k, (ch, box, conf) in enumerate(chars):
+            if ch not in wanted or conf < DONOR_MIN_CONF or (ch in found and found[ch][0] >= conf):
+                continue
+            left = (chars[k - 1][1][2] + box[0]) / 2 if k > 0 else box[0] - 0.1 * lh
+            right = (box[2] + chars[k + 1][1][0]) / 2 if k + 1 < len(chars) else box[2] + 0.1 * lh
+            c0, c1 = int(max(0, left)), int(min(W, right))
+            if c1 - c0 < 2 or r1 - r0 < 4:
+                continue
+            gray = cv2.cvtColor(pixels[r0:r1, c0:c1], cv2.COLOR_BGR2GRAY).astype(np.float32)
+            paper = float(np.percentile(gray, 90))
+            dark = float(np.percentile(gray, 2))
+            if paper - dark < 40:
+                continue
+            alpha = np.clip((paper - gray) / (paper - dark), 0, 1)
+            alpha[alpha < 0.12] = 0
+            on = alpha > 0.3
+            # dots of a neighbour that reach past the midpoint: keep the run of
+            # inked columns around the glyph's centre, cut at the first gap
+            # wider than a stroke (dot-matrix glyphs are dots; columns, not
+            # connected components, hold them together)
+            colon = on.any(axis=0)
+            gap = max(2, int(round(0.12 * lh)))
+            centre = int(round((box[0] + box[2]) / 2)) - c0
+            centre = min(max(centre, 0), len(colon) - 1)
+            idx = np.nonzero(colon)[0]
+            if not len(idx):
+                continue
+            mid = idx[np.argmin(np.abs(idx - centre))]
+            lo = hi = mid
+            while True:
+                nxt = idx[(idx < lo) & (idx >= lo - gap)]
+                if not len(nxt):
+                    break
+                lo = int(nxt.min())
+            while True:
+                nxt = idx[(idx > hi) & (idx <= hi + gap)]
+                if not len(nxt):
+                    break
+                hi = int(nxt.max())
+            alpha[:, :lo] = 0
+            alpha[:, hi + 1:] = 0
+            on = alpha > 0.3
+            rows, cols = np.nonzero(on.any(axis=1))[0], np.nonzero(on.any(axis=0))[0]
+            if not len(rows) or rows[-1] - rows[0] + 1 < 0.25 * lh:
+                continue
+            pad = 2
+            a0, a1 = max(0, rows[0] - pad), min(alpha.shape[0], rows[-1] + 1 + pad)
+            b0, b1 = max(0, cols[0] - pad), min(alpha.shape[1], cols[-1] + 1 + pad)
+            ok, buf = cv2.imencode(".png", (alpha[a0:a1, b0:b1] * 255).astype(np.uint8))
+            if not ok:
+                continue
+            found[ch] = (conf, {"png": base64.b64encode(buf.tobytes()).decode("ascii"), "line_h": round(lh, 2),
+                                "ink_h": int(rows[-1] - rows[0] + 1)})
+    return {ch: d for ch, (_c, d) in found.items()}
+
+
+def _stroke_width(mask: np.ndarray) -> float:
+    """Typical stroke width of a binary glyph image: ink pixels' mean distance
+    to the edge is about a quarter of the width for long strokes."""
+    if mask.sum() < 10:
+        return 0.0
+    dt = cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 3)
+    return 4.0 * float(dt[mask > 0].mean())
+
+
+WEIGHT_TOLERANCE = 0.2  # stroke width differences below this are left alone
+WEIGHT_MIN_LINE_PX = 32  # shorter lines (150 dpi and below): strokes too few pixels wide to measure
+
+
+def _match_weight(coverage: np.ndarray, width_ratio: float, density: float) -> np.ndarray:
+    """A rendering thinned or thickened to the line's stroke width (ratio of
+    the line's to the rendering's), and lightened to its ink density: thin,
+    light print (an impact printer, a worn ribbon) next to a substitute font
+    that is bolder and solid."""
+    cov = coverage.astype(np.float32)
+    if abs(width_ratio - 1) > WEIGHT_TOLERANCE:
+        sw = _stroke_width(cov > 0.5)
+        r = abs(sw * (1 - width_ratio)) / 2  # pixels to take off (or add) on each side
+        n = int(round(r))
+        if n >= 1:
+            k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * n + 1, 2 * n + 1))
+            cov = cv2.erode(cov, k) if width_ratio < 1 else cv2.dilate(cov, k)
+    if density < 1 - WEIGHT_TOLERANCE / 2:
+        cov = cov * density
+    return cov
+
+
+def _donor_alpha(d: dict, ink_h: float) -> tuple[np.ndarray, int, int, int, int]:
+    """A donor glyph scaled so its ink is ``ink_h`` pixels tall: (alpha, ink
+    left, ink top, ink right, ink bottom) in the scaled array."""
+    import base64
+
+    a = cv2.imdecode(np.frombuffer(base64.b64decode(d["png"]), np.uint8), cv2.IMREAD_GRAYSCALE)
+    a = a.astype(np.float32) / 255.0
+    k = ink_h / max(1, d["ink_h"])
+    if abs(k - 1) > 0.02:
+        a = cv2.resize(a, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
+        a = np.clip(a, 0, 1)
+    on = a > 0.3
+    rows, cols = np.nonzero(on.any(axis=1))[0], np.nonzero(on.any(axis=0))[0]
+    if not len(rows):
+        return a, 0, 0, a.shape[1], a.shape[0]
+    return a, int(cols[0]), int(rows[0]), int(cols[-1] + 1), int(rows[-1] + 1)
+
+
 def _shared(old_text: str, new_text: str) -> tuple[int, int]:
     """Lengths of the common prefix and suffix (not overlapping)."""
     a = 0
@@ -431,7 +559,8 @@ def _ownership(ink: np.ndarray, boxes, text: str, changed: set[int], band: tuple
 
 
 def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: str, new_text: str,
-                 slots: list[int], p: RenderParams, o, off, bounds, line_h: float, use_bank: bool, dry_run: bool):
+                 slots: list[int], p: RenderParams, o, off, bounds, line_h: float, use_bank: bool, dry_run: bool,
+                 donors: dict | None = None):
     x0, y0, x1, y1 = bounds
     boxes = [tuple(v - (off[k % 2]) for k, v in enumerate(b)) for _, b, _ in geo.chars]
     H, W = crop.shape[:2]
@@ -483,6 +612,7 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
     # height and width over the rendering's. A substitute font (the original not
     # installed) has other proportions; the new glyphs take the line's.
     ratios: dict[str, tuple[list[float], list[float]]] = {}
+    kind_h: dict[str, list[float]] = {}  # the line's own ink heights by kind
     for i, ch in enumerate(old_text):
         k = _kind(ch)
         if not k:
@@ -491,6 +621,8 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         bx0, bx1 = max(0, int(np.floor(b[0]))), min(W, int(np.ceil(b[2])))
         sub = ink[band[0]:band[1], bx0:bx1] > 0
         rr, cc = np.nonzero(sub.any(axis=1))[0], np.nonzero(sub.any(axis=0))[0]
+        if len(rr):
+            kind_h.setdefault(k, []).append(float(rr[-1] - rr[0] + 1))
         g = render(ch, p).coverage > 0.5
         gr, gc = np.nonzero(g.any(axis=1))[0], np.nonzero(g.any(axis=0))[0]
         if not (len(rr) and len(cc) and len(gr) and len(gc)):
@@ -510,6 +642,30 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         if not (0.5 < ky < 2.0 and 0.5 < kx < 2.0):
             return p
         return p.with_(size_px=p.size_px * ky, h_scale=p.h_scale * kx / ky)
+    # stroke width and ink density of the line's own glyphs against the
+    # calibrated rendering of the same characters
+    weight = None
+    sw_old, sw_ren, dens = [], [], []
+    for i, ch in enumerate(old_text if line_h >= WEIGHT_MIN_LINE_PX else ""):
+        if not _kind(ch) or i in slots:
+            continue
+        b = boxes[i]
+        bx0, bx1 = max(0, int(np.floor(b[0]))), min(W, int(np.ceil(b[2])))
+        m = ink[band[0]:band[1], bx0:bx1] > 0
+        gm = gray[band[0]:band[1], bx0:bx1].astype(np.float32)
+        rc = render(ch, calibrated(ch)).coverage
+        if m.sum() < 15 or (rc > 0.5).sum() < 15:
+            continue
+        sw_old.append(_stroke_width(m))
+        sw_ren.append(_stroke_width(rc > 0.5))
+        span_ = abs(bg_lum - float(np.mean(color_t)))
+        if span_ > 20:
+            dens.append(float(np.clip(np.abs(bg_lum - gm[m]) / span_, 0, 1).mean() / max(1e-3, rc[rc > 0.5].mean())))
+    if len(sw_old) >= 2 and min(sw_ren) > 0:
+        ratio = float(np.median(sw_old)) / float(np.median(sw_ren))
+        density = float(np.clip(np.median(dens), 0.4, 1.0)) if dens else 1.0
+        if abs(ratio - 1) > WEIGHT_TOLERANCE or density < 1 - WEIGHT_TOLERANCE / 2:
+            weight = (float(np.clip(ratio, 0.4, 2.0)), density)
     out = cleaned
     banked = 0
     def ink_bottom(r) -> float:  # ink bottom of a rendering, relative to its baseline
@@ -552,12 +708,31 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
                 out = inkpen.draw_alpha(out, alpha, ax, ay, p.color)
                 banked += 1
                 continue
+        if donors and ch in donors:
+            # from another line of this page, at this line's height for its kind
+            hs = kind_h.get(_kind(ch))
+            ink_h = float(np.median(hs)) if hs else donors[ch]["ink_h"] * line_h / donors[ch]["line_h"]
+            alpha, l_, t_, r_, b_ = _donor_alpha(donors[ch], ink_h)
+            cx = centre if centre is not None else old_cx
+            bottom = base_y + ink_bottom(render(ch, p))
+            ax, ay = int(round(cx - (l_ + r_) / 2)), int(round(bottom - b_))
+            out = inkpen.draw_alpha(out, alpha, ax, ay, p.color)
+            banked += 1
+            continue
         q = calibrated(ch)
         r = render(ch, q)
         # same pen origin; a glyph scaled to the line's proportions keeps its ink centred where it was
         at = pen_x if q is p else pen_x + ink_cx(render(ch, p)) - ink_cx(r)
         if centre is not None:
             at = centre - ink_cx(r)
+        if weight is not None:
+            # thin or light print: the new glyph takes the line's stroke width and density
+            cov = _match_weight(r.coverage, *weight)
+            if q.blur_sigma > 0.05:
+                cov = cv2.GaussianBlur(cov, (0, 0), q.blur_sigma)
+            ax, ay = int(round(at - r.origin[0])), int(round(base_y - r.origin[1]))
+            out = inkpen.draw_alpha(out, cov, ax, ay, p.color)
+            continue
         out = inkpen.draw(out, r, q, (at, base_y))
     result = pixels.copy()
     result[y0:y1, x0:x1] = out
@@ -566,7 +741,8 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
 
 def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams,
           origin: tuple[float, float], mode: str, allow_overflow: bool = False, use_bank: bool = True,
-          dry_run: bool = False, span: bool = False) -> tuple[RasterOutcome, np.ndarray | None]:
+          dry_run: bool = False, span: bool = False,
+          donors: dict | None = None) -> tuple[RasterOutcome, np.ndarray | None]:
     """Edit ``pixels`` (BGR, whole page image). Returns the outcome and, unless
     ``dry_run``, the new pixels (a copy; the input is not modified). ``span``:
     touch only the characters that change or move (see the module notes)."""
@@ -604,7 +780,7 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
         slots = None  # the fitted font reproduces these glyphs: its pen positions are exact
     if slots:
         res = _apply_slots(pixels, crop, ink, line_region, geo, old_text, new_text, slots, p, o, off,
-                           (x0, y0, x1, y1), line_h, use_bank, dry_run)
+                           (x0, y0, x1, y1), line_h, use_bank, dry_run, donors)
         if res is not None:
             return res
     pl = place(old_text, new_text, p, o, mode, max(0.0, free_left), max(0.0, free_right))
