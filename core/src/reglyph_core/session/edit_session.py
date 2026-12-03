@@ -19,6 +19,7 @@ import shutil
 import time
 import uuid
 import zipfile
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -148,6 +149,7 @@ class EditSession:
         self._work_seq = 0
         self.work_path: Path = self.source  # workers read the original until the first edit
         self.signature_warning_acknowledged = False
+        self.closed = False
         # Unsaved edits are mirrored to a recovery project after every change, so a
         # quit that bypasses the app (AppleScript, logout, a crash) loses nothing.
         self.recovery_path = Path(recovery_path) if recovery_path else None
@@ -161,10 +163,25 @@ class EditSession:
     def is_signed(self) -> bool:
         return (not self.is_image) and self.doc.get_sigflags() > 0
 
+    @contextmanager
+    def _open(self):
+        """Hold the document lock, refusing once the document is closed: a
+        request still queued when the user closed the document fails cleanly
+        instead of touching a closed MuPDF document."""
+        with self.editor.lock:
+            if self.closed:
+                raise SessionError("not_found", "the document was closed")
+            yield
+
     def close(self) -> None:
-        self.doc.close()
-        for p in self.work_dir.glob(f"{self._prefix()}*"):
-            p.unlink(missing_ok=True)
+        # waits for an edit, replay or save in progress to finish
+        with self.editor.lock:
+            if self.closed:
+                return
+            self.closed = True
+            self.doc.close()
+            for p in self.work_dir.glob(f"{self._prefix()}*"):
+                p.unlink(missing_ok=True)
 
     # ------------------------------------------------------------ raster pages (phase 6)
 
@@ -222,7 +239,7 @@ class EditSession:
                        allow_overflow: bool, out_dir: Path) -> dict:
         import cv2
 
-        with self.editor.lock:
+        with self._open():
             im = self.page_image(pno)
             o, pix = self._raster_apply(im, rec_raster, old_text, new_text, layout, allow_overflow)
             res = {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1),
@@ -238,7 +255,7 @@ class EditSession:
 
     def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str,
                       allow_overflow: bool) -> tuple[dict, ApplyReport]:
-        with self.editor.lock:
+        with self._open():
             im = self.page_image(pno)
             o, _ = self._raster_apply(im, rec_raster, old_text, new_text, layout, allow_overflow, dry_run=True)
             if o.status != "ok":
@@ -275,7 +292,7 @@ class EditSession:
         """Selection under user-space point (x, y). mode: char | word | line."""
         if self.is_image:
             return None  # no native text: image text is selected through OCR (ocr.at)
-        with self.editor.lock:
+        with self._open():
             if not 0 <= pno < self.doc.page_count:
                 raise SessionError("invalid_params", f"page {pno} out of range")
             xm, ym = self._to_mu(pno, x, y)
@@ -363,7 +380,7 @@ class EditSession:
         """Render the selection's line area with the edit applied, without keeping it."""
         text, _ = self._prepare(sel, new_text)
         lay = Layout(layout or sel.default_layout)
-        with self.editor.lock:
+        with self._open():
             pno = sel.page
             xrefs = self.doc[pno].get_contents()
             saved = {x: self.doc.xref_stream(x) for x in xrefs}
@@ -404,7 +421,7 @@ class EditSession:
                allow_overflow: bool = False) -> tuple[dict, ApplyReport]:
         text, kind = self._prepare(sel, new_text)
         lay = Layout(layout or sel.default_layout)
-        with self.editor.lock:
+        with self._open():
             anchor = Anchor(sel.page, sel.op, sel.start, sel.end, sel.text)
             dry = self.editor.replace(anchor, text, lay, allow_overflow, dry_run=True)
             if dry.status != EditStatus.OK:
@@ -453,7 +470,7 @@ class EditSession:
             self.records[i] = cmd.before
 
     def undo(self) -> ApplyReport:
-        with self.editor.lock:
+        with self._open():
             if not self._undo:
                 return ApplyReport()
             cmd = self._undo.pop()
@@ -462,7 +479,7 @@ class EditSession:
             return self._replay(self._cmd_pages(cmd))
 
     def redo(self) -> ApplyReport:
-        with self.editor.lock:
+        with self._open():
             if not self._redo:
                 return ApplyReport()
             cmd = self._redo.pop()
@@ -488,7 +505,7 @@ class EditSession:
             return [], False
         q = for_matching(query, case_sensitive)
         out: list[Match] = []
-        with self.editor.lock:
+        with self._open():
             for pno in (pages if pages is not None else range(self.doc.page_count)):
                 if cancelled and cancelled():
                     break
@@ -521,7 +538,7 @@ class EditSession:
         every match without changing anything; otherwise the ones that pass are
         applied together as one undo step."""
         results, ok = [], []
-        with self.editor.lock:
+        with self._open():
             # later matches in the same operator first, so earlier anchors stay valid when checking
             order = sorted(range(len(selections)), key=lambda k: (selections[k].page, selections[k].op,
                                                                   -selections[k].start))
@@ -555,7 +572,7 @@ class EditSession:
             return results, report
 
     def set_enabled(self, edit_id: str, enabled: bool) -> ApplyReport:
-        with self.editor.lock:
+        with self._open():
             rec = next((r for r in self.records if r.id == edit_id), None)
             if rec is None:
                 raise SessionError("not_found", f"unknown edit {edit_id}")
@@ -672,7 +689,7 @@ class EditSession:
         t0 = time.perf_counter()
         if self.is_image:
             return self._save_image_as(out, tmp, enabled, xmp, t0)
-        with self.editor.lock:
+        with self._open():
             if self.is_signed:
                 # Keep the signed revision byte-for-byte; append the edits as an
                 # incremental update (plan section 4, step 7).
@@ -713,7 +730,7 @@ class EditSession:
         import cv2
 
         ext = out.suffix.lower()
-        with self.editor.lock:
+        with self._open():
             pix = self._image_pixmap()
             if ext == ".png":
                 pix.save(str(tmp), output="png")
@@ -773,7 +790,7 @@ class EditSession:
         return manifest, records
 
     def load_records(self, records: list[EditRecord], acknowledged: bool = False) -> ApplyReport:
-        with self.editor.lock:
+        with self._open():
             self.records = list(records)
             self._undo.clear()
             self._redo.clear()
