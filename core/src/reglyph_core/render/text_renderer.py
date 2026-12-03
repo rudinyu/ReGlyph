@@ -81,6 +81,23 @@ def _ft_face(path: str, index: int):
     return freetype.Face(path, index=index)
 
 
+def _covered(font, text: str) -> str:
+    """Full-width forms the face lacks (￥, ０, ＄ as OCR returns them) drawn
+    with the half-width character when the face has that: a Latin font has
+    ¥ but not ￥, and would otherwise draw an empty box. One character for
+    one, so cluster positions are unchanged."""
+    import unicodedata
+
+    out = []
+    for c in text:
+        if ("\uff01" <= c <= "\uff5e" or "\uffe0" <= c <= "\uffe6") and font.get_nominal_glyph(ord(c)) is None:
+            h = unicodedata.normalize("NFKC", c)
+            if len(h) == 1 and font.get_nominal_glyph(ord(h)) is not None:
+                c = h
+        out.append(c)
+    return "".join(out)
+
+
 def shape(face: FaceRef, text: str, size_px: float, variations=()) -> list[ShapedGlyph]:
     import uharfbuzz as hb
 
@@ -89,7 +106,7 @@ def shape(face: FaceRef, text: str, size_px: float, variations=()) -> list[Shape
         if variations:
             font.set_variations(dict(variations))
         buf = hb.Buffer()
-        buf.add_str(text)
+        buf.add_str(_covered(font, text))
         buf.guess_segment_properties()
         hb.shape(font, buf, {"kern": True, "liga": True})
         k = size_px / upem

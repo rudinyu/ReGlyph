@@ -273,8 +273,9 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str]) -> dict[str, dict]
         for k, (ch, box, conf) in enumerate(chars):
             if ch not in wanted or conf < DONOR_MIN_CONF or (ch in found and found[ch][0] >= conf):
                 continue
-            left = (chars[k - 1][1][2] + box[0]) / 2 if k > 0 else box[0] - 0.1 * lh
-            right = (box[2] + chars[k + 1][1][0]) / 2 if k + 1 < len(chars) else box[2] + 0.1 * lh
+            # a window out to the neighbours' centres (OCR boxes are approximate)
+            left = (chars[k - 1][1][0] + chars[k - 1][1][2]) / 2 if k > 0 else box[0] - 0.4 * lh
+            right = (chars[k + 1][1][0] + chars[k + 1][1][2]) / 2 if k + 1 < len(chars) else box[2] + 0.4 * lh
             c0, c1 = int(max(0, left)), int(min(W, right))
             if c1 - c0 < 2 or r1 - r0 < 4:
                 continue
@@ -286,29 +287,23 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str]) -> dict[str, dict]
             alpha = np.clip((paper - gray) / (paper - dark), 0, 1)
             alpha[alpha < 0.12] = 0
             on = alpha > 0.3
-            # dots of a neighbour that reach past the midpoint: keep the run of
-            # inked columns around the glyph's centre, cut at the first gap
-            # wider than a stroke (dot-matrix glyphs are dots; columns, not
-            # connected components, hold them together)
+            # runs of inked columns, split at gaps wider than a dot spacing
+            # (dot-matrix glyphs are dots: columns, not connected pieces, hold
+            # them together); the glyph is the run that overlaps its OCR box most
             colon = on.any(axis=0)
-            gap = max(2, int(round(0.12 * lh)))
-            centre = int(round((box[0] + box[2]) / 2)) - c0
-            centre = min(max(centre, 0), len(colon) - 1)
+            gap = max(1, int(round(0.08 * lh)))
             idx = np.nonzero(colon)[0]
             if not len(idx):
                 continue
-            mid = idx[np.argmin(np.abs(idx - centre))]
-            lo = hi = mid
-            while True:
-                nxt = idx[(idx < lo) & (idx >= lo - gap)]
-                if not len(nxt):
-                    break
-                lo = int(nxt.min())
-            while True:
-                nxt = idx[(idx > hi) & (idx <= hi + gap)]
-                if not len(nxt):
-                    break
-                hi = int(nxt.max())
+            runs, start = [], idx[0]
+            for a_, b_ in zip(idx, idx[1:]):
+                if b_ - a_ > gap:
+                    runs.append((start, a_))
+                    start = b_
+            runs.append((start, idx[-1]))
+            bx0, bx1 = box[0] - c0, box[2] - c0
+            lo, hi = max(runs, key=lambda r_: (min(r_[1] + 1, bx1) - max(r_[0], bx0),
+                                               -abs((r_[0] + r_[1]) / 2 - (bx0 + bx1) / 2)))
             alpha[:, :lo] = 0
             alpha[:, hi + 1:] = 0
             on = alpha > 0.3
@@ -871,6 +866,18 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
                 banked += 1
                 continue
         r = render(ch, q2)
+        if donors and ch in donors:
+            # the page's own glyph (another line), in the place and at the
+            # ink height the fitted rendering gives this character
+            on = r.coverage > 0.5
+            rows, cols = np.nonzero(on.any(axis=1))[0], np.nonzero(on.any(axis=0))[0]
+            if len(rows) and len(cols):
+                alpha, l_, t_, r_, b_ = _donor_alpha(donors[ch], float(rows[-1] - rows[0] + 1))
+                gx = cx - r.origin[0] + (cols[0] + cols[-1] + 1) / 2
+                gb = cy - r.origin[1] + rows[-1] + 1
+                out = inkpen.draw_alpha(out, alpha, int(round(gx - (l_ + r_) / 2)), int(round(gb - b_)), p.color)
+                banked += 1
+                continue
         out = inkpen.draw(out, r, q2, (cx, cy))
     result = pixels.copy()
     result[y0:y1, x0:x1] = out
