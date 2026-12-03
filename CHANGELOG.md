@@ -8,6 +8,7 @@ The first release: the plan's MVP (architecture plan section 13, phases 1–10).
 
 ### Editing
 - Native PDF text and number editing in the content stream, keeping the embedded font and kerning; missing glyphs filled from installed fonts (embedded subsets, Type0 / Identity-H).
+- Text in Type 1 fonts can be edited: embedded CFF programs, and the standard Times, Helvetica and Courier fonts that PDFs use without embedding them.
 - Number formats kept (thousands separators, decimals, currency); placement modes: keep start, keep end, decimal point, fit box.
 - Text in scans and images: PP-OCRv5 OCR (Traditional, Simplified, English), font matching against installed fonts, inverse rendering of size, width, tracking, rotation, blur and colour, plain/gradient background repair, edits written at the image's own resolution.
 - Find, and replace all with a check of every match first (one undo step); command line `reglyph find / edit / info`.
@@ -23,6 +24,7 @@ The first release: the plan's MVP (architecture plan section 13, phases 1–10).
 - OCR of image documents runs at their own resolution (it ran on a ~3x upscaled copy); neighbouring table cells are split into separate lines, words set with wide letter spacing stay whole.
 
 ### Fixed
+- Image edits: a number changed into digits it already shows now copies them even when the fitted font looks close enough; a substitute font drew a different, lighter 1 and redrew the characters after it.
 - Image edits on small print whose OCR boxes sat half a character off: a borrowed or reused digit could be cut in half, or leave a stroke of the old one behind. Characters are now told apart by the line's ink, and a digit the line already has is copied pixel for pixel in same-length number edits.
 - Image edits in the app never borrowed a digit from another line unless the whole page had been OCRed: clicking reads only that line, so a font drew the new digit instead. The page is now read when a digit has to be borrowed.
 - Image edits: whether a line is level is judged from its digits' ink, not the OCR quad (which can lean on level text), and erasing a character no longer shaves the soft edge of the one beside it.

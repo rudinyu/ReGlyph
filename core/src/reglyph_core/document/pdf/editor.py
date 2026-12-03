@@ -280,7 +280,8 @@ class PdfEditor:
             if missing:
                 ps = SUBSET_TAG.sub("", codec.base_font)
                 uniq = list(dict.fromkeys(missing))
-                why = f"the embedded font {ps} has no glyph for {''.join(uniq)}"
+                kind = "embedded font" if codec.program_kind else "font"
+                why = f"the {kind} {ps} has no glyph for {''.join(uniq)}"
                 if self.fallback is None or op.operator not in ("Tj", "TJ"):
                     return EditOutcome(EditStatus.MISSING_GLYPH, why, missing=uniq)
                 fb_face = self.fallback.find_face(ps)
@@ -401,7 +402,7 @@ class PdfEditor:
         widths that were 0 (or absent) change, so no existing text moves, and
         writing them again is harmless (undo keeps them)."""
         doc, xref = self.doc, codec.xref
-        if codec.subtype == "TrueType":
+        if codec.code_len == 1:  # simple fonts: /Widths
             t, v = doc.xref_get_key(xref, "Widths")
             target = int(v.split()[0]) if t == "xref" else None
             nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", doc.xref_object(target) if target else v)]

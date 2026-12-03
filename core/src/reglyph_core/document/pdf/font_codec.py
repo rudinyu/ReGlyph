@@ -8,6 +8,11 @@ Supported in Spike A:
 * Type0 fonts with /Identity-H or /Identity-V (2-byte codes, /W, /DW),
   descendant CIDFontType0 (CFF) or CIDFontType2 (TrueType)
 
+Also supported:
+* Type1 fonts with an embedded CFF program (FontFile3 /Type1C or /OpenType)
+* the twelve Latin standard fonts (Times, Helvetica, Courier) when they are not
+  embedded: glyphs and advances come from the substitutes MuPDF draws them with
+
 Anything else raises ``UnsupportedFont`` so the editor refuses instead of
 guessing.
 """
@@ -19,7 +24,9 @@ import re
 from dataclasses import dataclass, field
 
 import pymupdf
+from fontTools.agl import toUnicode
 from fontTools.cffLib import CFFFontSet
+from fontTools.encodings.StandardEncoding import StandardEncoding
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont
 
@@ -117,6 +124,8 @@ class FontCodec:
     _symbolic: bool = False
     _hmtx: dict | None = field(default=None, repr=False)
     _upem: int = 1000
+    _names: dict[int, str] = field(default_factory=dict, repr=False)  # Type1: code -> glyph name
+    _matrix: float = 0.001  # bare CFF: glyph units -> em
     first_char: int = 0  # simple fonts: /FirstChar, /LastChar
     last_char: int = -1
     program_kind: str = ""  # "ttf" | "otf" | "cff" | "" (no program)
@@ -148,6 +157,9 @@ class FontCodec:
         if self._glyphs is None:
             return None
         order = self._order
+        if self.subtype == "Type1":
+            name = self._names.get(code)
+            return name if name in self._glyphs else None
         if self.subtype == "Type0":
             if self._is_cid_cff:  # CID-keyed CFF, Identity encoding => code == CID
                 name = "cid%05d" % code
@@ -174,7 +186,13 @@ class FontCodec:
     def program_width(self, code: int) -> float | None:
         """The glyph's advance in the embedded program (1/1000 em), or None."""
         name = self._glyph_name(code)
-        if name is None or not self._hmtx or name not in self._hmtx:
+        if name is None:
+            return None
+        if not self._hmtx and self.subtype == "Type1":  # bare CFF: the charstring holds the advance
+            glyph = self._glyphs[name]
+            glyph.draw(BoundsPen(self._glyphs))
+            return glyph.width * self._matrix * 1000.0
+        if not self._hmtx or name not in self._hmtx:
             return None
         return self._hmtx[name][0] * 1000.0 / self._upem
 
@@ -185,7 +203,7 @@ class FontCodec:
         pw = self.program_width(code)
         if not pw or pw <= 0:
             return False
-        if self.subtype == "TrueType":
+        if self.code_len == 1:
             return self.first_char <= code <= self.last_char and self.widths.get(code, 0.0) == 0.0
         return code not in self.widths and abs(self.default_width - pw) > 0.05 * pw
 
@@ -221,19 +239,23 @@ def _attach_program(codec: FontCodec, buf: bytes, ext: str) -> None:
         codec._glyphs = top.CharStrings
         codec._order = list(top.charset)
         codec._is_cid_cff = hasattr(top, "ROS")
+        matrix = getattr(top, "FontMatrix", None)
+        codec._matrix = matrix[0] if matrix else 0.001
+        enc = getattr(top, "Encoding", None)
+        if codec.subtype == "Type1" and enc is not None:  # the program's built-in encoding
+            names = StandardEncoding if isinstance(enc, str) else enc
+            codec._names = {c: n for c, n in enumerate(names) if n != ".notdef"}
         codec.program_kind = "cff"
     except Exception:
         codec._glyphs = None  # no verification possible -> edits refused
 
 
-_BASE_ENCODINGS = {"WinAnsiEncoding": "cp1252", "MacRomanEncoding": "mac_roman", "StandardEncoding": "latin-1"}
+_BASE_ENCODINGS = {"WinAnsiEncoding": "cp1252", "MacRomanEncoding": "mac_roman"}
 
 
-def _simple_encoding(doc: pymupdf.Document, xref: int) -> dict[int, str]:
-    """Code -> character for a simple font from its /Encoding (a name, or a
-    dictionary with /BaseEncoding and /Differences). Empty when there is none."""
-    from fontTools.agl import toUnicode
-
+def _encoding_entry(doc: pymupdf.Document, xref: int) -> tuple[str | None, dict[int, str]]:
+    """A simple font's /Encoding (a name, or a dictionary with /BaseEncoding and
+    /Differences): the base encoding's name and code -> glyph name differences."""
     t, v = doc.xref_get_key(xref, "Encoding")
     base, diffs = None, ""
     if t == "name":
@@ -250,26 +272,102 @@ def _simple_encoding(doc: pymupdf.Document, xref: int) -> dict[int, str]:
             base = bv.lstrip("/") if bt == "name" else None
             dt, dv = doc.xref_get_key(ex, "Differences")
             diffs = dv.strip("[]") if dt == "array" else ""
-    out: dict[int, str] = {}
-    codec = _BASE_ENCODINGS.get(base or "")
-    if codec:
-        for code in range(32, 256):
-            try:
-                ch = bytes([code]).decode(codec)
-            except UnicodeDecodeError:
-                continue
-            if ch.isprintable():
-                out[code] = ch
+    names: dict[int, str] = {}
     code = 0
     for tok in re.findall(r"/[^\s/\[\]]+|\d+", diffs):
         if tok.isdigit():
             code = int(tok)
             continue
-        u = toUnicode(tok[1:])
+        names[code] = tok[1:]
+        code += 1
+    return base, names
+
+
+def _base_chars(base: str | None) -> dict[int, str]:
+    """Code -> character of a named base encoding; empty for an unknown one."""
+    out: dict[int, str] = {}
+    if base == "StandardEncoding":
+        for code, name in enumerate(StandardEncoding):
+            u = "" if name == ".notdef" else toUnicode(name)
+            if len(u) == 1:
+                out[code] = u
+    elif base in _BASE_ENCODINGS:
+        for code in range(32, 256):
+            try:
+                ch = bytes([code]).decode(_BASE_ENCODINGS[base])
+            except UnicodeDecodeError:
+                continue
+            if ch.isprintable():
+                out[code] = ch
+    return out
+
+
+def _simple_encoding(doc: pymupdf.Document, xref: int) -> dict[int, str]:
+    """Code -> character for a simple font from its /Encoding. Empty when there is none."""
+    base, diffs = _encoding_entry(doc, xref)
+    out = _base_chars(base)
+    for code, name in diffs.items():
+        u = toUnicode(name)
         if len(u) == 1:
             out[code] = u
-        code += 1
     return out
+
+
+_STANDARD_FONTS = frozenset({
+    "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic",
+    "Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique",
+    "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique",
+})
+
+
+def _simple_widths(doc: pymupdf.Document, xref: int) -> tuple[int, dict[int, float]]:
+    t, v = doc.xref_get_key(xref, "FirstChar")
+    first = int(v) if t == "int" else 0
+    wt, wv = _resolve(doc, xref, "Widths")
+    nums = [float(x) for x in _NUM.findall(wv.encode())] if wt in ("array", "obj") else []
+    return first, {first + i: w for i, w in enumerate(nums)}
+
+
+def _load_type1(doc: pymupdf.Document, xref: int, resource: str, base: str, tu: dict[int, str]) -> FontCodec:
+    first, widths = _simple_widths(doc, xref)
+    codec = FontCodec(xref, resource, base, "Type1", 1, {}, widths, 0.0)
+    codec.first_char = first
+    codec.last_char = first + len(widths) - 1
+    _name, ext, _type, buf = doc.extract_font(xref)
+    if buf:
+        _attach_program(codec, buf, ext)
+        if codec._glyphs is None:
+            raise UnsupportedFont(f"{base}: this kind of embedded Type 1 program is not supported")
+    elif base in _STANDARD_FONTS:
+        _attach_program(codec, pymupdf.Font(base).buffer, "cff")
+        codec.program_kind = ""  # nothing is embedded in the document
+        codec._names = {c: n for c, n in enumerate(StandardEncoding) if n != ".notdef"}
+    else:
+        raise UnsupportedFont(f"{base}: Type 1 font that is not embedded")
+
+    # code -> glyph name: the program's encoding, overridden by /Encoding
+    encoding, diffs = _encoding_entry(doc, xref)
+    by_char: dict[str, str] = {}
+    for name in codec._order:
+        u = toUnicode(name)
+        if len(u) == 1:
+            by_char.setdefault(u, name)
+    for code, ch in _base_chars(encoding).items():
+        if ch == "\u00a0":  # WinAnsi/MacRoman draw the no-break space as a space
+            ch = " "
+        if ch == "\u00ad":
+            ch = "-"
+        codec._names[code] = by_char.get(ch, ".notdef")
+    codec._names.update(diffs)
+    enc: dict[int, str] = {}
+    for code, name in codec._names.items():
+        u = toUnicode(name)
+        if len(u) == 1 and name in codec._glyphs:
+            enc[code] = u
+    codec.to_unicode = {**enc, **tu}
+    if not widths:  # standard fonts may omit /Widths
+        codec.widths = {c: w for c in codec.to_unicode if (w := codec.program_width(c)) is not None}
+    return codec
 
 
 def load_codec(doc: pymupdf.Document, xref: int, resource: str) -> FontCodec:
@@ -297,16 +395,15 @@ def load_codec(doc: pymupdf.Document, xref: int, resource: str) -> FontCodec:
         c2g = doc.xref_get_key(dxref, "CIDToGIDMap")
         if c2g[0] == "xref":
             codec._cid_to_gid = doc.xref_stream(int(c2g[1].split()[0]))
+    elif subtype == "Type1":
+        return _load_type1(doc, xref, resource, base, tu)
     elif subtype == "TrueType":
-        first = int(doc.xref_get_key(xref, "FirstChar")[1] or 0)
-        wt, wv = _resolve(doc, xref, "Widths")
-        nums = [float(x) for x in _NUM.findall(wv.encode())] if wt in ("array", "obj") else []
-        widths = {first + i: w for i, w in enumerate(nums)}
+        first, widths = _simple_widths(doc, xref)
         enc = _simple_encoding(doc, xref)
         codec = FontCodec(xref, resource, base, subtype, 1, {**enc, **tu}, widths, 0.0)
         codec._enc_unicode = enc
         codec.first_char = first
-        codec.last_char = first + len(nums) - 1
+        codec.last_char = first + len(widths) - 1
         fd = doc.xref_get_key(xref, "FontDescriptor")
         if fd[0] == "xref":
             flags = doc.xref_get_key(int(fd[1].split()[0]), "Flags")

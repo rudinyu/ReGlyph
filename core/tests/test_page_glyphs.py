@@ -198,3 +198,23 @@ def test_a_digit_is_copied_whole_when_ocr_boxes_sit_half_a_character_off(old, ne
     changed = slice(int(xs[5]) - 2, int(xs[-1]) + 3)
     assert np.abs(g(out) - g(page(new)))[:, changed].mean() < 0.4 * np.abs(g(img) - g(page(new)))[:, changed].mean()
     assert np.abs(g(out) - g(img))[:, : int(xs[5]) - 1].max() < 8  # the rest is untouched
+
+
+def test_new_digits_are_the_lines_own_even_when_the_font_fits():
+    # a close font passes the fit check and still draws another 1, and moves the
+    # characters after it by its own widths: a number takes the line's own 1
+    p = RenderParams(FaceRef(str(TIMES)), 30, color=(30, 30, 30))
+    old, new = "109,800", "119,811"
+    r = render(old, p)
+    img = composite(np.full((90, 190, 3), 255, np.uint8), r, p, (30.0, 56.0))
+    xs = [30.0 + x for x in r.char_x] + [30.0 + r.advance]
+    cv2.rectangle(img, (int(xs[0]) + 3, 45), (int(xs[0]) + 4, 46), (30, 30, 30), -1)  # a nick only this 1 has
+    geo = LineGeometry(((30, 32), (xs[-1], 32), (xs[-1], 63), (30, 63)),
+                       tuple((c, (xs[i], 32.0, xs[i + 1], 63.0), 0.99) for i, c in enumerate(old)))
+    res, out = apply(img, geo, old, new, p, (30.0, 56.0), "align_left", span=True)
+    assert res.status == "ok" and res.banked == 3
+    dark = lambda im, i: (im[45:47, int(xs[i]):int(xs[i + 1]), 0] < 128).sum()  # noqa: E731
+    assert all(dark(out, i) >= dark(img, 0) - 1 > 0 for i in (1, 5, 6))
+    for i in (2, 3, 4):  # 9 , 8 stay exactly as they were
+        cols = slice(int(xs[i]) + 1, int(xs[i + 1]) - 1)
+        assert np.abs(out[:, cols].astype(int) - img[:, cols].astype(int)).max() <= 2

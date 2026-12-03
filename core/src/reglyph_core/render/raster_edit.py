@@ -356,6 +356,14 @@ def _cell_window(seg: dict, k: int, lh: float, W: int) -> tuple[int, int]:
     return int(max(0, math.floor(min(left, a)))), int(min(W, math.ceil(max(right, b))))
 
 
+COPY_PAPER_STD = 3.0  # gray levels: above this a copied cell would bring its own paper texture along
+
+
+def _clean_paper(crop: np.ndarray, ink: np.ndarray, line_region: np.ndarray) -> bool:
+    away = (cv2.dilate(ink, np.ones((5, 5), np.uint8)) == 0) & (line_region > 0)
+    return away.sum() >= 20 and float(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)[away].std()) <= COPY_PAPER_STD
+
+
 def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = DONOR_MIN_CONF) -> dict[str, dict]:
     """Glyphs for characters a line does not have, cut from other lines of the
     same page (the document's own print head or typeface beats any font).
@@ -813,11 +821,13 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
     if len(bottoms) >= 3 and np.ptp([y for _, y in bottoms.values()]) > 1:
         slope = float(np.polyfit(*zip(*bottoms.values()), 1)[0])
 
+    smooth = _clean_paper(crop, ink, line_region)
+
     def own_copy(out: np.ndarray, i: int, at_x: float) -> np.ndarray | None:
         """The new digit copied from where this line already has it: its own
         pixels, moved along the line, whatever font was fitted."""
         have = [k for k in bottoms if old_text[k] == new_text[i]]
-        if not have or i not in bottoms or len(bottoms) < 3:
+        if not smooth or not have or i not in bottoms or len(bottoms) < 3:
             return None
         k = min(have, key=lambda k_: abs(k_ - i))
         widths = [b_ - a_ for j, (a_, b_) in seg.items() if j in bottoms and old_text[j] != "1"]
@@ -826,12 +836,12 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         c0, c1 = _cell_window(seg, k, line_h, W)
         r0, r1 = max(0, band[0] - 2), min(H, band[1] + 2)
         cell = gray[r0:r1, c0:c1].astype(np.float32)
-        dark = float(np.percentile(cell, 3))
+        dark = float(np.percentile(cell, 0.5))  # near the darkest: higher flattens the strokes' cores
         if bg_lum - dark < 40:
             return None
         alpha = np.clip((bg_lum - cell) / (bg_lum - dark), 0, 1)
         alpha[alpha < 0.04] = 0
-        color = tuple(int(v) for v in np.median(crop[r0:r1, c0:c1][cell <= np.percentile(cell, 6)], axis=0))
+        color = tuple(int(v) for v in np.median(crop[r0:r1, c0:c1][cell <= max(dark, cell.min()) + 2], axis=0))
         cols_ = np.nonzero((alpha > 0.3).any(axis=0))[0]
         if not len(cols_):
             return None
@@ -959,7 +969,12 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
     free_left = float(lx - left_cols.max() - 0.15 * line_h) if len(left_cols) else float(lx + x0)
     o = (origin[0] - x0, origin[1] - y0)
     slots = _slots(old_text, new_text, geo) if span else None
-    if slots and _fit_matches(ink, line_region, geo, old_text, slots, p, o, off, line_h):
+    # a number changed into digits the line shows: those pixels are better than
+    # any fit, however close (a close font still draws another 1, and moves the
+    # characters after it by its own widths)
+    own_digits = slots and all(old_text[i].isdigit() and new_text[i].isdigit() and new_text[i] in old_text
+                               for i in slots) and _clean_paper(crop, ink, line_region)
+    if slots and not own_digits and _fit_matches(ink, line_region, geo, old_text, slots, p, o, off, line_h):
         slots = None  # the fitted font reproduces these glyphs: its pen positions are exact
     if slots:
         res = _apply_slots(pixels, crop, ink, line_region, geo, old_text, new_text, slots, p, o, off,
