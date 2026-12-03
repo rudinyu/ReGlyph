@@ -6,7 +6,7 @@ import type { Changes, PreviewResult, Selection } from "../rpc/protocol.gen";
 type LayoutName = Selection["default_layout"];
 import { previewUrl } from "../canvas/tiles";
 import { t } from "../i18n";
-import { userRectToCss } from "./geometry";
+import { useInView, userRectToCss } from "./geometry";
 
 interface Props {
   info: DocumentInfo;
@@ -79,6 +79,7 @@ export function EditPopover({ info, selection, zoom, scale, onCommitted, onClose
   };
 
   const box = userRectToCss(info, selection.page, selection.rect, zoom);
+  const pop = useInView(box);
   const prev = check?.file && check.rect ? userRectToCss(info, selection.page, check.rect, zoom) : null;
   const status = statusText(check);
   const canApply = !busy && text !== selection.text && (!check || check.status === "ok" ||
@@ -91,7 +92,7 @@ export function EditPopover({ info, selection, zoom, scale, onCommitted, onClose
           style={{ left: prev.left, top: prev.top, width: prev.width, height: prev.height }} />
       )}
       <div className="edit-highlight" style={box} />
-      <div className="edit-popover" style={{ left: Math.max(0, box.left), top: box.top + box.height + 6 }}
+      <div className="edit-popover" ref={pop.ref} style={pop.style}
         onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t("editTitle")}>
         <div className="row">
           <input ref={input} value={text} aria-label={t("editTitle")} spellCheck={false}

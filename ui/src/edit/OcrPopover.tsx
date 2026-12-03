@@ -7,7 +7,7 @@ type LayoutName = Selection["default_layout"];
 const LAYOUTS: LayoutName[] = ["align_left", "align_right", "align_center", "align_decimal", "fit_box"];
 import { previewUrl } from "../canvas/tiles";
 import { t } from "../i18n";
-import { userRectToCss } from "./geometry";
+import { useInView, userRectToCss } from "./geometry";
 
 interface Props {
   info: DocumentInfo;
@@ -128,6 +128,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   const editBox = typeof edit === "object" && edit?.file && edit.rect ? userRectToCss(info, page, edit.rect, zoom) : null;
 
   const box = userRectToCss(info, page, quadRect(line.quad), zoom);
+  const pop = useInView(box);
   const flagged = line.chars.filter((c) => c.flags.length);
   const cross = line.chars.filter((c) => c.flags.includes("cross_script"));
   const copy = async () => {
@@ -147,7 +148,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
         <div key={i} className={`ocr-flag ${c.flags.includes("cross_script") ? "cross" : ""}`}
           style={userRectToCss(info, page, quadRect(c.quad), zoom)} title={c.alternatives.join(" ")} />
       ))}
-      <div className="edit-popover" style={{ left: Math.max(0, box.left), top: box.top + box.height + 6 }}
+      <div className="edit-popover" ref={pop.ref} style={pop.style}
         onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t("ocrTitle")}>
         <div className="row small meta-row">
           <strong>{t("ocrTitle")}</strong>

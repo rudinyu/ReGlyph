@@ -40,7 +40,7 @@ button.link { background: none; border: none; color: inherit; text-decoration: u
 .page-overlay { position: absolute; inset: 0; pointer-events: none; }
 .edit-highlight { position: absolute; outline: 2px solid #4a7dff; background: rgba(74, 125, 255, .12); border-radius: 2px; }
 .edit-preview { position: absolute; image-rendering: auto; box-shadow: 0 0 0 1px rgba(74, 125, 255, .5); }
-.edit-popover { position: absolute; z-index: 5; pointer-events: auto; cursor: default; min-width: 320px; max-width: 520px;
+.edit-popover { position: absolute; z-index: 5; pointer-events: auto; cursor: default; min-width: min(320px, calc(100vw - 32px)); max-width: min(520px, calc(100vw - 32px));
   background: var(--chrome); color: var(--text); border: 1px solid var(--border); border-radius: 8px;
   box-shadow: 0 6px 24px rgba(0, 0, 0, .25); padding: 8px; font-size: 13px; display: flex; flex-direction: column; gap: 6px; }
 .edit-popover .row { display: flex; gap: 6px; align-items: center; }

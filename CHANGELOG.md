@@ -23,6 +23,7 @@ The first release: the plan's MVP (architecture plan section 13, phases 1–10).
 - OCR of image documents runs at their own resolution (it ran on a ~3x upscaled copy); neighbouring table cells are split into separate lines, words set with wide letter spacing stay whole.
 
 ### Fixed
+- The edit popover was cut off when the line was near the right (or bottom) edge of the window; it now moves left, or above the line, to stay fully visible.
 - Opening a copy of an open file (same bytes, another path) replaced the open document: its unsaved edits became unreachable and both shared one recovery file. Each file is now its own document with its own recovery; OCR results of edited pages are also kept apart per session.
 - Closing a document while an edit, replay or save was running closed it underneath that work; closing now waits, and requests still queued are refused cleanly.
 - The benchmark report method could write to any path, an open document included; it now writes only to the file named by REGLYPH_BENCH_OUT at start.
