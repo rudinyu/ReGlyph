@@ -28,6 +28,40 @@ def _page(cells) -> np.ndarray:
     return cv2.GaussianBlur(img, (0, 0), 0.6)
 
 
+@pytest.mark.parametrize("edited_first", [False, True])
+def test_a_digit_comes_from_the_page_when_only_the_line_was_read(tmp_path, edited_first):
+    # the app reads just the clicked line (ocr.at); the rest of the page is
+    # read when a digit has to be borrowed, from the file as opened
+    png = write_png(tmp_path / "cells.png", _page(CELLS))
+    d = tmp_path / "fonts"
+    d.mkdir()
+    for f in (TIMES, SANS):
+        (d / f.name).symlink_to(f)
+    c = Client(tmp_path / "cache" / "tiles", {"REGLYPH_FONT_DIRS": str(d)})
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        c.call("fonts.rebuild", timeout=120)
+        info = ok(c.call("session.open", path=str(png)))
+        doc = info["doc_id"]
+
+        def click(x, y):  # image pixels; the page is 72/dpi of them
+            k = info["pages"][0]["w"] / 1100
+            r = ok(c.call("ocr.at", doc_id=doc, page=0, x=x * k, y=y * k, timeout=180))
+            assert r["line"], (r, info["pages"])
+            return r["line"]
+
+        if edited_first:  # digits the line has already: nothing to borrow yet
+            ln = click(650, 77)
+            ok(c.call("raster.commit", doc_id=doc, page=0, line=ln, text=ln["text"].replace("84", "48"), timeout=300))
+        ln = click(150, 217)
+        assert "8372" in ln["text"]
+        pv = ok(c.call("raster.preview", doc_id=doc, page=0, line=ln, text=ln["text"].replace("16", "10"),
+                       timeout=300))
+        assert pv["status"] == "ok" and pv["banked"] >= 1
+    finally:
+        c.close()
+
+
 def test_a_digit_the_line_lacks_comes_from_the_page(tmp_path):
     png = write_png(tmp_path / "cells.png", _page(CELLS))
     ideal = _page([c.replace("8372.16", "8372.10") for c in CELLS])
@@ -129,7 +163,7 @@ def test_a_digit_copied_along_a_level_line_stays_crisp_and_level():
     r = render(old, p)
     img = composite(np.full((70, 150, 3), 255, np.uint8), r, p, (30.0, 44.0))
     xs = [30.0 + x for x in r.char_x] + [30.0 + r.advance]
-    geo = LineGeometry(((30, 24), (xs[-1], 24), (xs[-1], 50), (30, 50)),
+    geo = LineGeometry(((30, 24), (xs[-1], 22.5), (xs[-1], 48.5), (30, 50)),
                        tuple((c, (xs[i], 24.0, xs[i + 1], 50.0), 0.99) for i, c in enumerate(old)))
     res, out = apply(img, geo, old, new, p.with_(rotation_deg=-0.5), (30.0, 44.0), "align_left", span=True)
     assert res.status == "ok" and res.banked == 1
@@ -142,3 +176,25 @@ def test_a_digit_copied_along_a_level_line_stays_crisp_and_level():
     (top_src, src), (top_new, got) = glyph(img, 0), glyph(out, 5)
     assert top_new == top_src and got.shape == src.shape
     assert np.abs(got - src).mean() < 8
+
+
+@pytest.mark.parametrize("old,new", [("1415.09", "1415.99"), ("1415.09", "1415.00")])
+def test_a_digit_is_copied_whole_when_ocr_boxes_sit_half_a_character_off(old, new):
+    # small serif print on a screenshot: boxes drifted right by half a digit
+    # cut the 0 in two and left a stroke of the old one beside the point
+    p = RenderParams(FaceRef(str(TIMES)), 24, color=(40, 40, 40))
+
+    def page(text):
+        return composite(np.full((70, 160, 3), 255, np.uint8), render(text, p), p, (30.0, 44.0))
+
+    img, r = page(old), render(old, p)
+    xs = [30.0 + x for x in r.char_x] + [30.0 + r.advance]
+    geo = LineGeometry(((30, 24), (xs[-1] + 5, 24), (xs[-1] + 5, 50), (30, 50)),
+                       tuple((c, (xs[i] + 5, 24.0, xs[i + 1] + 5, 50.0), 0.99) for i, c in enumerate(old)))
+    # a substitute font at another size, as the fit gave
+    res, out = apply(img, geo, old, new, p.with_(size_px=29), (30.0, 44.0), "align_left", span=True)
+    assert res.status == "ok" and res.banked >= 1
+    g = lambda im: cv2.cvtColor(im, cv2.COLOR_BGR2GRAY).astype(np.float32)  # noqa: E731
+    changed = slice(int(xs[5]) - 2, int(xs[-1]) + 3)
+    assert np.abs(g(out) - g(page(new)))[:, changed].mean() < 0.4 * np.abs(g(img) - g(page(new)))[:, changed].mean()
+    assert np.abs(g(out) - g(img))[:, : int(xs[5]) - 1].max() < 8  # the rest is untouched

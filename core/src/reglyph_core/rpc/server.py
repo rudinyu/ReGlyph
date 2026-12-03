@@ -687,11 +687,13 @@ class Server:
                     for r in ranked],
             ms=round((time.perf_counter() - t) * 1000, 1))
 
-    def _with_donors(self, d: _Doc, s: EditSession, page: int, line: P.OcrLine, text: str, base: dict) -> dict:
+    def _with_donors(self, d: _Doc, s: EditSession, page: int, line: P.OcrLine, text: str, base: dict,
+                     ctx: RequestContext) -> dict:
         """The edit record plus glyphs of characters this line lacks, cut from
         other lines of the page as first opened (original pixels and their
-        OCR, from the cache): on a dot-matrix or typewritten page the
-        document's own glyphs match where no installed font does."""
+        OCR, from the cache, or read now: clicking a line reads only that
+        line): on a dot-matrix or typewritten page the document's own glyphs
+        match where no installed font does."""
         import json as _json
 
         from ..ocr.models import find_models
@@ -702,9 +704,10 @@ class Server:
         if not wanted or models is None:
             return base
         f = self._ocr_cache_path(d, page, models.id, original=True)
-        if not f.exists():
-            return base
         try:
+            if not f.exists():
+                # an edited page's working copy shows the edits: read the file as opened
+                self._ocr_page_to(d, d.path if d.rev(page) else d.render_path, page, f, ctx)
             lines = _json.loads(f.read_text("utf-8"))["lines"]
         except (OSError, ValueError, KeyError):
             return base
@@ -729,7 +732,7 @@ class Server:
     def rpc_raster_preview(self, p: P.RasterPreviewParams, ctx: RequestContext):
         d, (s, base, _ranked, _bbox, _scale) = self._raster_args(p, ctx)
         ctx.check()
-        base = self._with_donors(d, s, p.page, p.line, p.text, base)
+        base = self._with_donors(d, s, p.page, p.line, p.text, base, ctx)
         try:
             r = s.raster_preview(p.page, base, p.line.text, p.text, p.layout, p.allow_overflow, self.preview_dir,
                                  cancelled=ctx.cancelled, draft=p.draft)
@@ -746,7 +749,7 @@ class Server:
                              "this document is digitally signed; editing invalidates the signature")
         if s.is_signed:
             s.signature_warning_acknowledged = True
-        base = self._with_donors(d, s, p.page, p.line, p.text, base)
+        base = self._with_donors(d, s, p.page, p.line, p.text, base, ctx)
         res, rep = s.raster_commit(p.page, base, p.line.text, p.text, p.layout, p.allow_overflow)
         return P.RasterCommitResult(status=res["status"], detail=res.get("detail", ""),
                                     edit_id=res.get("edit_id"), overflow_px=res.get("overflow_px", 0.0),
@@ -868,6 +871,18 @@ class Server:
         return P.OcrStatus(available=m is not None, models=m.id if m else "",
                            providers=m.rec_providers if m else [], warm=warm)
 
+    def _ocr_page_to(self, d: _Doc, path: str, page: int, cache: Path, ctx: RequestContext) -> dict:
+        """OCR a whole page of ``path`` and keep the result in ``cache``."""
+        import json as _json
+
+        res = self._wait(self._ocr().submit(ocr_worker.run, ocr_worker.OcrJob(path, page, None, None)), ctx)
+        tmp = cache.with_suffix(".tmp")
+        tmp.write_text(_json.dumps(res, ensure_ascii=False), "utf-8")
+        os.replace(tmp, cache)
+        for ln in res["lines"]:
+            d.script.add(ln["text"])
+        return res
+
     def rpc_ocr_page(self, p: P.OcrPageParams, ctx: RequestContext):
         import json as _json
 
@@ -886,13 +901,7 @@ class Server:
             res = _json.loads(cache.read_text("utf-8"))
         else:
             ctx.progress(0, 1, "ocr")
-            job = ocr_worker.OcrJob(d.render_path, p.page, None, None)
-            res = self._wait(self._ocr().submit(ocr_worker.run, job), ctx)
-            tmp = cache.with_suffix(".tmp")
-            tmp.write_text(_json.dumps(res, ensure_ascii=False), "utf-8")
-            os.replace(tmp, cache)
-            for ln in res["lines"]:
-                d.script.add(ln["text"])
+            res = self._ocr_page_to(d, d.render_path, p.page, cache, ctx)
             ctx.progress(1, 1, "ocr")
         lines, script = self._flag(d, res["lines"])
         return P.OcrPageResult(lines=lines, script=script, cached=cached,
