@@ -22,15 +22,16 @@ pytestmark = pytest.mark.skipif(find_models() is None or not SANS.exists(), reas
 OLD = "合計金額 NT$ 12,345.67 元"
 
 
-def scene(texture: float = 0.0, neighbour: str | None = None, seed: int = 0) -> np.ndarray:
-    """A 300-dpi 'scan': light gradient, grain, a table rule under the line."""
+def scene(texture: float = 0.0, neighbour: str | None = None, seed: int = 0, blob: float = 3) -> np.ndarray:
+    """A 300-dpi 'scan': light gradient, grain, a table rule under the line;
+    ``texture``: spread of blotches of about ``blob`` px."""
     H, W = 260, 1500
     yy, xx = np.mgrid[0:H, 0:W]
     bg = np.stack([228 + xx * 0.012, 234 + yy * 0.03, 240 - xx * 0.008], -1)
     rng = np.random.default_rng(seed)
     img = bg + rng.normal(0, 3, bg.shape)
     if texture:
-        blobs = cv2.GaussianBlur(rng.normal(0, 1, (H, W)).astype(np.float32), (0, 0), 3)
+        blobs = cv2.GaussianBlur(rng.normal(0, 1, (H, W)).astype(np.float32), (0, 0), blob)
         img += (blobs / blobs.std() * texture)[..., None]
     img = np.clip(img, 0, 255).astype(np.uint8)
     cv2.line(img, (60, 168), (1440, 168), (70, 70, 70), 2)
@@ -192,8 +193,19 @@ def test_saved_png_has_the_edit_and_keeps_resolution(client, tmp_path):
     assert (cv2.cvtColor(edited, cv2.COLOR_BGR2GRAY)[167:170, 300:1400] < 120).mean() > 0.9
 
 
-def test_textured_background_is_refused(client, tmp_path):
+def test_blotchy_background_is_repaired(client, tmp_path):
+    """Irregular blotches (no single clean patch fits): content-aware fill."""
     png = write_png(tmp_path / "tex.png", scene(texture=30))
+    doc = ok(client.call("session.open", path=str(png)))["doc_id"]
+    line = ocr_line(client, doc)
+    pv = ok(client.call("raster.preview", doc_id=doc, page=0, line=line, text=OLD.replace("12", "99"),
+                        fonts=["SourceHanSansTC-Regular"], timeout=180))
+    assert pv["status"] == "ok" and pv["file"]
+
+
+def test_dark_blotches_are_refused(client, tmp_path):
+    """Background blotches as dark as the text cannot be told apart from it."""
+    png = write_png(tmp_path / "tex.png", scene(texture=45, blob=12))
     doc = ok(client.call("session.open", path=str(png)))["doc_id"]
     line = ocr_line(client, doc)
     pv = ok(client.call("raster.preview", doc_id=doc, page=0, line=line, text=OLD.replace("12", "99"),
@@ -258,7 +270,10 @@ def _paper(kind: str, H: int = 300, W: int = 1500) -> np.ndarray:
     rng = np.random.default_rng(0)
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
     base = np.full((H, W), 225.0, np.float32)
-    if kind == "weave":
+    if kind == "dark":
+        b = cv2.GaussianBlur(rng.normal(0, 1, (H, W)).astype(np.float32), (0, 0), 12)
+        base += b / b.std() * 40 - 20
+    elif kind == "weave":
         base += 12 * np.sin(xx * 2 * np.pi / 7) * np.sin(yy * 2 * np.pi / 7) + 8 * np.sin((xx + yy) * 2 * np.pi / 23)
     else:
         b = cv2.GaussianBlur(rng.normal(0, 1, (H, W)).astype(np.float32), (0, 0), 2 if kind == "fibres" else 3)
@@ -267,10 +282,12 @@ def _paper(kind: str, H: int = 300, W: int = 1500) -> np.ndarray:
     return np.clip(np.stack([base, base + 4, base - 6], -1), 0, 255).astype(np.uint8)
 
 
-@pytest.mark.parametrize("kind,ok_", [("weave", True), ("fibres", True), ("blotches", False)])
-def test_textured_paper_is_repaired_like_a_clone_stamp(kind, ok_):
-    """Woven or fibrous paper is covered with clean patches from beside the text
-    (the pattern continues); a background where no patch matches is refused."""
+@pytest.mark.parametrize("kind,ok_", [("weave", True), ("fibres", True), ("blotches", True), ("dark", False)])
+def test_textured_paper_is_repaired(kind, ok_):
+    """Woven or fibrous paper: the pattern continues behind the new digits,
+    close to the paper that was really there. Blotches no single patch fits:
+    content-aware fill, so the texture goes on with the same strength and no
+    trace of the old digits. Blotches as dark as the ink: refused."""
     from reglyph_core.render.raster_edit import LineGeometry, apply
 
     p = RenderParams(FaceRef(str(SANS)), 46, color=(40, 35, 30))
@@ -294,6 +311,23 @@ def test_textured_paper_is_repaired_like_a_clone_stamp(kind, ok_):
     i0, i1 = OLD.index("1"), OLD.index("7") + 1
     xa, xb = int(origin[0] + r.char_x[i0]) - 4, int(origin[0] + r.char_x[i1]) + 4
     assert np.array_equal(out[:, :xa - 12], img[:, :xa - 12])  # left of the number: untouched
+    if kind == "blotches":
+        # the true blotches behind the old digits cannot be known: where the
+        # old digits were and no new ink is, the repaired background must
+        # have the real paper's brightness and contrast
+        old_ink = cv2.dilate((cv2.absdiff(img, bg).max(axis=2) > 20).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        new_ink = cv2.dilate((cv2.absdiff(ideal, bg).max(axis=2) > 20).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+        g = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        pg = cv2.cvtColor(bg, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        band = np.zeros_like(old_ink)
+        band[100:170, xa:xb] = True
+        rep = band & old_ink & ~new_ink
+        assert rep.sum() > 150
+        # within the paper's own blotch contrast (its darkest blotches are
+        # read as ink and not copied, so the fill runs a little light)
+        assert abs(g[rep].mean() - pg[rep].mean()) < 0.5 * pg[band].std()
+        assert 0.7 < g[rep].std() / pg[rep].std() < 1.3  # the texture goes on, not a flat patch
+        return
     g = [cv2.GaussianBlur(cv2.cvtColor(x, cv2.COLOR_BGR2GRAY), (0, 0), 1)[100:170, xa:xb].astype(np.float32)
          for x in (out, ideal, img)]
     assert np.abs(g[0] - g[1]).mean() < 0.4 * np.abs(g[2] - g[1]).mean()
