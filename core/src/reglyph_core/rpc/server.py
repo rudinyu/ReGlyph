@@ -15,6 +15,7 @@ stdout carries only JSON-RPC messages; logs go to stderr.
 from __future__ import annotations
 
 import concurrent.futures as cf
+import hashlib
 import math
 import json
 import multiprocessing as mp
@@ -322,12 +323,15 @@ class Server:
         size = path.stat().st_size
         key = content_key(path, lambda done, total: ctx.progress(done, total, "hash"), ctx.cancelled)
         key += "_v0"  # edit version; bumps once documents can be edited (phase 2)
-        doc_id = key
+        # One document per file: two files with the same bytes (a copy) are two
+        # documents with their own edits and recovery. The content key still
+        # shares the tile cache for unedited pages.
+        doc_id = f"{key}_{hashlib.sha1(str(path).encode()).hexdigest()[:8]}"
         with self._cv:
-            old = self.docs.get(doc_id)
-            if old is None or old.path != str(path):
+            if doc_id not in self.docs:
                 self.docs[doc_id] = _Doc(doc_id, str(path), key, info["pages"], info["kind"],
                                          scanned=info.get("scanned", False))
+                self._adopt_legacy_recovery(self.docs[doc_id])
             d = self.docs[doc_id]
         if d.kind == "image" or d.scanned:
             self._ocr_warm()
@@ -336,7 +340,19 @@ class Server:
         return self._info(d, path, info["is_signed"], size)
 
     def _recovery_path(self, d: _Doc) -> Path:
-        return self.recovery_dir / f"{d.key}.reglyph"
+        return self.recovery_dir / f"{d.doc_id}.reglyph"
+
+    def _adopt_legacy_recovery(self, d: _Doc) -> None:
+        """Recovery files were once named by content only. One left from an
+        earlier version goes to the first file opened with that content.
+        Called with ``_cv`` held."""
+        old = self.recovery_dir / f"{d.key}.reglyph"
+        new = self._recovery_path(d)
+        if old.exists() and not new.exists():
+            try:
+                old.rename(new)
+            except OSError:
+                pass
 
     def _recovery_edits(self, d: _Doc) -> int:
         # Only offered for a document not yet being edited in this run of the core.
@@ -680,10 +696,14 @@ class Server:
             raise RpcFailure(ErrorCode.UNSUPPORTED, "this page has no image text to edit")
         return d, rf
 
-    def rpc_raster_preview(self, p: P.RasterEditParams, ctx: RequestContext):
+    def rpc_raster_preview(self, p: P.RasterPreviewParams, ctx: RequestContext):
         d, (s, base, _ranked, _bbox, _scale) = self._raster_args(p, ctx)
         ctx.check()
-        r = s.raster_preview(p.page, base, p.line.text, p.text, p.layout, p.allow_overflow, self.preview_dir)
+        try:
+            r = s.raster_preview(p.page, base, p.line.text, p.text, p.layout, p.allow_overflow, self.preview_dir,
+                                 cancelled=ctx.cancelled, draft=p.draft)
+        except InterruptedError:
+            raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
         self._prune_previews()
         rect = r.pop("rect", None)
         return P.RasterPreviewResult(**r, rect=list(rect) if rect else None)
@@ -776,7 +796,11 @@ class Server:
 
         from ..ocr.pipeline import PIPELINE_VERSION
 
-        key = hashlib.sha1(f"{d.key}|{page}|{d.rev(page)}|{models}|{PIPELINE_VERSION}".encode()).hexdigest()[:20]
+        # an edited page's revision restarts in every session: the session
+        # token keeps another session's (or an earlier run's) edits apart
+        rev = d.rev(page)
+        edit_tag = f"{d.session.token}:{rev}" if rev and d.session is not None else "0"
+        key = hashlib.sha1(f"{d.key}|{page}|{edit_tag}|{models}|{PIPELINE_VERSION}".encode()).hexdigest()[:20]
         return self.ocr_dir / f"{key}.json"
 
     def _flag(self, d: _Doc, lines: list[dict]) -> tuple[list[P.OcrLine], str]:
@@ -889,8 +913,19 @@ class Server:
             f.unlink(missing_ok=True)
 
     def rpc_bench_write_report(self, p: P.BenchReportParams, ctx: RequestContext):
+        # Only the benchmark run asks for this, and only to the file named by
+        # REGLYPH_BENCH_OUT when the app was started: any other path (an open
+        # document above all) is refused, so this can never overwrite a file.
+        allowed = os.environ.get("REGLYPH_BENCH_OUT")
+        target = Path(p.path).expanduser().resolve()
+        if not allowed or target != Path(allowed).expanduser().resolve():
+            raise RpcFailure(ErrorCode.REFUSED, "benchmark reports are written only to REGLYPH_BENCH_OUT")
+        with self._cv:
+            sources = [Path(d.path) for d in self.docs.values()]
+        if target.exists() and any(target.samefile(src) for src in sources if src.exists()):
+            raise RpcFailure(ErrorCode.REFUSED, "ReGlyph never overwrites an open document")
         report = dict(p.report, core_stats=self.rpc_core_stats(None, P.Empty()).model_dump())
-        Path(p.path).write_text(json.dumps(report, ensure_ascii=False, indent=1), "utf-8")
+        target.write_text(json.dumps(report, ensure_ascii=False, indent=1), "utf-8")
         return P.Ok()
 
     # ------------------------------------------------------------ scheduler
