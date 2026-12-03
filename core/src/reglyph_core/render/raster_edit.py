@@ -248,9 +248,10 @@ def _bank(crop, ink, geo: LineGeometry, old_text, p: RenderParams, origin, off, 
 
 
 DONOR_MIN_CONF = 0.85
+LINE_DONOR_MIN_CONF = 0.5  # the same line: the right typeface even when the reading is less certain
 
 
-def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str]) -> dict[str, dict]:
+def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = DONOR_MIN_CONF) -> dict[str, dict]:
     """Glyphs for characters a line does not have, cut from other lines of the
     same page (the document's own print head or typeface beats any font).
 
@@ -271,7 +272,7 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str]) -> dict[str, dict]
         ys = q[:, 1]
         r0, r1 = int(max(0, ys.min() - 0.15 * lh)), int(min(H, ys.max() + 0.15 * lh))
         for k, (ch, box, conf) in enumerate(chars):
-            if ch not in wanted or conf < DONOR_MIN_CONF or (ch in found and found[ch][0] >= conf):
+            if ch not in wanted or conf < min_conf or (ch in found and found[ch][0] >= conf):
                 continue
             # a window out to the neighbours' centres (OCR boxes are approximate)
             left = (chars[k - 1][1][0] + chars[k - 1][1][2]) / 2 if k > 0 else box[0] - 0.4 * lh
@@ -743,6 +744,14 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
     touch only the characters that change or move (see the module notes)."""
     q = np.array(geo.quad, np.float32)
     line_h = float(max(np.linalg.norm(q[0] - q[3]), np.linalg.norm(q[1] - q[2])))
+    # characters this line already has, cut from it by ink: used where the
+    # fitted glyph bank cannot place them (a substitute font, a character
+    # read with less certainty), and ahead of other lines' glyphs
+    if len(geo.chars) == len(old_text) and line_h >= WEIGHT_MIN_LINE_PX:  # small text: cuts too coarse
+        same = {c for c in new_text if not c.isspace()} & {c for c in old_text if not c.isspace()}
+        own = donor_glyphs(pixels, [(geo.quad, geo.chars)], same, LINE_DONOR_MIN_CONF) if same else {}
+        if own:
+            donors = {**(donors or {}), **own}
     old = render(old_text, p)
     old_w = old.advance
     new_w = render(new_text, p).advance
