@@ -48,7 +48,7 @@ import numpy as np
 from . import seals
 from .ppocr_onnx import CTC_STRIDE, PUNCT_CLASSES, PpOcrDetector, PpOcrRecognizer, RecChar, RecResult
 
-PIPELINE_VERSION = 6  # bump when the same image can give different text (OCR caches are keyed by it)
+PIPELINE_VERSION = 7  # bump when the same image can give different text (OCR caches are keyed by it)
 COLUMN_GAP = 0.7  # blank run / ink height at which one detected line is two cells
 HALF_SCALE_MIN_H = 36  # crops at least this tall are also read at half size
 PUNCT = set("、，。；：·,.;:")
@@ -68,12 +68,15 @@ def _wide(c: str) -> bool:
     return unicodedata.east_asian_width(c) in ("W", "F") and c not in PUNCT_CLASSES
 
 
+CJK_PUNCT = 3  # the first PUNCT_CLASSES are the CJK marks restored after wide characters
+
+
 def _gap_punct(results: list[RecResult], f0: int, f1: int) -> tuple[str, float]:
     best, p = "", 0.0
     for r in results:
         if r.punct is None or f1 <= f0:
             continue
-        seg = r.punct[f0:min(f1, len(r.punct))]
+        seg = r.punct[f0:min(f1, len(r.punct)), :CJK_PUNCT]
         if seg.size:
             k = int(seg.max(0).argmax())
             if float(seg[:, k].max()) > p:
@@ -118,6 +121,83 @@ def restore_punct(r: RecResult, others: list[RecResult] = ()) -> list[tuple[RecC
             x1 = f1 * CTC_STRIDE * r.scale
             restored.append((i + 1, (RecChar(mark, min(p, FLAGGED_MAX_CONF), x0, x1), ())))
     for k, item in reversed(restored):
+        out.insert(k, item)
+    return out
+
+
+COMMA_MIN_P = 0.05  # a dropped thousands comma: the model's probability somewhere in the gap
+COMMA_GAP = 1.3  # ... and the gap is this many times the digits' own pitch
+COMMA_SURE_P = 0.2  # ... or, whatever the gap, at least this probability
+
+
+def _comma_p(results: list[RecResult], f0: int, f1: int) -> float:
+    """Highest probability of a comma (ASCII or full-width) in frames f0..f1."""
+    i_full, i_ascii = PUNCT_CLASSES.index("，"), PUNCT_CLASSES.index(",")
+    p = 0.0
+    for r in results:
+        if r.punct is None or r.punct.shape[1] <= i_ascii:
+            continue
+        seg = r.punct[max(0, f0):min(max(f1, f0 + 1), len(r.punct))]
+        if seg.size:
+            p = max(p, float(seg[:, [i_full, i_ascii]].max()))
+    return p
+
+
+def restore_commas(pairs: list[tuple[RecChar, tuple[str, ...] | None]], r: RecResult,
+                   others: list[RecResult] = ()) -> list[tuple[RecChar, tuple[str, ...] | None]]:
+    """Thousands separators in numbers, after ``restore_punct``.
+
+    * A full-width comma between digits with exactly three digits after it
+      is a thousands separator: written as ","  (第1，2條 keeps its ，).
+    * A comma the greedy decode dropped (textured paper): between two digits
+      of a number's integer part, at a thousands position, where the gap is
+      wider than the digits' own pitch and the model saw a comma there. Put
+      back flagged, like restored punctuation."""
+    out = list(pairs)
+
+    def digit(k):
+        return 0 <= k < len(out) and out[k][0].char.isascii() and out[k][0].char.isdigit()
+
+    for k, (c, alts) in enumerate(out):
+        if c.char == "，" and digit(k - 1) and all(digit(k + j) for j in (1, 2, 3)) and not digit(k + 4):
+            out[k] = (RecChar(",", c.confidence, c.x0, c.x1), alts)
+    if r.punct is None or len(r.frames) != len(r.chars):
+        return out
+    results = [r, *[o for o in others if o.punct is not None]]
+    # positions in ``out`` of the reading's own characters (restore_punct only inserts marks)
+    idx = [k for k, (_c, alts) in enumerate(out) if alts is None or alts == ("·",) or alts == ("，",)]
+    if len(idx) != len(r.chars):
+        return out
+    starts = [f[0] for f in r.frames]
+    inserts = []
+    i = 0
+    n = len(r.chars)
+    while i < n:
+        if not (r.chars[i].char.isascii() and r.chars[i].char.isdigit()):
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and (r.chars[j + 1].char in ",." or r.chars[j + 1].char.isdigit()) and r.chars[j + 1].char.isascii():
+            j += 1
+        run = list(range(i, j + 1))
+        dot = next((k for k in run if r.chars[k].char == "."), None)
+        whole = [k for k in run if dot is None or k < dot]  # integer part: digits and commas
+        ints = [k for k in whole if r.chars[k].char.isdigit()]
+        digits = [k for k in run if r.chars[k].char.isdigit()]
+        pitches = [starts[b] - starts[a] for a, b in zip(digits, digits[1:]) if b == a + 1]
+        if len(ints) >= 4 and pitches:
+            pitch = float(np.median(pitches))
+            for pos, k in enumerate(ints[:-1]):
+                after = len(ints) - 1 - pos
+                if after % 3 or ints[pos + 1] != k + 1:
+                    continue  # not a thousands position, or a separator is already there
+                p = _comma_p(results, r.frames[k][1], r.frames[k + 1][0])
+                wide = starts[k + 1] - starts[k] >= COMMA_GAP * pitch
+                if (wide and p >= COMMA_MIN_P) or p >= COMMA_SURE_P:
+                    x0, x1 = r.frames[k][1] * CTC_STRIDE * r.scale, r.frames[k + 1][0] * CTC_STRIDE * r.scale
+                    inserts.append((idx[k] + 1, (RecChar(",", min(p, FLAGGED_MAX_CONF), x0, x1), ())))
+        i = j + 1
+    for k, item in sorted(inserts, key=lambda t: -t[0]):
         out.insert(k, item)
     return out
 
@@ -541,7 +621,7 @@ class OcrPipeline:
                 q = quads[i]
                 lf, rt, tp, bt = ink_extent(crops[i])
                 chars = []
-                for c, alts in restore_punct(r, others[n]):
+                for c, alts in restore_commas(restore_punct(r, others[n]), r, others[n]):
                     cq = sub_quad(q, max(lf, c.x0 / widths[i]), min(rt, c.x1 / widths[i]), tp, bt)
                     flags = () if alts is None else (FLAG_PUNCT,)
                     chars.append(OcrChar(c.char, cq, round(c.confidence, 4), flags, alts or ()))
