@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 import pytest
 
+from reglyph_core.render.raster_edit import LineGeometry, _donor_alpha, apply, donor_glyphs
 from reglyph_core.render.text_renderer import FaceRef, RenderParams, composite, render
 
 from .test_raster_phase6 import SANS, ok, write_png
@@ -103,3 +104,41 @@ def test_a_character_the_line_has_is_reused_even_when_read_uncertainly():
     assert o.status == "ok" and o.banked >= 1
     g = lambda im: cv2.cvtColor(im[70:125, 50:200], cv2.COLOR_BGR2GRAY).astype(np.float32)  # noqa: E731
     assert np.abs(g(out) - g(ideal)).mean() < 0.7 * np.abs(g(img) - g(ideal)).mean()
+
+
+def test_a_borrowed_glyph_leaves_the_neighbours_ink_behind():
+    # close-set digits and OCR boxes drifted right: the window out to the
+    # neighbours' centres takes half of the 0 before the 3, 3 px away (less
+    # than the gap that splits a dot-matrix run)
+    img = np.full((90, 200, 3), 220, np.uint8)
+    cv2.ellipse(img, (40, 45), (12, 19), 0, 0, 360, (60, 60, 60), 4)  # "0": columns 26..54
+    cv2.rectangle(img, (58, 26), (80, 64), (60, 60, 60), -1)  # the glyph: columns 58..80
+    cv2.rectangle(img, (84, 26), (104, 64), (60, 60, 60), -1)  # next: columns 84..104
+    chars = [(c, (x - 6 + 5, 22.0, x + 6 + 5, 68.0), 0.99) for c, x in (("0", 40), ("3", 69), ("1", 94))]
+    quad = ((20, 22), (116, 22), (116, 68), (20, 68))
+    d = donor_glyphs(img, [(quad, chars)], {"3"})["3"]
+    _a, left, _t, right, _b = _donor_alpha(d, d["ink_h"])
+    assert abs((right - left) - 23) <= 2
+
+
+def test_a_digit_copied_along_a_level_line_stays_crisp_and_level():
+    # a clean screenshot number: the fit's half-degree of noise must not round
+    # the copied 1 down a pixel, and no grain is added to copied pixels
+    p = RenderParams(FaceRef(str(TIMES)), 24, color=(40, 40, 40))
+    old, new = "109,800", "109,810"
+    r = render(old, p)
+    img = composite(np.full((70, 150, 3), 255, np.uint8), r, p, (30.0, 44.0))
+    xs = [30.0 + x for x in r.char_x] + [30.0 + r.advance]
+    geo = LineGeometry(((30, 24), (xs[-1], 24), (xs[-1], 50), (30, 50)),
+                       tuple((c, (xs[i], 24.0, xs[i + 1], 50.0), 0.99) for i, c in enumerate(old)))
+    res, out = apply(img, geo, old, new, p.with_(rotation_deg=-0.5), (30.0, 44.0), "align_left", span=True)
+    assert res.status == "ok" and res.banked == 1
+
+    def glyph(im, i):
+        g = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)[20:56, int(xs[i]) - 1:int(xs[i + 1]) + 1]
+        rows, cols = np.nonzero((g < 200).any(axis=1))[0], np.nonzero((g < 200).any(axis=0))[0]
+        return rows[0], g[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1].astype(np.float32)
+
+    (top_src, src), (top_new, got) = glyph(img, 0), glyph(out, 5)
+    assert top_new == top_src and got.shape == src.shape
+    assert np.abs(got - src).mean() < 8
