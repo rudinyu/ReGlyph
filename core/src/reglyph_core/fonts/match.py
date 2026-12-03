@@ -362,6 +362,17 @@ def is_latin_line(chars: list[CharBox]) -> bool:
     return latin >= 4 and latin * 2 >= len(letters)
 
 
+def _halfwidth(c: str) -> str:
+    """Full-width forms OCR returns for what is usually printed half-width
+    (￥ for ¥, ０ for 0): the half-width character, for matching only. A
+    Latin font has ¥ but not ￥, and would otherwise be left out."""
+    import unicodedata
+
+    if "\uff01" <= c <= "\uff5e" or "\uffe0" <= c <= "\uffe6":
+        return unicodedata.normalize("NFKC", c)
+    return c
+
+
 class _Words:
     """The image side for Latin lines: one binarized crop per word, the line
     straightened first (so renderings need no rotation), and the image's blur."""
@@ -477,6 +488,7 @@ def _xheight_ok(face: FontFace, items: list[tuple[str, np.ndarray]], tol: float 
 def match(index: FontIndex, gray: np.ndarray, chars: list[CharBox], script: str = "und",
           embeddable_only: bool = False, cancelled=None, snap_boxes: bool = False) -> MatchResult:
     """``snap_boxes``: the boxes come from OCR (approximate); snap them to the ink gaps."""
+    chars = [CharBox(_halfwidth(c.char), c.box) for c in chars] if not any(_is_han(c.char) for c in chars) else chars
     target = _Target(gray, chars, snap_boxes)
     if not target.items:
         return MatchResult([], 0.0, False, 0, 0.0)
