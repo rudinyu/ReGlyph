@@ -45,9 +45,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from . import seals
 from .ppocr_onnx import CTC_STRIDE, PUNCT_CLASSES, PpOcrDetector, PpOcrRecognizer, RecChar, RecResult
 
-PIPELINE_VERSION = 5  # bump when the same image can give different text (OCR caches are keyed by it)
+PIPELINE_VERSION = 6  # bump when the same image can give different text (OCR caches are keyed by it)
 COLUMN_GAP = 0.7  # blank run / ink height at which one detected line is two cells
 HALF_SCALE_MIN_H = 36  # crops at least this tall are also read at half size
 PUNCT = set("、，。；：·,.;:")
@@ -550,9 +551,17 @@ class OcrPipeline:
         return merge_spaced_chars([ln for ln in lines if ln is not None and
                                    (ln.orientation != 0 or (ln.text.strip() and ln.confidence >= self.params.min_line_conf))])
 
-    def run(self, img: np.ndarray) -> list[OcrLine]:
+    @staticmethod
+    def prepare(img: np.ndarray) -> np.ndarray:
+        """The image the OCR reads: BGR, with red or blue seal ink made
+        transparent so the text under a seal is read and the seal's own
+        characters are not (``seals``). The document itself never changes."""
         if img.ndim == 2:
-            img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+            return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+        return seals.see_through(img)[0]
+
+    def run(self, img: np.ndarray) -> list[OcrLine]:
+        img = self.prepare(img)
         return self.recognize_quads(img, self.detect(img))
 
 
