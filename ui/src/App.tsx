@@ -153,11 +153,31 @@ export function App() {
     if (typeof p === "string") void openAny(p);
   }, [openAny]);
 
+  const closeFile = useCallback(async () => {
+    const d = current.current.info;
+    if (!d) return;
+    if (dirtyRef.current) {
+      if (!(await ask(t("unsavedClose"), { title: t("unsavedTitle"), kind: "warning" }))) return;
+      await discardRecovery();
+    }
+    if (current.current.info?.doc_id !== d.doc_id) return;  // another file was opened meanwhile
+    recognizing?.abort.abort();
+    setInfo(null); setPath(null); setBanner(null); setDirty(false);
+    setSelection(null); setHistory(EMPTY_HISTORY); setRevs({});
+    setOcr(null); setOcrPages({}); setSearching(false); setHits([]);
+    setPage(0); setPageInput("1"); setMode({ kind: "fit-width" });
+    void core.close(d.doc_id).catch(() => undefined);
+  }, [discardRecovery, recognizing]);
+
   const ocrAt = useCallback(async (d: DocumentInfo, pg: number, x: number, y: number) => {
     const r = await call("ocr.at", { doc_id: d.doc_id, page: pg, x, y });
     if (r.reason === "ok" && r.line) { setSelection(null); setOcr({ page: pg, line: r.line, script: r.script }); }
-    else if (r.reason === "models_missing") setBanner({ kind: "error", text: t("ocrModelsMissing") });
-    else setOcr(null);
+    else {
+      setOcr(null);
+      if (r.reason === "models_missing") setBanner({ kind: "error", text: t("ocrModelsMissing") });
+      else if (r.reason === "seal") setBanner({ kind: "info", text: t("ocrSeal") });
+      else if (r.reason === "no_text") setBanner({ kind: "info", text: t("ocrNone") });
+    }
   }, []);
 
   const onPick = useCallback(async (pg: number, xPt: number, yPt: number, mode: PickMode) => {
@@ -403,6 +423,7 @@ export function App() {
     <div className="app">
       <div className="toolbar" role="toolbar">
         <button onClick={pickFile} title={`${t("open")} (${MOD}O)`}>{t("open")}</button>
+        <button onClick={() => void closeFile()} disabled={!info}>{t("closeFile")}</button>
         <button onClick={saveAs} disabled={!info} title={`${t("saveAs")} (${MOD}⇧S)`}>{t("saveAs")}</button>
         <button onClick={saveProject} disabled={!info || !history.edits.length} title={`${t("saveProject")} (${MOD}S)`}>{t("saveProject")}</button>
         <span className="sep" />

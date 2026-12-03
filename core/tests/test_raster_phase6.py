@@ -358,3 +358,60 @@ def test_text_under_a_seal_is_not_changed(over_number):
                    "align_left", span=True)
     assert o.status == ("stamp" if over_number else "ok")
     assert (out is None) == over_number
+    # the check is a guess: the user may judge there is no seal and edit anyway
+    o, out = apply(img, LineGeometry(quad, tuple(chars)), OLD, OLD.replace("12,345.67", "76,543.21"), p, origin,
+                   "align_left", span=True, ignore_stamp=True)
+    assert o.status == "ok" and out is not None
+
+
+def _red_text(frame):
+    img = np.full((460, 600, 3), 255, np.uint8)
+    cv2.putText(img, "TOTAL 1,234.00", (110, 240), 0, 1.4, (30, 30, 200), 3)
+    red = (30, 30, 200)
+    if frame == "turned":
+        box = cv2.boxPoints(((285, 228), (420, 150), -12))
+        cv2.polylines(img, [box.astype(np.int32)], True, red, 5)
+    elif frame == "round":
+        cv2.circle(img, (285, 228), 215, red, 5)
+    elif frame == "oval":
+        cv2.ellipse(img, (285, 228), (250, 110), 0, 0, 360, red, 5)
+    elif frame == "square":
+        cv2.rectangle(img, (75, 30), (500, 430), red, 5)
+    elif frame == "level":
+        cv2.rectangle(img, (80, 170), (480, 290), red, 5)
+    elif frame == "underline":
+        cv2.line(img, (80, 270), (480, 270), red, 4)
+    return img, np.array([[108, 205], [450, 205], [450, 252], [108, 252]], np.float32)
+
+
+@pytest.mark.parametrize("frame, sealed", [("turned", True), ("round", True), ("oval", True), ("square", True),
+                                           ("level", False), ("underline", False), ("none", False)])
+def test_only_stamp_shaped_frames_make_red_text_a_seal(frame, sealed):
+    from reglyph_core.ocr.seals import seal_content
+
+    img, quad = _red_text(frame)
+    assert seal_content(img, (200, 228), quad) is sealed
+
+
+def test_a_seals_own_text_is_known_and_not_edited():
+    from reglyph_core.ocr.seals import seal_content
+    from reglyph_core.render.raster_edit import LineGeometry, apply
+
+    img, quad = _red_text("turned")
+    assert not seal_content(img, (560, 440), None)  # bare paper
+    box = cv2.boxPoints(((285, 228), (420, 150), -12))
+    corner = box[np.argmin(box.sum(axis=1))]
+    on_frame = (int(round(corner[0])), int(round(corner[1])))
+    assert seal_content(img, on_frame)  # a click on the frame, nothing read there
+    crossed = img.copy()
+    cv2.rectangle(crossed, (on_frame[0] - 4, on_frame[1] - 7), (on_frame[0] + 4, on_frame[1] + 7), (20, 20, 20), -1)
+    assert not seal_content(crossed, on_frame)  # black print the frame runs across
+    black = img.copy()
+    cv2.putText(black, "TOTAL 1,234.00", (110, 240), 0, 1.4, (0, 0, 0), 4)
+    assert not seal_content(black, (200, 228), quad)  # black print inside a frame
+    geo = LineGeometry(tuple(map(tuple, quad.tolist())), tuple(
+        (c, (110 + 24 * i, 207, 132 + 24 * i, 250), 1.0) for i, c in enumerate("TOTAL 1,234.00")))
+    p = RenderParams(FaceRef(str(SANS)), 40, color=(30, 30, 200))
+    for ignore in (False, True):
+        o, pix = apply(img, geo, "TOTAL 1,234.00", "TOTAL 1,239.00", p, (110, 240), "align_left", ignore_stamp=ignore)
+        assert o.status == "seal_text" and pix is None

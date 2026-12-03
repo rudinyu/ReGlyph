@@ -1,10 +1,13 @@
 """Editing text set in Type 1 fonts: the non-embedded standard fonts and embedded CFF."""
 
+from pathlib import Path
+
 import pymupdf
 import pytest
 
 from reglyph_core.document.pdf.editor import EditStatus, PdfEditor
 from reglyph_core.document.pdf.font_codec import UnsupportedFont, load_codec
+from reglyph_core.fonts.substitute import _classify
 
 
 def make(fontname="tiro", text="Total 109,800 due"):
@@ -90,3 +93,34 @@ def test_other_non_embedded_type1_is_refused():
     doc.xref_set_key(xref, "BaseFont", "/Garamond")
     with pytest.raises(UnsupportedFont):
         load_codec(doc, xref, "tiro")
+
+
+def test_characters_a_font_cannot_get_are_drawn_by_a_substitute(tmp_path):
+    from reglyph_core.document.pdf.editor import Anchor
+    from reglyph_core.fonts.embed import FallbackFonts
+    from reglyph_core.fonts.index import FontIndex
+
+    songti = Path("/System/Library/Fonts/Supplemental/Songti.ttc")
+    if not songti.exists():
+        pytest.skip("Songti not installed")
+    (tmp_path / "fonts").mkdir()
+    (tmp_path / "fonts" / songti.name).symlink_to(songti)
+    index = FontIndex(tmp_path / "fonts.db", [tmp_path / "fonts"])
+    index.rebuild()
+    doc = make("tiro")
+    editor = PdfEditor(doc, FallbackFonts(doc, index))
+    line = editor.op_text(0, 0)
+    i = line.index("109,800")
+    out = editor.replace(Anchor(0, 0, i, i + 7, "109,800"), "壹万")
+    assert out.status == EditStatus.OK, out.detail
+    assert out.substituted and out.fallback_font == "STSongti-TC-Regular"
+    assert pymupdf.open("pdf", doc.tobytes())[0].get_text().replace("\n", "").strip() == "Total 壹万 due"
+    # nothing installed has this one: refused, with the reason
+    out = editor.replace(Anchor(0, editor.page_model(0).ops.__len__() - 1, 0, 1, " "), "\U000f0000")
+    assert out.status == EditStatus.MISSING_GLYPH and "no installed substitute" in out.detail
+
+
+@pytest.mark.parametrize("base, want", [("PMingLiU", ("serif", "TC")), ("SimHei", ("sans", "SC")),
+                                        ("DFKaiShu-SB-Estd-BF", ("kai", "TC")), ("Times-Roman", ("serif", "TC"))])
+def test_the_substitute_keeps_the_class_of_the_original(base, want):
+    assert _classify(base, wide=True) == want

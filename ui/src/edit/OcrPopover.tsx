@@ -61,6 +61,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   const [text, setText] = useState(line.text);
   const [layout, setLayout] = useState<LayoutName>("align_left");
   const [allowOverflow, setAllowOverflow] = useState(false);
+  const [ignoreStamp, setIgnoreStamp] = useState(false);  // the user judged there is no stamp here
   const [edit, setEdit] = useState<RasterPreviewResult | "busy" | "error" | null>(null);
   const [busy, setBusy] = useState(false);
   const composing = useRef(false);
@@ -77,7 +78,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
     let full: ReturnType<typeof setTimeout> | undefined;
     const preview = (draft: boolean) =>
       call("raster.preview", { doc_id: info.doc_id, page, line, text, layout, allow_overflow: allowOverflow,
-                               fonts: fontNames, draft }, { signal: abort.signal });
+                               ignore_stamp: ignoreStamp, fonts: fontNames, draft }, { signal: abort.signal });
     const failed = (e: unknown) => {
       if (!(e instanceof RpcError && e.code === ErrorCode.CANCELLED)) setEdit("error");
     };
@@ -95,13 +96,14 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
         .catch(failed);
     }, 250);
     return () => { clearTimeout(timer); clearTimeout(full); abort.abort(); };
-  }, [text, layout, allowOverflow, fonts]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [text, layout, allowOverflow, ignoreStamp, fonts]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function apply(acknowledge = false) {
     setBusy(true);
     try {
       const r = await call("raster.commit", { doc_id: info.doc_id, page, line, text, layout,
-                                              allow_overflow: allowOverflow, fonts: fontNames,
+                                              allow_overflow: allowOverflow, ignore_stamp: ignoreStamp,
+                                              fonts: fontNames,
                                               acknowledge_signature: acknowledge });
       if (r.status === "ok") onCommitted?.(r.changes);
       else setEdit({ status: r.status as RasterPreviewResult["status"], detail: r.detail, overflow_px: r.overflow_px,
@@ -231,8 +233,13 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
           </div>
           {typeof edit === "object" && edit && edit.status === "complex_background" &&
             <div className="row small status overflow">{t("rasterComplex")}</div>}
-          {typeof edit === "object" && edit && edit.status === "stamp" &&
-            <div className="row small status overflow">{t("rasterStamp")}</div>}
+          {typeof edit === "object" && edit && edit.status === "seal_text" &&
+            <div className="row small status overflow">{t("ocrSeal")}</div>}
+          {typeof edit === "object" && edit && edit.status === "stamp" && (<>
+            <div className="row small status overflow">{t("rasterStamp")}</div>
+            <div className="row small"><button onClick={() => setIgnoreStamp(true)}>{t("notAStamp")}</button></div>
+          </>)}
+          {ignoreStamp && <div className="row small muted">{t("stampIgnored")}</div>}
           {typeof edit === "object" && edit && edit.status === "overflow" && (<>
             <div className="row small status overflow">{t("rasterOverflow", { px: Math.round(edit.overflow_px) })}</div>
             <label className="row small"><input type="checkbox" checked={allowOverflow}

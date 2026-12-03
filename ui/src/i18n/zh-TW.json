@@ -1,6 +1,7 @@
 {
  "open": "開啟",
  "openTitle": "開啟 PDF 或圖片",
+  "closeFile": "關閉檔案",
  "fileFilter": "PDF 與圖片",
  "zoomIn": "放大",
  "zoomOut": "縮小",
@@ -32,7 +33,7 @@
  "layout_fit_box": "縮入原寬度",
  "numberMode": "數字：保留原格式",
  "willWrite": "將寫入：{text}",
- "statusMissing": "內嵌字型沒有這些字：{chars}。字型補位將在字型索引完成後提供。",
+ "statusMissing": "原字型沒有這些字：{chars}，本機也找不到可以代用的字型。（{detail}）",
  "statusOverflow": "比這一行的空間寬 {pt} pt。",
  "allowOverflow": "允許蓋到後面的文字",
  "statusConflict": "這段文字在選取後已改變，請重新選取。",
@@ -73,10 +74,12 @@
  "close": "關閉",
  "recognizePage": "辨識本頁",
  "recognizing": "正在辨識第 {n} 頁…",
+ "ocrSeal": "這是印章本身的內容，無法修改：改印章等於偽造蓋章。（判斷方式：紅色或藍色墨的字，且帶有印章外框。）",
  "ocrNone": "這裡沒有找到文字。",
  "ocrModelsMissing": "尚未安裝 OCR 模型。",
  "ocrPageDone": "第 {n} 頁：辨識出 {lines} 行",
  "onePage": "1 頁",
+ "fallbackSubstitute": "原字型缺字，且本機沒有可用的原字型，改用相近的 {font}，樣子可能和原文不同。",
  "fallbackFont": "內嵌字型缺少的字，改用本機安裝的 {font}。",
  "fontsTitle": "相似的本機字型",
  "fontsMatching": "搜尋中…",
@@ -124,5 +127,7 @@
  "updatesNotConfigured": "此版本無法自動更新。新版本發布於 GitHub Releases。",
  "updateFailed": "無法檢查更新：{msg}",
  "updateDownloading": "正在下載更新… {pct}%",
- "rasterStamp": "這段文字壓在印章下，不能修改。"
+ "rasterStamp": "偵測到這段文字可能壓在印章下。請自行確認：如果不是印章，可以繼續修改。",
+ "notAStamp": "不是印章，仍要修改",
+ "stampIgnored": "已略過印章檢查。套用前請看預覽，重疊的彩色圖案可能被一起改掉。"
 }

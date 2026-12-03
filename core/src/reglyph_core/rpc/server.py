@@ -16,8 +16,8 @@ from __future__ import annotations
 
 import concurrent.futures as cf
 import hashlib
-import math
 import json
+import math
 import multiprocessing as mp
 import os
 import sys
@@ -733,6 +733,8 @@ class Server:
         d, (s, base, _ranked, _bbox, _scale) = self._raster_args(p, ctx)
         ctx.check()
         base = self._with_donors(d, s, p.page, p.line, p.text, base, ctx)
+        if p.ignore_stamp:
+            base = dict(base, ignore_stamp=True)
         try:
             r = s.raster_preview(p.page, base, p.line.text, p.text, p.layout, p.allow_overflow, self.preview_dir,
                                  cancelled=ctx.cancelled, draft=p.draft)
@@ -750,6 +752,8 @@ class Server:
         if s.is_signed:
             s.signature_warning_acknowledged = True
         base = self._with_donors(d, s, p.page, p.line, p.text, base, ctx)
+        if p.ignore_stamp:
+            base = dict(base, ignore_stamp=True)
         res, rep = s.raster_commit(p.page, base, p.line.text, p.text, p.layout, p.allow_overflow)
         return P.RasterCommitResult(status=res["status"], detail=res.get("detail", ""),
                                     edit_id=res.get("edit_id"), overflow_px=res.get("overflow_px", 0.0),
@@ -934,19 +938,33 @@ class Server:
             with pymupdf.open(d.render_path) as doc:
                 if not doc[p.page].get_images():
                     return done(None, "native_text")  # plan section 5: no OCR on native PDF text
+        def answer(line, reason, cached=False):
+            # a seal's own content is not edited: say so instead of offering the line (or nothing)
+            check = ocr_worker.OcrJob(d.render_path, p.page, None, None, (mx, my))
+            if self._wait(self._ocr().submit(ocr_worker.seal_check, check, line and line["quad"]), ctx):
+                return done(None, "seal", cached)
+            if line is not None and not cached:
+                d.script.add(line["text"])
+            return done(line, reason, cached)
+
         cache = self._ocr_cache_path(d, p.page, models.id)  # a whole-page result may exist
         if cache.exists():
             for ln in _json.loads(cache.read_text("utf-8"))["lines"]:
                 if _contains(ln["quad"], (p.x, p.y)):
-                    return done(ln, "ok", cached=True)
+                    return answer(ln, "ok", cached=True)
         band = 72.0  # detect in a band one inch above and below; recognise only the clicked line
         job = ocr_worker.OcrJob(d.render_path, p.page, (0.0, my - band, w, my + band), None, (mx, my))
         res = self._wait(self._ocr().submit(ocr_worker.run, job), ctx)
-        if not res["lines"]:
-            return done(None, "no_text")
-        line = res["lines"][0]
-        d.script.add(line["text"])
-        return done(line, "ok")
+        line = res["lines"][0] if res["lines"] else None
+        if line is None or _tilt(line["quad"]) > AT_MAX_TILT_DEG:
+            # a slanted line leaves the band and comes back cut short, or not at
+            # all: read the whole page (cached for the next click)
+            self._ocr_page_to(d, d.render_path, p.page, cache, ctx)
+            whole = _json.loads(cache.read_text("utf-8"))["lines"]
+            line = next((ln for ln in whole if _contains(ln["quad"], (p.x, p.y))), line)
+        if line is None:
+            return answer(None, "no_text")
+        return answer(line, "ok")
 
     def _prune_previews(self, keep: int = 40) -> None:
         files = sorted(self.preview_dir.glob("preview_*.png"), key=lambda f: f.stat().st_mtime)
@@ -1022,6 +1040,15 @@ class Server:
 
 
 _DEFERRED = object()
+
+
+AT_MAX_TILT_DEG = 3.0  # a clicked line steeper than this is read again from the whole page
+
+
+def _tilt(quad) -> float:
+    """How far a line's top edge is from level, in degrees."""
+    (x0, y0), (x1, y1) = quad[0], quad[1]
+    return math.degrees(math.atan2(abs(y1 - y0), abs(x1 - x0)))
 
 
 def _contains(quad, pt) -> bool:

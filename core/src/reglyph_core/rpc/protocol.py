@@ -230,6 +230,7 @@ class EditCheck(Model):
     overflow_pt: float
     missing: list[str]
     fallback_font: str = Field("", description="installed font supplying glyphs the embedded subset lacks")
+    substituted: bool = Field(False, description="the fallback font is a stand-in, not the original's own")
 
 
 class PreviewResult(EditCheck):
@@ -305,6 +306,7 @@ class ReplaceOutcome(Model):
     detail: str
     text: str
     fallback_font: str = ""
+    substituted: bool = False
     edit_id: str | None = None
 
 
@@ -388,7 +390,7 @@ class OcrAtParams(Model):
     y: float
 
 
-OcrAtReason = Literal["ok", "no_text", "native_text", "models_missing"]
+OcrAtReason = Literal["ok", "no_text", "native_text", "models_missing", "seal"]  # seal: a seal's own content
 
 
 class OcrAtResult(Model):
@@ -487,6 +489,8 @@ class RasterEditParams(Model):
     layout: LayoutName = "align_left"
     allow_overflow: bool = False
     fonts: list[str] = Field(default_factory=list, description="font candidates; empty = match first")
+    ignore_stamp: bool = Field(False, description="the user judged that no stamp or seal covers the text "
+                                                  "(the check is a guess): edit anyway")
 
 
 class RasterPreviewParams(RasterEditParams):
@@ -498,7 +502,8 @@ class RasterCommitParams(RasterEditParams):
     acknowledge_signature: bool = False
 
 
-RasterStatus = Literal["ok", "overflow", "complex_background", "stamp"]  # stamp: the text lies under a seal
+# stamp: the text lies under a seal; seal_text: it is the seal's own content
+RasterStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_text"]
 
 
 class RasterPreviewResult(Model):

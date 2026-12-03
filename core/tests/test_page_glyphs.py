@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 import pytest
 
-from reglyph_core.render.raster_edit import LineGeometry, _donor_alpha, apply, donor_glyphs
+from reglyph_core.render.raster_edit import Ink, LineGeometry, _donor_alpha, _ink_gray, apply, donor_glyphs
 from reglyph_core.render.text_renderer import FaceRef, RenderParams, composite, render
 
 from .test_raster_phase6 import SANS, ok, write_png
@@ -218,3 +218,138 @@ def test_new_digits_are_the_lines_own_even_when_the_font_fits():
     for i in (2, 3, 4):  # 9 , 8 stay exactly as they were
         cols = slice(int(xs[i]) + 1, int(xs[i + 1]) - 1)
         assert np.abs(out[:, cols].astype(int) - img[:, cols].astype(int)).max() <= 2
+
+
+@pytest.mark.parametrize("stray_y", [2, -1])  # a speck above the digit; ink cut off by the window
+def test_a_donor_digit_leaves_stray_ink_above_it_behind(stray_y):
+    img = np.full((60, 80, 3), 255, np.uint8)
+    img[24:40, 30:34] = 20  # the digit: 16 pixels tall
+    img[17 + stray_y:19 + stray_y, 30:33] = 90  # not part of it
+    quad = [[26, 20], [40, 20], [40, 42], [26, 42]]
+    got = donor_glyphs(img, [(quad, [("4", (28, 20, 38, 42), 0.99)])], {"4"})["4"]
+    assert got["ink_h"] == 16
+
+
+def test_a_much_smaller_donor_is_not_blown_up():
+    """A digit from small print would turn to a blur at this size: the font draws it."""
+    p = RenderParams(FaceRef(str(TIMES)), 40, color=(30, 30, 30))
+    img = composite(np.full((140, 400, 3), 245, np.uint8), render("3%", p), p, (60.3, 90.5))
+    r = render("3%", p)
+    xs = [60.3 + x for x in (*r.char_x, r.advance)]
+    chars = [(c, (xs[i], 55, xs[i + 1], 100), 0.99) for i, c in enumerate("3%")]
+    geo = LineGeometry(((xs[0], 55), (xs[-1], 55), (xs[-1], 100), (xs[0], 100)), chars)
+    small = np.full((60, 80, 3), 255, np.uint8)
+    small[24:34, 30:33] = 20  # a 10-pixel digit
+    donors = donor_glyphs(small, [([[26, 20], [38, 20], [38, 38], [26, 38]], [("4", (28, 20, 36, 38), 0.99)])], {"4"})
+    out, got = apply(img, geo, "3%", "4%", p, (60.3, 90.5), "align_left", donors=donors)
+    _, plain = apply(img, geo, "3%", "4%", p, (60.3, 90.5), "align_left")
+    assert out.status == "ok" and np.array_equal(got, plain)
+
+
+@pytest.mark.parametrize("face", [TIMES, SANS])  # the fitted font itself, and a substitute
+def test_a_borrowed_glyph_of_the_wrong_height_is_not_drawn(face):
+    """Whatever the donor holds, the new digit comes out as tall as the old one."""
+    import base64
+
+    true = RenderParams(FaceRef(str(TIMES)), 40, color=(30, 30, 30))
+    img = composite(np.full((140, 400, 3), 245, np.uint8), render("3%", true), true, (60.3, 90.5))
+    r = render("3%", true)
+    xs = [60.3 + x for x in (*r.char_x, r.advance)]
+    chars = [(c, (xs[i], 55, xs[i + 1], 100), 0.99) for i, c in enumerate("3%")]
+    geo = LineGeometry(((xs[0], 55), (xs[-1], 55), (xs[-1], 100), (xs[0], 100)), chars)
+    bad = np.zeros((31, 16), np.uint8)
+    bad[1:3, 4:9] = 200  # a speck ...
+    bad[18:30, 3:13] = 255  # ... over a glyph less than half the height claimed
+    donors = {"4": {"png": base64.b64encode(cv2.imencode(".png", bad)[1].tobytes()).decode(),
+                    "line_h": 45.0, "ink_h": 29}}
+    fitted = true.with_(face=FaceRef(str(face)))
+    out, got = apply(img, geo, "3%", "4%", fitted, (60.3, 90.5), "align_left", donors=donors)
+    assert out.status == "ok"
+
+    def height(im):  # the tallest unbroken stretch of inked rows: a speck apart does not count
+        on = (cv2.cvtColor(im[40:110, int(xs[0]):int(xs[1]) - 1], cv2.COLOR_BGR2GRAY) < 140).any(axis=1)
+        best = run = 0
+        for v in on:
+            run = run + 1 if v else 0
+            best = max(best, run)
+        return best
+
+    assert abs(height(got) - height(img)) <= 0.15 * height(img)
+
+
+def test_a_digit_copied_from_over_a_colored_stamp_leaves_the_color_behind():
+    p = RenderParams(FaceRef(str(TIMES)), 40, color=(0, 0, 0))
+    r = render("6345", p)
+    clean = composite(np.full((140, 400, 3), 255, np.uint8), r, p, (60.3, 90.5))
+    xs = [60.3 + x for x in (*r.char_x, r.advance)]
+    stamp = np.full_like(clean, 255)
+    cv2.line(stamp, (int(xs[0]) + 3, 40), (int(xs[0]) + 12, 100), (178, 178, 255), 9)  # pink, under the 6
+    img = np.minimum(clean, stamp)
+    chars = [(c, (xs[i], 55, xs[i + 1], 100), 0.99) for i, c in enumerate("6345")]
+    geo = LineGeometry(((xs[0], 55), (xs[-1], 55), (xs[-1], 100), (xs[0], 100)), chars)
+    out, got = apply(img, geo, "6345", "6346", p, (60.3, 90.5), "align_left", span=True, ignore_stamp=True)
+    assert out.status == "ok" and out.banked >= 1
+    cell = cv2.cvtColor(got[55:100, int(xs[3]) + 1:int(xs[4]) + 4], cv2.COLOR_BGR2GRAY)
+    ideal = composite(np.full((140, 400, 3), 255, np.uint8), render("6346", p), p, (60.3, 90.5))
+    paper = cv2.dilate((cv2.cvtColor(ideal, cv2.COLOR_BGR2GRAY) < 250).astype(np.uint8), np.ones((5, 5), np.uint8))
+    around = cell[paper[55:100, int(xs[3]) + 1:int(xs[4]) + 4] == 0]
+    assert around.min() > 240  # no gray patch where the new digit stands on clean paper
+
+
+@pytest.mark.parametrize("art", ["line_above", "pink_beside", "pink_behind"])
+def test_colored_art_around_text_is_not_taken_for_a_stamp(art):
+    """A coloured rule or a pale watermark near the digits must not block the edit."""
+    p = RenderParams(FaceRef(str(TIMES)), 40, color=(0, 0, 0))
+    r = render("6345", p)
+    img = composite(np.full((140, 400, 3), 255, np.uint8), r, p, (60.3, 90.5))
+    xs = [60.3 + x for x in (*r.char_x, r.advance)]
+    over = np.full_like(img, 255)
+    if art == "line_above":
+        cv2.line(over, (0, 51), (399, 51), (40, 40, 220), 3)
+    elif art == "pink_beside":
+        cv2.line(over, (int(xs[4]) + 4, 30), (int(xs[4]) + 4, 120), (170, 170, 255), 4)
+    else:
+        cv2.line(over, (int(xs[2]), 40), (int(xs[3]), 100), (178, 178, 255), 7)
+    img = np.minimum(img, over)
+    chars = [(c, (xs[i], 55, xs[i + 1], 100), 0.99) for i, c in enumerate("6345")]
+    geo = LineGeometry(((xs[0], 55), (xs[-1], 55), (xs[-1], 100), (xs[0], 100)), chars)
+    out, _ = apply(img, geo, "6345", "6346", p, (60.3, 90.5), "align_left", span=True)
+    assert out.status != "stamp", out.detail
+
+
+@pytest.mark.parametrize("angle", [20, 40])
+def test_clicking_a_slanted_line_reads_all_of_it(tmp_path, angle):
+    p = RenderParams(FaceRef(str(TIMES)), 56, color=(20, 20, 20))
+    page = composite(np.full((900, 1100, 3), 255, np.uint8), render("QS-36309945", p), p, (380.3, 470.5))
+    img = cv2.warpAffine(page, cv2.getRotationMatrix2D((550, 450), angle, 1), (1100, 900),
+                         borderValue=(255, 255, 255))
+    png = write_png(tmp_path / "slant.png", img)
+    c = Client(tmp_path / "cache" / "tiles")
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        info = ok(c.call("session.open", path=str(png)))
+        k = info["pages"][0]["w"] / 1100
+        r = ok(c.call("ocr.at", doc_id=info["doc_id"], page=0, x=550 * k, y=450 * k, timeout=300))
+        assert r["line"] and "36309945" in r["line"]["text"], r
+    finally:
+        c.close()
+
+
+def test_print_that_is_a_sliver_of_the_crop_is_still_read_through_a_stamp():
+    img = np.full((200, 600, 3), 255, np.uint8)
+    img[:, 80:200] = (178, 178, 255)  # a pink stamp: a fifth of the crop
+    img[90:110, 150:210] = 0  # black print: one percent of it
+    gray = _ink_gray(img)
+    assert gray[40, 120] == 255 and gray[100, 170] == 0
+    img[90:110, 150:210] = (200, 60, 20)  # coloured print keeps its own levels
+    assert _ink_gray(img)[100, 170] < 100
+
+
+def test_a_font_drawn_digit_on_a_clean_image_gets_no_grain(tmp_path):
+    p = RenderParams(FaceRef(str(TIMES)), 60, color=(0, 0, 0), blur_sigma=1.0)
+    img = composite(np.full((140, 620, 3), 255, np.uint8), render("QS-3630945", p), p, (40.3, 95.5))
+    crop = img[30:120, 30:420]
+    ink = (cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) < 128).astype(np.uint8) * 255
+    assert Ink(crop, ink, np.full(ink.shape, 255, np.uint8), 1, strokes=ink > 0).grain == 0.0
+    noisy = np.clip(crop + np.random.default_rng(0).normal(0, 6, crop.shape[:2])[..., None], 0, 255).astype(np.uint8)
+    assert Ink(noisy, ink, np.full(ink.shape, 255, np.uint8), 1, strokes=ink > 0).grain > 2.0
