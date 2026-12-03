@@ -90,3 +90,21 @@ def test_the_document_is_not_changed(pipe):
     before = img.copy()
     pipe.run(img)
     assert np.array_equal(img, before)
+
+
+def test_the_app_reads_through_a_seal(tmp_path):
+    """The app's own path (session.open, ocr.page in the OCR worker)."""
+    from .test_raster_phase6 import write_png
+    from .test_rpc import Client
+
+    png = write_png(tmp_path / "quote.png", page(RED))
+    c = Client(tmp_path / "cache")
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        doc = c.call("session.open", path=str(png))["result"]["doc_id"]
+        lines = c.call("ocr.page", doc_id=doc, page=0, timeout=180)["result"]["lines"]
+        got = [ln["text"].replace(" ", "") for ln in lines]
+        assert "統一編號53712849" in got and not any("專用章" in t for t in got)
+        assert png.read_bytes() == write_png(tmp_path / "again.png", page(RED)).read_bytes()  # file untouched
+    finally:
+        c.close()
