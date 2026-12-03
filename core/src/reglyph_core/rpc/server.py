@@ -696,10 +696,14 @@ class Server:
             raise RpcFailure(ErrorCode.UNSUPPORTED, "this page has no image text to edit")
         return d, rf
 
-    def rpc_raster_preview(self, p: P.RasterEditParams, ctx: RequestContext):
+    def rpc_raster_preview(self, p: P.RasterPreviewParams, ctx: RequestContext):
         d, (s, base, _ranked, _bbox, _scale) = self._raster_args(p, ctx)
         ctx.check()
-        r = s.raster_preview(p.page, base, p.line.text, p.text, p.layout, p.allow_overflow, self.preview_dir)
+        try:
+            r = s.raster_preview(p.page, base, p.line.text, p.text, p.layout, p.allow_overflow, self.preview_dir,
+                                 cancelled=ctx.cancelled, draft=p.draft)
+        except InterruptedError:
+            raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
         self._prune_previews()
         rect = r.pop("rect", None)
         return P.RasterPreviewResult(**r, rect=list(rect) if rect else None)

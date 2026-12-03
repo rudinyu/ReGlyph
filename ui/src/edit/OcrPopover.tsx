@@ -70,15 +70,31 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
       if (text === line.text) setEdit(null);
       return;
     }
+    // A quick draft first, then (if the text stays the same) the full-quality
+    // preview, which is also what committing reuses. Each keystroke cancels
+    // whatever is still running; the core stops it part-way.
     const abort = new AbortController();
+    let full: ReturnType<typeof setTimeout> | undefined;
+    const preview = (draft: boolean) =>
+      call("raster.preview", { doc_id: info.doc_id, page, line, text, layout, allow_overflow: allowOverflow,
+                               fonts: fontNames, draft }, { signal: abort.signal });
+    const failed = (e: unknown) => {
+      if (!(e instanceof RpcError && e.code === ErrorCode.CANCELLED)) setEdit("error");
+    };
     const timer = setTimeout(() => {
       setEdit((e) => (e === null || e === "error" ? "busy" : e));
-      call("raster.preview", { doc_id: info.doc_id, page, line, text, layout, allow_overflow: allowOverflow,
-                               fonts: fontNames }, { signal: abort.signal })
-        .then((r) => { if (!abort.signal.aborted) setEdit(r); })
-        .catch((e) => { if (!(e instanceof RpcError && e.code === ErrorCode.CANCELLED)) setEdit("error"); });
+      preview(true)
+        .then((r) => {
+          if (abort.signal.aborted) return;
+          setEdit(r);
+          if (r.status !== "ok") return; // a refusal does not change with quality
+          full = setTimeout(() => {
+            preview(false).then((f) => { if (!abort.signal.aborted) setEdit(f); }).catch(failed);
+          }, 400);
+        })
+        .catch(failed);
     }, 250);
-    return () => { clearTimeout(timer); abort.abort(); };
+    return () => { clearTimeout(timer); clearTimeout(full); abort.abort(); };
   }, [text, layout, allowOverflow, fonts]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function apply(acknowledge = false) {
