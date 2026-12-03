@@ -11,8 +11,11 @@ Textured backgrounds (paper patterns) do not fit a plane. They are repaired
 like a clone stamp with a healing brush (``clone_fill``): each piece of old
 text is covered with a clean patch of the same shape from beside, above or
 below it, chosen so the texture continues across its edge, then shifted to
-the surrounding brightness. When no clean patch with the same texture
-exists (photos, busy areas), the edit is refused rather than smeared.
+the surrounding brightness. When no single patch fits (irregular blotches,
+photo backgrounds), the hole is filled with PatchMatch (``patchmatch.fill``,
+content-aware fill built from many small pieces of the surrounding
+background). When even that does not continue the texture, the edit is
+refused rather than smeared.
 """
 
 from __future__ import annotations
@@ -21,6 +24,8 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
+
+from . import patchmatch
 
 COMPLEX_STD = 14.0  # background spread (gray levels) above which the background is "complex"
 MIN_SAMPLES = 60
@@ -96,14 +101,135 @@ def erase(img: np.ndarray, region: np.ndarray, ink: np.ndarray, line_h: float, s
     try:
         bg = fit_background(img, samples)
     except ComplexBackground:
-        return clone_fill(img, target, busy, line_h)
+        return textured_fill(img, target, busy, line_h, seed, ink)
     if _patterned(img, samples, bg):
         # a plane plus grain would leave a flat hole in a woven or printed pattern
         try:
-            return clone_fill(img, target, busy, line_h)
+            return textured_fill(img, target, busy, line_h, seed, ink)
         except ComplexBackground:
             pass
     return fill(img, target, bg, seed)
+
+
+def textured_fill(img: np.ndarray, target: np.ndarray, busy: np.ndarray, line_h: float, seed: int,
+                  ink: np.ndarray | None = None) -> np.ndarray:
+    """A clone stamp first (whole patches keep the texture exactly); where no
+    patch fits, PatchMatch."""
+    try:
+        return clone_fill(img, target, busy, line_h)
+    except ComplexBackground:
+        if ink is not None:
+            busy = cv2.bitwise_and(busy, cv2.bitwise_not(_paper_specks(ink, target, line_h, busy)))
+        return patch_fill(img, target, busy, line_h, seed)
+
+
+def _paper_specks(ink: np.ndarray, target: np.ndarray, line_h: float, busy: np.ndarray) -> np.ndarray:
+    """The busy area of small dark specks above or below the text line: dark
+    spots of the paper's own texture that the ink threshold caught. As
+    PatchMatch sources they keep the fill as dark and blotchy as the paper
+    (left out, only the paper's light parts would be copied)."""
+    ys = np.nonzero(target.any(axis=1))[0]
+    if not len(ys):
+        return np.zeros_like(busy)
+    top, bottom = int(ys.min()), int(ys.max())
+    n, lab, stats, _ = cv2.connectedComponentsWithStats((ink > 0).astype(np.uint8), connectivity=8)
+    small = (0.25 * line_h) ** 2
+    specks = np.zeros(ink.shape, np.uint8)
+    for k in range(1, n):
+        x, y, w, h, a = stats[k]
+        if a < small and (y + h < top or y > bottom):
+            specks[lab == k] = 255
+    if not specks.any():
+        return specks
+    grow = cv2.dilate(specks, np.ones((9, 9), np.uint8))
+    # only where no other ink is near
+    others = cv2.dilate(cv2.bitwise_and(ink, cv2.bitwise_not(specks)), np.ones((9, 9), np.uint8))
+    return cv2.bitwise_and(cv2.bitwise_and(grow, busy), cv2.bitwise_not(others))
+
+
+PM_THICK = 0.2  # hole depth (distance to its edge, in line heights) beyond any pen stroke and halo
+PM_MAX_THICK_AREA = 0.05  # area that deep, in square line heights: stroke junctions only
+PM_MAX_COST = 1.25  # RMS patch difference over the background's own patch-to-patch difference
+PM_MAX_STAT_DIFF = 0.4  # filled vs surrounding texture: relative difference of structure
+
+
+def patch_fill(img: np.ndarray, target: np.ndarray, busy: np.ndarray, line_h: float, seed: int) -> np.ndarray:
+    """Content-aware fill (PatchMatch) of ``target`` from the clean background
+    within a few line heights. Raises ComplexBackground when the result does
+    not continue the texture: patches inside the hole differ from their
+    sources more than clean background patches differ from each other, or the
+    filled area is flatter or busier than its surroundings."""
+    ys, xs = np.nonzero(target)
+    if not len(xs):
+        return img.copy()
+    H, W = img.shape[:2]
+    m = int(round(2 * line_h)) + 2 * patchmatch.PATCH_R
+    y0, y1 = max(0, int(ys.min()) - m), min(H, int(ys.max()) + 1 + m)
+    x0, x1 = max(0, int(xs.min()) - m), min(W, int(xs.max()) + 1 + m)
+    win = img[y0:y1, x0:x1]
+    hole = target[y0:y1, x0:x1] > 0
+    avoid = (busy[y0:y1, x0:x1] > 0) & ~hole
+    depth = cv2.distanceTransform(hole.astype(np.uint8), cv2.DIST_L2, 3)
+    thick = float((depth > PM_THICK * line_h).sum()) / (line_h * line_h)
+    if thick > PM_MAX_THICK_AREA:
+        # pen strokes (plus the halo) are thin; a thick "ink" blob is the
+        # background's own dark structure, which a fill would wipe out
+        raise ComplexBackground("the background has dark areas that cannot be told apart from the text")
+    try:
+        filled, rms = patchmatch.fill(win, hole, avoid, seed)
+    except patchmatch.NoSource as e:
+        raise ComplexBackground(str(e)) from None
+    ref = _patch_spread(win, ~(hole | avoid), seed)
+    if rms > PM_MAX_COST * ref:
+        raise ComplexBackground("the background is textured and cannot be continued across the text")
+    if not _same_structure(filled, hole, avoid, line_h):
+        raise ComplexBackground("the background is textured and cannot be continued across the text")
+    out = img.copy()
+    out[y0:y1, x0:x1] = filled
+    return out
+
+
+def _patch_spread(img: np.ndarray, clean: np.ndarray, seed: int) -> float:
+    """Typical RMS difference between a clean patch and its nearest clean
+    neighbour patch a little way off: how alike the background is with
+    itself, the yardstick for a fill's patch differences."""
+    r = patchmatch.PATCH_R
+    k = np.ones((2 * r + 1, 2 * r + 1), np.uint8)
+    ok = cv2.erode(clean.astype(np.uint8), k, borderValue=0) > 0
+    pts = np.argwhere(ok)
+    if len(pts) < 20:
+        return 1.0
+    rng = np.random.default_rng(seed ^ 0x5EED)
+    pts = pts[rng.choice(len(pts), min(300, len(pts)), replace=False)]
+    f = img.astype(np.float32)
+    best = np.full(len(pts), np.inf, np.float32)
+    cands = np.argwhere(ok)
+    # best of a few hundred random clean partners, at least a patch width away
+    for _ in range(200):
+        q = cands[rng.integers(0, len(cands), len(pts))]
+        far = np.abs(q - pts).max(1) > 2 * r
+        d = np.zeros(len(pts), np.float32)
+        for dy, dx in patchmatch.OFFS:
+            e = f[pts[:, 0] + dy, pts[:, 1] + dx] - f[q[:, 0] + dy, q[:, 1] + dx]
+            d += (e * e).sum(-1)
+        d /= len(patchmatch.OFFS)
+        best = np.where(far, np.minimum(best, d), best)
+    best = best[np.isfinite(best)]
+    return float(np.sqrt(np.median(best))) if len(best) else 1.0
+
+
+def _same_structure(img: np.ndarray, hole: np.ndarray, avoid: np.ndarray, line_h: float) -> bool:
+    """The filled area has about the surroundings' texture: the spread of the
+    image after removing its smooth trend, inside vs around the hole."""
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32) if img.ndim == 3 else img.astype(np.float32)
+    trend = cv2.GaussianBlur(gray, (0, 0), max(2.0, line_h / 3))
+    detail = gray - trend
+    ring = cv2.dilate(hole.astype(np.uint8), np.ones((int(line_h) | 1, int(line_h) | 1), np.uint8)) > 0
+    ring &= ~hole & ~avoid
+    if hole.sum() < 30 or ring.sum() < 30:
+        return True
+    a, b = float(detail[hole].std()), float(detail[ring].std())
+    return abs(a - b) <= PM_MAX_STAT_DIFF * max(b, 1.0)
 
 
 PATTERN_MIN = 3.0  # gray levels of background structure (after smoothing away the grain)
