@@ -110,7 +110,9 @@ class Ink:
         sd = float(f.std()) or 1.0
         return n * (self.grain / sd)
 
-    def draw_alpha(self, out: np.ndarray, alpha: np.ndarray, x: int, y: int, color) -> np.ndarray:
+    def draw_alpha(self, out: np.ndarray, alpha: np.ndarray, x: int, y: int, color,
+                   copied: bool = False) -> np.ndarray:
+        """``copied``: the alpha was cut from the image and carries its own grain."""
         h, w = alpha.shape
         H, W = out.shape[:2]
         x0, y0, x1, y1 = max(0, x), max(0, y), min(W, x + w), min(H, y + h)
@@ -120,7 +122,7 @@ class Ink:
         reg = out[y0:y1, x0:x1].astype(np.float32)
         ratio = np.clip(np.array(color, np.float32) / np.maximum(self.paper, 1.0), 0, 1.5)
         res = reg * (1 - a * (1 - ratio))  # multiply: the paper under the ink stays
-        if self.grain > 0.5:
+        if self.grain > 0.5 and not copied:
             res += self._noise(res.shape[:2])[..., None] * a
         out[y0:y1, x0:x1] = np.clip(res, 0, 255).astype(np.uint8)
         return out
@@ -184,6 +186,17 @@ def _pen(origin: tuple[float, float], d: float, rotation_deg: float) -> tuple[fl
     (the renderer rotates counter-clockwise around the baseline start)."""
     a = math.radians(rotation_deg)
     return origin[0] + d * math.cos(a), origin[1] - d * math.sin(a)
+
+
+def _level(quad: np.ndarray, p: RenderParams, origin: tuple[float, float]):
+    """A level line fitted with a tilt under one pixel over its width: take it
+    as level (baseline kept at mid-line). Such a tilt is noise of the fit, yet
+    it rounds a glyph copied along the line up or down by a whole pixel."""
+    dx, dy = float(quad[1][0] - quad[0][0]), float(quad[1][1] - quad[0][1])
+    rise = math.sin(math.radians(p.rotation_deg)) * dx
+    if abs(dy) >= 0.5 or not 0 < abs(rise) < 1:
+        return p, origin
+    return p.with_(rotation_deg=0.0), (origin[0], origin[1] - rise / 2)
 
 
 def _ink(crop: np.ndarray, rows: slice | None = None) -> np.ndarray:
@@ -251,6 +264,50 @@ DONOR_MIN_CONF = 0.85
 LINE_DONOR_MIN_CONF = 0.5  # the same line: the right typeface even when the reading is less certain
 
 
+def _drop_neighbours(alpha: np.ndarray, strip: np.ndarray, window: tuple[int, int], paper: float, dark: float,
+                     chars, k: int, lh: float) -> None:
+    """Clear from ``alpha`` (a donor's window) the neighbours' ink that reaches
+    into it. OCR boxes drift, so a window out to a neighbour's centre can take
+    half of that glyph, and print set closer than the dot spacing leaves no gap
+    wide enough to split it off. Only pieces crossing the window's edge are
+    looked at (dots wholly inside it stay): one belongs to the nearest box
+    centre; one joining this glyph to a neighbour is cut at its thinnest
+    column between them."""
+    c0, c1 = window
+    w0, w1 = int(max(0, c0 - lh)), int(min(strip.shape[1], c1 + lh))
+    gray = cv2.cvtColor(strip[:, w0:w1], cv2.COLOR_BGR2GRAY).astype(np.float32)
+    mask = (paper - gray) / (paper - dark) > 0.3
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    centre = lambda j: (chars[j][1][0] + chars[j][1][2]) / 2 - w0  # noqa: E731
+    own = centre(k)
+    others = [centre(j) for j in (k - 1, k + 1) if 0 <= j < len(chars) and not chars[j][0].isspace()]
+    drop = np.zeros(mask.shape, bool)
+    for m in range(1, n):
+        x, _, w, _, _ = stats[m]
+        if not others or (x >= c0 - w0 and x + w <= c1 - w0):
+            continue
+        piece = labels == m
+        joined = [c for c in others if x <= c < x + w] if x <= own < x + w else []
+        if not joined:
+            mid = x + w / 2
+            if min(abs(mid - c) for c in others) < abs(mid - own):
+                drop |= piece
+            continue
+        colsum = piece.sum(axis=0)
+        for c in joined:
+            lo, hi = sorted((c, own))
+            a, b = int(max(0, lo + (hi - lo) / 4)), int(min(len(colsum), hi - (hi - lo) / 4 + 1))
+            if b <= a:
+                continue
+            cut = a + int(np.argmin(colsum[a:b]))
+            side = slice(0, cut + 1) if c < own else slice(cut, None)
+            drop[:, side] |= piece[:, side]
+    if not drop.any():
+        return
+    near = cv2.dilate(drop.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0  # with their soft edges
+    alpha[(near & ~(mask & ~drop))[:, c0 - w0:c1 - w0]] = 0
+
+
 def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = DONOR_MIN_CONF) -> dict[str, dict]:
     """Glyphs for characters a line does not have, cut from other lines of the
     same page (the document's own print head or typeface beats any font).
@@ -287,6 +344,7 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
                 continue
             alpha = np.clip((paper - gray) / (paper - dark), 0, 1)
             alpha[alpha < 0.12] = 0
+            _drop_neighbours(alpha, pixels[r0:r1], (c0, c1), paper, dark, chars, k, lh)
             on = alpha > 0.3
             # runs of inked columns, split at gaps wider than a dot spacing
             # (dot-matrix glyphs are dots: columns, not connected pieces, hold
@@ -717,7 +775,7 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             h, w = alpha.shape
             ax, ay = int(round(pen_x + dx)), int(round(base_y + dy))
             if 0 <= ax and 0 <= ay and ax + w <= out.shape[1] and ay + h <= out.shape[0]:
-                out = inkpen.draw_alpha(out, alpha, ax, ay, p.color)
+                out = inkpen.draw_alpha(out, alpha, ax, ay, p.color, copied=True)
                 banked += 1
                 continue
         if donors and ch in donors:
@@ -728,7 +786,7 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             cx = centre if centre is not None else old_cx
             bottom = base_y + ink_bottom(render(ch, p))
             ax, ay = int(round(cx - (l_ + r_) / 2)), int(round(bottom - b_))
-            out = inkpen.draw_alpha(out, alpha, ax, ay, p.color)
+            out = inkpen.draw_alpha(out, alpha, ax, ay, p.color, copied=True)
             banked += 1
             continue
         q = calibrated(ch)
@@ -773,6 +831,8 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
         own = donor_glyphs(pixels, [(geo.quad, geo.chars)], same, LINE_DONOR_MIN_CONF) if same else {}
         if own:
             donors = {**(donors or {}), **own}
+    if span:
+        p, origin = _level(q, p, origin)
     old = render(old_text, p)
     old_w = old.advance
     new_w = render(new_text, p).advance
@@ -892,7 +952,7 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
             ax, ay = int(round(cx + dx)), int(round(cy + dy))
             h, w = alpha.shape
             if 0 <= ax and 0 <= ay and ax + w <= out.shape[1] and ay + h <= out.shape[0]:
-                out = inkpen.draw_alpha(out, alpha, ax, ay, p.color)
+                out = inkpen.draw_alpha(out, alpha, ax, ay, p.color, copied=True)
                 banked += 1
                 continue
         r = render(ch, q2)
@@ -905,7 +965,7 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
                 alpha, l_, t_, r_, b_ = _donor_alpha(donors[ch], float(rows[-1] - rows[0] + 1))
                 gx = cx - r.origin[0] + (cols[0] + cols[-1] + 1) / 2
                 gb = cy - r.origin[1] + rows[-1] + 1
-                out = inkpen.draw_alpha(out, alpha, int(round(gx - (l_ + r_) / 2)), int(round(gb - b_)), p.color)
+                out = inkpen.draw_alpha(out, alpha, int(round(gx - (l_ + r_) / 2)), int(round(gb - b_)), p.color, copied=True)
                 banked += 1
                 continue
         out = inkpen.draw(out, r, q2, (cx, cy))
