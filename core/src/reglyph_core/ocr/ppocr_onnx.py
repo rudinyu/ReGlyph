@@ -27,7 +27,7 @@ REC_H, REC_MIN_W = 48, 320
 CTC_STRIDE = 8  # input pixels per output frame (48x320 -> 40 frames)
 # Punctuation whose per-frame probabilities are kept with each result: the
 # pipeline restores marks the greedy decode dropped (see pipeline.restore_punct).
-PUNCT_CLASSES = ("、", "。", "，")
+PUNCT_CLASSES = ("、", "。", "，", ",")  # CJK marks first (pipeline.CJK_PUNCT), then the ASCII comma
 
 
 @dataclass(frozen=True)
