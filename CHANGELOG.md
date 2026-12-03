@@ -15,7 +15,7 @@ The first release: the plan's MVP (architecture plan section 13, phases 1–10).
 
 ### Image edits
 - Only the characters that change are erased and redrawn; the rest of the line keeps the scan's own pixels. Same-length edits (numbers) are replaced slot by slot at the old glyphs' positions, sizes, colour and blur, measured from the image.
-- New text is blended like ink on paper (multiply) with the image's own grain; textured paper is repaired by cloning clean patches from beside the text; text under a stamp or seal is not changed.
+- New text is blended like ink on paper (multiply) with the image's own grain; textured paper is repaired by cloning clean patches from beside the text, and where no single patch fits (irregular blotches) by content-aware fill (PatchMatch, no AI model); text under a stamp or seal is not changed.
 - OCR of image documents runs at their own resolution (it ran on a ~3x upscaled copy); neighbouring table cells are split into separate lines, words set with wide letter spacing stay whole.
 
 ### Fixed
