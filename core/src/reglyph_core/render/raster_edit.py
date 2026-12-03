@@ -248,9 +248,10 @@ def _bank(crop, ink, geo: LineGeometry, old_text, p: RenderParams, origin, off, 
 
 
 DONOR_MIN_CONF = 0.85
+LINE_DONOR_MIN_CONF = 0.5  # the same line: the right typeface even when the reading is less certain
 
 
-def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str]) -> dict[str, dict]:
+def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = DONOR_MIN_CONF) -> dict[str, dict]:
     """Glyphs for characters a line does not have, cut from other lines of the
     same page (the document's own print head or typeface beats any font).
 
@@ -271,7 +272,7 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str]) -> dict[str, dict]
         ys = q[:, 1]
         r0, r1 = int(max(0, ys.min() - 0.15 * lh)), int(min(H, ys.max() + 0.15 * lh))
         for k, (ch, box, conf) in enumerate(chars):
-            if ch not in wanted or conf < DONOR_MIN_CONF or (ch in found and found[ch][0] >= conf):
+            if ch not in wanted or conf < min_conf or (ch in found and found[ch][0] >= conf):
                 continue
             # a window out to the neighbours' centres (OCR boxes are approximate)
             left = (chars[k - 1][1][0] + chars[k - 1][1][2]) / 2 if k > 0 else box[0] - 0.4 * lh
@@ -331,6 +332,8 @@ def _stroke_width(mask: np.ndarray) -> float:
 
 
 WEIGHT_TOLERANCE = 0.2  # stroke width differences below this are left alone
+CALIBRATION_FAR = 5.0  # size corrections up to this factor when the line's glyphs agree
+CALIBRATION_SPREAD = 0.15  # ... agreeing: interquartile range within this share of the median
 WEIGHT_MIN_LINE_PX = 32  # shorter lines (150 dpi and below): strokes too few pixels wide to measure
 
 
@@ -627,14 +630,28 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         if gc[-1] - gc[0] + 1 >= 0.35 * (gr[-1] - gr[0] + 1):  # not a stem (1, l): its width says little
             ws.append((cc[-1] - cc[0] + 1) / (gc[-1] - gc[0] + 1))
 
+    def fit_is_off(k: str) -> bool:
+        """The line's glyphs agree that the fitted size is more than 2x off:
+        place new glyphs by the old glyphs' ink, not by the fit."""
+        hs = ratios.get(k, ([], []))[0]
+        if len(hs) < 3:
+            return False
+        ky = float(np.median(hs))
+        return (np.percentile(hs, 75) - np.percentile(hs, 25)) <= CALIBRATION_SPREAD * ky and not 0.5 < ky < 2.0
+
     def calibrated(ch: str) -> RenderParams:
         hs, ws = ratios.get(_kind(ch), ([], []))
         if len(hs) < 2:
             return p
         ky = float(np.median(hs))
         kx = float(np.median(ws)) if len(ws) >= 2 else ky
-        # a short line fitted with a substitute font can be far off; the glyphs say
-        if not (0.5 < ky < 2.0 and 0.5 < kx < 2.0):
+        # a short line fitted with a substitute font can be far off; the glyphs
+        # say. Beyond 2x either way only when they agree with each other: then
+        # the fit is what is wrong (a tilted line between close neighbours can
+        # fit at several times the size), not the measurement.
+        agree = len(hs) >= 3 and (np.percentile(hs, 75) - np.percentile(hs, 25)) <= CALIBRATION_SPREAD * ky
+        limit = (CALIBRATION_FAR, 1 / CALIBRATION_FAR) if agree else (2.0, 0.5)
+        if not (limit[1] < ky < limit[0] and limit[1] < kx < limit[0]):
             return p
         return p.with_(size_px=p.size_px * ky, h_scale=p.h_scale * kx / ky)
     # stroke width and ink density of the line's own glyphs against the
@@ -720,6 +737,11 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         at = pen_x if q is p else pen_x + ink_cx(render(ch, p)) - ink_cx(r)
         if centre is not None:
             at = centre - ink_cx(r)
+        if fit_is_off(_kind(ch)) and _kind(old_text[i]) == _kind(ch) and len(rows):
+            # the fit's pen and baseline are as far off as its size: put the
+            # new glyph's ink where the old glyph's ink was (centre, bottom)
+            at = (centre if centre is not None else old_cx) - ink_cx(r)
+            base_y = band[0] + rows[-1] + 1 - ink_bottom(r)
         if weight is not None:
             # thin or light print: the new glyph takes the line's stroke width and density
             cov = _match_weight(r.coverage, *weight)
@@ -743,6 +765,14 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
     touch only the characters that change or move (see the module notes)."""
     q = np.array(geo.quad, np.float32)
     line_h = float(max(np.linalg.norm(q[0] - q[3]), np.linalg.norm(q[1] - q[2])))
+    # characters this line already has, cut from it by ink: used where the
+    # fitted glyph bank cannot place them (a substitute font, a character
+    # read with less certainty), and ahead of other lines' glyphs
+    if len(geo.chars) == len(old_text) and line_h >= WEIGHT_MIN_LINE_PX:  # small text: cuts too coarse
+        same = {c for c in new_text if not c.isspace()} & {c for c in old_text if not c.isspace()}
+        own = donor_glyphs(pixels, [(geo.quad, geo.chars)], same, LINE_DONOR_MIN_CONF) if same else {}
+        if own:
+            donors = {**(donors or {}), **own}
     old = render(old_text, p)
     old_w = old.advance
     new_w = render(new_text, p).advance

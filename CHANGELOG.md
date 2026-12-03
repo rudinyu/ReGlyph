@@ -23,6 +23,8 @@ The first release: the plan's MVP (architecture plan section 13, phases 1–10).
 - OCR of image documents runs at their own resolution (it ran on a ~3x upscaled copy); neighbouring table cells are split into separate lines, words set with wide letter spacing stay whole.
 
 ### Fixed
+- Image edits on close lines photographed slightly askew: the font fit could come out several times too large, and a new glyph drawn with a font took that size and position. When the line's own glyphs agree on the size, they win, and the new glyph is placed where the old glyph's ink was.
+- Image edits: a character the line already has (a 1 next to the 1 being added) is reused from the line itself, cut by its ink, even when the font fit is a substitute or the character was read with less certainty; it was drawn with the substitute font. Lines of 32 px and taller (smaller text is cut too coarsely).
 - Image edits: a changed digit the line lacks is taken from another line of the page in both edit paths (not only same-length numbers), and the glyph is cut by the ink run that best overlaps its OCR box (an offset box cut glyphs short). Full-width forms OCR returns (￥) no longer shut Latin fonts out of matching, and are drawn with the half-width glyph by fonts that lack them.
 - The edit popover was cut off when the line was near the right (or bottom) edge of the window; it now moves left, or above the line, to stay fully visible.
 - Opening a copy of an open file (same bytes, another path) replaced the open document: its unsaved edits became unreachable and both shared one recovery file. Each file is now its own document with its own recovery; OCR results of edited pages are also kept apart per session.

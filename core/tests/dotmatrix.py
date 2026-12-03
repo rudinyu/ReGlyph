@@ -66,3 +66,16 @@ def page(lines=LINES, size: float = 34.0, seed: int = 0) -> np.ndarray:
     img = cv2.GaussianBlur(img, (0, 0), 0.7)
     noise = rng.normal(0, 1.8, img.shape)
     return np.clip(img.astype(np.float32) + noise, 0, 255).astype(np.uint8)
+
+
+def tight_page(lines, spacing: float = 44.0, tilt_deg: float = 0.0, size: float = 34.0, seed: int = 0) -> np.ndarray:
+    """Close lines (a narrow form), optionally photographed a little askew."""
+    rng = np.random.default_rng(seed)
+    H, W = 120 + int(spacing) * len(lines), 1000
+    img = np.clip(np.full((H, W, 3), (236, 236, 240), np.float32) + rng.normal(0, 2, (H, W, 3)), 0, 255).astype(np.uint8)
+    for i, t in enumerate(lines):
+        dot_text(img, t, 60.0, 70.0 + spacing * i, size, size / 22, rng)
+    if tilt_deg:
+        m = cv2.getRotationMatrix2D((W / 2, H / 2), tilt_deg, 1.0)
+        img = cv2.warpAffine(img, m, (W, H), borderMode=cv2.BORDER_REPLICATE)
+    return cv2.GaussianBlur(img, (0, 0), 0.7)

@@ -79,3 +79,27 @@ def test_fullwidth_forms_do_not_shut_out_latin_fonts(tmp_path):
              for i, ch in enumerate(text)]
     res = match(idx, gray, chars, "zh-Hans", snap_boxes=True)
     assert res.candidates[0].face.postscript_name == "TimesNewRomanPSMT"
+
+
+def test_a_character_the_line_has_is_reused_even_when_read_uncertainly():
+    """The line has a 1 (read at 70%) and the fitted font is a substitute:
+    the new 1 is the line's own glyph, not the substitute's."""
+    from reglyph_core.render.raster_edit import LineGeometry, apply
+
+    old, new = "3100", "3110"
+
+    def page(t):
+        img = np.full((160, 500, 3), (244, 245, 246), np.uint8)
+        p = RenderParams(FaceRef(str(TIMES)), 30, color=(40, 40, 40))
+        return cv2.GaussianBlur(composite(img, render(t, p), p, (60.3, 110.5)), (0, 0), 0.8)
+
+    img, ideal = page(old), page(new)
+    r = render(old, RenderParams(FaceRef(str(TIMES)), 30))
+    chars = tuple((ch, (60.3 + r.char_x[i], 80, 60.3 + (r.char_x[i + 1] if i + 1 < len(old) else r.advance), 118),
+                   0.7 if ch == "1" else 0.98) for i, ch in enumerate(old))
+    quad = ((60.3, 80), (60.3 + r.advance, 80), (60.3 + r.advance, 118), (60.3, 118))
+    substitute = RenderParams(FaceRef(str(SANS)), 30, color=(40, 40, 40), blur_sigma=0.8)
+    o, out = apply(img, LineGeometry(quad, chars), old, new, substitute, (60.3, 110.5), "align_left", span=True)
+    assert o.status == "ok" and o.banked >= 1
+    g = lambda im: cv2.cvtColor(im[70:125, 50:200], cv2.COLOR_BGR2GRAY).astype(np.float32)  # noqa: E731
+    assert np.abs(g(out) - g(ideal)).mean() < 0.7 * np.abs(g(img) - g(ideal)).mean()
