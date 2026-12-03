@@ -25,6 +25,8 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from . import interrupt
+
 PATCH_R = 4  # patches are 9×9
 SEARCH_ITERS = 2  # propagation + random search passes per ring
 FRESH = 4  # random clean candidates per pixel and pass
@@ -96,6 +98,7 @@ class _Search:
                 cost[idx[b]] = c[b]
 
         for _ in range(SEARCH_ITERS):
+            interrupt.check()
             # propagation: a neighbour's source, shifted by the same step
             for dy, dx in NEIGH:
                 s = nnf[pts[:, 0] + dy, pts[:, 1] + dx]
@@ -141,6 +144,7 @@ def fill(img: np.ndarray, hole: np.ndarray, avoid: np.ndarray, seed: int) -> tup
     nnf = np.full((H, W, 2), -1, np.int64)
     rings = np.ceil(cv2.distanceTransform(hl.astype(np.uint8), cv2.DIST_L2, 3)).astype(np.int32)
     for ring in range(1, int(rings.max()) + 1):
+        interrupt.check()
         pts = np.argwhere(hl & (rings == ring))
         if not len(pts):
             continue
@@ -162,7 +166,7 @@ def fill(img: np.ndarray, hole: np.ndarray, avoid: np.ndarray, seed: int) -> tup
     miss = best[:, 0] < 0
     best[miss] = sources[rng.integers(0, len(sources), int(miss.sum()))]
     cost = None
-    for _ in range(REFINE):
+    for _ in range(1 if interrupt.draft() else REFINE):  # draft: one pass, seams a little softer
         cost = search.run(dom, best, dnnf, 0.0)
         _vote(f, hl, dom, best, cost)
     _heal(f, hl, ~bad & ~hl)

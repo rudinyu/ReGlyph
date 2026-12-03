@@ -375,7 +375,7 @@ export interface RasterCommitResult {
   changes: Changes;
 }
 
-export interface RasterEditParams {
+export interface RasterPreviewParams {
   doc_id: string;
   page: number;
   /** the recognised line being replaced */
@@ -386,6 +386,8 @@ export interface RasterEditParams {
   allow_overflow?: boolean;
   /** font candidates; empty = match first */
   fonts?: string[];
+  /** quicker, slightly rougher background repair while typing (commits are always full quality) */
+  draft?: boolean;
 }
 
 export interface RasterPreviewResult {
@@ -602,7 +604,7 @@ export interface Methods {
   /** inverse-render an OCR line (plan section 7) */
   "render.fit": { params: RenderFitParams; result: RenderFitResult };
   /** preview new text in an image line */
-  "raster.preview": { params: RasterEditParams; result: RasterPreviewResult };
+  "raster.preview": { params: RasterPreviewParams; result: RasterPreviewResult };
   /** replace the text of an image line */
   "raster.commit": { params: RasterCommitParams; result: RasterCommitResult };
   /** recognise the text line under a point */

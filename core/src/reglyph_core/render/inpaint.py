@@ -25,7 +25,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from . import patchmatch
+from . import interrupt, patchmatch
 
 COMPLEX_STD = 14.0  # background spread (gray levels) above which the background is "complex"
 MIN_SAMPLES = 60
@@ -268,6 +268,7 @@ def clone_fill(img: np.ndarray, target: np.ndarray, busy: np.ndarray, line_h: fl
     n, lab, stats, _ = cv2.connectedComponentsWithStats((target > 0).astype(np.uint8), connectivity=8)
     lh = max(4, int(round(line_h)))
     for k in range(1, n):
+        interrupt.check()
         x, y, w, h, _a = stats[k]
         m = lab[y:y + h, x:x + w] == k
         pad = max(3, lh // 6)
