@@ -66,10 +66,13 @@ def test_open_reports_document_info(client, tmp_path):
     assert info["name"] == "doc.pdf" and info["kind"] == "pdf" and info["page_count"] == 3
     assert (info["pages"][0]["w"], info["pages"][0]["h"]) == (300.0, 400.0) and info["is_signed"] is False
     assert info["file_bytes"] == (tmp_path / "doc.pdf").stat().st_size
-    # same content under another name -> same document id (cache key is the content)
+    # the same file again -> the same document; a copy (same bytes, another
+    # file) -> a document of its own, so neither takes over the other's edits
+    assert client.call("session.open", path=str(tmp_path / "doc.pdf"))["result"]["doc_id"] == info["doc_id"]
     (tmp_path / "copy.pdf").write_bytes((tmp_path / "doc.pdf").read_bytes())
     again = client.call("session.open", path=str(tmp_path / "copy.pdf"))["result"]
-    assert again["doc_id"] == info["doc_id"] and again["name"] == "copy.pdf"
+    assert again["doc_id"] != info["doc_id"] and again["name"] == "copy.pdf"
+    assert again["doc_id"].split("_")[0] == info["doc_id"].split("_")[0]  # same content key (shared tile cache)
 
 
 def test_open_image(client, tmp_path):
