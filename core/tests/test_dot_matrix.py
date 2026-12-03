@@ -72,3 +72,29 @@ def test_a_substitute_glyph_takes_the_line_weight():
     light = _match_weight(cov, 1.0, 0.6)
     assert abs(float(light.max()) - 0.6) < 1e-6
     assert np.array_equal(_match_weight(cov, 1.1, 0.95), cov)  # within tolerance: unchanged
+
+
+def test_a_new_digit_keeps_the_line_size_on_a_tight_tilted_page(client, tmp_path):
+    """Close lines photographed 1.2 degrees askew: the font fit came out about
+    three times too large and the new digit (not on the page: drawn with a
+    font) with it. The line's own digits agree on the size: they win."""
+    from .dotmatrix import tight_page
+
+    lines = ["單號:0031408     姓名:測試", "日期:1151202     序號:0000", "金額:$ 250"]
+    img = tight_page(lines, tilt_deg=1.2)
+    ideal = tight_page([ln.replace("1151202", "1151207") for ln in lines], tilt_deg=1.2)
+    png = write_png(tmp_path / "form.png", img)
+    doc = ok(client.call("session.open", path=str(png)))["doc_id"]
+    ln = next(l for l in ok(client.call("ocr.page", doc_id=doc, page=0, timeout=180))["lines"] if "1151202" in l["text"])
+    text = ln["text"].replace("1151202", "1151207")
+    assert ok(client.call("raster.commit", doc_id=doc, page=0, line=ln, text=text, timeout=300))["status"] == "ok"
+    out = tmp_path / "out.png"
+    ok(client.call("session.save_as", doc_id=doc, path=str(out), timeout=300))
+    edited = cv2.imread(str(out))
+    changed = np.abs(edited.astype(int) - img.astype(int)).max(2) > 0
+    ys, xs = np.nonzero(changed)
+    # the change stays on its own line (no glyph three lines tall)
+    assert ys.max() - ys.min() < 50
+    g = lambda im: cv2.cvtColor(im[ys.min():ys.max() + 1, xs.min():xs.max() + 1], cv2.COLOR_BGR2GRAY).astype(np.float32)  # noqa: E731
+    # a substitute glyph is solid where the print is dotted: closer, not equal
+    assert np.abs(g(edited) - g(ideal)).mean() < 0.75 * np.abs(g(img) - g(ideal)).mean()
