@@ -183,9 +183,9 @@ flowchart LR
 
 | # | 嚴重度 | 問題 | 情境 | 位置 |
 | --- | --- | --- | --- | --- |
-| 1 | 高（已確認） | 同內容、不同路徑的檔案會頂替已開啟的工作階段 | 開啟 a.pdf 並修改，再開一份位元組相同的 b.pdf：a 的工作階段被取代，沒存的修改無法再取得，兩者共用同一個復原檔 | `rpc/server.py` `rpc_session_open`、`_recovery_path` |
-| 2 | 高（已確認） | 關閉文件時沒有取得文件鎖 | 修改、重播或另存還在執行時關閉文件：MuPDF 文件已被關閉，進行中的操作會出錯或寫出不完整的檔案 | `rpc/server.py` `rpc_session_close`、`edit_session.py` `close` |
-| 3 | 高（已確認） | `bench.write_report` 可寫入任何路徑，不檢查是否為原檔 | 這是效能測試用的方法，但外殼會轉送任何方法名稱；指向原檔就會覆寫原檔 | `rpc/server.py` `rpc_bench_write_report`、`src-tauri/src/main.rs` |
+| 1 | 高（已確認，PR #17 已修） | 同內容、不同路徑的檔案會頂替已開啟的工作階段 | 開啟 a.pdf 並修改，再開一份位元組相同的 b.pdf：a 的工作階段被取代，沒存的修改無法再取得，兩者共用同一個復原檔 | `rpc/server.py` `rpc_session_open`、`_recovery_path` |
+| 2 | 高（已確認，PR #17 已修） | 關閉文件時沒有取得文件鎖 | 修改、重播或另存還在執行時關閉文件：MuPDF 文件已被關閉，進行中的操作會出錯或寫出不完整的檔案 | `rpc/server.py` `rpc_session_close`、`edit_session.py` `close` |
+| 3 | 高（已確認，PR #17 已修） | `bench.write_report` 可寫入任何路徑，不檢查是否為原檔 | 這是效能測試用的方法，但外殼會轉送任何方法名稱；指向原檔就會覆寫原檔 | `rpc/server.py` `rpc_bench_write_report`、`src-tauri/src/main.rs` |
 | 4 | 中（已確認） | 已簽章警告的確認狀態取自專案檔 | 開啟一份 `signature_warning_acknowledged: true` 的 `.reglyph`：修改直接套用到已簽章的 PDF，不再詢問，之後的修改也不詢問 | `rpc/server.py` `project.open`、`project.recover`；`edit_session.py` `load_records` |
 | 5 | 中（已確認） | 印章檢查在墨水很少時放行 | 一行的墨水像素少於 20 個（例如很短、很淡的字）時，`_line_ink_color` 回傳 None，`_under_stamp` 直接判定沒有印章 | `render/raster_edit.py` `_line_ink_color`、`_under_stamp` |
 | 6 | 中 | 印章檢查只看擦除的範圍，不看新字畫到的範圍 | 新字比舊字長（允許超出時），可能畫到行旁邊的印章上；重播一律允許超出 | `raster_edit.py`、`edit_session.py` `_apply_records` |
@@ -203,7 +203,7 @@ flowchart LR
 
 ## 5. 建議的處理順序
 
-1. **4.6 的 #1–#3**：工作階段頂替、關閉競態、`bench.write_report` 寫入任意路徑。都是幾行就能修好的問題，而且會遺失資料或覆寫原檔。
+1. **4.6 的 #1–#3**：工作階段頂替、關閉競態、`bench.write_report` 寫入任意路徑。已在 PR #17 修正：每個檔案各自是一份文件，關閉時等進行中的工作完成，效能報告只寫入啟動時指定的檔案。
 2. **4.6 的 #4–#6**：簽章確認不從專案檔繼承；印章檢查在墨水不足時拒絕，而不是放行；新字畫到的範圍也要檢查。
 3. **4.1、4.2**：影像修改快取與可取消的預覽，影響實際使用手感。
 4. 其餘中低項目排入第 2 版前處理。
