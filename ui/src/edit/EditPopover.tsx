@@ -116,7 +116,9 @@ export function EditPopover({ info, selection, zoom, scale, onCommitted, onClose
           <div className="row small">{t("willWrite", { text: check.text })}</div>
         )}
         {check?.status === "ok" && check.fallback_font && (
-          <div className="row small muted">{t("fallbackFont", { font: check.fallback_font })}</div>
+          <div className="row small muted">
+            {t(check.substituted ? "fallbackSubstitute" : "fallbackFont", { font: check.fallback_font })}
+          </div>
         )}
         {status && <div className={`row small status ${check?.status}`}>{status}</div>}
         {check?.status === "overflow" && (
@@ -134,7 +136,7 @@ function statusText(c: PreviewResult | null): string {
   if (!c) return "";
   switch (c.status) {
     case "ok": return "";
-    case "missing_glyph": return t("statusMissing", { chars: c.missing.join(" ") });
+    case "missing_glyph": return t("statusMissing", { chars: c.missing.join(" "), detail: c.detail });
     case "overflow": return t("statusOverflow", { pt: c.overflow_pt.toFixed(1) });
     case "conflict": return t("statusConflict");
     default: return t("statusUnsupported", { detail: c.detail });

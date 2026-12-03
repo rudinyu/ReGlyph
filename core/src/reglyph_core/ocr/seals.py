@@ -12,8 +12,9 @@ pieces) and, inside them only, replaces each pixel with its seal-transparent
 channel, rescaled so the paper under the seal matches the paper beside it.
 
 This only changes the image the OCR reads. The document and anything saved
-are never changed, and image edits under a seal stay refused
-(``render.raster_edit._under_stamp``).
+are never changed. Image edits under a seal are refused unless the user
+judges there is none (``render.raster_edit._under_stamp``, ADR 0004);
+a seal's own content is never edited (``seal_content``).
 """
 
 from __future__ import annotations
@@ -137,3 +138,101 @@ def see_through(img: np.ndarray) -> tuple[np.ndarray, list[Seal]]:
         v[ghost] = paper_gray
         out[sel] = v.astype(np.uint8)[:, None]
     return out, [s for s, _ in seals]
+
+
+# ---------------------------------------------------------------- is this the seal itself?
+
+TEXT_SHARE = 0.6  # of a line's ink in a seal colour: the line is printed in that ink
+FRAME_LENGTH = 1.8  # in line heights (a detected box is roomy): a frame or ring stroke is at least this long
+DEFAULT_LINE_PX = 24.0  # where nothing was read under the point
+NEAR_PX = 8
+BLACK_DARKER = 60  # gray levels under the paper, with little colour: black print
+BLACK_MAX_SAT = 50
+BLACK_MIN_PX = 20
+BOX_SIDE = 0.7  # a level box: straight sides along this share of its width and height
+BOX_ASPECT = 1.5  # ... and clearly wider than tall (or taller than wide): a form's box, not a chop
+
+
+def _wide_level_box(m: np.ndarray) -> bool:
+    """A level, oblong rectangle: what tables and forms draw in colour. Turned
+    frames, rings, ovals and square chops are not."""
+    h, w = m.shape
+    if max(h, w) <= BOX_ASPECT * min(h, w):
+        return False
+
+    def side(a: np.ndarray, length: int) -> bool:  # a long run along rows, near either end
+        k = max(3, int(BOX_SIDE * length))
+        runs = cv2.erode(a.astype(np.uint8), np.ones((1, k), np.uint8), borderType=cv2.BORDER_CONSTANT,
+                         borderValue=0)
+        edge = max(1, a.shape[0] // 5)
+        return bool(runs[:edge].any() or runs[-edge:].any())
+
+    return side(m, w) and side(m.T, h)
+
+
+def _has_frame(m: np.ndarray, lh: float) -> bool:
+    """A large, mostly empty shape (a frame corner, a ring) in the seal-colour
+    mask: what a stamp has around its text. A single rule (an underline) is not
+    enough, nor a level oblong box."""
+    joined = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(joined, connectivity=8)
+    for i in range(1, n):
+        x, y, w, h, area = stats[i]
+        if max(w, h) < FRAME_LENGTH * lh:
+            continue
+        shape = lab[y:y + h, x:x + w] == i
+        if _wide_level_box(shape):
+            continue
+        ys, xs = np.nonzero(shape)
+        (_, _), (a, b), _ = cv2.minAreaRect(np.column_stack([xs, ys]).astype(np.float32))
+        long, short = max(a, b), min(a, b)
+        if short >= 0.8 * lh and area < 0.25 * a * b:
+            return True  # a corner, ring or frame: large and mostly empty
+    return False
+
+
+def seal_content(img: np.ndarray, point: tuple[float, float], quad: np.ndarray | None = None) -> bool:
+    """Whether what stands at ``point`` (pixels) is a seal's own content: the
+    line read there (``quad``) is printed in red or blue ink, or nothing was
+    read and the point is on such ink, and that ink belongs to a framed stamp.
+    Black text under a seal is not seal content."""
+    if img.ndim != 3:
+        return False
+    H, W = img.shape[:2]
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    px, py = point
+    lh = DEFAULT_LINE_PX
+    if quad is not None:
+        q = np.asarray(quad, np.float32)
+        lh = max(8.0, min(float(np.linalg.norm(q[3] - q[0])), float(np.linalg.norm(q[1] - q[0]))))
+    for ranges in (RED_HUES, BLUE_HUES):
+        ink = _hue_mask(hsv, ranges)
+        if quad is not None:
+            inside = np.zeros((H, W), np.uint8)
+            cv2.fillPoly(inside, [np.round(q).astype(np.int32)], 1)
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            area = inside > 0
+            if not area.any():
+                continue
+            paper = float(np.percentile(gray[area], 85))
+            marks = area & ((gray < paper - 30) | ink)
+            if marks.sum() < 10 or ink[marks].mean() < TEXT_SHARE:
+                continue
+        else:
+            near = (slice(max(0, int(py) - NEAR_PX), int(py) + NEAR_PX + 1),
+                    slice(max(0, int(px) - NEAR_PX), int(px) + NEAR_PX + 1))
+            if not ink[near].any():
+                continue
+            # a click on black print that a stamp runs across is not on the stamp
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            black = (gray[near] < float(np.percentile(gray, 85)) - BLACK_DARKER) & (hsv[..., 1][near] < BLACK_MAX_SAT)
+            if black.sum() >= BLACK_MIN_PX:
+                continue
+        if any(s.box[0] <= px < s.box[2] and s.box[1] <= py < s.box[3]
+               and not _wide_level_box(m[s.box[1]:s.box[3], s.box[0]:s.box[2]]) for s, m in find(img)):
+            return True
+        r = int(8 * lh)
+        window = ink[max(0, int(py) - r):int(py) + r, max(0, int(px) - r):int(px) + r]
+        if _has_frame(window, lh):
+            return True
+    return False

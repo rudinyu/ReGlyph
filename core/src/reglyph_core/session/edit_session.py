@@ -278,7 +278,7 @@ class EditSession:
         return apply(im.pixels, geo, old_text, new_text, params_from_dict(rec_raster["params"]),
                      tuple(rec_raster["origin"]), layout, allow_overflow, rec_raster.get("bank", True), dry_run,
                      rec_raster.get("span", False),  # edits recorded before span editing replay as before
-                     donors=rec_raster.get("donors"))
+                     donors=rec_raster.get("donors"), ignore_stamp=rec_raster.get("ignore_stamp", False))
 
     def raster_preview(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str,
                        allow_overflow: bool, out_dir: Path, cancelled=None, draft: bool = False) -> dict:
@@ -483,7 +483,8 @@ class EditSession:
     def _outcome_dict(o: EditOutcome, text: str) -> dict:
         return {"status": o.status.value, "detail": o.detail, "text": text,
                 "width_delta_pt": round(o.width_delta_pt, 3), "overflow_pt": round(o.overflow_pt, 3),
-                "missing": o.missing, "fallback_font": o.fallback_font}
+                "missing": o.missing, "fallback_font": o.fallback_font,
+                "substituted": o.substituted}
 
     def commit(self, sel: Selection, new_text: str, layout: str | None = None,
                allow_overflow: bool = False) -> tuple[dict, ApplyReport]:

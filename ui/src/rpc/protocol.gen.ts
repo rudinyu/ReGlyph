@@ -56,6 +56,8 @@ export interface CommitResult {
   missing: string[];
   /** installed font supplying glyphs the embedded subset lacks */
   fallback_font: string;
+  /** the fallback font is a stand-in, not the original's own */
+  substituted: boolean;
   edit_id: string | null;
   changes: Changes;
 }
@@ -207,7 +209,7 @@ export interface OcrAtParams {
 
 export interface OcrAtResult {
   line: OcrLineOutput | null;
-  reason: "ok" | "no_text" | "native_text" | "models_missing";
+  reason: "ok" | "no_text" | "native_text" | "models_missing" | "seal";
   script: "zh-Hant" | "zh-Hans" | "und";
   cached: boolean;
   ms: number;
@@ -318,6 +320,8 @@ export interface PreviewResult {
   missing: string[];
   /** installed font supplying glyphs the embedded subset lacks */
   fallback_font: string;
+  /** the fallback font is a stand-in, not the original's own */
+  substituted: boolean;
   file: string | null;
   /** PDF user space area the image covers */
   rect: number[] | null;
@@ -364,6 +368,8 @@ export interface RasterCommitParams {
   allow_overflow?: boolean;
   /** font candidates; empty = match first */
   fonts?: string[];
+  /** the user judged that no stamp or seal covers the text (the check is a guess): edit anyway */
+  ignore_stamp?: boolean;
   acknowledge_signature?: boolean;
 }
 
@@ -386,12 +392,14 @@ export interface RasterPreviewParams {
   allow_overflow?: boolean;
   /** font candidates; empty = match first */
   fonts?: string[];
+  /** the user judged that no stamp or seal covers the text (the check is a guess): edit anyway */
+  ignore_stamp?: boolean;
   /** quicker, slightly rougher background repair while typing (commits are always full quality) */
   draft?: boolean;
 }
 
 export interface RasterPreviewResult {
-  status: "ok" | "overflow" | "complex_background" | "stamp";
+  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text";
   detail: string;
   overflow_px: number;
   /** characters copied from the image itself (glyph bank) */
@@ -452,6 +460,7 @@ export interface ReplaceOutcome {
   detail: string;
   text: string;
   fallback_font: string;
+  substituted: boolean;
   edit_id: string | null;
 }
 

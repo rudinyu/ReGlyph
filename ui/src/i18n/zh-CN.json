@@ -1,6 +1,7 @@
 {
  "open": "打开",
  "openTitle": "打开 PDF 或图片",
+  "closeFile": "关闭文件",
  "fileFilter": "PDF 和图片",
  "zoomIn": "放大",
  "zoomOut": "缩小",
@@ -32,7 +33,7 @@
  "layout_fit_box": "缩入原宽度",
  "numberMode": "数字：保留原格式",
  "willWrite": "将写入：{text}",
- "statusMissing": "内嵌字体没有这些字：{chars}。字体补位将在字体索引完成后提供。",
+ "statusMissing": "原字体没有这些字：{chars}，本机也找不到可以代用的字体。（{detail}）",
  "statusOverflow": "比这一行的空间宽 {pt} pt。",
  "allowOverflow": "允许盖到后面的文字",
  "statusConflict": "这段文字在选取后已改变，请重新选取。",
@@ -73,10 +74,12 @@
  "close": "关闭",
  "recognizePage": "识别本页",
  "recognizing": "正在识别第 {n} 页…",
+ "ocrSeal": "这是印章本身的内容，无法修改：改印章等于伪造盖章。（判断方式：红色或蓝色墨的字，且带有印章外框。）",
  "ocrNone": "这里没有找到文字。",
  "ocrModelsMissing": "尚未安装 OCR 模型。",
  "ocrPageDone": "第 {n} 页：识别出 {lines} 行",
  "onePage": "1 页",
+ "fallbackSubstitute": "原字体缺字，且本机没有可用的原字体，改用相近的 {font}，样子可能和原文不同。",
  "fallbackFont": "内嵌字体缺少的字，改用本机安装的 {font}。",
  "fontsTitle": "相似的本机字体",
  "fontsMatching": "搜索中…",
@@ -124,5 +127,7 @@
  "updatesNotConfigured": "此版本无法自动更新。新版本发布于 GitHub Releases。",
  "updateFailed": "无法检查更新：{msg}",
  "updateDownloading": "正在下载更新… {pct}%",
- "rasterStamp": "这段文字压在印章下，不能修改。"
+ "rasterStamp": "检测到这段文字可能压在印章下。请自行确认：如果不是印章，可以继续修改。",
+ "notAStamp": "不是印章，仍要修改",
+ "stampIgnored": "已跳过印章检查。应用前请看预览，重叠的彩色图案可能被一起改掉。"
 }

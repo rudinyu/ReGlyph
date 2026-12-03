@@ -91,6 +91,7 @@ class EditOutcome:
     overflow_pt: float = 0.0
     missing: list[str] = field(default_factory=list)
     fallback_font: str = ""  # set when the new text uses an installed font (missing glyphs)
+    substituted: bool = False  # ... and that font is a stand-in, not the original's own
     anchor: Anchor | None = None  # where the new text ended up (for later edits / replay)
     rect_mu: tuple[float, float, float, float] | None = None  # area that changed
 
@@ -277,24 +278,17 @@ class PdfEditor:
                 else:
                     new_codes.append(c)
             fb_face = fb_widths = None
+            substituted = False
             if missing:
                 ps = SUBSET_TAG.sub("", codec.base_font)
                 uniq = list(dict.fromkeys(missing))
-                why = f"the embedded font {ps} has no glyph for {''.join(uniq)}"
+                kind = "embedded font" if codec.program_kind else "font"
+                why = f"the {kind} {ps} has no glyph for {''.join(uniq)}"
                 if self.fallback is None or op.operator not in ("Tj", "TJ"):
                     return EditOutcome(EditStatus.MISSING_GLYPH, why, missing=uniq)
-                fb_face = self.fallback.find_face(ps)
+                fb_face, fb_widths, substituted, reason = self.fallback.choose(ps, new_text)
                 if fb_face is None:
-                    return EditOutcome(EditStatus.MISSING_GLYPH, f"{why}, and {ps} is not installed", missing=uniq)
-                if not fb_face.embeddable:
-                    return EditOutcome(EditStatus.MISSING_GLYPH,
-                                       f"{why}; the installed {ps} may not be embedded (licence)", missing=uniq)
-                from ...fonts.embed import measure
-
-                fb_widths = measure(fb_face, new_text)
-                if fb_widths is None:
-                    return EditOutcome(EditStatus.MISSING_GLYPH, f"{why}, and the installed {ps} lacks them too",
-                                       missing=uniq)
+                    return EditOutcome(EditStatus.MISSING_GLYPH, f"{why}; {reason}", missing=uniq)
 
             # Items of the operand: ("g", code, member) and ("k", value, member).
             items: list[tuple[str, float, int]] = []
@@ -382,10 +376,13 @@ class PdfEditor:
                                    "of the same width")
             if dry_run:
                 return EditOutcome(EditStatus.OK, width_delta_pt=delta * unit_pt, overflow_pt=over,
-                                   anchor=new_anchor, rect_mu=changed, fallback_font=fb_name)
+                                   anchor=new_anchor, rect_mu=changed, fallback_font=fb_name,
+                                   substituted=substituted)
             if fb_face is not None:
-                return self._replace_with_fallback(pno, m, op, a, codec, items, first, last, new_text,
+                done = self._replace_with_fallback(pno, m, op, a, codec, items, first, last, new_text, fb_face,
                                                    pre, post, gap, delta * unit_pt, over, changed)
+                done.substituted = substituted and done.status == EditStatus.OK
+                return done
 
             if fill:
                 self._fill_widths(codec, fill)
@@ -401,7 +398,7 @@ class PdfEditor:
         widths that were 0 (or absent) change, so no existing text moves, and
         writing them again is harmless (undo keeps them)."""
         doc, xref = self.doc, codec.xref
-        if codec.subtype == "TrueType":
+        if codec.code_len == 1:  # simple fonts: /Widths
             t, v = doc.xref_get_key(xref, "Widths")
             target = int(v.split()[0]) if t == "xref" else None
             nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", doc.xref_object(target) if target else v)]
@@ -490,16 +487,15 @@ class PdfEditor:
         out += [raw(members[mi]) for mi in range(end_m + 1, len(members))]
         return b"[" + b" ".join(out) + b"]"
 
-    def _replace_with_fallback(self, pno, m, op, a, codec, items, first, last, new_text, pre, post, gap,
+    def _replace_with_fallback(self, pno, m, op, a, codec, items, first, last, new_text, face, pre, post, gap,
                                delta_pt, over, changed) -> EditOutcome:
         """Split the operator: text before | switch to the fallback font, new text | switch back | text after.
         Consecutive show operators continue from the same text position, so nothing moves."""
         from ...fonts.embed import FallbackError
 
         page = self.doc[pno]
-        ps = SUBSET_TAG.sub("", codec.base_font)
         try:
-            fb = self.fallback.prepare(page, ps, new_text)
+            fb = self.fallback.prepare(page, face, new_text)
         except FallbackError as e:
             return EditOutcome(EditStatus.MISSING_GLYPH, str(e), missing=list(dict.fromkeys(new_text)))
         res = fb.resources[page.xref]

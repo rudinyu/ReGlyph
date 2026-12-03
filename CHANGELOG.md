@@ -8,9 +8,12 @@ The first release: the plan's MVP (architecture plan section 13, phases 1–10).
 
 ### Editing
 - Native PDF text and number editing in the content stream, keeping the embedded font and kerning; missing glyphs filled from installed fonts (embedded subsets, Type0 / Identity-H).
+- Text in Type 1 fonts can be edited: embedded CFF programs, and the standard Times, Helvetica and Courier fonts that PDFs use without embedding them.
 - Number formats kept (thousands separators, decimals, currency); placement modes: keep start, keep end, decimal point, fit box.
 - Text in scans and images: PP-OCRv5 OCR (Traditional, Simplified, English), font matching against installed fonts, inverse rendering of size, width, tracking, rotation, blur and colour, plain/gradient background repair, edits written at the image's own resolution.
 - Find, and replace all with a check of every match first (one undo step); command line `reglyph find / edit / info`.
+- Close File in the toolbar closes the document without closing the window; it asks first when there are unsaved edits.
+- When text is taken to lie under a stamp, the user can judge that it does not and edit it anyway (ADR 0004).
 - Undo/redo, edit history with on/off per edit, `.reglyph` projects, recovery of unsaved edits after a crash or forced quit.
 
 ### Image edits
@@ -23,6 +26,14 @@ The first release: the plan's MVP (architecture plan section 13, phases 1–10).
 - OCR of image documents runs at their own resolution (it ran on a ~3x upscaled copy); neighbouring table cells are split into separate lines, words set with wide letter spacing stay whole.
 
 ### Fixed
+- Text in a PDF whose font lacks the new characters, with that font not installed (or lacking them too), was refused: an installed face of the same class and weight now stands in, and the editor says so. The refusal, when nothing can stand in, now says why.
+- Clicking where an image edit is not possible showed nothing: it now says that no text was found, or that the text is part of a seal, which is never edited (judged by colour and frame shape; level oblong boxes count as forms, and black print a stamp runs across stays editable).
+- Image edits: a digit drawn with a font on a clean image (a screenshot) came out speckled, blurry and gray: the soft edges of the old strokes were measured as grain, and the font fit's extra blur was kept. A black digit copied from over a coloured stamp could still bring a gray patch when the text was a small part of the area looked at.
+- Clicking a slanted line in an image found nothing or only part of it: a click reads a level strip around the pointer; when that comes back empty or tilted, the whole page is read.
+- Image edits: a digit copied from over a coloured stamp or highlight brought it along as a gray patch, with slivers of the neighbouring characters, and could leave the old digit's edge behind.
+- Image edits: every new glyph's height is now checked against the one it replaces before it is drawn; a copied or borrowed glyph that does not match is not used, and a font glyph that does not is scaled to it.
+- Image edits: a digit borrowed from another line could come out half size, with a speck above it, when stray ink sat above the donor; that ink is now left behind. A donor much smaller than the text being edited is no longer enlarged; the matched font draws the digit instead.
+- Image edits: a number changed into digits it already shows now copies them even when the fitted font looks close enough; a substitute font drew a different, lighter 1 and redrew the characters after it.
 - Image edits on small print whose OCR boxes sat half a character off: a borrowed or reused digit could be cut in half, or leave a stroke of the old one behind. Characters are now told apart by the line's ink, and a digit the line already has is copied pixel for pixel in same-length number edits.
 - Image edits in the app never borrowed a digit from another line unless the whole page had been OCRed: clicking reads only that line, so a font drew the new digit instead. The page is now read when a digit has to be borrowed.
 - Image edits: whether a line is level is judged from its digits' ink, not the OCR quad (which can lean on level text), and erasing a character no longer shaves the soft edge of the one beside it.

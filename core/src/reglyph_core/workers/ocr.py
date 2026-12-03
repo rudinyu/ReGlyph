@@ -88,8 +88,51 @@ def _native_width(path: str) -> int:
     return pymupdf.Pixmap(path).width
 
 
-def run(job: OcrJob) -> dict:
+def _scale(doc, page, job: OcrJob) -> float:
+    if job.scale:
+        return job.scale
+    if not doc.is_pdf:
+        # An image document: its own pixels. MuPDF lists no embedded images for
+        # it (the page *is* the image), so the width comes from the file; the
+        # 300-dpi fallback once rendered such images upscaled ~3x, and OCR read
+        # them differently (lost spaces, isolated characters, leading marks).
+        scale = _native_width(job.path) / page.rect.width if page.rect.width else 1.0
+        return min(max(scale, 0.25), 6.0)
+    return 300 / 72
+
+
+def _image(page, scale: float, clip):
     import cv2
+    import numpy as np
+    import pymupdf
+
+    pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip, alpha=False)
+    img = np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w, pix.n)
+    return cv2.cvtColor(img, cv2.COLOR_RGB2BGR if pix.n == 3 else cv2.COLOR_GRAY2BGR)
+
+
+def seal_check(job: OcrJob, quad_user: list | None) -> bool:
+    """Whether what stands at ``job.point_mu`` (and the line read there,
+    ``quad_user``) is a seal's own content."""
+    import numpy as np
+    import pymupdf
+
+    from ..ocr.seals import seal_content
+
+    doc = _doc(job.path)
+    page = doc[job.page]
+    scale = _scale(doc, page, job)
+
+    def px(q):
+        return ((q.x - page.rect.x0) * scale, (q.y - page.rect.y0) * scale)
+
+    quad = None
+    if quad_user is not None:
+        quad = np.array([px(pymupdf.Point(*p) * page.transformation_matrix) for p in quad_user], np.float32)
+    return seal_content(_image(page, scale, page.rect), px(pymupdf.Point(*job.point_mu)), quad)
+
+
+def run(job: OcrJob) -> dict:
     import numpy as np
     import pymupdf
 
@@ -97,20 +140,8 @@ def run(job: OcrJob) -> dict:
     doc = _doc(job.path)
     page = doc[job.page]
     clip = pymupdf.Rect(job.rect_mu) & page.rect if job.rect_mu else page.rect
-    if job.scale:
-        scale = job.scale
-    elif not doc.is_pdf:
-        # An image document: its own pixels. MuPDF lists no embedded images for
-        # it (the page *is* the image), so the width comes from the file; the
-        # 300-dpi fallback once rendered such images upscaled ~3x, and OCR read
-        # them differently (lost spaces, isolated characters, leading marks).
-        scale = _native_width(job.path) / page.rect.width if page.rect.width else 1.0
-        scale = min(max(scale, 0.25), 6.0)
-    else:
-        scale = 300 / 72
-    pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip, alpha=False)
-    img = np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w, pix.n)
-    img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR if pix.n == 3 else cv2.COLOR_GRAY2BGR)
+    scale = _scale(doc, page, job)
+    img = _image(page, scale, clip)
     t1 = time.perf_counter()
     pipe = _pipe()
     img = pipe.prepare(img)

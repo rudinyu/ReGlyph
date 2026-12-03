@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 import pymupdf
 
 from .index import FontFace, FontIndex
+from .substitute import substitute
 
 SUBSET_TAG_CHARS = string.ascii_uppercase
 
@@ -135,14 +136,33 @@ class FallbackFonts:
             return None
         return self.index.by_postscript_name(postscript_name)
 
-    def prepare(self, page: pymupdf.Page, postscript_name: str, text: str) -> EmbeddedFallback:
-        """Make sure the fallback for ``postscript_name`` holds every character of
-        ``text`` and is a font resource of ``page``. Raises FallbackError."""
-        face = self.find_face(postscript_name)
-        if face is None:
-            raise FallbackError(f"the full font {postscript_name} is not installed on this computer")
+    def choose(self, postscript_name: str, text: str) -> tuple[FontFace | None, dict[str, float], bool, str]:
+        """The face to draw ``text`` with when the font ``postscript_name`` cannot:
+        its full installed copy, else a substitute. Returns (face, advance widths,
+        whether it is a substitute, why none was found)."""
+        own = self.find_face(postscript_name)
+        if own is None:
+            why = f"{postscript_name} is not installed"
+        elif not own.embeddable:
+            why = f"the installed {postscript_name} may not be embedded (licence)"
+        else:
+            widths = measure(own, text)
+            if widths is not None:
+                return own, widths, False, ""
+            why = f"the installed {postscript_name} lacks them too"
+        if self.index is not None:
+            other = substitute(self.index, postscript_name, text)
+            widths = measure(other, text) if other else None
+            if widths is not None:
+                return other, widths, True, ""
+        return None, {}, False, f"{why}, and no installed substitute has them all"
+
+    def prepare(self, page: pymupdf.Page, face: FontFace, text: str) -> EmbeddedFallback:
+        """Make sure the fallback ``face`` holds every character of ``text`` and
+        is a font resource of ``page``. Raises FallbackError."""
         if not face.embeddable:
-            raise FallbackError(f"the licence of {postscript_name} does not allow embedding it (fsType {face.fs_type})")
+            raise FallbackError(f"the licence of {face.postscript_name} does not allow embedding it "
+                                f"(fsType {face.fs_type})")
         fb = self._by_face.get(face.id)
         if fb is None:
             fb = EmbeddedFallback(face)

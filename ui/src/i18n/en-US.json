@@ -1,6 +1,7 @@
 {
  "open": "Open",
  "openTitle": "Open a PDF or image",
+  "closeFile": "Close File",
  "fileFilter": "PDF and images",
  "zoomIn": "Zoom in",
  "zoomOut": "Zoom out",
@@ -32,7 +33,7 @@
  "layout_fit_box": "Fit in original width",
  "numberMode": "number: original format kept",
  "willWrite": "Will write: {text}",
- "statusMissing": "The embedded font has no glyph for: {chars}. Font substitution arrives with the font index.",
+ "statusMissing": "The font has no glyph for: {chars}, and no installed font can stand in. ({detail})",
  "statusOverflow": "{pt} pt wider than the free space on the line.",
  "allowOverflow": "Allow overlapping the next text",
  "statusConflict": "This text changed since it was selected; select it again.",
@@ -73,10 +74,12 @@
  "close": "Close",
  "recognizePage": "Recognise page",
  "recognizing": "Recognising page {n}…",
+ "ocrSeal": "This is part of a seal and cannot be edited: changing it would forge the stamp. (Judged by: red or blue ink with a stamp frame.)",
  "ocrNone": "No text found here.",
  "ocrModelsMissing": "OCR models are not installed.",
  "ocrPageDone": "Page {n}: {lines} lines recognised",
  "onePage": "1 page",
+ "fallbackSubstitute": "The original font lacks these characters and is not available, so the similar {font} is used; it may look different.",
  "fallbackFont": "Characters missing from the embedded font come from the installed {font}.",
  "fontsTitle": "Similar installed fonts",
  "fontsMatching": "searching…",
@@ -124,5 +127,7 @@
  "updatesNotConfigured": "This build cannot update itself. New versions are published on GitHub Releases.",
  "updateFailed": "Could not check for updates: {msg}",
  "updateDownloading": "Downloading update… {pct}%",
- "rasterStamp": "This text lies under a stamp or seal and cannot be changed."
+ "rasterStamp": "This text may lie under a stamp or seal. Check for yourself: if it is not one, you can still edit it.",
+ "notAStamp": "Not a stamp, edit anyway",
+ "stampIgnored": "Stamp check skipped. Look at the preview before applying: coloured art that overlaps may be changed too."
 }
