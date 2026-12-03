@@ -687,6 +687,36 @@ class Server:
                     for r in ranked],
             ms=round((time.perf_counter() - t) * 1000, 1))
 
+    def _with_donors(self, d: _Doc, s: EditSession, page: int, line: P.OcrLine, text: str, base: dict) -> dict:
+        """The edit record plus glyphs of characters this line lacks, cut from
+        other lines of the page as first opened (original pixels and their
+        OCR, from the cache): on a dot-matrix or typewritten page the
+        document's own glyphs match where no installed font does."""
+        import json as _json
+
+        from ..ocr.models import find_models
+        from ..render.raster_edit import donor_glyphs
+
+        wanted = {c for c in text if not c.isspace()} - set(line.text)
+        models = find_models()
+        if not wanted or models is None:
+            return base
+        f = self._ocr_cache_path(d, page, models.id, original=True)
+        if not f.exists():
+            return base
+        try:
+            lines = _json.loads(f.read_text("utf-8"))["lines"]
+        except (OSError, ValueError, KeyError):
+            return base
+        cand = []
+        for ln in lines:
+            if not any(c["char"] in wanted for c in ln.get("chars", [])):
+                continue
+            geo = s.raster_geometry(page, ln["quad"], [(c["char"], c["quad"], c["confidence"]) for c in ln["chars"]])
+            cand.append((geo["quad"], [(c, b, conf) for c, b, conf in geo["chars"]]))
+        donors = donor_glyphs(s.page_image(page).original, cand, wanted) if cand else {}
+        return dict(base, donors=donors) if donors else base
+
     def _raster_args(self, p, ctx):
         d = self._doc(p.doc_id)
         if p.page >= len(d.pages):
@@ -699,6 +729,7 @@ class Server:
     def rpc_raster_preview(self, p: P.RasterPreviewParams, ctx: RequestContext):
         d, (s, base, _ranked, _bbox, _scale) = self._raster_args(p, ctx)
         ctx.check()
+        base = self._with_donors(d, s, p.page, p.line, p.text, base)
         try:
             r = s.raster_preview(p.page, base, p.line.text, p.text, p.layout, p.allow_overflow, self.preview_dir,
                                  cancelled=ctx.cancelled, draft=p.draft)
@@ -715,6 +746,7 @@ class Server:
                              "this document is digitally signed; editing invalidates the signature")
         if s.is_signed:
             s.signature_warning_acknowledged = True
+        base = self._with_donors(d, s, p.page, p.line, p.text, base)
         res, rep = s.raster_commit(p.page, base, p.line.text, p.text, p.layout, p.allow_overflow)
         return P.RasterCommitResult(status=res["status"], detail=res.get("detail", ""),
                                     edit_id=res.get("edit_id"), overflow_px=res.get("overflow_px", 0.0),
@@ -791,14 +823,14 @@ class Server:
             except cf.TimeoutError:
                 ctx.check()  # cancelled: stop waiting (a page result is still cached when it arrives)
 
-    def _ocr_cache_path(self, d: _Doc, page: int, models: str) -> Path:
+    def _ocr_cache_path(self, d: _Doc, page: int, models: str, original: bool = False) -> Path:
         import hashlib
 
         from ..ocr.pipeline import PIPELINE_VERSION
 
         # an edited page's revision restarts in every session: the session
         # token keeps another session's (or an earlier run's) edits apart
-        rev = d.rev(page)
+        rev = 0 if original else d.rev(page)
         edit_tag = f"{d.session.token}:{rev}" if rev and d.session is not None else "0"
         key = hashlib.sha1(f"{d.key}|{page}|{edit_tag}|{models}|{PIPELINE_VERSION}".encode()).hexdigest()[:20]
         return self.ocr_dir / f"{key}.json"
