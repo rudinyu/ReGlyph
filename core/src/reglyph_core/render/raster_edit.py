@@ -48,7 +48,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from . import inpaint
+from . import inpaint, interrupt
 from .layout import place
 from .text_renderer import FaceRef, RenderParams, composite, render
 
@@ -447,6 +447,7 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         return RasterOutcome("stamp", "the text to change lies under a stamp or seal"), None
     seed = zlib.crc32(f"{geo.quad}|{old_text}|{new_text}".encode())
     try:
+        interrupt.check()
         cleaned = inpaint.erase(crop, region, ink, line_h, seed, keep=keep)
     except inpaint.ComplexBackground as e:
         return RasterOutcome("complex_background", str(e)), None
@@ -666,6 +667,7 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
         region = cv2.bitwise_and(region, cv2.bitwise_not(keep))
     seed = zlib.crc32(f"{geo.quad}|{old_text}|{new_text}".encode())
     try:
+        interrupt.check()
         cleaned = inpaint.erase(crop, region, ink, line_h, seed, keep=keep)
     except inpaint.ComplexBackground as e:
         return RasterOutcome("complex_background", str(e)), None
@@ -680,6 +682,7 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
                  blur=q2.blur_sigma, strokes=(ink > 0) & (line_region > 0))
     start = (pl.origin[0] + shift, pl.origin[1])
     for i, ch in enumerate(new_text):
+        interrupt.check()
         if ch.isspace() or i not in redraw_new:
             continue
         cx, cy = _pen(start, new.char_x[i], q2.rotation_deg)

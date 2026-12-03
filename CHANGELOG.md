@@ -16,10 +16,14 @@ The first release: the plan's MVP (architecture plan section 13, phases 1–10).
 ### Image edits
 - Only the characters that change are erased and redrawn; the rest of the line keeps the scan's own pixels. Same-length edits (numbers) are replaced slot by slot at the old glyphs' positions, sizes, colour and blur, measured from the image.
 - New text is blended like ink on paper (multiply) with the image's own grain; textured paper is repaired by cloning clean patches from beside the text, and where no single patch fits (irregular blotches) by content-aware fill (PatchMatch, no AI model); text under a stamp or seal is not changed.
+- Image edits are faster to commit and undo: the page image after each chain of edits is kept (within a memory budget), so a change replays only the edits after it, and a commit right after its preview reuses the preview. Results are identical to replaying from the original. Previews of textured paper stop part-way when the text changes, and while typing a quicker draft is shown before the full-quality preview.
 - OCR reads the text under red or blue seals: seal ink is made transparent in the image the OCR reads (its own colour channel, rescaled to the paper), so the seal's characters no longer run into the line or hide digits. Only coloured shapes with a ring or frame count as seals; coloured text is left alone. The document itself is never changed.
 - OCR of image documents runs at their own resolution (it ran on a ~3x upscaled copy); neighbouring table cells are split into separate lines, words set with wide letter spacing stay whole.
 
 ### Fixed
+- Opening a copy of an open file (same bytes, another path) replaced the open document: its unsaved edits became unreachable and both shared one recovery file. Each file is now its own document with its own recovery; OCR results of edited pages are also kept apart per session.
+- Closing a document while an edit, replay or save was running closed it underneath that work; closing now waits, and requests still queued are refused cleanly.
+- The benchmark report method could write to any path, an open document included; it now writes only to the file named by REGLYPH_BENCH_OUT at start.
 - PDFs exported from Word: fonts without /ToUnicode could not be edited, and digits unused in the font subset were drawn on top of each other.
 - OCR results containing a lexicon-corrected character (謄) failed protocol validation.
 

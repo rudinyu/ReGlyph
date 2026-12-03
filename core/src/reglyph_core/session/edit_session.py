@@ -13,12 +13,14 @@ reload.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
 import time
 import uuid
 import zipfile
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -124,6 +126,47 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _raster_step(raster: dict, old_text: str, new_text: str, layout: str) -> str:
+    return json.dumps([raster, old_text, new_text, layout], sort_keys=True, ensure_ascii=False, default=str)
+
+
+class RasterCache:
+    """Page images after a chain of raster edits (see ``EditSession._chain``),
+    least recently used first out, within a memory budget. Stored arrays are
+    read-only: the raster editor never writes into its input."""
+
+    def __init__(self, budget_bytes: int = 512 << 20):  # about 20 states of a 300-dpi A4 page
+        from collections import OrderedDict
+
+        self.budget = budget_bytes
+        self.items: OrderedDict[str, tuple] = OrderedDict()
+        self.bytes = 0
+
+    def get(self, key: str):
+        v = self.items.get(key)
+        if v is not None:
+            self.items.move_to_end(key)
+        return v
+
+    def put(self, key: str, pixels, status: str) -> None:
+        if key in self.items:
+            self.items.move_to_end(key)
+            return
+        pixels.flags.writeable = False
+        self.items[key] = (pixels, status)
+        # the same array may stand for several steps (an edit that changed nothing)
+        if not any(v[0] is pixels for k, v in self.items.items() if k != key):
+            self.bytes += pixels.nbytes
+        while self.bytes > self.budget and len(self.items) > 1:
+            _k, (old, _st) = self.items.popitem(last=False)
+            if not any(v[0] is old for v in self.items.values()):
+                self.bytes -= old.nbytes
+
+    def clear(self) -> None:
+        self.items.clear()
+        self.bytes = 0
+
+
 class EditSession:
     def __init__(self, source: Path, work_dir: Path, source_sha256: str | None = None, font_index=None,
                  recovery_path: Path | None = None):
@@ -134,6 +177,7 @@ class EditSession:
         self.font_index = font_index
         self._images: dict[int, object] = {}  # page -> raster.PageImage (loaded on first raster use)
         self.fits: dict[tuple, tuple] = {}  # line key -> (RenderParams, origin px, residual)
+        self.raster_cache = RasterCache()
         self.editor = PdfEditor(self.doc, self._fallbacks(self.doc))
         self.records: list[EditRecord] = []
         self.statuses: dict[str, str] = {}
@@ -148,6 +192,7 @@ class EditSession:
         self._work_seq = 0
         self.work_path: Path = self.source  # workers read the original until the first edit
         self.signature_warning_acknowledged = False
+        self.closed = False
         # Unsaved edits are mirrored to a recovery project after every change, so a
         # quit that bypasses the app (AppleScript, logout, a crash) loses nothing.
         self.recovery_path = Path(recovery_path) if recovery_path else None
@@ -161,10 +206,26 @@ class EditSession:
     def is_signed(self) -> bool:
         return (not self.is_image) and self.doc.get_sigflags() > 0
 
+    @contextmanager
+    def _open(self):
+        """Hold the document lock, refusing once the document is closed: a
+        request still queued when the user closed the document fails cleanly
+        instead of touching a closed MuPDF document."""
+        with self.editor.lock:
+            if self.closed:
+                raise SessionError("not_found", "the document was closed")
+            yield
+
     def close(self) -> None:
-        self.doc.close()
-        for p in self.work_dir.glob(f"{self._prefix()}*"):
-            p.unlink(missing_ok=True)
+        # waits for an edit, replay or save in progress to finish
+        with self.editor.lock:
+            if self.closed:
+                return
+            self.closed = True
+            self.raster_cache.clear()
+            self.doc.close()
+            for p in self.work_dir.glob(f"{self._prefix()}*"):
+                p.unlink(missing_ok=True)
 
     # ------------------------------------------------------------ raster pages (phase 6)
 
@@ -219,16 +280,25 @@ class EditSession:
                      rec_raster.get("span", False))  # edits recorded before span editing replay as before
 
     def raster_preview(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str,
-                       allow_overflow: bool, out_dir: Path) -> dict:
+                       allow_overflow: bool, out_dir: Path, cancelled=None, draft: bool = False) -> dict:
         import cv2
 
-        with self.editor.lock:
+        # the same plain values the record will hold, so the preview is
+        # exactly what committing replays (float32 vs float64 differ slightly)
+        from ..render import interrupt
+
+        rec_raster = _plain(rec_raster)
+        with self._open(), interrupt.scope(cancelled, draft):
             im = self.page_image(pno)
             o, pix = self._raster_apply(im, rec_raster, old_text, new_text, layout, allow_overflow)
             res = {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1),
                    "banked": o.banked}
             if pix is None:
                 return res
+            if o.status == "ok" and not draft and (allow_overflow or o.overflow_px <= 0):
+                # exactly what committing this edit will replay (replay allows
+                # overflow; without any, the flag changes nothing)
+                self.raster_cache.put(self._next_key(pno, rec_raster, old_text, new_text, layout), pix, "ok")
             x0, y0, x1, y1 = o.bbox
             out_dir.mkdir(parents=True, exist_ok=True)
             f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
@@ -238,11 +308,17 @@ class EditSession:
 
     def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str,
                       allow_overflow: bool) -> tuple[dict, ApplyReport]:
-        with self.editor.lock:
+        rec_raster = _plain(rec_raster)
+        with self._open():
             im = self.page_image(pno)
-            o, _ = self._raster_apply(im, rec_raster, old_text, new_text, layout, allow_overflow, dry_run=True)
-            if o.status != "ok":
-                return {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1)}, ApplyReport()
+            done = self.raster_cache.get(self._next_key(pno, rec_raster, old_text, new_text, layout))
+            overflow = 0.0
+            if done is None or done[1] != "ok":
+                # not previewed as it is now: check it first (nothing is kept on failure)
+                o, _ = self._raster_apply(im, rec_raster, old_text, new_text, layout, allow_overflow, dry_run=True)
+                if o.status != "ok":
+                    return {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1)}, ApplyReport()
+                overflow = o.overflow_px
             rec = EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, len(old_text), old_text, new_text, layout,
                              allow_overflow, True, "text", "raster", _plain(rec_raster))
             cmd = _Cmd("add", None, rec)
@@ -251,7 +327,15 @@ class EditSession:
             self._redo.clear()
             report = self._replay({pno})
             return {"status": report.statuses.get(rec.id, "ok"), "detail": "", "edit_id": rec.id,
-                    "overflow_px": round(o.overflow_px, 1)}, report
+                    "overflow_px": round(overflow, 1)}, report
+
+    def _next_key(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str) -> str:
+        """Cache key of the page after one more raster edit on top of the
+        current enabled ones (what a commit of this edit would replay)."""
+        recs = [r for r in self.records if r.page == pno and r.enabled and r.engine == "raster"]
+        prev = self._chain(pno, recs)
+        h = prev[-1] if prev else hashlib.sha1(f"{self.source_sha256}|{pno}".encode()).hexdigest()
+        return hashlib.sha1((h + _raster_step(_plain(rec_raster), old_text, new_text, layout)).encode()).hexdigest()
 
     def _prefix(self) -> str:
         return f"w{id(self):x}_"
@@ -275,7 +359,7 @@ class EditSession:
         """Selection under user-space point (x, y). mode: char | word | line."""
         if self.is_image:
             return None  # no native text: image text is selected through OCR (ocr.at)
-        with self.editor.lock:
+        with self._open():
             if not 0 <= pno < self.doc.page_count:
                 raise SessionError("invalid_params", f"page {pno} out of range")
             xm, ym = self._to_mu(pno, x, y)
@@ -363,7 +447,7 @@ class EditSession:
         """Render the selection's line area with the edit applied, without keeping it."""
         text, _ = self._prepare(sel, new_text)
         lay = Layout(layout or sel.default_layout)
-        with self.editor.lock:
+        with self._open():
             pno = sel.page
             xrefs = self.doc[pno].get_contents()
             saved = {x: self.doc.xref_stream(x) for x in xrefs}
@@ -404,7 +488,7 @@ class EditSession:
                allow_overflow: bool = False) -> tuple[dict, ApplyReport]:
         text, kind = self._prepare(sel, new_text)
         lay = Layout(layout or sel.default_layout)
-        with self.editor.lock:
+        with self._open():
             anchor = Anchor(sel.page, sel.op, sel.start, sel.end, sel.text)
             dry = self.editor.replace(anchor, text, lay, allow_overflow, dry_run=True)
             if dry.status != EditStatus.OK:
@@ -453,7 +537,7 @@ class EditSession:
             self.records[i] = cmd.before
 
     def undo(self) -> ApplyReport:
-        with self.editor.lock:
+        with self._open():
             if not self._undo:
                 return ApplyReport()
             cmd = self._undo.pop()
@@ -462,7 +546,7 @@ class EditSession:
             return self._replay(self._cmd_pages(cmd))
 
     def redo(self) -> ApplyReport:
-        with self.editor.lock:
+        with self._open():
             if not self._redo:
                 return ApplyReport()
             cmd = self._redo.pop()
@@ -488,7 +572,7 @@ class EditSession:
             return [], False
         q = for_matching(query, case_sensitive)
         out: list[Match] = []
-        with self.editor.lock:
+        with self._open():
             for pno in (pages if pages is not None else range(self.doc.page_count)):
                 if cancelled and cancelled():
                     break
@@ -521,7 +605,7 @@ class EditSession:
         every match without changing anything; otherwise the ones that pass are
         applied together as one undo step."""
         results, ok = [], []
-        with self.editor.lock:
+        with self._open():
             # later matches in the same operator first, so earlier anchors stay valid when checking
             order = sorted(range(len(selections)), key=lambda k: (selections[k].page, selections[k].op,
                                                                   -selections[k].start))
@@ -555,7 +639,7 @@ class EditSession:
             return results, report
 
     def set_enabled(self, edit_id: str, enabled: bool) -> ApplyReport:
-        with self.editor.lock:
+        with self._open():
             rec = next((r for r in self.records if r.id == edit_id), None)
             if rec is None:
                 raise SessionError("not_found", f"unknown edit {edit_id}")
@@ -587,6 +671,9 @@ class EditSession:
             if has_raster or pno in images:
                 im = self.page_image(pno, editor.doc, images)
                 raster.restore(editor.doc, pno, im)
+            raster_recs = [r for r in self.records if r.page == pno and r.enabled and r.engine == "raster"]
+            if raster_recs:
+                statuses.update(self._replay_raster(pno, im, raster_recs))
             for r in self.records:
                 if r.page != pno:
                     continue
@@ -594,15 +681,47 @@ class EditSession:
                     statuses[r.id] = "disabled"
                     continue
                 if r.engine == "raster":
-                    o, pix = self._raster_apply(im, r.raster, r.old_text, r.new_text, r.layout, True)
-                    if pix is not None:
-                        im.pixels = pix
-                    statuses[r.id] = o.status
+                    continue  # done above
                 else:
                     o = editor.replace(r.anchor, r.new_text, Layout(r.layout), allow_overflow=True)
                     statuses[r.id] = o.status.value
             if im is not None and has_raster and not self.is_image:
                 raster.write_back(editor.doc, pno, im)
+        return statuses
+
+    def _chain(self, pno: int, recs) -> list[str]:
+        """Cache keys of the page image after each raster edit in ``recs``: a
+        hash of the page and every edit up to it (content, not ids), so equal
+        chains of edits share results whatever path led to them."""
+        h = hashlib.sha1(f"{self.source_sha256}|{pno}".encode()).hexdigest()
+        keys = []
+        for r in recs:
+            h = hashlib.sha1((h + _raster_step(r.raster, r.old_text, r.new_text, r.layout)).encode()).hexdigest()
+            keys.append(h)
+        return keys
+
+    def _replay_raster(self, pno: int, im, recs) -> dict[str, str]:
+        """Apply the page's enabled raster edits in order, starting from the
+        longest prefix already computed (the result never depends on it:
+        the same chain always gives the same pixels)."""
+        keys = self._chain(pno, recs)
+        start = 0
+        for i in range(len(keys) - 1, -1, -1):
+            hit = self.raster_cache.get(keys[i])
+            if hit is not None:
+                im.pixels = hit[0]
+                start = i + 1
+                break
+        statuses = {}
+        for i, r in enumerate(recs):
+            if i < start:
+                statuses[r.id] = self.raster_cache.get(keys[i])[1]
+                continue
+            o, pix = self._raster_apply(im, r.raster, r.old_text, r.new_text, r.layout, True)
+            if pix is not None:
+                im.pixels = pix
+            statuses[r.id] = o.status
+            self.raster_cache.put(keys[i], im.pixels, o.status)
         return statuses
 
     def _replay(self, pages: set[int]) -> ApplyReport:
@@ -672,7 +791,7 @@ class EditSession:
         t0 = time.perf_counter()
         if self.is_image:
             return self._save_image_as(out, tmp, enabled, xmp, t0)
-        with self.editor.lock:
+        with self._open():
             if self.is_signed:
                 # Keep the signed revision byte-for-byte; append the edits as an
                 # incremental update (plan section 4, step 7).
@@ -713,7 +832,7 @@ class EditSession:
         import cv2
 
         ext = out.suffix.lower()
-        with self.editor.lock:
+        with self._open():
             pix = self._image_pixmap()
             if ext == ".png":
                 pix.save(str(tmp), output="png")
@@ -773,7 +892,7 @@ class EditSession:
         return manifest, records
 
     def load_records(self, records: list[EditRecord], acknowledged: bool = False) -> ApplyReport:
-        with self.editor.lock:
+        with self._open():
             self.records = list(records)
             self._undo.clear()
             self._redo.clear()
