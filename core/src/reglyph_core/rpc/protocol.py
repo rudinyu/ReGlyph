@@ -489,6 +489,11 @@ class RasterEditParams(Model):
     fonts: list[str] = Field(default_factory=list, description="font candidates; empty = match first")
 
 
+class RasterPreviewParams(RasterEditParams):
+    draft: bool = Field(False, description="quicker, slightly rougher background repair while typing "
+                                           "(commits are always full quality)")
+
+
 class RasterCommitParams(RasterEditParams):
     acknowledge_signature: bool = False
 
@@ -575,7 +580,7 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("fonts.rebuild", Empty, FontsRebuilt, "thread", "rescan installed fonts (incremental)"),
     Method("fonts.match", FontMatchParams, FontMatchResult, "thread", "installed fonts that look like an OCR line"),
     Method("render.fit", RenderFitParams, RenderFitResult, "thread", "inverse-render an OCR line (plan section 7)"),
-    Method("raster.preview", RasterEditParams, RasterPreviewResult, "thread", "preview new text in an image line"),
+    Method("raster.preview", RasterPreviewParams, RasterPreviewResult, "thread", "preview new text in an image line"),
     Method("raster.commit", RasterCommitParams, RasterCommitResult, "thread", "replace the text of an image line"),
     Method("ocr.at", OcrAtParams, OcrAtResult, "thread", "recognise the text line under a point"),
     Method("ocr.page", OcrPageParams, OcrPageResult, "thread", "recognise a whole page (cached)"),
