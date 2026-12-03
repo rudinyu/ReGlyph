@@ -113,6 +113,7 @@ def run(job: OcrJob) -> dict:
     img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR if pix.n == 3 else cv2.COLOR_GRAY2BGR)
     t1 = time.perf_counter()
     pipe = _pipe()
+    img = pipe.prepare(img)
     quads = pipe.detect(img)
     if job.point_mu is not None:
         px = ((job.point_mu[0] - clip.x0) * scale, (job.point_mu[1] - clip.y0) * scale)
