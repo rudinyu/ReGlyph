@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.1.2
+
+- Large documents: opening, saving, searching, replacing and other work on a document was reported as "core timeout" after 120 seconds although the core was still working; such requests may now take up to 30 minutes. A page tile that waits too long is asked for again.
+
 ## 0.1.1
 
 - Windows: at start ReGlyph checks for its core folder, the Visual C++ runtime and the WebView2 Runtime; when one is missing it says which and offers to open Microsoft's download page.

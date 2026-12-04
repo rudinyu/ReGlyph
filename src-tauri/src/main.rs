@@ -10,7 +10,7 @@ mod open_files;
 mod prereqs;
 mod updates;
 
-use core_client::{CoreCommand, CoreHost, HostEvent, ERR_CORE_EXITED};
+use core_client::{CoreCommand, CoreHost, HostEvent, ERR_CORE_EXITED, ERR_CORE_TIMEOUT};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -196,7 +196,10 @@ fn serve_tile(host: &CoreHost, uri: &Uri) -> Response<Vec<u8>> {
         }
         Err(e) => match e.get("code").and_then(Value::as_i64) {
             // stale (scrolled away), cancelled, or the core restarting: the UI retries while mounted
-            Some(-32001) | Some(-32002) | Some(ERR_CORE_EXITED) => no_store(StatusCode::GONE, "retry"),
+            // so is a tile that waited out a long save of a very large document
+            Some(-32001) | Some(-32002) | Some(ERR_CORE_EXITED) | Some(ERR_CORE_TIMEOUT) => {
+                no_store(StatusCode::GONE, "retry")
+            }
             Some(-32003) => no_store(StatusCode::NOT_FOUND, "unknown document"),
             _ => no_store(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         },

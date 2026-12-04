@@ -25,7 +25,23 @@ pub type Reply = Result<Value, Value>;
 
 pub const ERR_CORE_EXITED: i64 = -32099;
 pub const ERR_CORE_TIMEOUT: i64 = -32098;
+/// How long the shell waits for a reply that should come quickly (tiles, state).
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// Work on a document takes as long as the document is big: saving, replacing
+/// or searching a very large file must not be reported as a dead core. The limit
+/// only ends a call a core that is still running will never answer; a core that
+/// exits fails its calls at once.
+const DOCUMENT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+fn timeout_for(method: &str) -> Duration {
+    // session.close waits for the work still running on the document
+    const DOCUMENT: [&str; 7] = ["session.", "edit.", "project.", "raster.", "render.", "ocr.", "fonts."];
+    if DOCUMENT.iter().any(|p| method.starts_with(p)) {
+        DOCUMENT_TIMEOUT
+    } else {
+        CALL_TIMEOUT
+    }
+}
 const MAX_RESTARTS: usize = 3;
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
 const LOG_ROTATE_BYTES: u64 = 5 * 1024 * 1024;
@@ -164,7 +180,7 @@ impl Core {
                 return Err(json!({"code": ERR_CORE_EXITED, "message": "core not running"}));
             }
         }
-        rx.recv_timeout(CALL_TIMEOUT).unwrap_or_else(|_| {
+        rx.recv_timeout(timeout_for(method)).unwrap_or_else(|_| {
             self.pending.lock().unwrap().remove(&id);
             Err(json!({"code": ERR_CORE_TIMEOUT, "message": "core timeout"}))
         })
@@ -348,6 +364,17 @@ mod tests {
         );
         assert_eq!(route(&json!({"jsonrpc": "2.0", "method": "rpc.progress", "params": {}})), Routed::Notification);
         assert_eq!(route(&json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700}})), Routed::Ignore);
+    }
+
+    #[test]
+    fn document_work_may_take_long_and_the_rest_may_not() {
+        for m in ["session.open", "session.save_as", "session.close", "edit.replace_all", "edit.find",
+                  "edit.commit", "edit.undo", "project.recover", "raster.commit", "ocr.page", "fonts.match"] {
+            assert_eq!(timeout_for(m), DOCUMENT_TIMEOUT, "{m}");
+        }
+        for m in ["ping", "page.render_tile", "view.set_visible", "core.paths", "rpc.cancel", "ui.log"] {
+            assert_eq!(timeout_for(m), CALL_TIMEOUT, "{m}");
+        }
     }
 
     #[test]
