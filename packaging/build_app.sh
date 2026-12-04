@@ -19,6 +19,7 @@ export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 renice -n 10 -p $$ >/dev/null 2>&1 || true
 : "${REGLYPH_CODESIGN_IDENTITY:=${APPLE_SIGNING_IDENTITY:-}}"
 export REGLYPH_CODESIGN_IDENTITY
+. packaging/remap_paths.sh
 
 packaging/build_sidecar.sh
 PY=python3
@@ -39,6 +40,7 @@ if [ "$(uname -s)" = Darwin ]; then
     codesign --force --sign - "$APP"
   fi
   codesign --verify --deep --strict "$APP"
+  uv run --project core --group packaging --locked python tools/check_local_paths.py "$APP"
   echo "app signature ok (${APPLE_SIGNING_IDENTITY:-ad-hoc})"
   echo "app: $APP ($(du -sh "$APP" | cut -f1))"
 fi

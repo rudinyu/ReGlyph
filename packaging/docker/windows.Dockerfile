@@ -16,6 +16,7 @@ COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && npm install -g pnpm@12.26.0
 COPY --from=ghcr.io/astral-sh/uv:0.13.12 /uv /usr/local/bin/uv
+ENV REGLYPH_BUILD_CONTAINER=1
 ENV CARGO_TARGET_DIR=/cache/target XWIN_CACHE_DIR=/cache/xwin UV_CACHE_DIR=/cache/uv \
     UV_PYTHON_INSTALL_DIR=/cache/python UV_PROJECT_ENVIRONMENT=/cache/venv \
     npm_config_store_dir=/cache/pnpm pnpm_config_store_dir=/cache/pnpm
