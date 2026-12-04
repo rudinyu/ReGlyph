@@ -420,7 +420,8 @@ class Server:
     def rpc_edit_preview(self, p: P.PreviewParams, ctx: RequestContext):
         d, s = self._session(p.doc_id)
         ctx.check()
-        r = s.preview(_to_sel(p.selection), p.text, p.layout, p.scale, self.preview_dir, p.allow_overflow)
+        r = s.preview(_to_sel(p.selection), p.text, p.layout, p.scale, self.preview_dir, p.allow_overflow,
+                      p.preferred_font)
         ctx.check()
         self._prune_previews()
         rect = r.pop("rect", None)
@@ -433,7 +434,7 @@ class Server:
                              "this document is digitally signed; editing invalidates the signature")
         if s.is_signed:
             s.signature_warning_acknowledged = True
-        res, rep = s.commit(_to_sel(p.selection), p.text, p.layout, p.allow_overflow)
+        res, rep = s.commit(_to_sel(p.selection), p.text, p.layout, p.allow_overflow, p.preferred_font)
         return P.CommitResult(**res if "edit_id" in res else dict(res, edit_id=None),
                               changes=self._changes(d, s, rep.page_revs))
 
@@ -468,7 +469,7 @@ class Server:
         if not p.dry_run and s.is_signed:
             s.signature_warning_acknowledged = True
         results, rep = s.replace_all([_to_sel(x) for x in p.selections], p.text, p.layout, p.allow_overflow,
-                                     p.dry_run)
+                                     p.dry_run, p.preferred_font)
         keys = P.ReplaceOutcome.model_fields
         outs = [P.ReplaceOutcome(**{k: v for k, v in r.items() if k in keys}) for r in results]
         changes = None if p.dry_run else self._changes(d, s, rep.page_revs)
@@ -534,6 +535,21 @@ class Server:
 
     def rpc_fonts_rebuild(self, p: P.Empty, ctx: RequestContext):
         return P.FontsRebuilt(**self._build_fonts(ctx))
+
+    def rpc_fonts_covering(self, p: P.FontCoveringParams, ctx: RequestContext):
+        ctx.check()
+        # Font discovery and the initial index build must stay off the RPC
+        # dispatch thread. Waiting on this lock also avoids returning an empty
+        # list while the startup scan is still populating a new index.
+        with self._fonts_lock:
+            faces = [f for f in self.fonts.covering(p.text) if f.embeddable]
+        ctx.check()
+        faces.sort(key=lambda f: (f.postscript_name, -f.glyph_count, f.family, f.style, f.path, f.index))
+        unique: dict[str, P.FontChoice] = {}
+        for face in faces:
+            unique.setdefault(face.postscript_name, P.FontChoice(
+                postscript_name=face.postscript_name, family=face.family, style=face.style))
+        return P.FontsCoveringResult(faces=list(unique.values()))
 
     def _line_crop(self, d: _Doc, page: int, line: P.OcrLine, scale: float = 300 / 72):
         """Gray + BGR crop around an OCR line, the clip (MuPDF space) and character

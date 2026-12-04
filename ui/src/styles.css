@@ -45,6 +45,8 @@ button.link { background: none; border: none; color: inherit; text-decoration: u
   box-shadow: 0 6px 24px rgba(0, 0, 0, .25); padding: 8px; font-size: 13px; display: flex; flex-direction: column; gap: 6px; }
 .edit-popover .row { display: flex; gap: 6px; align-items: center; }
 .edit-popover .row.small { font-size: 12px; }
+.fallback-font-select { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.fallback-font-select select { max-width: 100%; min-width: 0; }
 .edit-popover input:not([type]) { flex: 1; min-width: 0; padding: 4px 6px; font-size: 14px; }
 .edit-popover .meta { margin-left: auto; opacity: .7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .edit-popover .status.missing_glyph, .edit-popover .status.overflow, .edit-popover .status.unsupported,

@@ -213,6 +213,7 @@ class EditParams(Model):
     text: str
     layout: LayoutName | None = None
     allow_overflow: bool = False
+    preferred_font: str | None = Field(None, description="preferred installed fallback face (PostScript name)")
 
 
 class PreviewParams(EditParams):
@@ -298,6 +299,7 @@ class ReplaceAllParams(Model):
     allow_overflow: bool = False
     dry_run: bool = True
     acknowledge_signature: bool = False
+    preferred_font: str | None = Field(None, description="preferred installed fallback face (PostScript name)")
 
 
 class ReplaceOutcome(Model):
@@ -418,6 +420,20 @@ class FontsStatus(Model):
     building: bool
     last_ms: int
     error: str = ""
+
+
+class FontCoveringParams(Model):
+    text: str
+
+
+class FontChoice(Model):
+    postscript_name: str
+    family: str
+    style: str
+
+
+class FontsCoveringResult(Model):
+    faces: list[FontChoice]
 
 
 class FontsRebuilt(Model):
@@ -583,6 +599,8 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("ocr.status", Empty, OcrStatus, "inline", "OCR models and execution provider"),
     Method("fonts.status", Empty, FontsStatus, "inline", "local font index"),
     Method("fonts.rebuild", Empty, FontsRebuilt, "thread", "rescan installed fonts (incremental)"),
+    Method("fonts.covering", FontCoveringParams, FontsCoveringResult, "thread",
+           "installed embeddable faces covering text"),
     Method("fonts.match", FontMatchParams, FontMatchResult, "thread", "installed fonts that look like an OCR line"),
     Method("render.fit", RenderFitParams, RenderFitResult, "thread", "inverse-render an OCR line (plan section 7)"),
     Method("raster.preview", RasterPreviewParams, RasterPreviewResult, "thread", "preview new text in an image line"),

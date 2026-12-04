@@ -232,6 +232,13 @@ class FontIndex:
                            (name,)).fetchone()
         return self._face(r) if r else None
 
+    def faces_by_postscript_name(self, name: str) -> list[FontFace]:
+        """All installed copies of a face, largest coverage first."""
+        with self._db() as db:
+            rows = db.execute("SELECT * FROM faces WHERE postscript_name = ? "
+                              "ORDER BY glyph_count DESC, family, style, path, idx", (name,)).fetchall()
+        return [self._face(r) for r in rows]
+
     def faces(self) -> list[FontFace]:
         with self._db() as db:
             return [self._face(r) for r in db.execute("SELECT * FROM faces")]

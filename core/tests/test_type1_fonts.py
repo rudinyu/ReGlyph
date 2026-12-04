@@ -120,6 +120,203 @@ def test_characters_a_font_cannot_get_are_drawn_by_a_substitute(tmp_path):
     assert out.status == EditStatus.MISSING_GLYPH and "no installed substitute" in out.detail
 
 
+def _make_test_font(path: Path, postscript_name: str, chars: str = "Ω", fs_type: int = 0) -> Path:
+    """Build a tiny embeddable TrueType face for deterministic fallback tests."""
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    glyphs = {32: "space"}
+    for ch in sorted(set(chars)):
+        if not ch.isspace():
+            glyphs[ord(ch)] = f"uni{ord(ch):04X}"
+    order = [".notdef", "space", *(name for code, name in glyphs.items() if code != 32)]
+    family = postscript_name.rsplit("-", 1)[0]
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder(order)
+    fb.setupCharacterMap(glyphs)
+    outlines = {}
+    for name in order:
+        pen = TTGlyphPen(None)
+        if name != "space":
+            pen.moveTo((60, 0))
+            pen.lineTo((540, 0))
+            pen.lineTo((540, 700))
+            pen.lineTo((60, 700))
+            pen.closePath()
+        outlines[name] = pen.glyph()
+    fb.setupGlyf(outlines)
+    fb.setupHorizontalMetrics({name: (250 if name == "space" else 600, 0) for name in order})
+    fb.setupHorizontalHeader(ascent=800, descent=-200)
+    fb.setupNameTable({"familyName": family, "styleName": "Regular", "uniqueFontIdentifier": postscript_name,
+                       "fullName": f"{family} Regular", "psName": postscript_name})
+    fb.setupOS2(sTypoAscender=800, sTypoDescender=-200, usWinAscent=800, usWinDescent=200, fsType=fs_type)
+    fb.setupPost()
+    fb.setupMaxp()
+    fb.setupHead()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fb.save(path)
+    return path
+
+
+def _test_index(tmp_path, fonts: list[tuple[str, str, int]]):
+    from reglyph_core.fonts.index import FontIndex
+
+    font_dir = tmp_path / "fonts"
+    for name, chars, fs_type in fonts:
+        _make_test_font(font_dir / f"{name}.ttf", name, chars, fs_type)
+    index = FontIndex(tmp_path / "fonts.sqlite", [font_dir])
+    index.rebuild()
+    return index, font_dir
+
+
+def test_preferred_installed_face_wins_over_automatic_list(tmp_path):
+    from reglyph_core.fonts.embed import FallbackFonts
+
+    index, _ = _test_index(tmp_path, [("UserPreferred-Regular", "Ω", 0),
+                                      ("LiberationSerif-Regular", "Ω", 0)])
+    doc = pymupdf.open()
+    face, widths, substituted, reason = FallbackFonts(doc, index).choose(
+        "Times-Roman", "Ω", "UserPreferred-Regular")
+    assert face and face.postscript_name == "UserPreferred-Regular"
+    assert widths and substituted and reason == ""
+    doc.close()
+
+
+def test_installed_copy_of_original_still_precedes_user_preference(tmp_path):
+    from reglyph_core.fonts.embed import FallbackFonts
+
+    index, _ = _test_index(tmp_path, [("Times-Roman", "Ω", 0),
+                                      ("UserPreferred-Regular", "Ω", 0),
+                                      ("LiberationSerif-Regular", "Ω", 0)])
+    doc = pymupdf.open()
+    face, widths, substituted, reason = FallbackFonts(doc, index).choose(
+        "Times-Roman", "Ω", "UserPreferred-Regular")
+    assert face and face.postscript_name == "Times-Roman"
+    assert widths and not substituted and reason == ""
+    doc.close()
+
+
+@pytest.mark.parametrize("preferred_chars,fs_type", [("x", 0), ("Ω", 0x0002)])
+def test_unusable_preference_falls_through_to_automatic(tmp_path, preferred_chars, fs_type):
+    from reglyph_core.fonts.embed import FallbackFonts
+
+    index, _ = _test_index(tmp_path, [("UserPreferred-Regular", preferred_chars, fs_type),
+                                      ("LiberationSerif-Regular", "Ω", 0)])
+    doc = pymupdf.open()
+    face, widths, substituted, reason = FallbackFonts(doc, index).choose(
+        "Times-Roman", "Ω", "UserPreferred-Regular")
+    assert face and face.postscript_name == "LiberationSerif-Regular"
+    assert widths and substituted and reason == ""
+    doc.close()
+
+
+def test_replay_and_project_keep_the_preferred_face(tmp_path):
+    from dataclasses import asdict
+
+    from reglyph_core.session.edit_session import EditRecord, EditSession, Selection
+
+    index, _ = _test_index(tmp_path, [("UserPreferred-Regular", "Ω", 0),
+                                      ("LiberationSerif-Regular", "Ω", 0)])
+    source = tmp_path / "source.pdf"
+    source.write_bytes(make().tobytes())
+    session = EditSession(source, tmp_path / "work", font_index=index)
+    old = "109,800"
+    text = session.editor.op_text(0, 0)
+    start = text.index(old)
+    selection = Selection(0, 0, start, start + len(old), old, "text", (0, 0, 100, 100),
+                          "Times-Roman", 14, False, True)
+
+    result, _ = session.commit(selection, "Ω", preferred_font="UserPreferred-Regular")
+    assert result["status"] == "ok" and result["fallback_font"] == "UserPreferred-Regular"
+    record = session.records[0]
+    assert record.preferred_font == "UserPreferred-Regular"
+    project = Path(session.save_project(tmp_path / "preferred.reglyph"))
+    _, records = EditSession.read_project(project)
+    assert records[0].preferred_font == "UserPreferred-Regular"
+    legacy_record = asdict(records[0])
+    legacy_record.pop("preferred_font")
+    assert EditRecord(**legacy_record).preferred_font is None
+
+    session.set_enabled(record.id, False)
+    session.set_enabled(record.id, True)
+    assert "Total Ω due" in session.doc[0].get_text().replace("\n", "")
+    assert any(font[3].endswith("+UserPreferred-Regular") for font in session.doc[0].get_fonts())
+    session.close()
+
+
+def test_pdf_edit_rpcs_pass_and_record_the_preferred_face(tmp_path):
+    import json
+    import zipfile
+
+    from .test_rpc import Client
+
+    font_dir = tmp_path / "fonts"
+    _make_test_font(font_dir / "UserPreferred-Regular.ttf", "UserPreferred-Regular")
+    _make_test_font(font_dir / "LiberationSerif-Regular.ttf", "LiberationSerif-Regular")
+    source = tmp_path / "source.pdf"
+    source.write_bytes(make().tobytes())
+    with pymupdf.open(str(source)) as doc:
+        word = next(w for w in doc[0].get_text("words") if w[4] == "109,800")
+        point = pymupdf.Point((word[0] + word[2]) / 2, (word[1] + word[3]) / 2)
+        point *= ~doc[0].transformation_matrix
+
+    client = Client(tmp_path / "cache", {"REGLYPH_FONT_DIRS": str(font_dir)})
+    try:
+        client.wait(lambda message: message.get("method") == "core.ready")
+        client.call("fonts.rebuild", timeout=120)
+        doc_id = client.call("session.open", path=str(source))["result"]["doc_id"]
+        selection = client.call("edit.select", doc_id=doc_id, page=0, x=point.x, y=point.y,
+                                mode="word")["result"]["selection"]
+        assert selection["text"] == "109,800"
+
+        preview = client.call("edit.preview", doc_id=doc_id, selection=selection, text="Ω",
+                              preferred_font="UserPreferred-Regular")["result"]
+        assert preview["status"] == "ok" and preview["fallback_font"] == "UserPreferred-Regular"
+        commit = client.call("edit.commit", doc_id=doc_id, selection=selection, text="Ω",
+                             preferred_font="UserPreferred-Regular")["result"]
+        assert commit["status"] == "ok" and commit["fallback_font"] == "UserPreferred-Regular"
+
+        matches = client.call("edit.find", doc_id=doc_id, query="due")["result"]["matches"]
+        check = client.call("edit.replace_all", doc_id=doc_id,
+                            selections=[match["selection"] for match in matches], text="Ω",
+                            dry_run=True, preferred_font="UserPreferred-Regular")["result"]
+        assert check["results"][0]["status"] == "ok"
+        assert check["results"][0]["fallback_font"] == "UserPreferred-Regular"
+        applied = client.call("edit.replace_all", doc_id=doc_id,
+                              selections=[match["selection"] for match in matches], text="Ω",
+                              dry_run=False, preferred_font="UserPreferred-Regular")["result"]
+        assert applied["results"][0]["status"] == "ok"
+        project = client.call("project.save", doc_id=doc_id, path=str(tmp_path / "rpcs.reglyph"))["result"]["path"]
+    finally:
+        client.close()
+
+    with zipfile.ZipFile(project) as archive:
+        records = [json.loads(line) for line in archive.read("edits.jsonl").decode("utf-8").splitlines()]
+    assert len(records) == 2
+    assert all(record["preferred_font"] == "UserPreferred-Regular" for record in records)
+
+
+def test_fonts_covering_rpc_lists_sorted_embeddable_unique_faces(tmp_path):
+    from .test_rpc import Client
+
+    font_dir = tmp_path / "fonts"
+    _make_test_font(font_dir / "Zeta-Regular.ttf", "Zeta-Regular")
+    _make_test_font(font_dir / "Alpha-Regular.ttf", "Alpha-Regular")
+    _make_test_font(font_dir / "Alpha-copy.ttf", "Alpha-Regular")
+    _make_test_font(font_dir / "Restricted-Regular.ttf", "Restricted-Regular", fs_type=0x0002)
+    client = Client(tmp_path / "cache", {"REGLYPH_FONT_DIRS": str(font_dir)})
+    try:
+        client.wait(lambda message: message.get("method") == "core.ready")
+        assert "result" in client.call("fonts.rebuild", timeout=120)
+        result = client.call("fonts.covering", text="Ω")["result"]["faces"]
+    finally:
+        client.close()
+
+    names = [face["postscript_name"] for face in result]
+    assert names == ["Alpha-Regular", "Zeta-Regular"]
+    assert all(set(face) == {"postscript_name", "family", "style"} for face in result)
+
+
 @pytest.mark.parametrize("base, want", [("PMingLiU", ("serif", "TC")), ("SimHei", ("sans", "SC")),
                                         ("DFKaiShu-SB-Estd-BF", ("kai", "TC")), ("Times-Roman", ("serif", "TC"))])
 def test_the_substitute_keeps_the_class_of_the_original(base, want):

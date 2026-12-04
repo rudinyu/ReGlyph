@@ -136,10 +136,12 @@ class FallbackFonts:
             return None
         return self.index.by_postscript_name(postscript_name)
 
-    def choose(self, postscript_name: str, text: str) -> tuple[FontFace | None, dict[str, float], bool, str]:
+    def choose(self, postscript_name: str, text: str, preferred_font: str | None = None
+               ) -> tuple[FontFace | None, dict[str, float], bool, str]:
         """The face to draw ``text`` with when the font ``postscript_name`` cannot:
-        its full installed copy, else a substitute. Returns (face, advance widths,
-        whether it is a substitute, why none was found)."""
+        its full installed copy, then the user's preferred face, else an automatic
+        substitute. Returns (face, advance widths, whether it is a substitute,
+        why none was found)."""
         own = self.find_face(postscript_name)
         if own is None:
             why = f"{postscript_name} is not installed"
@@ -151,6 +153,13 @@ class FallbackFonts:
                 return own, widths, False, ""
             why = f"the installed {postscript_name} lacks them too"
         if self.index is not None:
+            if preferred_font:
+                for face in self.index.faces_by_postscript_name(preferred_font):
+                    if not face.embeddable or not self.index.covers(face, text):
+                        continue
+                    widths = measure(face, text)
+                    if widths is not None:
+                        return face, widths, True, ""
             other = substitute(self.index, postscript_name, text)
             widths = measure(other, text) if other else None
             if widths is not None:
@@ -232,18 +241,19 @@ class FallbackFonts:
         return name
 
 
-_measure_cache: dict[int, tuple[dict[int, str], dict[str, int], int]] = {}
+_measure_cache: dict[tuple[int, str, int], tuple[dict[int, str], dict[str, int], int]] = {}
 
 
 def measure(face: FontFace, text: str) -> dict[str, float] | None:
     """Advance width (1/1000 em) of each character in the full font, or None if one is missing."""
-    cached = _measure_cache.get(face.id)
+    key = (face.id, face.path, face.index)
+    cached = _measure_cache.get(key)
     if cached is None:
         font = _load_full(face)
         cached = (font.getBestCmap() or {}, {k: v[0] for k, v in font["hmtx"].metrics.items()},
                   font["head"].unitsPerEm)
         font.close()
-        _measure_cache[face.id] = cached
+        _measure_cache[key] = cached
     cmap, adv, upm = cached
     out = {}
     for c in set(text):

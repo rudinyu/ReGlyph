@@ -249,7 +249,8 @@ class PdfEditor:
         return None
 
     def replace(self, anchor: Anchor, new_text: str, layout: Layout = Layout.ALIGN_LEFT,
-                allow_overflow: bool = False, dry_run: bool = False) -> EditOutcome:
+                allow_overflow: bool = False, dry_run: bool = False,
+                preferred_font: str | None = None) -> EditOutcome:
         """Replace the glyphs at ``anchor`` with ``new_text`` in the same font.
 
         ``dry_run`` computes the outcome (status, widths, overflow) without
@@ -286,7 +287,7 @@ class PdfEditor:
                 why = f"the {kind} {ps} has no glyph for {''.join(uniq)}"
                 if self.fallback is None or op.operator not in ("Tj", "TJ"):
                     return EditOutcome(EditStatus.MISSING_GLYPH, why, missing=uniq)
-                fb_face, fb_widths, substituted, reason = self.fallback.choose(ps, new_text)
+                fb_face, fb_widths, substituted, reason = self.fallback.choose(ps, new_text, preferred_font)
                 if fb_face is None:
                     return EditOutcome(EditStatus.MISSING_GLYPH, f"{why}; {reason}", missing=uniq)
 
