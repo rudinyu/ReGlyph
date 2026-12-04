@@ -1,0 +1,110 @@
+# Trial only: can py2bin (https://github.com/yu314-coder/python_to_binary, MIT)
+# build the Windows core sidecar in place of PyInstaller? Third-party build tool:
+# pinned by hash, run on a throwaway runner with a read-only token.
+name: py2bin-trial
+
+on:
+  push:
+    branches: [build/py2bin]
+
+permissions:
+  contents: read
+
+jobs:
+  models:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Convert PP-OCRv5 to ONNX
+        run: |
+          cp models/manifest.json "$RUNNER_TEMP/pinned.json"
+          cd tools/convert_models
+          uv run --locked python convert.py --models PP-OCRv5_mobile_det PP-OCRv5_server_rec
+      - name: Check the downloads are the recorded ones
+        run: |
+          python3 - "$RUNNER_TEMP/pinned.json" <<'PY'
+          import json, sys
+          pinned = json.load(open(sys.argv[1]))["models"]
+          now = json.load(open("models/manifest.json"))["models"]
+          for name in ("PP-OCRv5_mobile_det", "PP-OCRv5_server_rec"):
+              if now[name]["inputs_sha256"] != pinned[name]["inputs_sha256"]:
+                  raise SystemExit(f"{name}: the downloaded files differ from models/manifest.json")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ocr-models
+          path: |
+            models/PP-OCRv5_mobile_det.onnx
+            models/PP-OCRv5_server_rec.onnx
+            models/PP-OCRv5_server_rec.dict.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  sidecar:
+    needs: models
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ocr-models
+          path: models
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      - name: Install the core's locked dependencies
+        run: |
+          uv export --project core --no-dev --no-emit-project --frozen --format requirements-txt --quiet -o "$RUNNER_TEMP/req.txt"
+          python -m pip install --require-hashes -r "$RUNNER_TEMP/req.txt"
+          python -m pip install --no-deps ./core
+      - name: Install py2bin 0.9.13 (hash-pinned)
+        run: |
+          echo "python-to-binary==0.9.13 --hash=sha256:551ac38556d67bc9f1932f46661ee6bbef84e1047f8cb2c4fb8545b09f966c39" > "$RUNNER_TEMP/py2bin.txt"
+          python -m pip install --require-hashes --no-deps -r "$RUNNER_TEMP/py2bin.txt"
+      - name: Freeze the core with py2bin
+        run: |
+          mkdir -p p2b/stage/models p2b/out
+          cp packaging/reglyph_core_main.py p2b/stage/reglyph_core_main.py
+          cp models/PP-OCRv5_mobile_det.onnx models/PP-OCRv5_server_rec.onnx models/PP-OCRv5_server_rec.dict.txt p2b/stage/models/
+          cat > p2b/stage/main.py <<'PY'
+          import os
+          import runpy
+
+          root = os.environ.get("PY2BIN_BUNDLE_ROOT")
+          if root:  # py2bin does not set sys.frozen, so say where the models are
+              os.environ.setdefault("REGLYPH_MODEL_DIR", os.path.join(root, "app", "models"))
+          if False:  # for py2bin's import analysis
+              import reglyph_core.cli
+              import reglyph_core.rpc.server
+          runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "reglyph_core_main.py"),
+                         run_name="__main__")
+          PY
+          python -m py2bin freeze p2b/stage/main.py --source-root p2b/stage --onedir --name reglyph-core -o p2b/out/reglyph-core
+      - name: Show the bundle
+        run: |
+          ls p2b/out/reglyph-core p2b/out/reglyph-core/site-packages
+          du -sh p2b/out/reglyph-core
+      - name: Smoke test over JSON-RPC
+        timeout-minutes: 5
+        run: python packaging/smoke_sidecar.py p2b/out/reglyph-core
+      - name: Error log, if any
+        if: always()
+        run: cat p2b/out/reglyph-core/py2bin-error.log 2>/dev/null || echo "no py2bin-error.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reglyph-core-py2bin
+          path: p2b/out/reglyph-core
+          if-no-files-found: warn
+          retention-days: 7
