@@ -25,5 +25,6 @@ def test_paths_are_found_in_files_and_zips(tmp_path):
 def test_build_service_accounts_are_not_looked_for(monkeypatch):
     # third-party wheels carry these: pydantic-core was built under /Users/runner
     monkeypatch.setattr(check_local_paths.os.path, "expanduser", lambda _: "/Users/runner")
-    monkeypatch.setattr(check_local_paths, "ROOT", Path("/Users/runner/work/ReGlyph/ReGlyph"))
-    assert check_local_paths.private_folders() == ["/Users/runner/work/ReGlyph/ReGlyph"]
+    project = Path("/Users/runner/work/ReGlyph/ReGlyph")
+    monkeypatch.setattr(check_local_paths, "ROOT", project)
+    assert check_local_paths.private_folders() == [str(project)]  # str: backslashes on Windows
