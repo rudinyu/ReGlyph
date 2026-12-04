@@ -2,6 +2,11 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.1.3
+
+- Searching a long document no longer keeps every searched page in memory: only the 32 most recently used pages stay parsed (on a synthetic 3,000-page, 890 MB PDF the peak fell from about 710 MB to 355 MB and stopped growing after about 1,000 pages).
+- The limit for work on a document is 300 seconds (0.1.2 allowed 30 minutes).
+
 ## 0.1.2
 
 - Large documents: opening, saving, searching, replacing and other work on a document was reported as "core timeout" after 120 seconds although the core was still working; such requests may now take up to 30 minutes. A page tile that waits too long is asked for again.

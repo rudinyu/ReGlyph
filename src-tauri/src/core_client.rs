@@ -31,7 +31,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// or searching a very large file must not be reported as a dead core. The limit
 /// only ends a call a core that is still running will never answer; a core that
 /// exits fails its calls at once.
-const DOCUMENT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const DOCUMENT_TIMEOUT: Duration = Duration::from_secs(300);
 
 fn timeout_for(method: &str) -> Duration {
     // session.close waits for the work still running on the document

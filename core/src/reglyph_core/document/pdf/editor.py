@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -32,6 +33,7 @@ SUBSET_TAG = re.compile(r"^[A-Z]{6}\+")
 MAX_REFERENCE_GLYPHS = 80  # of the original font, for matching a substitute to it
 FIT_MAX_TIGHTEN = 0.15  # FIT_BOX may tighten each gap by at most 15 % of an em
 OVERFLOW_TOLERANCE_PT = 0.5
+PAGE_MODEL_CACHE = 32  # parsed pages kept; searching a long document must not keep them all
 
 
 class Layout(str, Enum):
@@ -115,7 +117,7 @@ class PdfEditor:
         self.fallback = fallback
         self.lock = threading.RLock()
         self._codecs: dict[tuple[int, str], FontCodec] = {}
-        self._pages: dict[int, PageModel] = {}
+        self._pages: OrderedDict[int, PageModel] = OrderedDict()  # least recently used first
         self._original: dict[int, bytes] = {}  # stream xref -> bytes before any edit
 
     # ------------------------------------------------------------ model
@@ -146,6 +148,7 @@ class PdfEditor:
     def page_model(self, pno: int) -> PageModel:
         m = self._pages.get(pno)
         if m is not None:
+            self._pages.move_to_end(pno)
             return m
         page = self.doc[pno]
         xrefs = page.get_contents()
@@ -182,6 +185,8 @@ class PdfEditor:
             problem = str(e)
         m = PageModel(ops, xrefs, glyphs, by_op, span_of, problem)
         self._pages[pno] = m
+        while len(self._pages) > PAGE_MODEL_CACHE:
+            self._pages.popitem(last=False)  # rebuilt from the document when asked for again
         return m
 
     def invalidate(self, pno: int) -> None:
