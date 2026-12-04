@@ -8,6 +8,7 @@ const LAYOUTS: LayoutName[] = ["align_left", "align_right", "align_center", "ali
 import { previewUrl } from "../canvas/tiles";
 import { t } from "../i18n";
 import { useInView, userRectToCss } from "./geometry";
+import { FallbackFontSelect } from "./FallbackFontSelect";
 
 interface Props {
   info: DocumentInfo;
@@ -64,6 +65,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   const [ignoreStamp, setIgnoreStamp] = useState(false);  // the user judged there is no stamp here
   const [edit, setEdit] = useState<RasterPreviewResult | "busy" | "error" | null>(null);
   const [busy, setBusy] = useState(false);
+  // the user's own font for the new characters; for this line only (null: automatic)
+  const [font, setFont] = useState<string | null>(null);
   const composing = useRef(false);
   const fontNames = typeof fonts === "object" ? fonts.candidates.slice(0, 3).map((c) => c.postscript_name) : [];
   useEffect(() => {
@@ -78,7 +81,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
     let full: ReturnType<typeof setTimeout> | undefined;
     const preview = (draft: boolean) =>
       call("raster.preview", { doc_id: info.doc_id, page, line, text, layout, allow_overflow: allowOverflow,
-                               ignore_stamp: ignoreStamp, fonts: fontNames, draft }, { signal: abort.signal });
+                               ignore_stamp: ignoreStamp, fonts: fontNames, font: font ?? "", draft }, { signal: abort.signal });
     const failed = (e: unknown) => {
       if (!(e instanceof RpcError && e.code === ErrorCode.CANCELLED)) setEdit("error");
     };
@@ -96,14 +99,14 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
         .catch(failed);
     }, 250);
     return () => { clearTimeout(timer); clearTimeout(full); abort.abort(); };
-  }, [text, layout, allowOverflow, ignoreStamp, fonts]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [text, layout, allowOverflow, ignoreStamp, fonts, font]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function apply(acknowledge = false) {
     setBusy(true);
     try {
       const r = await call("raster.commit", { doc_id: info.doc_id, page, line, text, layout,
                                               allow_overflow: allowOverflow, ignore_stamp: ignoreStamp,
-                                              fonts: fontNames,
+                                              fonts: fontNames, font: font ?? "",
                                               acknowledge_signature: acknowledge });
       if (r.status === "ok") onCommitted?.(r.changes);
       else setEdit({ status: r.status as RasterPreviewResult["status"], detail: r.detail, overflow_px: r.overflow_px,
@@ -231,6 +234,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             {editOk && typeof edit === "object" && edit && edit.banked > 0 &&
               <span className="muted">{t("rasterBanked", { n: edit.banked })}</span>}
           </div>
+          <FallbackFontSelect text={text} preferredFont={font} onChange={setFont} disabled={busy}
+            label={t("rasterFont")} />
           {typeof edit === "object" && edit && edit.status === "complex_background" &&
             <div className="row small status overflow">{t("rasterComplex")}</div>}
           {typeof edit === "object" && edit && edit.status === "seal_text" &&

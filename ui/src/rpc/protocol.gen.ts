@@ -388,6 +388,8 @@ export interface RasterCommitParams {
   fonts?: string[];
   /** the user judged that no stamp or seal covers the text (the check is a guess): edit anyway */
   ignore_stamp?: boolean;
+  /** installed PostScript name the user chose for the new glyphs; empty = automatic */
+  font?: string;
   acknowledge_signature?: boolean;
 }
 
@@ -412,6 +414,8 @@ export interface RasterPreviewParams {
   fonts?: string[];
   /** the user judged that no stamp or seal covers the text (the check is a guess): edit anyway */
   ignore_stamp?: boolean;
+  /** installed PostScript name the user chose for the new glyphs; empty = automatic */
+  font?: string;
   /** quicker, slightly rougher background repair while typing (commits are always full quality) */
   draft?: boolean;
 }

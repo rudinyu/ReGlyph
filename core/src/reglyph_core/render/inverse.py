@@ -418,17 +418,19 @@ class Ranked:
     appearance: float = 0.0  # appearance_error of the fitted rendering (ranking key)
 
 
-def rerank(img, text, chars, candidates, index, top: int = 3, cancelled=None) -> list[Ranked]:
+def rerank(img, text, chars, candidates, index, top: int = 3, cancelled=None,
+           weights: bool = True) -> list[Ranked]:
     """Plan section 6, level 4: inverse-render the best matches (each with its
     family's other weights) and order them by how closely the fitted rendering
-    reproduces the image in grayscale (``appearance_error``)."""
+    reproduces the image in grayscale (``appearance_error``). ``weights``
+    False: only the given faces, not their family's other weights."""
     m = measure(img, chars)
     out = []
     for face in candidates[:top]:
         if cancelled and cancelled():
             raise InterruptedError
         family = [f for f in index.faces() if f.family == face.family and f.italic == face.italic
-                  and f.id != face.id and abs(f.weight - face.weight) <= 300]
+                  and f.id != face.id and abs(f.weight - face.weight) <= 300] if weights else []
         faces = [FaceRef(face.path, face.index)] + [FaceRef(f.path, f.index) for f in family[:4]]
         r = fit_family(img, text, chars, faces, m)
         chosen = next((f for f in [face, *family] if (f.path, f.index) == (r.params.face.path, r.params.face.index)),

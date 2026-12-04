@@ -19,8 +19,9 @@ renice -n 10 -p $$ >/dev/null 2>&1 || true
 export REGLYPH_CODESIGN_IDENTITY
 
 packaging/build_sidecar.sh
+PY="$(command -v python3 || command -v python)"  # Windows names it python
 # License texts of everything shipped travel inside the app (MIT/BSD/Apache require it).
-python3 tools/license_audit.py --quiet --notices packaging/dist/licenses/THIRD_PARTY_LICENSES.txt
+"$PY" tools/license_audit.py --quiet --notices packaging/dist/licenses/THIRD_PARTY_LICENSES.txt
 cp LICENSE packaging/dist/licenses/LICENSE
 EXTRA=()
 # packaging/release.sh adds the updater key and endpoint through this file.

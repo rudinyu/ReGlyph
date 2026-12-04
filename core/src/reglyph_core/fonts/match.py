@@ -216,6 +216,38 @@ def unicodedata_east_asian_wide(c: str) -> bool:
     return unicodedata.east_asian_width(c) in ("W", "F")
 
 
+UNREAD_EXCESS = 0.7  # ink beyond the characters by this share of the line height is not the text's
+
+
+def trim_to_text(gray: np.ndarray, quad: list, chars: list[CharBox]) -> list:
+    """The OCR line's quad, cut back where it reaches past its own characters:
+    a detected line can take in a symbol beside the text (a ⊗ before an amount
+    in words) that was not read, and a fit over that width spreads the
+    characters to cover it. Everything is in ``gray``'s pixels; ``quad`` is
+    (tl, tr, br, bl) and is returned unchanged when it fits its characters."""
+    solid = [c for c in chars if not c.char.isspace()]
+    if not solid:
+        return quad
+    line_h = _line_height(solid)
+    snapped = _snap_to_gaps(_binarize(gray), solid)  # edges at blank columns beside the glyphs
+    left = min(quad[0][0], quad[3][0])
+    right = max(quad[1][0], quad[2][0])
+    new_left = snapped[0][0] if snapped[0][0] - left > UNREAD_EXCESS * line_h else left
+    new_right = snapped[-1][2] if right - snapped[-1][2] > UNREAD_EXCESS * line_h else right
+    if (new_left, new_right) == (left, right) or new_right - new_left < line_h:
+        return quad
+
+    def cut(a, b, x):  # the point at ``x`` on the edge from a to b
+        t = (x - a[0]) / ((b[0] - a[0]) or 1.0)
+        return [x, a[1] + t * (b[1] - a[1])]
+
+    tl, tr, br, bl = quad
+    return [cut(tl, tr, new_left) if new_left != left else list(tl),
+            cut(tl, tr, new_right) if new_right != right else list(tr),
+            cut(bl, br, new_right) if new_right != right else list(br),
+            cut(bl, br, new_left) if new_left != left else list(bl)]
+
+
 class _Target:
     """The image side: one binarized crop per character, with its ink box."""
 

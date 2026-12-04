@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 import pymupdf
 
 from .index import FontFace, FontIndex
+from .shape import outline
 from .substitute import substitute
 
 SUBSET_TAG_CHARS = string.ascii_uppercase
@@ -136,8 +137,8 @@ class FallbackFonts:
             return None
         return self.index.by_postscript_name(postscript_name)
 
-    def choose(self, postscript_name: str, text: str, preferred_font: str | None = None
-               ) -> tuple[FontFace | None, dict[str, float], bool, str]:
+    def choose(self, postscript_name: str, text: str, preferred_font: str | None = None,
+               looks: str | None = None) -> tuple[FontFace | None, dict[str, float], bool, str]:
         """The face to draw ``text`` with when the font ``postscript_name`` cannot:
         its full installed copy, then the user's preferred face, else an automatic
         substitute. Returns (face, advance widths, whether it is a substitute,
@@ -160,7 +161,7 @@ class FallbackFonts:
                     widths = measure(face, text)
                     if widths is not None:
                         return face, widths, True, ""
-            other = substitute(self.index, postscript_name, text)
+            other = substitute(self.index, postscript_name, text, looks)
             widths = measure(other, text) if other else None
             if widths is not None:
                 return other, widths, True, ""
@@ -242,6 +243,20 @@ class FallbackFonts:
 
 
 _measure_cache: dict[tuple[int, str, int], tuple[dict[int, str], dict[str, int], int]] = {}
+
+
+def outlines(face: FontFace, chars: set[str]) -> dict[str, list]:
+    """Contours (1/1000 em) of those ``chars`` the full font has."""
+    from fontTools.ttLib import TTFont
+
+    font = TTFont(face.path, fontNumber=face.index, lazy=True)
+    try:
+        cmap = font.getBestCmap() or {}
+        glyphs = font.getGlyphSet()
+        scale = 1000 / font["head"].unitsPerEm
+        return {c: outline(glyphs, cmap[ord(c)], scale) for c in chars if ord(c) in cmap}
+    finally:
+        font.close()
 
 
 def measure(face: FontFace, text: str) -> dict[str, float] | None:

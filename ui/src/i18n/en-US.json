@@ -83,6 +83,7 @@
  "fallbackFont": "Characters missing from the embedded font come from the installed {font}.",
  "fallbackFontPreference": "Fallback font",
  "fallbackAutomatic": "Automatic",
+ "rasterFont": "Font for new characters",
  "fallbackFontUnavailable": "saved font is unavailable for this text",
  "fallbackFontsLoading": "checking this text…",
  "fontsTitle": "Similar installed fonts",

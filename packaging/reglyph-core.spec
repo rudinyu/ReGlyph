@@ -2,6 +2,7 @@
 # onedir: starts fast, no unpacking to a temp folder, fewer antivirus false positives.
 # Build with packaging/build_sidecar.sh, not directly.
 # ruff: noqa
+import json
 import os
 
 block_cipher = None
@@ -13,6 +14,13 @@ MODEL_FILES = ["PP-OCRv5_mobile_det.onnx", "PP-OCRv5_server_rec.onnx", "PP-OCRv5
 for f in MODEL_FILES:
     if not os.path.isfile(os.path.join(MODELS, f)):
         raise SystemExit(f"missing models/{f}: run tools/convert_models/convert.py first")
+# Open-licensed substitute fonts bundled with the app (fonts/manifest.json).
+FONTS = os.path.join(ROOT, "fonts", "bundled")
+FONT_FILES = [f["name"] for s in json.load(open(os.path.join(ROOT, "fonts", "manifest.json"), encoding="utf-8"))["sources"]
+              for f in s["files"]]
+for f in FONT_FILES:
+    if not os.path.isfile(os.path.join(FONTS, f)):
+        raise SystemExit(f"missing fonts/bundled/{f}: run tools/fetch_fonts.py first")
 SCRIPT_TABLES = os.path.join(ROOT, "core", "src", "reglyph_core", "text", "script_tables.json")
 
 from PyInstaller.utils.hooks import collect_dynamic_libs
@@ -25,6 +33,7 @@ a = Analysis(
     pathex=[],
     binaries=FREETYPE_LIBS,
     datas=[(os.path.join(MODELS, f), "models") for f in MODEL_FILES]
+          + [(os.path.join(FONTS, f), "fonts") for f in FONT_FILES]
           + [(SCRIPT_TABLES, "reglyph_core/text")],
     # Worker processes are started with the spawn method and import these by name.
     hiddenimports=["reglyph_core.workers.tiles", "reglyph_core.workers.ocr"],

@@ -587,13 +587,15 @@ class Server:
         return [round(min(p[0] for p in pts), 3), round(min(p[1] for p in pts), 3),
                 round(max(p[0] for p in pts), 3), round(max(p[1] for p in pts), 3)]
 
-    def _raster_fit(self, d: _Doc, page: int, line: P.OcrLine, fonts: list[str], ctx: RequestContext):
+    def _raster_fit(self, d: _Doc, page: int, line: P.OcrLine, fonts: list[str], ctx: RequestContext,
+                    chosen: str = ""):
         """Fit a line at the page image's own pixels (image documents and scans).
         Returns (session, record base, ranked, crop bbox, px per pt) or None when
         the page has no image to edit. Results are cached per line."""
         import cv2
 
-        from ..fonts.match import CharBox, _binarize, _snap_to_gaps
+        from ..fonts.match import CharBox, _binarize, _snap_to_gaps, trim_to_text
+        from ..fonts.substitute import usual_faces
         from ..render.inverse import rerank
         from ..render.raster_edit import params_to_dict
 
@@ -604,28 +606,41 @@ class Server:
             im = s.page_image(page)
         except SessionError:
             return None
-        key = (page, tuple(tuple(round(v, 1) for v in q) for q in line.quad), line.text)
+        key = (page, tuple(tuple(round(v, 1) for v in q) for q in line.quad), line.text, chosen)
         if key in s.fits:
             return s.fits[key]
-        if not fonts:
+        if chosen:  # the user's own choice: fit that face and no other
+            fonts = [chosen]
+        elif not fonts:
             fonts = [c.postscript_name for c in self.rpc_fonts_match(
                 P.FontMatchParams(doc_id=d.doc_id, page=page, line=line), ctx).candidates[:3]]
         faces = [f for f in (self.fonts.by_postscript_name(n) for n in fonts) if f is not None]
+        if not chosen:
+            # the usual faces of Chinese documents compete too: matching small
+            # print by outline alone often leaves them out of its first three
+            faces += [f for f in usual_faces(self.fonts, line.text) if f.id not in {x.id for x in faces}]
         if not faces:
             raise RpcFailure(ErrorCode.NOT_FOUND, "no installed font matches this line")
         geo = s.raster_geometry(page, line.quad, [(c.char, c.quad, c.confidence) for c in line.chars])
+        H, W = im.pixels.shape[:2]
+        whole = geo["quad"]
+        geo["quad"] = trim_to_text(cv2.cvtColor(im.pixels, cv2.COLOR_BGR2GRAY), whole,
+                                   [CharBox(c, tuple(b)) for c, b, _ in geo["chars"]])
         qx = [q[0] for q in geo["quad"]]
         qy = [q[1] for q in geo["quad"]]
         lh = max(qy) - min(qy)
-        H, W = im.pixels.shape[:2]
-        x0, y0 = int(max(0, min(qx) - 0.3 * lh)), int(max(0, min(qy) - 0.3 * lh))
-        x1, y1 = int(min(W, max(qx) + 0.3 * lh)), int(min(H, max(qy) + 0.3 * lh))
+        # no margin on a side that was trimmed: what lies there is not the text
+        pad_l = 0.3 * lh if min(qx) == min(q[0] for q in whole) else 0.0
+        pad_r = 0.3 * lh if max(qx) == max(q[0] for q in whole) else 0.0
+        x0, y0 = int(max(0, min(qx) - pad_l)), int(max(0, min(qy) - 0.3 * lh))
+        x1, y1 = int(min(W, max(qx) + pad_r)), int(min(H, max(qy) + 0.3 * lh))
         crop = im.pixels[y0:y1, x0:x1]
         chars = [(c, (b[0] - x0, b[1] - y0, b[2] - x0, b[3] - y0)) for c, b, _ in geo["chars"]]
         snapped = _snap_to_gaps(_binarize(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)), [CharBox(c, b) for c, b in chars])
         chars = [(c, box) for (c, _), box in zip(chars, snapped)]
         try:
-            ranked = rerank(crop, line.text, chars, faces, self.fonts, top=3, cancelled=ctx.cancelled)
+            ranked = rerank(crop, line.text, chars, faces, self.fonts, top=len(faces), cancelled=ctx.cancelled,
+                            weights=not chosen)[:3]
         except InterruptedError:
             raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
         best = ranked[0].result
@@ -740,7 +755,7 @@ class Server:
         d = self._doc(p.doc_id)
         if p.page >= len(d.pages):
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
-        rf = self._raster_fit(d, p.page, p.line, p.fonts, ctx)
+        rf = self._raster_fit(d, p.page, p.line, p.fonts, ctx, p.font)
         if rf is None:
             raise RpcFailure(ErrorCode.UNSUPPORTED, "this page has no image text to edit")
         return d, rf
@@ -748,7 +763,8 @@ class Server:
     def rpc_raster_preview(self, p: P.RasterPreviewParams, ctx: RequestContext):
         d, (s, base, _ranked, _bbox, _scale) = self._raster_args(p, ctx)
         ctx.check()
-        base = self._with_donors(d, s, p.page, p.line, p.text, base, ctx)
+        if not p.font:  # a chosen font draws what the line lacks, not other lines' glyphs
+            base = self._with_donors(d, s, p.page, p.line, p.text, base, ctx)
         if p.ignore_stamp:
             base = dict(base, ignore_stamp=True)
         try:
@@ -767,7 +783,8 @@ class Server:
                              "this document is digitally signed; editing invalidates the signature")
         if s.is_signed:
             s.signature_warning_acknowledged = True
-        base = self._with_donors(d, s, p.page, p.line, p.text, base, ctx)
+        if not p.font:
+            base = self._with_donors(d, s, p.page, p.line, p.text, base, ctx)
         if p.ignore_stamp:
             base = dict(base, ignore_stamp=True)
         res, rep = s.raster_commit(p.page, base, p.line.text, p.text, p.layout, p.allow_overflow)

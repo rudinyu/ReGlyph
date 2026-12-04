@@ -11,7 +11,7 @@ XObjects, Type 3 fonts and non-Identity CMaps.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterator
 
 WS = b"\x00\t\n\x0c\r "
@@ -235,6 +235,7 @@ class TextState:
     char_spacing: float = 0.0  # Tc, unscaled text space units
     word_spacing: float = 0.0  # Tw
     h_scale: float = 1.0  # Tz / 100
+    rise: float = 0.0  # Ts, unscaled text space units
 
 
 @dataclass(frozen=True)
@@ -302,22 +303,24 @@ def text_ops(streams: list[bytes]) -> tuple[list[TextOp], list[str]]:
             elif op == b"Tf" and len(operands) >= 2 and isinstance(operands[-2], Token) \
                     and operands[-2].kind == "name":
                 size = _num(operands[-1])
-                st = TextState(operands[-2].value.decode("latin-1"), size if size is not None else st.size,
-                               st.char_spacing, st.word_spacing, st.h_scale)
+                st = replace(st, font=operands[-2].value.decode("latin-1"),
+                             size=size if size is not None else st.size)
             elif op == b"Tc" and operands and _num(operands[-1]) is not None:
-                st = TextState(st.font, st.size, _num(operands[-1]), st.word_spacing, st.h_scale)
+                st = replace(st, char_spacing=_num(operands[-1]))
             elif op == b"Tw" and operands and _num(operands[-1]) is not None:
-                st = TextState(st.font, st.size, st.char_spacing, _num(operands[-1]), st.h_scale)
+                st = replace(st, word_spacing=_num(operands[-1]))
+            elif op == b"Ts" and operands and _num(operands[-1]) is not None:
+                st = replace(st, rise=_num(operands[-1]))
             elif op == b"Tz" and operands and _num(operands[-1]) is not None:
-                st = TextState(st.font, st.size, st.char_spacing, st.word_spacing, _num(operands[-1]) / 100)
+                st = replace(st, h_scale=_num(operands[-1]) / 100)
             elif op in TEXT_SHOW:
                 name = op.decode()
                 last = operands[-1] if operands else None
                 if op == b'"' and len(operands) >= 3:
                     # aw ac string " : sets Tw and Tc, then shows
                     aw, ac = _num(operands[-3]), _num(operands[-2])
-                    st = TextState(st.font, st.size, ac if ac is not None else st.char_spacing,
-                                   aw if aw is not None else st.word_spacing, st.h_scale)
+                    st = replace(st, char_spacing=ac if ac is not None else st.char_spacing,
+                                 word_spacing=aw if aw is not None else st.word_spacing)
                 if op == b"TJ" and isinstance(last, tuple):
                     _, a, b, items = last
                     members = tuple(t for t in items if t.kind in ("str", "hexstr", "num"))

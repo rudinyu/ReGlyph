@@ -70,7 +70,7 @@ sidecar 裡的每一個 Mach-O 檔都必須以 hardened runtime 簽章，否則�
 
 ## Windows（尚未驗證）
 
-設定已寫好（`tauri.windows.conf.json`：NSIS 與 MSI、WebView2 bootstrapper、三種介面語言），但尚未在 Windows 上建置；`packaging/release.sh` 可在 Git Bash 中執行。需要一台 Windows 電腦與 Authenticode 簽章，見下方「尚待專案負責人」。
+設定已寫好（`tauri.windows.conf.json`：NSIS 與 MSI、WebView2 bootstrapper、三種介面語言），但尚未在 Windows 上建置成功過；`packaging/release.sh` 可在 Git Bash 中執行。PyInstaller 不能跨平台建置，所以沒有 Windows 電腦時用 GitHub Actions 的 `windows` 工作流程（`.github/workflows/windows.yml`）：在 Actions 頁手動執行，或推送到 `build/windows` 分支，下載 `ReGlyph-windows-x64` 產物（未簽章，SmartScreen 會警告）。正式發行仍需要 Authenticode 簽章，見下方「尚待專案負責人」。
 
 ## 檔案關聯（第 9 階段）
 

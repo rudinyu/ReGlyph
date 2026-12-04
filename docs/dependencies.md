@@ -110,6 +110,14 @@ pnpm 設定 `allowBuilds: esbuild: false`（`ui/pnpm-workspace.yaml`）：不執
 | PP-OCRv5_server_rec、PP-OCRv5_mobile_rec | Apache-2.0 | huggingface.co/PaddlePaddle |
 | PP-OCRv5_server_det、PP-OCRv5_mobile_det | Apache-2.0 | huggingface.co/PaddlePaddle |
 
+## 內建字型（`fonts/bundled/`，不提交；來源、版本、SHA-256 記錄在 `fonts/manifest.json`，由 `tools/fetch_fonts.py` 下載，隨安裝檔散布）
+
+| 字型 | 授權 | 用途 |
+| --- | --- | --- |
+| Liberation Serif／Sans／Mono 2.1.5 | SIL OFL 1.1 | 代替 Times New Roman、Arial、Courier |
+| Noto Serif CJK TC 2.003（Regular、Bold） | SIL OFL 1.1 | 代替 SimSun |
+| Noto Sans CJK TC 2.004（Light、Regular、Bold） | SIL OFL 1.1 | 代替 SimHei；Light 代替華文細黑 |
+
 ## 測試字型（只在本機讀取，不提交、不打包）
 
 | 字型 | 授權 | 用途 |

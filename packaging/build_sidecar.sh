@@ -11,6 +11,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 renice -n 10 -p $$ >/dev/null 2>&1 || true
 
+PY="$(command -v python3 || command -v python)"  # Windows names it python
+"$PY" tools/fetch_fonts.py  # bundled open fonts, checksum-verified
 rm -rf packaging/build packaging/dist/reglyph-core
 uv run --project core --group packaging --locked pyinstaller packaging/reglyph-core.spec \
   --noconfirm --clean --log-level WARN \
@@ -22,4 +24,4 @@ if [ "$(uname -s)" = Darwin ]; then
 fi
 
 echo "size: $(du -sh "$OUT" | cut -f1)  ($OUT)"
-python3 packaging/smoke_sidecar.py "$OUT"
+"$PY" packaging/smoke_sidecar.py "$OUT"

@@ -83,6 +83,7 @@
  "fallbackFont": "内嵌字体缺少的字，改用本机安装的 {font}。",
  "fallbackFontPreference": "替代字体",
  "fallbackAutomatic": "自动",
+ "rasterFont": "新字字体",
  "fallbackFontUnavailable": "已保存的字体无法用于这段文字",
  "fallbackFontsLoading": "正在检查这段文字…",
  "fontsTitle": "相似的本机字体",

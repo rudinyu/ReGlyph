@@ -24,10 +24,12 @@ from pathlib import Path
 
 import pymupdf
 
+from ...fonts.shape import SizeMatch, class_from_strokes, is_full_width, match_size, reference_kind
 from .content_stream import TextOp, encode_string_token, text_ops
 from .font_codec import FontCodec, UnsupportedFont, load_codec
 
 SUBSET_TAG = re.compile(r"^[A-Z]{6}\+")
+MAX_REFERENCE_GLYPHS = 80  # of the original font, for matching a substitute to it
 FIT_MAX_TIGHTEN = 0.15  # FIT_BOX may tighten each gap by at most 15 % of an em
 OVERFLOW_TOLERANCE_PT = 0.5
 
@@ -202,6 +204,35 @@ class PdfEditor:
     def op_text(self, pno: int, op: int) -> str:
         return "".join(g.char for g in self.page_model(pno).by_op.get(op, []))
 
+    # ------------------------------------------------------------ the original's look
+
+    def _own_glyphs(self, pno: int, resource: str) -> dict[str, list]:
+        """Characters the page draws in font ``resource``, with their contours
+        in the embedded program."""
+        m = self.page_model(pno)
+        out: dict[str, list] = {}
+        for op in m.ops:
+            if op.state.font != resource:
+                continue
+            codec = self.codec_for(pno, op)
+            for g in m.by_op.get(op.ordinal, []):
+                if len(out) >= MAX_REFERENCE_GLYPHS:
+                    return out
+                if g.char in out or not g.char.isalnum():
+                    continue
+                contours = codec.outline(g.code)
+                if contours:
+                    out[g.char] = contours
+        return out
+
+    def _match_size(self, own: dict[str, list], face, new_text: str) -> SizeMatch:
+        from ...fonts.embed import outlines
+
+        wanted = reference_kind(new_text)
+        refs = {c for c in own if wanted(c)}
+        subs = outlines(face, refs)
+        return match_size((own[c], subs[c]) for c in sorted(subs))
+
     # ------------------------------------------------------------ editing
 
     def _save_original(self, xref: int) -> None:
@@ -280,6 +311,7 @@ class PdfEditor:
                     new_codes.append(c)
             fb_face = fb_widths = None
             substituted = False
+            match = SizeMatch()
             if missing:
                 ps = SUBSET_TAG.sub("", codec.base_font)
                 uniq = list(dict.fromkeys(missing))
@@ -287,9 +319,13 @@ class PdfEditor:
                 why = f"the {kind} {ps} has no glyph for {''.join(uniq)}"
                 if self.fallback is None or op.operator not in ("Tj", "TJ"):
                     return EditOutcome(EditStatus.MISSING_GLYPH, why, missing=uniq)
-                fb_face, fb_widths, substituted, reason = self.fallback.choose(ps, new_text, preferred_font)
+                own = self._own_glyphs(pno, st.font)
+                fb_face, fb_widths, substituted, reason = self.fallback.choose(
+                    ps, new_text, preferred_font, class_from_strokes(own.items()))
                 if fb_face is None:
                     return EditOutcome(EditStatus.MISSING_GLYPH, f"{why}; {reason}", missing=uniq)
+                if substituted:
+                    match = self._match_size(own, fb_face, new_text)
 
             # Items of the operand: ("g", code, member) and ("k", value, member).
             items: list[tuple[str, float, int]] = []
@@ -316,7 +352,9 @@ class PdfEditor:
                 return w
 
             def fb_adv(ch: str) -> float:
-                return fb_widths[ch] + st.char_spacing * 1000 / st.size
+                # full-width characters keep their pitch; others narrow with their size
+                k = 1.0 if is_full_width(ch) else match.scale
+                return fb_widths[ch] * k + st.char_spacing * 1000 / st.size
 
             old_w = sum(adv(c) for c in old_codes) - inner_kerns
             new_w = sum(fb_adv(ch) for ch in new_text) if fb_face else sum(adv(c) for c in new_codes)
@@ -381,7 +419,8 @@ class PdfEditor:
                                    substituted=substituted)
             if fb_face is not None:
                 done = self._replace_with_fallback(pno, m, op, a, codec, items, first, last, new_text, fb_face,
-                                                   pre, post, gap, delta * unit_pt, over, changed)
+                                                   fb_widths,
+                                                   pre, post, gap, delta * unit_pt, over, changed, match)
                 done.substituted = substituted and done.status == EditStatus.OK
                 return done
 
@@ -488,8 +527,8 @@ class PdfEditor:
         out += [raw(members[mi]) for mi in range(end_m + 1, len(members))]
         return b"[" + b" ".join(out) + b"]"
 
-    def _replace_with_fallback(self, pno, m, op, a, codec, items, first, last, new_text, face, pre, post, gap,
-                               delta_pt, over, changed) -> EditOutcome:
+    def _replace_with_fallback(self, pno, m, op, a, codec, items, first, last, new_text, face, widths, pre, post, gap,
+                               delta_pt, over, changed, match: SizeMatch) -> EditOutcome:
         """Split the operator: text before | switch to the fallback font, new text | switch back | text after.
         Consecutive show operators continue from the same text position, so nothing moves."""
         from ...fonts.embed import FallbackError
@@ -517,26 +556,38 @@ class PdfEditor:
         before_items = [raw(members[mi]) for mi in range(start_m)] + string(before, members[start_m])
         after_items = string(after, members[end_m]) + [raw(members[mi]) for mi in range(end_m + 1, len(members))]
         size = _fmt_num(op.state.size)
+        fb_size = _fmt_num(op.state.size * match.scale)
+        # TJ numbers are thousandths of the current size: rescale them to the substitute's
+        pre, post, gap = pre / match.scale, post / match.scale, gap / match.scale
         new_items: list[bytes] = []
-        if abs(pre) > 1e-6:
-            new_items.append(_fmt_num(pre))
         codes = [fb.codes[ch] for ch in new_text]
-        hexs = [b"<" + c.to_bytes(2, "big").hex().encode() + b">" for c in codes]
-        if gap > 1e-6 and len(hexs) > 1:
-            for i, h in enumerate(hexs):
-                new_items.append(h)
-                if i < len(hexs) - 1:
-                    new_items.append(_fmt_num(gap))
-        elif hexs:
-            new_items.append(b"<" + b"".join(h[1:-1] for h in hexs) + b">")
-        if abs(post) > 1e-6:
-            new_items.append(_fmt_num(post))
+        run = b""  # hex digits of codes with no adjustment between them
+        pending = pre
+        for i, (ch, c) in enumerate(zip(new_text, codes)):
+            # a resized full-width glyph is centred in its original advance
+            pad = widths[ch] * (1 - match.scale) / 2 / match.scale if is_full_width(ch) else 0.0
+            pending -= pad
+            if abs(pending) > 1e-6:
+                if run:
+                    new_items.append(b"<" + run + b">")
+                    run = b""
+                new_items.append(_fmt_num(pending))
+            run += c.to_bytes(2, "big").hex().encode()
+            pending = -pad + (gap if gap > 1e-6 and i < len(codes) - 1 else 0.0)
+        if run:
+            new_items.append(b"<" + run + b">")
+        if abs(pending + post) > 1e-6:
+            new_items.append(_fmt_num(pending + post))
         parts: list[bytes] = []
         if before_items:
             parts.append(b"[" + b" ".join(before_items) + b"] TJ")
-        parts.append(b"/" + res.encode() + b" " + size + b" Tf")
+        parts.append(b"/" + res.encode() + b" " + fb_size + b" Tf")
+        if match.shift:
+            parts.append(_fmt_num(op.state.rise + match.shift * op.state.size / 1000) + b" Ts")
         if new_items:
             parts.append(b"[" + b" ".join(new_items) + b"] TJ")
+        if match.shift:
+            parts.append(_fmt_num(op.state.rise) + b" Ts")
         parts.append(b"/" + op.state.font.encode("latin-1") + b" " + size + b" Tf")
         if after_items:
             parts.append(b"[" + b" ".join(after_items) + b"] TJ")

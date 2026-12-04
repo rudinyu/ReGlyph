@@ -8,6 +8,9 @@ The first release: the plan's MVP (architecture plan section 13, phases 1–10).
 
 ### Editing
 - Native PDF text and number editing in the content stream, keeping the embedded font and kerning; missing glyphs filled from installed fonts (embedded subsets, Type0 / Identity-H).
+- Substitute fonts for missing PDF glyphs: SimSun (Ming class) and SimHei (Hei class) come first for Chinese; digits and amounts use Times New Roman, then STXihei, then SimHei, when installed.
+- Substitute glyphs are sized and set on the baseline to match the original font's own characters (full-width characters keep their pitch); when a font's name says nothing, the thickness of its strokes decides between Ming/serif and Hei/sans.
+- Open-licensed substitute fonts are bundled: Noto Serif CJK TC, Noto Sans CJK TC and Liberation.
 - Choose a preferred installed, embeddable fallback font for missing PDF glyphs; each edit keeps its choice through undo/redo, projects and recovery.
 - Text in Type 1 fonts can be edited: embedded CFF programs, and the standard Times, Helvetica and Courier fonts that PDFs use without embedding them.
 - Number formats kept (thousands separators, decimals, currency); placement modes: keep start, keep end, decimal point, fit box.
@@ -18,6 +21,10 @@ The first release: the plan's MVP (architecture plan section 13, phases 1–10).
 - Undo/redo, edit history with on/off per edit, `.reglyph` projects, recovery of unsaved edits after a crash or forced quit.
 
 ### Image edits
+- Choose the font for new characters in an image line (installed or bundled faces that cover the text); characters the line already shows are still copied from it.
+- A detected line that takes in an unread symbol beside the text (such as ⊗ before an amount in words) is cut back to its characters, which had spread the new text over the symbol's width; a digit copied from a line with a rule close below is no longer rejected as too tall; substitute Han glyphs are darkened to the line's ink.
+- SimSun and SimHei, when installed or bundled substitutes for them, are always among the faces fitted to a Chinese or amount line; a Chinese character the line already shows is copied from it, and unchanged characters between changed ones are left as they are.
+- A table rule or underline close to a number no longer counts as paper noise, which had made a digit be redrawn blurred by a font instead of copied from the line.
 - Only the characters that change are erased and redrawn; the rest of the line keeps the scan's own pixels. Same-length edits (numbers) are replaced slot by slot at the old glyphs' positions, sizes, colour and blur, measured from the image.
 - New text is blended like ink on paper (multiply) with the image's own grain; textured paper is repaired by cloning clean patches from beside the text, and where no single patch fits (irregular blotches) by content-aware fill (PatchMatch, no AI model); text under a stamp or seal is not changed.
 - Image edits on thin or dot-matrix print: a character the line lacks is borrowed from another line of the page (the same print head or typeface), scaled to the line and carried in the edit record so projects replay it exactly; a substitute font glyph is thinned and lightened to the line's stroke width and ink density.

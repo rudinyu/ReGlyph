@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import math
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -412,6 +412,26 @@ def _cell_window(seg: dict, k: int, lh: float, W: int) -> tuple[int, int]:
 
 
 COPY_PAPER_STD = 3.0  # gray levels: above this a copied cell would bring its own paper texture along
+
+
+BOOST_FROM, BOOST_LIMIT = 1.1, 1.35
+
+
+def _ink_boost(gray: np.ndarray, line_region: np.ndarray, strokes: np.ndarray, bg_lum: float,
+               rendered: np.ndarray) -> float:
+    """How much to darken rendered coverage so it looks as inked as the line's
+    print, from the mean darkness of the print's pixels over the rendering's.
+    Half of that difference (its square root): matching it whole makes new
+    glyphs look bold beside the print. 1.0 when they already agree."""
+    printed = gray[strokes].astype(np.float32)
+    drawn = rendered[(rendered > 40) & (line_region > 0)].astype(np.float32) / 255
+    if len(printed) < 50 or len(drawn) < 50:
+        return 1.0
+    contrast = bg_lum - float(np.percentile(printed, 2))
+    if contrast < 40:
+        return 1.0
+    ratio = float(np.clip((bg_lum - printed) / contrast, 0, 1).mean() / drawn.mean())
+    return min(math.sqrt(ratio), BOOST_LIMIT) if ratio > BOOST_FROM else 1.0
 
 
 def _clean_paper(crop: np.ndarray, ink: np.ndarray, line_region: np.ndarray) -> bool:
@@ -815,6 +835,7 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     bg_lum = float(np.median(gray[(ink == 0) & (line_region > 0)])) if ((ink == 0) & (line_region > 0)).any() else 255.0
     bank = _bank(crop, ink, geo, old_text, p, o, off, p.color, bg_lum) if use_bank else {}
+    inked = ink  # rules and all: they are not part of the paper
     # glyph measurements must not see table rules or underlines running through the line
     ink = cv2.bitwise_and(ink, cv2.bitwise_not(cv2.dilate(inpaint.rules(ink, line_h), np.ones((3, 3), np.uint8))))
     # Measured here rather than taken from the fit: the fit is of the whole line
@@ -929,7 +950,7 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
     if len(bottoms) >= 3 and np.ptp([y for _, y in bottoms.values()]) > 1:
         slope = float(np.polyfit(*zip(*bottoms.values()), 1)[0])
 
-    smooth = _clean_paper(crop, ink, line_region)
+    smooth = _clean_paper(crop, inked, line_region)
 
     def own_copy(out: np.ndarray, i: int, at_x: float, want: float | None) -> np.ndarray | None:
         """The new digit copied from where this line already has it: its own
@@ -949,6 +970,12 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             return None
         alpha = np.clip((bg_lum - cell) / (bg_lum - dark), 0, 1)
         alpha[alpha < 0.04] = 0
+        # only the digit's own rows (and their soft edge): a rule or underline
+        # close below is not part of it, and would make it look too tall
+        own_rows = np.nonzero(ink[band[0]:band[1], int(seg[k][0]):int(math.ceil(seg[k][1]))].any(axis=1))[0]
+        if len(own_rows):
+            alpha[:max(0, band[0] + int(own_rows[0]) - 1 - r0)] = 0
+            alpha[band[0] + int(own_rows[-1]) + 2 - r0:] = 0
         color = tuple(int(v) for v in np.median(crop[r0:r1, c0:c1][cell <= max(dark, cell.min()) + 2], axis=0))
         cols_ = np.nonzero((alpha > 0.3).any(axis=0))[0]
         if not len(cols_) or not _right_size(alpha > 0.3, want, line_h):
@@ -1058,6 +1085,60 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
     return RasterOutcome("ok", bbox=(x0, y0, x1, y1), banked=banked), result
 
 
+def _han_copies(crop, ink, line_region, geo: LineGeometry, old_text: str, new_text: str, redraw: set[int], off,
+                bg_lum: float, line_h: float) -> dict[int, tuple]:
+    """New Han characters that this line shows elsewhere: their own pixels, put
+    where the replaced character's ink is centred (Han characters fill equal
+    cells). Maps the index in the new text to (alpha, x, y, colour). Needs the
+    blank column between characters on both sides, so a cell holds one glyph."""
+    H, W = ink.shape
+    ys = np.nonzero(line_region.any(axis=1))[0]
+    if not len(ys):
+        return {}
+    band = (int(ys.min()), int(ys.max()) + 1)
+    clean = cv2.bitwise_and(ink, cv2.bitwise_not(inpaint.rules(ink, line_h)))[band[0]:band[1]] > 0
+    boxes = [(b[0] - off[0], b[2] - off[0]) for _, b, _ in geo.chars]
+
+    def cell(k: int) -> tuple[int, int, np.ndarray] | None:
+        left = (boxes[k - 1][1] + boxes[k][0]) / 2 if k else boxes[k][0]
+        right = (boxes[k][1] + boxes[k + 1][0]) / 2 if k + 1 < len(boxes) else boxes[k][1]
+        c0, c1 = max(0, int(math.floor(left))), min(W, int(math.ceil(right)))
+        cols = np.nonzero(clean[:, c0:c1].any(axis=0))[0]
+        if not len(cols):
+            return None
+        return c0, c1, cols
+
+    q = geo.quad
+    slope = (q[1][1] - q[0][1]) / ((q[1][0] - q[0][0]) or 1.0)
+    out = {}
+    for i in sorted(redraw):
+        ch = new_text[i]
+        if _kind(ch) != "han" or _kind(old_text[i]) != "han" or ch not in old_text:
+            continue
+        k = min((k for k, c in enumerate(old_text) if c == ch), key=lambda k_: abs(k_ - i))
+        src, dst = cell(k), cell(i)
+        if src is None or dst is None:
+            continue
+        c0, c1, cols = src
+        gap = lambda x: 0 <= x < W and clean[:, x].mean() < 0.1  # noqa: E731
+        if not (any(map(gap, range(c0 - 1, c0 + 2))) and any(map(gap, range(c1 - 2, c1 + 1)))):
+            continue  # touching its neighbour: the cut would take some of it
+        r0, r1 = max(0, band[0] - 1), min(H, band[1] + 1)
+        gray = _ink_gray(crop[r0:r1, c0:c1]).astype(np.float32)
+        dark = float(np.percentile(gray, 0.5))
+        if bg_lum - dark < 40:
+            continue
+        alpha = np.clip((bg_lum - gray) / (bg_lum - dark), 0, 1)
+        alpha[alpha < 0.04] = 0
+        rows = np.nonzero(clean[:, c0:c1].any(axis=1))[0]
+        alpha[:max(0, band[0] + int(rows[0]) - 1 - r0)] = 0  # not a rule above or below
+        alpha[band[0] + int(rows[-1]) + 2 - r0:] = 0
+        color = tuple(int(v) for v in np.median(crop[r0:r1, c0:c1][gray <= max(dark, gray.min()) + 2], axis=0))
+        dx = (dst[0] + (dst[2][0] + dst[2][-1] + 1) / 2) - (c0 + (cols[0] + cols[-1] + 1) / 2)
+        out[i] = (alpha, int(round(c0 + dx)), r0 + int(round(slope * dx)), color)
+    return out
+
+
 def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams,
           origin: tuple[float, float], mode: str, allow_overflow: bool = False, use_bank: bool = True,
           dry_run: bool = False, span: bool = False,
@@ -1111,8 +1192,10 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
     # a number changed into digits the line shows: those pixels are better than
     # any fit, however close (a close font still draws another 1, and moves the
     # characters after it by its own widths)
-    own_digits = slots and all(old_text[i].isdigit() and new_text[i].isdigit() and new_text[i] in old_text
-                               for i in slots) and _clean_paper(crop, ink, line_region)
+    own_digits = slots and all(old_text[i].isdigit() and new_text[i].isdigit()
+                               and (new_text[i] in old_text or new_text[i] in (donors or {}))
+                               for i in slots) and any(new_text[i] in old_text for i in slots) \
+        and _clean_paper(crop, ink, line_region)
     if slots and not own_digits and _fit_matches(ink, line_region, geo, old_text, slots, p, o, off, line_h):
         slots = None  # the fitted font reproduces these glyphs: its pen positions are exact
     if slots:
@@ -1133,6 +1216,10 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
         same = q2 == p and abs(pl.origin[1] - o[1]) < 1e-6
         a, c = _shared(old_text, new_text)
         pairs = [(i, i) for i in range(a)] + [(len(old_text) - c + k, len(new_text) - c + k) for k in range(c)]
+        if len(old_text) == len(new_text):
+            # (Han only: they fill equal cells; Latin text between changes may have moved)
+            pairs += [(i, i) for i in range(a, len(old_text) - c)
+                      if old_text[i] == new_text[i] and _kind(old_text[i]) == "han"]
         for i, j in pairs:
             if same and abs((pl.origin[0] + new.char_x[j]) - (o[0] + old.char_x[i])) < 0.5:
                 redraw_old.discard(i)
@@ -1204,6 +1291,15 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
     inkpen = Ink(crop, ink, cv2.dilate(line_region, np.ones((int(line_h) | 1, int(line_h) | 1), np.uint8)), seed + 1,
                  blur=qd.blur_sigma, strokes=strokes)
     start = (pl.origin[0] + shift, pl.origin[1])
+    # Han strokes of a substitute font drawn small come out paler than the
+    # line's print: how much more ink the line holds than its fitted rendering
+    boost = 1.0
+    if any(_kind(c) == "han" for c in old_text):
+        boost = _ink_boost(gray, line_region, strokes, bg_lum, composite(
+            np.zeros(crop.shape, np.uint8), render(old_text, p), p.with_(color=(255, 255, 255)), o)[:, :, 0])
+    copies = {}
+    if span and len(old_text) == len(new_text) == len(geo.chars) and q2 == p and _clean_paper(crop, ink, line_region):
+        copies = _han_copies(crop, ink, line_region, geo, old_text, new_text, redraw_new, off, bg_lum, line_h)
     for i, ch in enumerate(new_text):
         interrupt.check()
         if ch.isspace() or i not in redraw_new:
@@ -1217,6 +1313,11 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
                 out = inkpen.draw_alpha(out, alpha, ax, ay, p.color, copied=True)
                 banked += 1
                 continue
+        if i in copies:
+            alpha, ax, ay, color = copies[i]
+            out = inkpen.draw_alpha(out, alpha, ax, ay, color, copied=True)
+            banked += 1
+            continue
         r = render(ch, qd)
         if donors and ch in donors:
             # the page's own glyph (another line), in the place and at the
@@ -1233,6 +1334,8 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
                 out = inkpen.draw_alpha(out, alpha, int(round(gx - (l_ + r_) / 2)), int(round(gb - b_)), p.color, copied=True)
                 banked += 1
                 continue
+        if boost > 1.0 and _kind(ch) == "han":
+            r = replace(r, coverage=np.clip(r.coverage * boost, 0, 1).astype(r.coverage.dtype))
         out = inkpen.draw(out, r, qd, (cx, cy))
     result = pixels.copy()
     result[y0:y1, x0:x1] = out

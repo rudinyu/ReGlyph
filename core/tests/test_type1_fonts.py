@@ -120,7 +120,8 @@ def test_characters_a_font_cannot_get_are_drawn_by_a_substitute(tmp_path):
     assert out.status == EditStatus.MISSING_GLYPH and "no installed substitute" in out.detail
 
 
-def _make_test_font(path: Path, postscript_name: str, chars: str = "Ω", fs_type: int = 0) -> Path:
+def _make_test_font(path: Path, postscript_name: str, chars: str = "Ω", fs_type: int = 0,
+                    box: tuple[int, int] = (0, 700)) -> Path:
     """Build a tiny embeddable TrueType face for deterministic fallback tests."""
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.ttGlyphPen import TTGlyphPen
@@ -138,10 +139,10 @@ def _make_test_font(path: Path, postscript_name: str, chars: str = "Ω", fs_type
     for name in order:
         pen = TTGlyphPen(None)
         if name != "space":
-            pen.moveTo((60, 0))
-            pen.lineTo((540, 0))
-            pen.lineTo((540, 700))
-            pen.lineTo((60, 700))
+            pen.moveTo((60, box[0]))
+            pen.lineTo((540, box[0]))
+            pen.lineTo((540, box[1]))
+            pen.lineTo((60, box[1]))
             pen.closePath()
         outlines[name] = pen.glyph()
     fb.setupGlyf(outlines)
@@ -321,3 +322,140 @@ def test_fonts_covering_rpc_lists_sorted_embeddable_unique_faces(tmp_path):
                                         ("DFKaiShu-SB-Estd-BF", ("kai", "TC")), ("Times-Roman", ("serif", "TC"))])
 def test_the_substitute_keeps_the_class_of_the_original(base, want):
     assert _classify(base, wide=True) == want
+
+
+@pytest.mark.parametrize("base, text, installed, want", [
+    ("PMingLiU", "壹", ["STSongti-TC-Regular", "PMingLiU", "SimSun"], "SimSun"),
+    ("MicrosoftJhengHei", "壹", ["SourceHanSansTC-Regular", "SimHei"], "SimHei"),
+    ("PMingLiU", "壹", ["STSongti-TC-Regular"], "STSongti-TC-Regular"),
+    ("Arial", "¥1,000.50", ["ArialMT", "SimHei", "STXihei", "TimesNewRomanPSMT"], "TimesNewRomanPSMT"),
+    ("Arial", "1,000", ["ArialMT", "SimHei", "STXihei"], "STXihei"),
+    ("Arial", "1,000", ["ArialMT", "SimHei", "STHeitiTC-Light"], "STHeitiTC-Light"),
+    ("Arial", "1,000", ["ArialMT", "SimHei"], "SimHei"),
+    ("Arial", "1,000", ["ArialMT"], "ArialMT"),
+    ("Arial", "No. 1", ["ArialMT", "TimesNewRomanPSMT"], "ArialMT"),
+])
+def test_substitute_preference_order(tmp_path, base, text, installed, want):
+    from reglyph_core.fonts.substitute import substitute
+
+    index, _ = _test_index(tmp_path, [(name, text, 0) for name in installed])
+    face = substitute(index, base, text)
+    assert face and face.postscript_name == want
+
+
+
+def _box(x0, y0, x1, y1):
+    return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+
+def test_size_match_scales_and_shifts_to_the_original():
+    from reglyph_core.fonts.shape import match_size
+
+    m = match_size([([_box(100, -20, 900, 780)], [_box(0, -80, 1000, 920)])])
+    assert m.scale == 0.8
+    assert m.shift == pytest.approx(380 - 0.8 * 420)
+    # flat glyphs say nothing; tiny differences are left alone
+    assert match_size([([_box(0, 300, 900, 380)], [_box(0, 0, 900, 900)])]).scale == 1.0
+    assert match_size([([_box(0, 0, 900, 800)], [_box(0, 0, 900, 805)])]) == match_size([])
+
+
+@pytest.mark.parametrize("horizontal, want", [(30, "serif"), (85, "sans")])
+def test_class_is_read_from_stroke_contrast(horizontal, want):
+    from reglyph_core.fonts.shape import class_from_strokes
+
+    glyph = [_box(100, 0, 190, 800), _box(500, 0, 590, 800), _box(190, 100, 500, 100 + horizontal),
+             _box(190, 600, 500, 600 + horizontal)]
+    assert class_from_strokes([("圓", glyph), ("角", glyph)]) == want
+    assert class_from_strokes([("1", glyph)]) is None  # digits do not tell
+
+
+def test_a_name_that_says_nothing_follows_the_strokes():
+    assert _classify("F1", True, "sans") == ("sans", "TC")
+    assert _classify("PMingLiU", True, "sans") == ("serif", "TC")
+
+
+def test_text_rise_is_tracked():
+    from reglyph_core.document.pdf.content_stream import text_ops
+
+    ops, _ = text_ops([b"BT /F1 10 Tf 3 Ts 1 Tc (a) Tj q 5 Ts (b) Tj Q (c) Tj ET"])
+    assert [o.state.rise for o in ops] == [3, 5, 3]
+
+
+@pytest.mark.parametrize("rise", [0, 2])
+def test_a_substitute_is_drawn_at_the_size_of_the_original(tmp_path, rise):
+    """The substitute's digits are twice as tall as the original's would need:
+    it is set smaller and raised, and the following text does not move."""
+    from reglyph_core.document.pdf.editor import Anchor
+    from reglyph_core.fonts.embed import FallbackFonts
+    from reglyph_core.fonts.index import FontIndex
+
+    _make_test_font(tmp_path / "fonts" / "tall.ttf", "TimesNewRomanPSMT", "01789", box=(-100, 900))
+    index = FontIndex(tmp_path / "fonts.sqlite", [tmp_path / "fonts"])
+    index.rebuild()
+    doc = make("tiro")
+    if rise:
+        xref = doc[0].get_contents()[-1]
+        doc.update_stream(xref, doc.xref_stream(xref).replace(b"BT", b"BT 2 Ts"))
+    editor = PdfEditor(doc, FallbackFonts(doc, index))
+    codec = editor.codec_for(0, editor.page_model(0).ops[0])
+    codec.code_for_original = codec.code_for
+    codec.code_for = lambda ch: None if ch == "7" else codec.code_for_original(ch)
+    own = editor._own_glyphs(0, editor.page_model(0).ops[0].state.font)
+    face = index.by_postscript_name("TimesNewRomanPSMT")
+    want = editor._match_size(own, face, "7")
+    assert want.scale == 0.75 and want.shift > 0
+    before = doc[0].get_text("words")[-1]
+    line = editor.op_text(0, 0)
+    i = line.index("109,800")
+    out = editor.replace(Anchor(0, 0, i, i + 1, "1"), "7")
+    assert out.status == EditStatus.OK, out.detail
+    data = b"".join(doc.xref_stream(x) for x in doc[0].get_contents())
+    assert f"{14 * want.scale:.3f}".rstrip("0").rstrip(".").encode() + b" Tf" in data
+    assert f"{rise + want.shift * 14 / 1000:.3f}".rstrip("0").rstrip(".").encode() + b" Ts" in data
+    assert f"{rise} Ts".encode() in data
+    assert doc[0].get_text("words")[-1][0] == pytest.approx(before[0], abs=0.05)
+
+
+@pytest.mark.parametrize("layout", ["align_left", "fit_box"])
+def test_resized_full_width_characters_keep_their_pitch(tmp_path, layout):
+    from reglyph_core.document.pdf.editor import Anchor, Layout
+    from reglyph_core.fonts.embed import FallbackFonts
+    from reglyph_core.fonts.shape import SizeMatch
+
+    index, _ = _test_index(tmp_path, [("SimSun", "壹万", 0)])
+    doc = make("tiro")
+    editor = PdfEditor(doc, FallbackFonts(doc, index))
+    editor._match_size = lambda *a: SizeMatch(0.8, 0.0)
+    line = editor.op_text(0, 0)
+    i = line.index("109,800")
+    before = doc[0].get_text("words")[-1][0]
+    out = editor.replace(Anchor(0, 0, i, i + 7, "109,800"), "壹万", Layout(layout), allow_overflow=True)
+    assert out.status == EditStatus.OK, out.detail
+    chars = [c for b in doc[0].get_text("rawdict")["blocks"] for ln in b["lines"] for s in ln["spans"]
+             for c in s["chars"]]
+    new = [c for c in chars if c["c"] in "壹万"]
+    if layout == "align_left":  # the test font advances 600/1000 em at the original 14 pt
+        assert new[1]["origin"][0] - new[0]["origin"][0] == pytest.approx(0.6 * 14, abs=0.02)
+    assert doc[0].get_text("words")[-1][0] == pytest.approx(before, abs=0.05)
+
+
+@pytest.mark.parametrize("base, text, installed, want", [
+    ("PMingLiU", "壹", ["STSongti-TC-Regular", "NotoSerifCJKtc-Regular"], "NotoSerifCJKtc-Regular"),
+    ("SimHei", "壹", ["PingFangSC-Regular", "NotoSansCJKtc-Regular"], "PingFangSC-Regular"),
+    ("STXihei", "壹", ["NotoSansCJKtc-Regular", "NotoSansCJKtc-Light"], "NotoSansCJKtc-Light"),
+    ("Arial", "1,000", ["ArialMT", "LiberationSerif"], "LiberationSerif"),
+])
+def test_bundled_faces_stand_in(tmp_path, base, text, installed, want):
+    from reglyph_core.fonts.substitute import substitute
+
+    index, _ = _test_index(tmp_path, [(name, text, 0) for name in installed])
+    assert substitute(index, base, text).postscript_name == want
+
+
+def test_bundled_fonts_are_indexed_unless_folders_are_given(monkeypatch):
+    from reglyph_core.fonts.index import bundled_font_dir, default_font_dirs
+
+    monkeypatch.delenv("REGLYPH_FONT_DIRS", raising=False)
+    assert default_font_dirs()[-1] == bundled_font_dir()
+    monkeypatch.setenv("REGLYPH_FONT_DIRS", "/nowhere")
+    assert bundled_font_dir() not in default_font_dirs()
