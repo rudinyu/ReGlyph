@@ -39,6 +39,8 @@ FS_BITMAP_ONLY = 0x0200
 
 def bundled_font_dir() -> Path:
     """The open-licensed fonts shipped with the app (tools/fetch_fonts.py)."""
+    if os.environ.get("REGLYPH_BUNDLE_DIR"):  # a packaged folder that is not "frozen" (ADR 0005)
+        return Path(os.environ["REGLYPH_BUNDLE_DIR"]) / "fonts"
     if getattr(sys, "frozen", False):
         return Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent)) / "fonts"
     return Path(__file__).resolve().parents[4] / "fonts" / "bundled"

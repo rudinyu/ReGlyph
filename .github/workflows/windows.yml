@@ -1,5 +1,6 @@
 # Windows x64 installers (NSIS and MSI), unsigned. Run from the Actions tab, or
-# push to the build/windows branch. The result is the "ReGlyph-windows-x64" artifact.
+# push to the build/windows branch. Artifacts: "ReGlyph-windows-x64" (installers)
+# and "ReGlyph-windows-x64-portable" (a folder that runs without installing).
 name: windows
 
 on:
@@ -77,6 +78,17 @@ jobs:
         run: cd core && uv run --group packaging --locked pytest -q
       - name: Build sidecar and installers
         run: packaging/build_app.sh
+      - name: Portable folder (no installer)
+        run: |
+          mkdir -p portable/ReGlyph
+          cp src-tauri/target/release/reglyph.exe portable/ReGlyph/
+          cp -r packaging/dist/reglyph-core packaging/dist/licenses portable/ReGlyph/
+          python packaging/smoke_sidecar.py portable/ReGlyph/reglyph-core
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ReGlyph-windows-x64-portable
+          path: portable
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: ReGlyph-windows-x64

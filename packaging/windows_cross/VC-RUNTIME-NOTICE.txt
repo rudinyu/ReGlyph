@@ -1,0 +1,10 @@
+Microsoft Visual C++ Runtime 14.44.35211.0 (x64)
+
+reglyph-core\ contains msvcp140.dll, msvcp140_1.dll, vcruntime140.dll and
+vcruntime140_1.dll, unmodified, from Microsoft's Visual C++ Redistributable.
+They are Copyright (c) Microsoft Corporation and are NOT covered by ReGlyph's
+AGPL license. Microsoft's terms for the software are in VC-RUNTIME-LICENSE.rtf;
+distribution follows the "Distributable Code" terms of the Visual Studio license
+(https://learn.microsoft.com/visualstudio/releases/2022/redistribution).
+
+這四個 DLL 屬 Microsoft Corporation 所有，未經修改，不適用本程式的 AGPL 授權。

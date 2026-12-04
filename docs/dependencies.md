@@ -130,6 +130,16 @@ pnpm 設定 `allowBuilds: esbuild: false`（`ui/pnpm-workspace.yaml`）：不執
 
 | 工具 | 授權 | 備註 |
 | --- | --- | --- |
+| python-to-binary（py2bin）0.9.13 | MIT | 只用於在 macOS 上組裝 Windows 核心（ADR 0005），雜湊鎖定，不隨產品發行 |
+| cargo-xwin 0.24.2 | MIT | 在 macOS 編譯 Windows 外殼，不隨產品發行；下載的 Windows SDK／CRT 受 Microsoft 授權條款約束 |
+| LLVM、lld 23.1.7（Homebrew） | Apache-2.0 WITH LLVM-exception | 同上 |
+| CPython 3.12.10 embeddable（Windows） | PSF-2.0 | 隨 macOS 建出的 Windows 版散布，授權文字附在 `licenses/` |
 | uv | Apache-2.0 / MIT | 以 Homebrew 安裝，不隨產品發行 |
 | rustup、Rust 1.100.1 | Apache-2.0 / MIT | 以 Homebrew 的 rustup 安裝，未修改 shell 設定檔 |
 | pnpm 12.23.0 | MIT | 以 Homebrew 安裝 |
+
+## Windows 免安裝資料夾附帶的 Microsoft 執行階段（ADR 0005）
+
+| 元件 | 版本 | 授權 | 用途 |
+| --- | --- | --- | --- |
+| Microsoft Visual C++ Runtime（msvcp140、msvcp140_1、vcruntime140、vcruntime140_1） | 14.44.35211.0 | Microsoft 專有授權；依 Visual Studio 的 Distributable Code 條款轉散布，不是 AGPL | PyMuPDF、ONNX Runtime 載入所需 |

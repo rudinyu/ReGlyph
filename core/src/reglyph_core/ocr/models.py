@@ -27,6 +27,8 @@ def model_dirs() -> list[Path]:
     if os.environ.get("REGLYPH_MODEL_DIR"):  # explicit: the only place to look
         return [Path(os.environ["REGLYPH_MODEL_DIR"])]
     dirs = []
+    if os.environ.get("REGLYPH_BUNDLE_DIR"):  # a packaged folder that is not "frozen" (ADR 0005)
+        dirs.append(Path(os.environ["REGLYPH_BUNDLE_DIR"]) / "models")
     if getattr(sys, "frozen", False):
         dirs.append(Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent)) / "models")
     dirs.append(Path(__file__).resolve().parents[4] / "models")

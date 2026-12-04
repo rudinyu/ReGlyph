@@ -70,7 +70,19 @@ sidecar 裡的每一個 Mach-O 檔都必須以 hardened runtime 簽章，否則�
 
 ## Windows（尚未驗證）
 
-設定已寫好（`tauri.windows.conf.json`：NSIS 與 MSI、WebView2 bootstrapper、三種介面語言），但尚未在 Windows 上建置成功過；`packaging/release.sh` 可在 Git Bash 中執行。PyInstaller 不能跨平台建置，所以沒有 Windows 電腦時用 GitHub Actions 的 `windows` 工作流程（`.github/workflows/windows.yml`）：在 Actions 頁手動執行，或推送到 `build/windows` 分支，下載 `ReGlyph-windows-x64` 產物（未簽章，SmartScreen 會警告）。正式發行仍需要 Authenticode 簽章，見下方「尚待專案負責人」。
+設定已寫好（`tauri.windows.conf.json`：NSIS 與 MSI、WebView2 bootstrapper、三種介面語言），但尚未在 Windows 上建置成功過；`packaging/release.sh` 可在 Git Bash 中執行。PyInstaller 不能跨平台建置，所以沒有 Windows 電腦時用 GitHub Actions 的 `windows` 工作流程（`.github/workflows/windows.yml`）：在 Actions 頁手動執行，或推送到 `build/windows` 分支，下載 `ReGlyph-windows-x64` 產物（安裝檔），或 `ReGlyph-windows-x64-portable`（免安裝：解壓後執行 `ReGlyph\reglyph.exe`，整個資料夾需放在一起，系統需有 WebView2）；兩者皆未簽章，SmartScreen 會警告。正式發行仍需要 Authenticode 簽章，見下方「尚待專案負責人」。
+
+### 在 macOS 上建置免安裝版（ADR 0005，尚未在 Windows 上驗證）
+
+```bash
+packaging/build_windows_on_mac.sh
+```
+
+核心由 py2bin 組裝；外殼需要 `brew install llvm lld`、`rustup target add x86_64-pc-windows-msvc`、`cargo install cargo-xwin`（首次使用會下載 Microsoft 的 Windows SDK，表示接受其授權）。輸出在 `release/ReGlyph-windows-x64-portable/`。
+
+資料夾附帶 Microsoft Visual C++ 執行階段 DLL（`tools/fetch_vc_runtime.py` 下載並以雜湊固定）。公開發行前請確認持有適用的 Visual Studio 授權並符合其 Distributable Code 條款（ADR 0005）。
+
+容器版（不必在本機安裝上述工具；尚未實際執行過）：`packaging/build_windows_in_docker.sh --accept-microsoft-license`。專案以唯讀掛載，結果放在 `release/docker/`；Microsoft SDK 只存在本機的 `reglyph-windows-cache` volume，不要放進映像檔或分享出去。
 
 ## 檔案關聯（第 9 階段）
 

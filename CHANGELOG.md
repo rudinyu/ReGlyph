@@ -34,6 +34,10 @@ The first release: the plan's MVP (architecture plan section 13, phases 1–10).
 - OCR of image documents runs at their own resolution (it ran on a ~3x upscaled copy); neighbouring table cells are split into separate lines, words set with wide letter spacing stay whole.
 
 ### Fixed
+- Windows (folder built on macOS): the core did not start on a PC without the Visual C++ Redistributable. The folder now includes the four Microsoft runtime DLLs it needs.
+- Windows (folder built on macOS): when a library failed to load (no Visual C++ Redistributable) the core did not exit but sat silent, and every request ended in "core timeout". It now exits and the log says what to install.
+- Windows: opening a file (seen with a JPG) could never finish and ended in "core timeout": new worker processes were handed the pipe the core was reading requests from. The core now reads from a private copy of it.
+- Windows: opening a file with a Chinese name stopped the core (the pipes to the shell were read with the system code page), and a console window appeared beside the app.
 - Text in a PDF whose font lacks the new characters, with that font not installed (or lacking them too), was refused: an installed face of the same class and weight now stands in, and the editor says so. The refusal, when nothing can stand in, now says why.
 - Clicking where an image edit is not possible showed nothing: it now says that no text was found, or that the text is part of a seal, which is never edited (judged by colour and frame shape; level oblong boxes count as forms, and black print a stamp runs across stays editable).
 - Image edits: a digit drawn with a font on a clean image (a screenshot) came out speckled, blurry and gray: the soft edges of the old strokes were measured as grain, and the font fit's extra blur was kept. A black digit copied from over a coloured stamp could still bring a gray patch when the text was a small part of the area looked at.

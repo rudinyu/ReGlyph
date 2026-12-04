@@ -635,6 +635,7 @@ ReGlyph/
 | macOS x86\_64 | Intel 執行器（需確認仍提供） | DMG | 同上 |
 | Windows x64 | windows-latest | MSI（WiX）與 EXE（NSIS），皆由 Tauri 產生 | Authenticode（開源專案可申請 SignPath 等免費簽章服務，或使用 Azure Trusted Signing） |
 | Windows ARM64 | 第 2 版 | — | — |
+| Windows x64（在 macOS 上建置，試行，ADR 0005） | macOS | 免安裝資料夾（py2bin 組裝核心、cargo-xwin 編譯外殼） | 無 |
 | Linux（開源加碼） | ubuntu-latest | AppImage、deb | 第 2 版評估 |
 
 GitHub 的 Intel macOS 執行器正逐步淘汰，若已無法使用，可改在 Apple Silicon 上以 Rosetta 建置，或自架一台 Intel Mac 執行器。

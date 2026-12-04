@@ -1158,13 +1158,23 @@ def _exit_with_parent(poll_s: float = 0.5) -> None:
 
 def main() -> None:
     mp.freeze_support()  # packaged (PyInstaller) builds start workers through this entry point
+    # The shell writes and reads UTF-8. Without this Windows decodes the pipes
+    # with the system code page, and a Chinese file name stops the core.
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+    # Move the real stdin to a private fd too, and point fd 0 at nothing. On
+    # Windows a starting worker is handed the standard handles, and it hangs on
+    # the pipe the main thread is blocked reading: a document never opens.
+    rpc_in = os.fdopen(os.dup(0), "r", encoding="utf-8")
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.close(null)
     # Move the real stdout to a private fd used only for JSON-RPC, then point
     # fd 1 (and sys.stdout) at stderr for anything else that prints.
     rpc_fd = os.dup(1)
     os.dup2(2, 1)
     sys.stdout = sys.stderr
     out = os.fdopen(rpc_fd, "w", encoding="utf-8", buffering=1)
-    Server(out=out).serve()
+    Server(out=out).serve(rpc_in)
 
 
 if __name__ == "__main__":
