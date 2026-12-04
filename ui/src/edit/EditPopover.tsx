@@ -7,6 +7,8 @@ type LayoutName = Selection["default_layout"];
 import { previewUrl } from "../canvas/tiles";
 import { t } from "../i18n";
 import { useInView, userRectToCss } from "./geometry";
+import { FallbackFontSelect } from "./FallbackFontSelect";
+import { setPreferredFallbackFont, usePreferredFallbackFont } from "./fallbackFontPreference";
 
 interface Props {
   info: DocumentInfo;
@@ -32,6 +34,7 @@ export function EditPopover({ info, selection, zoom, scale, onCommitted, onClose
   const [allowOverflow, setAllowOverflow] = useState(false);
   const [check, setCheck] = useState<PreviewResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const preferredFont = usePreferredFallbackFont();
   const composing = useRef(false);
   const input = useRef<HTMLInputElement>(null);
 
@@ -43,7 +46,8 @@ export function EditPopover({ info, selection, zoom, scale, onCommitted, onClose
     if (text === selection.text) { setCheck(null); return; }
     const abort = new AbortController();
     const timer = setTimeout(() => {
-      call("edit.preview", { doc_id: info.doc_id, selection, text, layout, allow_overflow: allowOverflow, scale },
+      call("edit.preview", { doc_id: info.doc_id, selection, text, layout, allow_overflow: allowOverflow, scale,
+                             preferred_font: preferredFont },
            { signal: abort.signal })
         .then((r) => { if (!abort.signal.aborted) setCheck(r); })
         .catch((e) => {
@@ -51,13 +55,14 @@ export function EditPopover({ info, selection, zoom, scale, onCommitted, onClose
         });
     }, PREVIEW_DELAY_MS);
     return () => { clearTimeout(timer); abort.abort(); };
-  }, [text, layout, allowOverflow, selection, info.doc_id, scale]);
+  }, [text, layout, allowOverflow, preferredFont, selection, info.doc_id, scale]);
 
   async function commit(acknowledge = false) {
     setBusy(true);
     try {
       const r = await call("edit.commit", { doc_id: info.doc_id, selection, text, layout,
-                                            allow_overflow: allowOverflow, acknowledge_signature: acknowledge });
+                                            allow_overflow: allowOverflow, acknowledge_signature: acknowledge,
+                                            preferred_font: preferredFont });
       if (r.status === "ok") onCommitted(r.changes);
       else setCheck({ ...r, file: null, rect: null, w: null, h: null });
     } catch (e) {
@@ -119,6 +124,10 @@ export function EditPopover({ info, selection, zoom, scale, onCommitted, onClose
           <div className="row small muted">
             {t(check.substituted ? "fallbackSubstitute" : "fallbackFont", { font: check.fallback_font })}
           </div>
+        )}
+        {check && (check.fallback_font || check.missing.length > 0) && (
+          <FallbackFontSelect text={check.text} preferredFont={preferredFont}
+            onChange={setPreferredFallbackFont} disabled={busy} />
         )}
         {status && <div className={`row small status ${check?.status}`}>{status}</div>}
         {check?.status === "overflow" && (

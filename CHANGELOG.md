@@ -8,6 +8,7 @@ The first release: the plan's MVP (architecture plan section 13, phases 1–10).
 
 ### Editing
 - Native PDF text and number editing in the content stream, keeping the embedded font and kerning; missing glyphs filled from installed fonts (embedded subsets, Type0 / Identity-H).
+- Choose a preferred installed, embeddable fallback font for missing PDF glyphs; each edit keeps its choice through undo/redo, projects and recovery.
 - Text in Type 1 fonts can be edited: embedded CFF programs, and the standard Times, Helvetica and Courier fonts that PDFs use without embedding them.
 - Number formats kept (thousands separators, decimals, currency); placement modes: keep start, keep end, decimal point, fit box.
 - Text in scans and images: PP-OCRv5 OCR (Traditional, Simplified, English), font matching against installed fonts, inverse rendering of size, width, tracking, rotation, blur and colour, plain/gradient background repair, edits written at the image's own resolution.

@@ -58,6 +58,7 @@ class EditRecord:
     kind: str = "text"  # "text" | "number"
     engine: str = "pdf_text"  # "pdf_text" | "raster"
     raster: dict | None = None  # raster edits: line geometry, fitted parameters, origin (image pixels)
+    preferred_font: str | None = None  # installed PostScript name selected for PDF text fallback
 
     @property
     def anchor(self) -> Anchor:
@@ -444,7 +445,7 @@ class EditSession:
         return new_text, "text"
 
     def preview(self, sel: Selection, new_text: str, layout: str | None, scale: float, out_dir: Path,
-                allow_overflow: bool = False) -> dict:
+                allow_overflow: bool = False, preferred_font: str | None = None) -> dict:
         """Render the selection's line area with the edit applied, without keeping it."""
         text, _ = self._prepare(sel, new_text)
         lay = Layout(layout or sel.default_layout)
@@ -453,7 +454,8 @@ class EditSession:
             xrefs = self.doc[pno].get_contents()
             saved = {x: self.doc.xref_stream(x) for x in xrefs}
             anchor = Anchor(pno, sel.op, sel.start, sel.end, sel.text)
-            dry = self.editor.replace(anchor, text, lay, allow_overflow, dry_run=True)
+            dry = self.editor.replace(anchor, text, lay, allow_overflow, dry_run=True,
+                                      preferred_font=preferred_font)
             result = self._outcome_dict(dry, text)
             if dry.status != EditStatus.OK and not (dry.status == EditStatus.OVERFLOW and allow_overflow):
                 return result
@@ -461,7 +463,7 @@ class EditSession:
             area = sel_mu | pymupdf.Rect(dry.rect_mu)
             area = pymupdf.Rect(area.x0 - 2, area.y0 - 2, area.x1 + 2, area.y1 + 2) & self.doc[pno].rect
             try:
-                self.editor.replace(anchor, text, lay, allow_overflow=True)
+                self.editor.replace(anchor, text, lay, allow_overflow=True, preferred_font=preferred_font)
                 pix = self.doc[pno].get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=area, alpha=False)
             finally:
                 for x, data in saved.items():
@@ -487,12 +489,13 @@ class EditSession:
                 "substituted": o.substituted}
 
     def commit(self, sel: Selection, new_text: str, layout: str | None = None,
-               allow_overflow: bool = False) -> tuple[dict, ApplyReport]:
+               allow_overflow: bool = False, preferred_font: str | None = None) -> tuple[dict, ApplyReport]:
         text, kind = self._prepare(sel, new_text)
         lay = Layout(layout or sel.default_layout)
         with self._open():
             anchor = Anchor(sel.page, sel.op, sel.start, sel.end, sel.text)
-            dry = self.editor.replace(anchor, text, lay, allow_overflow, dry_run=True)
+            dry = self.editor.replace(anchor, text, lay, allow_overflow, dry_run=True,
+                                      preferred_font=preferred_font)
             if dry.status != EditStatus.OK:
                 return self._outcome_dict(dry, text), ApplyReport()
             # Editing text that an earlier edit produced: amend that edit.
@@ -500,11 +503,12 @@ class EditSession:
                          and r.start == sel.start and r.new_text == sel.text), None)
             if prev is not None:
                 new = replace(prev, new_text=text, layout=lay.value, allow_overflow=allow_overflow,
-                              timestamp=_now())
+                              preferred_font=preferred_font, timestamp=_now())
                 cmd = _Cmd("replace", prev, new)
             else:
                 new = EditRecord(uuid.uuid4().hex[:12], _now(), sel.page, sel.op, sel.start, sel.end,
-                                 sel.text, text, lay.value, allow_overflow, True, kind)
+                                 sel.text, text, lay.value, allow_overflow, True, kind,
+                                 preferred_font=preferred_font)
                 cmd = _Cmd("add", None, new)
             self._do(cmd)
             self._undo.append(cmd)
@@ -602,7 +606,8 @@ class EditSession:
         return out, False
 
     def replace_all(self, selections: list[Selection], new_text: str, layout: str | None = None,
-                    allow_overflow: bool = False, dry_run: bool = False) -> tuple[list[dict], ApplyReport]:
+                    allow_overflow: bool = False, dry_run: bool = False,
+                    preferred_font: str | None = None) -> tuple[list[dict], ApplyReport]:
         """Batch replace (plan section 12, with batch preview). ``dry_run`` checks
         every match without changing anything; otherwise the ones that pass are
         applied together as one undo step."""
@@ -616,7 +621,7 @@ class EditSession:
                 sel = selections[k]
                 lay = Layout(layout or sel.default_layout)
                 o = self.editor.replace(Anchor(sel.page, sel.op, sel.start, sel.end, sel.text), new_text, lay,
-                                        allow_overflow, dry_run=True)
+                                        allow_overflow, dry_run=True, preferred_font=preferred_font)
                 checks[k] = self._outcome_dict(o, new_text)
                 if o.status == EditStatus.OK:
                     ok.append(k)
@@ -628,7 +633,7 @@ class EditSession:
                 sel = selections[k]
                 recs.append(EditRecord(uuid.uuid4().hex[:12], _now(), sel.page, sel.op, sel.start, sel.end,
                                        sel.text, new_text, (layout or sel.default_layout), allow_overflow, True,
-                                       "text"))
+                                       "text", preferred_font=preferred_font))
             cmd = _Cmd("batch", None, None, recs)
             self._do(cmd)
             self._undo.append(cmd)
@@ -685,7 +690,8 @@ class EditSession:
                 if r.engine == "raster":
                     continue  # done above
                 else:
-                    o = editor.replace(r.anchor, r.new_text, Layout(r.layout), allow_overflow=True)
+                    o = editor.replace(r.anchor, r.new_text, Layout(r.layout), allow_overflow=True,
+                                       preferred_font=r.preferred_font)
                     statuses[r.id] = o.status.value
             if im is not None and has_raster and not self.is_image:
                 raster.write_back(editor.doc, pno, im)

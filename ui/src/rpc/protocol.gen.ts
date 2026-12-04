@@ -43,6 +43,8 @@ export interface CommitParams {
   text: string;
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   allow_overflow?: boolean;
+  /** preferred installed fallback face (PostScript name) */
+  preferred_font?: string | null;
   acknowledge_signature?: boolean;
 }
 
@@ -155,6 +157,16 @@ export interface FontCandidate {
   embeddable: boolean;
 }
 
+export interface FontChoice {
+  postscript_name: string;
+  family: string;
+  style: string;
+}
+
+export interface FontCoveringParams {
+  text: string;
+}
+
 export interface FontMatchParams {
   doc_id: string;
   page: number;
@@ -171,6 +183,10 @@ export interface FontMatchResult {
   /** measured font size */
   size_pt: number;
   ms: number;
+}
+
+export interface FontsCoveringResult {
+  faces: FontChoice[];
 }
 
 export interface FontsRebuilt {
@@ -307,6 +323,8 @@ export interface PreviewParams {
   text: string;
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   allow_overflow?: boolean;
+  /** preferred installed fallback face (PostScript name) */
+  preferred_font?: string | null;
   scale?: number;
 }
 
@@ -447,6 +465,8 @@ export interface ReplaceAllParams {
   allow_overflow?: boolean;
   dry_run?: boolean;
   acknowledge_signature?: boolean;
+  /** preferred installed fallback face (PostScript name) */
+  preferred_font?: string | null;
 }
 
 export interface ReplaceAllResult {
@@ -608,6 +628,8 @@ export interface Methods {
   "fonts.status": { params: Empty; result: FontsStatus };
   /** rescan installed fonts (incremental) */
   "fonts.rebuild": { params: Empty; result: FontsRebuilt };
+  /** installed embeddable faces covering text */
+  "fonts.covering": { params: FontCoveringParams; result: FontsCoveringResult };
   /** installed fonts that look like an OCR line */
   "fonts.match": { params: FontMatchParams; result: FontMatchResult };
   /** inverse-render an OCR line (plan section 7) */

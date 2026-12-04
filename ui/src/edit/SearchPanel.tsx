@@ -3,6 +3,8 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
 import type { Changes, FindMatch, ReplaceOutcome } from "../rpc/protocol.gen";
 import { t } from "../i18n";
+import { FallbackFontSelect } from "./FallbackFontSelect";
+import { setPreferredFallbackFont, usePreferredFallbackFont } from "./fallbackFontPreference";
 
 interface Props {
   info: DocumentInfo;
@@ -28,6 +30,7 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
   const [checks, setChecks] = useState<ReplaceOutcome[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
+  const preferredFont = usePreferredFallbackFont();
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { input.current?.focus(); }, []);
   useEffect(() => () => onMatches([]), []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -45,12 +48,13 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
     } finally { setBusy(false); }
   }
 
-  async function replaceAll(dry: boolean, acknowledge = false) {
+  async function replaceAll(dry: boolean, acknowledge = false, selectedFont = preferredFont) {
     if (!matches?.length) return;
     setBusy(true);
     try {
       const r = await call("edit.replace_all", { doc_id: info.doc_id, selections: matches.map((m) => m.selection),
-                                                 text: replacement, dry_run: dry, acknowledge_signature: acknowledge });
+                                                 text: replacement, dry_run: dry, acknowledge_signature: acknowledge,
+                                                 preferred_font: selectedFont });
       setChecks(r.results);
       if (!dry && r.changes) {
         const n = r.results.filter((x) => x.edit_id).length;
@@ -62,13 +66,22 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
       if (e instanceof RpcError && e.code === ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED) {
         if (await ask(t("signedConfirm"), { title: t("signedConfirmTitle"), kind: "warning" })) {
           setBusy(false);
-          return replaceAll(dry, true);
+          return replaceAll(dry, true, selectedFont);
         }
       } else setNote(e instanceof Error ? e.message : String(e));
     } finally { setBusy(false); }
   }
 
   const okCount = checks?.filter((c) => c.status === "ok").length ?? 0;
+  const needsFallbackChoice = checks?.some((c) => c.fallback_font || c.status === "missing_glyph") ?? false;
+
+  function changePreferredFont(font: string | null) {
+    setPreferredFallbackFont(font);
+    if (checks?.some((c) => c.fallback_font || c.status === "missing_glyph")) {
+      void replaceAll(true, false, font);
+    }
+  }
+
   return (
     <aside className="history search" aria-label={t("search")}>
       <div className="history-head">
@@ -92,6 +105,8 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
           <button className="primary" disabled={!checks || okCount === 0 || busy}
             onClick={() => void replaceAll(false)}>{checks ? t("replaceAllN", { n: okCount }) : t("replaceAll")}</button>
         </div>
+        {needsFallbackChoice && <FallbackFontSelect text={replacement} preferredFont={preferredFont}
+          onChange={changePreferredFont} disabled={busy} />}
         <p className="muted">{t("searchNativeOnly")}</p>
       </div>
       {note && <p className="muted">{note}</p>}
