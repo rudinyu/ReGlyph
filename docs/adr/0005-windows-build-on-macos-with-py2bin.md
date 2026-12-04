@@ -1,5 +1,7 @@
 # ADR 0005：在 macOS 上建置 Windows 免安裝版（py2bin）
 
+[English](../en/adr/0005-windows-build-on-macos-with-py2bin.md)
+
 日期：2026-12-04　狀態：試行，產物尚未在 Windows 上驗證
 
 ## 背景

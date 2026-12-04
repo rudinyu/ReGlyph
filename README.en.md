@@ -1,0 +1,85 @@
+# ReGlyph
+
+[繁體中文](README.md)
+
+A cross-platform (macOS / Windows) editor for text in PDFs and images: open a file, click a word or number, type the new content. The app matches the original font and layout automatically, shows a preview and saves to a new file. Everything runs offline on your computer.
+
+> **Open → Click → Edit → Preview → Save**
+
+Current version: **0.1.4 (public preview)**. For what each phase contains and measured results see [`docs/roadmap.md`](docs/en/roadmap.md), for quality measurements [`docs/quality-report.md`](docs/en/quality-report.md), and for the full design [`docs/architecture-plan.md`](docs/en/architecture-plan.md). The Python core has a [reading guide and per-function reference](docs/python/en/guide.md).
+
+## Features
+
+- **Native PDF**: rewrites text and numbers directly in the content stream, keeping the original embedded font and spacing; missing characters are filled in from local fonts. Numbers keep their original format (thousands separators, decimals, currency symbols), and alignment can be chosen.
+- **Scans and images**: OCR (PP-OCRv5; Traditional Chinese, Simplified Chinese, English) finds the text, the closest local font is picked, inverse rendering estimates size, width, rotation, blur and colour, the background is repaired and the new text drawn; all other pixels stay as they were.
+- **Find and replace all**: every occurrence is checked first and only those that can be replaced safely are replaced, as a single undo step. A command-line version is available.
+- **Safety**: always saves to a new file and never overwrites the original; warns before editing digitally signed PDFs; unsaved edits can be recovered after a crash or forced quit; exported PDFs record the changes in XMP metadata.
+- **No Traditional / Simplified swapping**: characters that OCR reads in the other writing system are flagged for you to confirm, never silently converted.
+- The interface is available in Traditional Chinese, Simplified Chinese and English.
+
+## Installation
+
+Download from [GitHub Releases](https://github.com/rudinyu/ReGlyph/releases). The current releases are previews without auto-update:
+
+- macOS (Apple Silicon): a DMG, signed with Developer ID and notarized by Apple.
+- Windows x64: an unsigned zip that runs without installation — unzip it completely and run `ReGlyph\reglyph.exe` (WebView2 required; see [ADR 0005](docs/en/adr/0005-windows-build-on-macos-with-py2bin.md)). On Windows only opening files and rendering pages have been confirmed; editing, OCR and saving are not yet fully verified.
+
+You can also build from source as described below.
+
+## Privacy
+
+- Documents are processed only on your computer; nothing about their content or your usage is uploaded or collected.
+- Update checking is off by default; when enabled it downloads only the version file from GitHub, at most once a day, and sends no data.
+- Only fonts installed on the computer are read; no operating-system proprietary fonts are bundled.
+
+## Limitations
+
+Not every document can be edited without a visible trace. ReGlyph tells you when it cannot do well (confidence, flags, export report) instead of producing a result that looks successful but is flawed. The main limitations (see section 17 of the plan and the quality report):
+
+- With fewer than 5 Chinese characters, or scans below 200 dpi, similar sans (Hei) or serif (Song) typefaces cannot be told apart reliably.
+- When the original font is not on the computer, the glyph design and stroke style of the substitute Chinese font may differ visibly.
+- Plain, gradient and ordinary paper-texture backgrounds can be repaired; text on photographs or busy backgrounds is refused. Text covered by a stamp or seal is not edited.
+- Vertical text, reflow across lines, table structure and outlined (vector) text are in scope for version 2.
+- Editing a digitally signed PDF necessarily invalidates the signature (that is what signatures are for).
+
+## Command line
+
+The core can be used without a window (development: `uv run --project core reglyph …`; packaged: the `reglyph-core` executable inside the app, with a subcommand):
+
+```bash
+reglyph find  quote.pdf "NT$"
+reglyph edit  quote.pdf --find "12,345.67" --replace "12,500.00" -o quote-edited.pdf --dry-run
+reglyph edit  quote.pdf --find "12,345.67" --replace "12,500.00" -o quote-edited.pdf
+```
+
+`edit` does not overwrite the original; it checks every occurrence first and replaces only the safe ones. Exit code 0 = all replaced, 2 = some skipped, 1 = error.
+
+## Building from source
+
+Requires [uv](https://docs.astral.sh/uv/), pnpm, Node.js and Rust (rustup). How to obtain the OCR models and test fonts is described in [`docs/dependencies.md`](docs/en/dependencies.md).
+
+```bash
+python3 tools/fetch_fonts.py   # download the bundled open-source fonts (about 104 MB, SHA-256 verified)
+tools/check.sh                 # local checks (core, UI, shell, version, licenses); reports the result to GitHub
+packaging/build_app.sh         # build the app (macOS: ReGlyph.app)
+packaging/release.sh           # release installers, SBOM, license documents and source archive
+```
+
+Quality measurement: `tools/gen_testset/gen_dataset.py` generates a synthetic test set and `core/bench/eval_dataset.py` evaluates it against the metrics in section 14 of the plan (see the quality report).
+
+## Technology
+
+| Item | Choice |
+| --- | --- |
+| UI | Tauri 2 + React + TypeScript |
+| Core | Python 3.12, run as a Tauri sidecar, talking JSON-RPC 2.0 |
+| PDF | PyMuPDF (MuPDF) |
+| Text rendering | FreeType + HarfBuzz, shared by preview and export |
+| OCR | PaddleOCR PP-OCRv5 → ONNX Runtime |
+| Fonts | fontTools, FreeType and a SQLite index of local fonts |
+
+## Contributing and license
+
+Contributions are welcome; please read [`CONTRIBUTING.md`](CONTRIBUTING.en.md) first (DCO, no CLA). Report security issues privately as described in [`SECURITY.md`](SECURITY.md).
+
+This project is released under the GNU Affero General Public License v3.0 or later (see `LICENSE`). Third-party components and their licenses are listed in `THIRD_PARTY_NOTICES.md`, and installers include the full license texts (`THIRD_PARTY_LICENSES.txt`).

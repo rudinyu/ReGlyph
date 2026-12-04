@@ -1,5 +1,7 @@
 # 智慧型 PDF 與圖片文字編輯器：第一階段技術審查與架構設計
 
+[English](en/architecture-plan.md)
+
 Dec 1, 2026 · @rudin yu
 
 ## 執行摘要

@@ -1,0 +1,26 @@
+# ADR 0002: Image edits touch only the characters that change; textured backgrounds are repaired by copying; text under stamps is not edited
+
+[繁體中文](../../adr/0002-image-edits-change-only-what-changes.md)
+
+Date: 2026-12-03 · Status: accepted
+
+## Context
+
+The MVP scope in section 12 is "replace a whole line; repair only plain or gradient backgrounds; textured backgrounds wait for version 2" (decided in section 18). Phase 10 added an end-to-end evaluation of image edits (change one number or word in every scan sample and compare with the ideal result under the same degradation), which showed:
+
+- When a whole line is redrawn, OCR misreadings elsewhere in the line (for example a dropped "、") are written into the image, and unchanged characters move because of fitting error. At 300 dpi only 43% of edits were similar to the ideal result (SSIM ≥ 0.9), and pixels outside the edited line still changed.
+- When the original font is not installed (normal for real documents, for example Microsoft JhengHei exported from Word), the fitted spacing and position are unreliable and the replacement digits cut into neighbouring characters.
+- The project owner tested with real quotations and asked that edits leave no visible trace, that operation be simple, and that common paper textures also be repairable.
+
+## Decision
+
+1. **Touch only the characters that change.** The common beginning and end of the old and new text keep their original pixels. Edits with the same character count (numbers) replace character by character at the old positions; position, baseline, colour and blur are measured from the old character itself, while size and width are calibrated on characters of the same class in the line. The fitted layout position is used only when the fit agrees with the old characters. Character positions come from the ink (split at gaps), not from OCR's CTC character boxes. Earlier edit records (without `span`) are still replayed as whole-line replacements.
+2. **New characters look like ink printed on the paper**: blended with multiply, with the same grain as the original (measured from the old strokes, according to the image blur), all automatically.
+3. **Textured backgrounds are repaired by copying** (clone stamp plus healing brush): a patch without ink and with matching texture is taken from beside, above or below the text and its brightness corrected. When no matching patch exists (photographs, busy areas) the edit is still refused. This brings part of the version 2 scope forward. It is not tuned for anti-counterfeiting patterns.
+4. **Editing is refused when a stamp or seal covers the text to be changed** (new status `stamp`). Changing content under a stamp would require redrawing the stamp, and a stamp represents its owner's approval of the content at that time. The tool offers no "lift the seal and put it back" and no joining of security backgrounds.
+
+## Consequences
+
+- Seed 31415, 300 dpi: read-back 98.7%, similar to the ideal 94.0%, 0 pixels changed outside the edited line (whole-line redraw: 98.0%, 43.3%, 1,215 pixels).
+- Texture repair only handles locally repeating paper texture; pictures with complex gradients are still refused.
+- When the original font is not installed, the stroke weight of the substitute may still differ slightly from the original.

@@ -1,0 +1,466 @@
+# 工作行程與文字處理
+
+[← 回索引](README.md)｜[導讀](guide.md) | [English](en/workers-text.md)
+
+- [`core/src/reglyph_core/text/__init__.py`](#coresrcreglyph_coretext__init__py)
+- [`core/src/reglyph_core/text/normalize.py`](#coresrcreglyph_coretextnormalizepy)
+- [`core/src/reglyph_core/text/numbers.py`](#coresrcreglyph_coretextnumberspy)
+- [`core/src/reglyph_core/text/script.py`](#coresrcreglyph_coretextscriptpy)
+- [`core/src/reglyph_core/workers/__init__.py`](#coresrcreglyph_coreworkers__init__py)
+- [`core/src/reglyph_core/workers/ocr.py`](#coresrcreglyph_coreworkersocrpy)
+- [`core/src/reglyph_core/workers/tile_cache.py`](#coresrcreglyph_coreworkerstile_cachepy)
+- [`core/src/reglyph_core/workers/tiles.py`](#coresrcreglyph_coreworkerstilespy)
+
+## core/src/reglyph_core/text/__init__.py
+
+空的套件標記。
+
+原始碼：[core/src/reglyph_core/text/__init__.py](../../core/src/reglyph_core/text/__init__.py)
+
+## core/src/reglyph_core/text/normalize.py
+
+搜尋用正規化：一對一字元對映（不間斷空白、各式連字號、全形），位置不變；只用於比對，不改儲存內容。
+
+原始碼：[core/src/reglyph_core/text/normalize.py](../../core/src/reglyph_core/text/normalize.py)
+
+### `for_matching`
+
+```python
+def for_matching(text: str, case_sensitive: bool=False) -> str
+```
+
+回傳可比對的字串（預設不分大小寫）。
+
+## core/src/reglyph_core/text/numbers.py
+
+數字編輯模式：沿用原數字的寫法（千分位、小數位、貨幣符號、百分比、負號樣式、全形）；不默默四捨五入。
+
+原始碼：[core/src/reglyph_core/text/numbers.py](../../core/src/reglyph_core/text/numbers.py)
+
+### `class NumberFormat`
+
+數字書寫樣式。
+
+欄位：`grouping`、`decimals`、`prefix`、`suffix`、`negative_parens`、`minus`、`explicit_plus`、`fullwidth`
+
+### `find_number`
+
+```python
+def find_number(text: str, index: int) -> tuple[int, int] | None
+```
+
+找出涵蓋某位置的數字運算式範圍。
+
+### `parse_format`
+
+```python
+def parse_format(original: str) -> tuple[Decimal, NumberFormat] | None
+```
+
+解析原字串的值與樣式。
+
+呼叫：`NumberFormat`
+
+### `parse_input`
+
+```python
+def parse_input(text: str) -> Decimal | None
+```
+
+解析使用者輸入的數值。
+
+### `apply_format`
+
+```python
+def apply_format(value: Decimal, fmt: NumberFormat, group_if_unknown: bool=False) -> str
+```
+
+以指定樣式寫出數值。
+
+### `reformat`
+
+```python
+def reformat(original: str, typed: str) -> str | None
+```
+
+把輸入值改寫成原樣式；任一不是數字回 None。
+
+呼叫：`parse_format`、`parse_input`、`apply_format`
+
+## core/src/reglyph_core/text/script.py
+
+判斷文字是繁體或簡體，並把另一字體的字標為低信心（附對應字）；不做任何轉換。
+
+原始碼：[core/src/reglyph_core/text/script.py](../../core/src/reglyph_core/text/script.py)
+
+### `_tables`
+
+```python
+def _tables() -> tuple[dict[str, list[str]], dict[str, list[str]]]
+```
+
+載入繁／簡專用字對照表。
+
+### `char_script`
+
+```python
+def char_script(c: str) -> Script
+```
+
+單一字屬於哪一種。
+
+呼叫：`_tables`
+
+### `counterparts`
+
+```python
+def counterparts(c: str) -> list[str]
+```
+
+另一字體的對應字。
+
+呼叫：`_tables`
+
+### `class ScriptTally`
+
+文件層級的繁簡字計數。
+
+欄位：`hant`、`hans`
+
+#### `ScriptTally.add`
+
+```python
+def add(self, text: str) -> None
+```
+
+累加一段文字。
+
+呼叫：`char_script`
+
+#### `ScriptTally.script`
+
+```python
+def script(self) -> Script
+```
+
+依比例判定（證據不足或混合回 und）。
+
+### `detect`
+
+```python
+def detect(texts: Iterable[str]) -> Script
+```
+
+由多段文字判定字體。
+
+呼叫：`ScriptTally`
+
+### `other_script_chars`
+
+```python
+def other_script_chars(text: str, script: Script) -> list[int]
+```
+
+屬於另一字體的字元索引。
+
+呼叫：`char_script`
+
+### `suspect_chars`
+
+```python
+def suspect_chars(text: str, script: Script) -> list[int]
+```
+
+應標為可疑的字元索引。
+
+呼叫：`other_script_chars`、`char_script`
+
+## core/src/reglyph_core/workers/__init__.py
+
+空的套件標記。
+
+原始碼：[core/src/reglyph_core/workers/__init__.py](../../core/src/reglyph_core/workers/__init__.py)
+
+## core/src/reglyph_core/workers/ocr.py
+
+OCR 工作行程：每個 worker 載一次模型；渲染指定頁面區域、辨識，座標轉回 PDF user space。
+
+原始碼：[core/src/reglyph_core/workers/ocr.py](../../core/src/reglyph_core/workers/ocr.py)
+
+### `class OcrJob`
+
+一個 OCR 工作的參數。
+
+欄位：`path`、`page`、`rect_mu`、`scale`、`point_mu`
+
+### `init_worker`
+
+```python
+def init_worker() -> None
+```
+
+worker 初始化：把 stdout 導到 stderr、父行程結束即退出。
+
+呼叫：`server._exit_with_parent`
+
+### `_pipe`
+
+```python
+def _pipe()
+```
+
+惰性建立 OCR pipeline。
+
+呼叫：`models.find_models`、`pipeline.OcrPipeline`
+
+### `warm`
+
+```python
+def warm() -> dict
+```
+
+預先載入模型並跑一次小推論。
+
+呼叫：`_pipe`
+
+### `_doc`
+
+```python
+def _doc(path: str)
+```
+
+worker 內的文件快取（最多 2 份）。
+
+### `_line_at`
+
+```python
+def _line_at(quads, pt, slack_px: float=6.0)
+```
+
+取包含（或最接近）某點的偵測行。
+
+### `_native_width`
+
+```python
+def _native_width(path: str) -> int
+```
+
+影像檔原始寬度（快取）。
+
+### `_scale`
+
+```python
+def _scale(doc, page, job: OcrJob) -> float
+```
+
+決定 OCR 渲染倍率（影像用原生像素，PDF 用 300 dpi）。
+
+呼叫：`_native_width`
+
+### `_image`
+
+```python
+def _image(page, scale: float, clip)
+```
+
+把頁面區域渲染成 BGR 陣列。
+
+### `seal_check`
+
+```python
+def seal_check(job: OcrJob, quad_user: list | None) -> bool
+```
+
+判斷點到的內容是否為印章本身。
+
+呼叫：`_doc`、`_scale`、`px`、`seals.seal_content`、`_image`
+
+#### `seal_check.px`
+
+```python
+def px(q)
+```
+
+user 座標轉像素。
+
+### `run`
+
+```python
+def run(job: OcrJob) -> dict
+```
+
+執行 OCR 工作並回傳行、字、信心與耗時。
+
+呼叫：`_doc`、`_scale`、`_image`、`_pipe`、`_line_at`、`quad`
+
+#### `run.to_user`
+
+```python
+def to_user(p)
+```
+
+像素轉 PDF user space。
+
+#### `run.quad`
+
+```python
+def quad(q)
+```
+
+四邊形轉換。
+
+呼叫：`to_user`
+
+## core/src/reglyph_core/workers/tile_cache.py
+
+有容量上限的圖磚快取目錄，依最近使用時間（mtime）淘汰。
+
+原始碼：[core/src/reglyph_core/workers/tile_cache.py](../../core/src/reglyph_core/workers/tile_cache.py)
+
+### `default_limit`
+
+```python
+def default_limit() -> int
+```
+
+快取上限（可用環境變數設定）。
+
+### `class TileCache`
+
+圖磚快取。
+
+#### `TileCache.__init__`
+
+```python
+def __init__(self, root: Path, limit_bytes: int | None=None, protect=None)
+```
+
+建目錄並統計現有大小。
+
+呼叫：`default_limit`、`self._scan_total`
+
+#### `TileCache.total_bytes`
+
+```python
+def total_bytes(self) -> int
+```
+
+目前大小。
+
+#### `TileCache._files`
+
+```python
+def _files(self)
+```
+
+走訪快取檔案（不含 .tmp）。
+
+#### `TileCache._scan_total`
+
+```python
+def _scan_total(self) -> int
+```
+
+計算總大小。
+
+呼叫：`self._files`
+
+#### `TileCache.path`
+
+```python
+def path(self, file_name: str) -> Path
+```
+
+檔名對應路徑。
+
+#### `TileCache.hit`
+
+```python
+def hit(self, file_name: str) -> Path | None
+```
+
+命中就更新使用時間並回傳。
+
+#### `TileCache.added`
+
+```python
+def added(self, nbytes: int) -> None
+```
+
+記入新檔，超限時背景淘汰。
+
+呼叫：`self.evict`
+
+#### `TileCache.evict`
+
+```python
+def evict(self, protect: set[str] | None=None) -> int
+```
+
+淘汰最舊檔到低水位（開啟中文件最後淘汰）。
+
+呼叫：`self._files`
+
+#### `TileCache.sweep_tmp`
+
+```python
+def sweep_tmp(self, older_than_s: float=3600) -> None
+```
+
+清掉殘留暫存檔。
+
+## core/src/reglyph_core/workers/tiles.py
+
+圖磚渲染 worker：PyMuPDF 非執行緒安全，各行程自開文件；結果寫到快取目錄，RPC 只回路徑。
+
+原始碼：[core/src/reglyph_core/workers/tiles.py](../../core/src/reglyph_core/workers/tiles.py)
+
+### `class TileSpec`
+
+一塊圖磚的規格。
+
+欄位：`path`、`doc_key`、`page`、`scale`、`tx`、`ty`、`tile_px`、`fmt`、`rev`、`session`
+
+#### `TileSpec.file_name`
+
+```python
+def file_name(self) -> str
+```
+
+快取檔名（含版次與 session）。
+
+### `_doc`
+
+```python
+def _doc(path: str)
+```
+
+worker 內文件快取（最多 4 份）。
+
+### `warm`
+
+```python
+def warm(path: str) -> int
+```
+
+預先開檔。
+
+呼叫：`_doc`
+
+### `encode_png`
+
+```python
+def encode_png(pix) -> bytes
+```
+
+PNG 編碼（灰階頁面用 8-bit 加快）。
+
+### `render_tile`
+
+```python
+def render_tile(spec: TileSpec, cache_dir: str) -> dict
+```
+
+渲染一塊圖磚或整頁縮圖，原子寫入。
+
+呼叫：`_doc`、`encode_png`

@@ -1,5 +1,7 @@
 # ADR 0004：印章檢查由使用者覆核
 
+[English](../en/adr/0004-user-override-of-stamp-check.md)
+
 日期：2026-12-03 · 狀態：已採用（修訂 ADR 0002 的「印章下的字拒絕修改」）
 
 ## 背景

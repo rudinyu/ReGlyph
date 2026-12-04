@@ -1,5 +1,7 @@
 # Spike B：Tauri 2 外殼、Python sidecar 與 300 頁捲動
 
+[English](../en/spikes/spike-b-tauri-shell.md)
+
 日期：2026-12-01 · 環境：Apple M5 Pro、macOS（Darwin 27.2）、螢幕倍率 2×；Tauri 2（Rust 1.100.1）、React 19.3、@tanstack/react-virtual 3.14、Vite 8.4、Python 3.12.16、PyMuPDF 2.2
 
 ## 結論

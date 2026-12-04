@@ -1,5 +1,7 @@
 # ADR 0001：以本機檢查取代雲端 CI
 
+[English](../en/adr/0001-local-checks-instead-of-cloud-ci.md)
+
 日期：2026-12-01 · 狀態：已採用
 
 ## 背景

@@ -1,5 +1,7 @@
 # ReGlyph 設計審查：架構、保護與限制
 
+[English](en/design-review.md)
+
 日期：2026-12-03 · 範圍：`main` 於 PR #15 合併後（5b34f5e）· 依據：`docs/architecture-plan.md`、ADR 0001–0003、程式碼
 
 這份文件說明三件事：程式怎麼組成、哪些保護真的寫在程式裡、目前做不到什麼。最後一節是審查發現的問題與建議。

@@ -1,5 +1,7 @@
 # ADR 0002：影像修改只動改變的字；紋理背景以複製修補；印章下的字不修改
 
+[English](../en/adr/0002-image-edits-change-only-what-changes.md)
+
 日期：2026-12-03 · 狀態：已採用
 
 ## 背景

@@ -1,12 +1,14 @@
 # ReGlyph
 
+[English](README.en.md)
+
 跨平台（macOS／Windows）的 PDF 與圖片文字編輯器：開啟檔案、點擊文字或數字、輸入新內容，系統自動匹配原本的字型與排版，預覽後另存新檔。全部在本機離線執行。
 
 > **Open → Click → Edit → Preview → Save**
 
-*English: ReGlyph edits text in PDFs, scans and images while matching the original font and layout. It runs fully offline on macOS and Windows. Licensed AGPL-3.0-or-later.*
+*English: ReGlyph edits text in PDFs, scans and images while matching the original font and layout. It runs fully offline on macOS and Windows. Licensed AGPL-3.0-or-later. Documentation in English: [README](README.en.md) and [Python core reading guide](docs/python/en/guide.md).*
 
-目前版本：**0.1.0（第一個公開版本準備中）**。各階段的內容與實測見 [`docs/roadmap.md`](docs/roadmap.md)，品質量測見 [`docs/quality-report.md`](docs/quality-report.md)，完整設計見 [`docs/architecture-plan.md`](docs/architecture-plan.md)。
+目前版本：**0.1.4（公開預覽版）**。各階段的內容與實測見 [`docs/roadmap.md`](docs/roadmap.md)，品質量測見 [`docs/quality-report.md`](docs/quality-report.md)，完整設計見 [`docs/architecture-plan.md`](docs/architecture-plan.md)。Python 核心的導讀與逐函式說明見 [`docs/python/`](docs/python/guide.md)。
 
 ## 功能
 
@@ -19,7 +21,12 @@
 
 ## 安裝
 
-第一個正式版發布後，從 [GitHub Releases](https://github.com/rudinyu/ReGlyph/releases) 下載：macOS 為 DMG，Windows 為安裝程式。目前尚未發布已簽章的版本；可依下方說明從原始碼建置。
+從 [GitHub Releases](https://github.com/rudinyu/ReGlyph/releases) 下載。目前是預覽版，沒有自動更新：
+
+- macOS（Apple Silicon）：DMG，已用 Developer ID 簽章並經 Apple 公證。
+- Windows x64：未簽章的免安裝 zip，完整解壓後執行 `ReGlyph\reglyph.exe`（需要 WebView2；見 [ADR 0005](docs/adr/0005-windows-build-on-macos-with-py2bin.md)）。Windows 版目前只確認過開啟檔案與頁面渲染，編輯、OCR、存檔尚未完整驗證。
+
+也可依下方說明從原始碼建置。
 
 ## 隱私
 

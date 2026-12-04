@@ -1,0 +1,136 @@
+# Packaging, signing and notarization
+
+[繁體中文](../packaging.md)
+
+Corresponds to section 15 of the architecture plan. Verified on macOS (Apple Silicon); the Windows packaging steps were written into the configuration but have not been run on Windows.
+
+## Structure
+
+```
+ReGlyph.app/Contents/
+├── MacOS/reglyph                 Tauri shell (Rust)
+└── Resources/reglyph-core/       Python core sidecar (PyInstaller onedir)
+    ├── reglyph-core              entry (JSON-RPC on stdio)
+    └── _internal/                Python runtime, PyMuPDF and so on
+```
+
+At startup the shell looks for the core in order (`CoreCommand::resolve` in `src-tauri/src/core_client.rs`):
+
+1. Environment variable `REGLYPH_CORE_CMD` (development and debugging).
+2. `reglyph-core/reglyph-core` in the app resource directory (release).
+3. Debug builds only: run `core/` from source with `uv run`.
+
+The core's stderr is written to the app log directory (macOS: `~/Library/Logs/org.reglyph.app/core.log`), rotated once above 5 MB. If the core exits unexpectedly the shell restarts it automatically at most 3 times a minute and tells the UI to reopen the document.
+
+## Building
+
+```bash
+packaging/build_sidecar.sh    # build only the sidecar and smoke test it over JSON-RPC
+packaging/build_app.sh        # sidecar + ReGlyph.app, then check the signature
+```
+
+- Only the `.app` is produced; the DMG is made by `packaging/macos/make_dmg.sh` with `hdiutil` (Tauri's built-in DMG step drives Finder with AppleScript and opens a window).
+- For releases run `packaging/release.sh`, see "Releasing" below.
+- Release settings (bundle, resources) are in `src-tauri/tauri.release.conf.json`, merged only when packaging; ordinary `cargo check` and development mode do not need the sidecar built.
+
+### Phase 1 measurements (2026-12-02, Apple M5 Pro)
+
+| Item | Value |
+| --- | --- |
+| sidecar (onedir, uncompressed) | 77 MB; 37 MB compressed |
+| of which PyMuPDF / MuPDF | 47 MB |
+| of which Python runtime | 17 MB |
+| ReGlyph.app (uncompressed) | 118 MB |
+| sidecar cold start to `core.ready` | 0.5–0.8 s |
+
+After excluding the `layout` model shipped in PyMuPDF (49 MB) and unused optional packages such as PIL, pyyaml and psutil, the sidecar went from 147 MB down to 77 MB.
+
+### Phase 3 (OCR added, 2026-12-02)
+
+| Item | Value |
+| --- | --- |
+| sidecar (onedir, uncompressed) | 310 MB; 162 MB compressed |
+| of which OCR models | 85 MB (mobile detection + server recognition) |
+| of which ONNX Runtime | 75 MB |
+| of which OpenCV headless | 64 MB |
+| sidecar cold start to `core.ready` | about 2.5 s (first run; about 1 s afterwards) |
+
+OpenCV is used for only a few functions (resizing, contours, perspective transform); a smaller build can be evaluated later (phase 8).
+
+## Signing and notarization (macOS)
+
+**Requires an Apple Developer ID from the project owner**; not yet obtained at the time of writing, so local builds always use ad-hoc signing: they run locally but cannot be notarized, and Gatekeeper blocks them on other computers.
+
+After obtaining the certificate set these environment variables and run `packaging/build_app.sh`:
+
+| Variable | Use |
+| --- | --- |
+| `APPLE_SIGNING_IDENTITY` | "Developer ID Application: …". Signs both shell and sidecar (the sidecar reads `REGLYPH_CODESIGN_IDENTITY` and falls back to this value) |
+| `APPLE_ID`, `APPLE_PASSWORD` (app-specific password), `APPLE_TEAM_ID` | Submitted to notarytool for notarization during Tauri packaging |
+
+Every Mach-O file in the sidecar must be signed with the hardened runtime or notarization fails (section 15). `packaging/macos/sign_sidecar.sh` signs them one by one from the inside out; the entry executable uses `packaging/macos/entitlements.plist` (allowing the unsigned executable memory the Python runtime needs).
+
+## Windows (portable version, ADR 0005)
+
+The Windows version is a folder that runs after unzipping (run `ReGlyph\reglyph.exe`; the whole folder must stay together; WebView2 is required on the system), without PyInstaller and without an installer; it is unsigned, so SmartScreen warns. On 2026-12-04 opening files was confirmed on one Windows computer; editing, OCR and saving are not yet verified on Windows.
+
+The `windows` GitHub Actions workflow (run manually from the Actions page, or by pushing to the `build/windows` branch) runs the script below on a macOS runner, producing `ReGlyph-windows-x64-portable`; it then does a smoke test and the core tests on a Windows runner.
+
+### Building on macOS
+
+```bash
+packaging/build_windows_on_mac.sh
+```
+
+The core is assembled by py2bin; the shell needs `brew install llvm lld`, `rustup target add x86_64-pc-windows-msvc` and `cargo install cargo-xwin` (first use downloads Microsoft's Windows SDK, meaning its license is accepted). Output goes to `release/ReGlyph-windows-x64-portable/`.
+
+The folder includes the Microsoft Visual C++ runtime DLLs (downloaded and hash-pinned by `tools/fetch_vc_runtime.py`). Before publishing, confirm you hold an applicable Visual Studio license and meet its Distributable Code terms (ADR 0005).
+
+Container version (no need to install the tools above locally): `packaging/build_windows_in_docker.sh --accept-microsoft-license`. Apple's `container` is used if present, otherwise Docker (`REGLYPH_CONTAINER_ENGINE` selects); default 8 cores and 16 GB (`REGLYPH_BUILD_CPUS`, `REGLYPH_BUILD_MEMORY`). The project is mounted read-only and results go to `release/docker/`; the Microsoft SDK exists only in the local `reglyph-windows-cache` volume — do not put it into images or share it. With Apple `container` 1.6.1 the first build takes about 7 minutes (2026-12-04) and the file list matches a direct macOS build; Docker has not actually been run yet.
+
+The Windows zip for publication is built with the container version and attached to a draft release; first start it on a GitHub Windows host with `gh workflow run windows-release-check.yml -f tag=vX.Y.Z`, and publish only if it passes.
+
+Release files must not contain the build machine's home folder path: `packaging/remap_paths.sh` rewrites Rust source paths and `tools/check_local_paths.py` checks at build time (including inside zips and PyInstaller archives), failing if any is found.
+
+## File associations (phase 9)
+
+- **macOS** (`src-tauri/tauri.macos.conf.json`): PDF and images are registered as "alternate" editor (`LSHandlerRank = Alternate`), appearing under "Open With" without taking over the user's default PDF viewer; `.reglyph` project files are owned by ReGlyph, which exports the UTI `org.reglyph.project`. Finder double-click, "Open With" and `open -a ReGlyph file` all arrive through `RunEvent::Opened`.
+- **Windows**: the portable version registers no extensions; the user can use "Open with → Choose another app". The file path comes on the command line; when ReGlyph is already open, the single-instance plugin hands the path from the second start to the existing window.
+- The shell first queues files to open and hands them over when the UI is ready (`take_open_requests`); afterwards they arrive as `app://open-file` events. With unsaved edits, opening another file (by any route) asks first.
+
+## Auto-update (phase 9)
+
+Using Tauri's updater plugin according to point 5 of section 15:
+
+- **Only release builds can update themselves.** When `packaging/updater.pub` exists, `packaging/release.sh` adds the public key, the update endpoint (`latest.json` on GitHub Releases) and `requireSignedVersion` (rejecting downgrade attacks that pass off an old signature as new) to the build configuration. Other builds lack these settings and "Check for updates…" says this build cannot update itself.
+- **Privacy**: checking for updates downloads one JSON file only; the request carries no parameters or document data. Automatic checking is off by default (the product can be used fully offline); the user can tick "Check for updates automatically" in the menu, after which it checks at most once a day; manual "Check for updates…" is always available. The setting is stored in `settings.json` in the app config directory.
+- **Installation**: update packages are installed only after verification with the public key, then the app restarts; with unsaved edits it asks first.
+
+### Generating the update signing key (project owner, once)
+
+```bash
+cd ui && pnpm tauri signer generate -w ~/.tauri/reglyph-updater.key
+```
+
+- Set a password when prompted. The private key (`~/.tauri/reglyph-updater.key`) **must not be committed**; back it up separately; if lost, installed versions can no longer be updated.
+- Save the generated public key (contents of `.key.pub`) as `packaging/updater.pub` and commit it.
+- For releases set `TAURI_SIGNING_PRIVATE_KEY` (key content or path) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+
+## Releasing
+
+```bash
+python3 tools/version.py --set 0.2.0   # one version number for all components (checked by tools/check.sh)
+packaging/release.sh                    # run once on each macOS platform, output to release/v0.2.0/
+gh release create v0.2.0 release/v0.2.0/* --draft --title "ReGlyph 0.2.0"
+```
+
+`release/vX.Y.Z/` contains: DMG (macOS, made with `hdiutil`; signed and notarized when a certificate is available, `packaging/macos/notarize.sh`), update package and `.sig`, `latest.json` merging all platforms (`tools/updater_manifest.py`), CycloneDX SBOM, the corresponding source archive required by AGPL (`git archive`), `LICENSE`, `THIRD_PARTY_NOTICES.md`, `THIRD_PARTY_LICENSES.txt` (full license text of every component, also packaged in the app's `Resources/licenses/`) and `SHA256SUMS`. The script uploads nothing; it refuses to run with uncommitted changes (the source archive must match the build).
+
+Notarization can use a keychain profile created with `xcrun notarytool store-credentials` (`REGLYPH_NOTARY_PROFILE`), or `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`.
+
+### Still pending from the project owner
+
+- Apple Developer ID certificate and notarization account (macOS signing and notarization).
+- Authenticode signing for Windows (SignPath or Azure Trusted Signing), and full testing on Windows.
+- macOS Intel (x86_64) version: needs an x86_64 Python environment to build the sidecar (PyInstaller cannot cross architectures); run `packaging/release.sh` on an Intel Mac or under Rosetta.
+- Update signing key (previous section).
