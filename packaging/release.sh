@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Build everything a release needs for this platform into release/vX.Y.Z/
 # (architecture plan section 15, "release tag" pipeline). Run it on each
-# platform (macOS arm64, macOS x86_64, Windows x64 in Git Bash), then publish
+# macOS platform (arm64, x86_64), then publish
 # the folder's files together as one GitHub release. Nothing is uploaded here.
 #
 #   packaging/release.sh [--allow-dirty]
 #
 # Produces, as applicable:
 #   ReGlyph-X.Y.Z-macos-arm64.dmg            signed + notarized when credentials are set
-#   ReGlyph-X.Y.Z-windows-x64-setup.exe/.msi Authenticode-signed when configured in Tauri
-#   ReGlyph_*.app.tar.gz / setup.exe + .sig   update packages (only with an updater key)
-#   latest.json                               update manifest (merged across platforms)
+#   ReGlyph_*.app.tar.gz + .sig              update packages (only with an updater key)
+#   latest.json                              update manifest (merged across platforms)
+#
+# Windows is not released from here: its portable folder is built by
+# packaging/build_windows_on_mac.sh (ADR 0005) and has no updater.
 #   ReGlyph-X.Y.Z.cdx.json                    SBOM (CycloneDX), from tools/license_audit.py
 #   ReGlyph-X.Y.Z-source.tar.gz               the exact source (AGPL), from git
 #   LICENSE, THIRD_PARTY_NOTICES.md, THIRD_PARTY_LICENSES.txt (full texts), SHA256SUMS
@@ -33,7 +35,7 @@ OUT="release/v$VERSION"
 mkdir -p "$OUT"
 case "$(uname -s)" in
   Darwin) OS=macos; PLATFORM_OS=darwin ;;
-  MINGW*|MSYS*|CYGWIN*) OS=windows; PLATFORM_OS=windows ;;
+  MINGW*|MSYS*|CYGWIN*) echo "release: build Windows with packaging/build_windows_on_mac.sh (ADR 0005)" >&2; exit 1 ;;
   *) OS=linux; PLATFORM_OS=linux ;;
 esac
 case "$(uname -m)" in
@@ -77,13 +79,6 @@ if [ "$OS" = macos ]; then
     PKG="$OUT/ReGlyph-$VERSION-macos-$ARCH.app.tar.gz"
     cp "$BUNDLE/macos/ReGlyph.app.tar.gz" "$PKG"
     cp "$BUNDLE/macos/ReGlyph.app.tar.gz.sig" "$PKG.sig"
-  fi
-elif [ "$OS" = windows ]; then
-  cp "$BUNDLE"/nsis/*-setup.exe "$OUT/ReGlyph-$VERSION-windows-$ARCH-setup.exe"
-  cp "$BUNDLE"/msi/*.msi "$OUT/ReGlyph-$VERSION-windows-$ARCH.msi"
-  if [ $UPDATER = 1 ]; then
-    PKG="$OUT/ReGlyph-$VERSION-windows-$ARCH-setup.exe"
-    cp "$BUNDLE"/nsis/*-setup.exe.sig "$PKG.sig"
   fi
 fi
 if [ $UPDATER = 1 ] && [ -n "${PKG:-}" ]; then

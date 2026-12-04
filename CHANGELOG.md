@@ -67,7 +67,7 @@ The first release: the plan's MVP (architecture plan section 13, phases 1–10).
 - Fully offline. Update checks are off by default; when enabled they download only the version file.
 
 ### Platform
-- macOS (Apple Silicon) app and DMG; Windows installer settings (NSIS, MSI) prepared but not yet built.
+- macOS (Apple Silicon) app and DMG. Windows x64 as a portable folder built on macOS with py2bin and cargo-xwin (ADR 0005); there is no Windows installer.
 - Opens files from Finder ("Open With", double-click); menus in zh-TW, zh-CN and en-US.
 - Signed updates (Tauri updater with downgrade protection) for release builds.
 

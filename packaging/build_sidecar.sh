@@ -7,11 +7,14 @@
 # identity to sign every binary with the hardened runtime; without it the files are
 # ad-hoc signed, which runs locally but cannot be notarized.
 set -euo pipefail
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) echo "Windows is built as a portable folder: packaging/build_windows_on_mac.sh (ADR 0005)" >&2; exit 1 ;;
+esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 renice -n 10 -p $$ >/dev/null 2>&1 || true
 
-PY="$(command -v python3 || command -v python)"  # Windows names it python
+PY=python3
 "$PY" tools/fetch_fonts.py  # bundled open fonts, checksum-verified
 rm -rf packaging/build packaging/dist/reglyph-core
 uv run --project core --group packaging --locked pyinstaller packaging/reglyph-core.spec \

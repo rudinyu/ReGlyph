@@ -8,12 +8,13 @@
 
 ## 決定
 
-- 新增 `packaging/build_windows_on_mac.sh`，與原有的 Windows 建置（PyInstaller，`.github/workflows/windows.yml`）並存；後者仍是對照基準。
+- 新增 `packaging/build_windows_on_mac.sh`。2026-12-04 專案負責人決定 Windows 版只用這個作法，取消原有的 PyInstaller Windows 建置與 NSIS／MSI 安裝檔（macOS 仍用 PyInstaller）。
+- `.github/workflows/windows.yml` 在 macOS 執行器上跑同一支腳本（cargo-xwin 會在執行器上下載 Microsoft 的 Windows SDK／CRT），再把產物交給 Windows 執行器啟動、開 PDF、渲染（冒煙測試）；核心測試另在 Windows 上執行，失敗只回報。
 - 核心：py2bin 0.9.13（MIT，建置工具，雜湊鎖定，在 `sandbox-exec` 中執行）組合 python.org 的 embeddable CPython 與 `core/uv.lock` 鎖定的 Windows 套件。
 - 不用 py2bin 產生的啟動程式：它讓每一次啟動直譯器都重跑主程式，多行程的工作行程無法運作。改用 `packaging/windows_cross/sitecustomize.py`。
 - 這種資料夾不是「frozen」程式，模型與內建字型的位置由環境變數 `REGLYPH_BUNDLE_DIR` 指定。
 - 外殼：以 `cargo-xwin` 跨平台編譯（需要接受 Microsoft 的 Windows SDK／CRT 授權）；沒有安裝時只建核心。
-- 只出免安裝資料夾與 zip，不出安裝檔。
+- 只出免安裝資料夾與 zip，不出安裝檔；也因此 Windows 版沒有自動更新與 `.reglyph` 副檔名登記。
 
 ## 後果與限制
 

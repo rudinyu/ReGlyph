@@ -627,15 +627,14 @@ ReGlyph/
 
 ## 15. 安裝程式與跨平台 CI/CD
 
-**Tauri 的打包工具負責安裝檔與簽章，Python 核心先用 PyInstaller（onedir）打包成 sidecar 再放進去。macOS 分別建置 arm64 與 x86\_64 兩個安裝檔，而非 universal2。** onedir 啟動快、不會在暫存目錄解壓，防毒軟體誤判較少。sidecar 內的每個可執行檔與動態函式庫都必須先簽章，否則 macOS 公證會失敗，這是此架構最容易卡住的一步，應在第 1 階段就打通。
+**Tauri 的打包工具負責安裝檔與簽章，macOS 的 Python 核心先用 PyInstaller（onedir）打包成 sidecar 再放進去（Windows 改用 ADR 0005 的作法）。macOS 分別建置 arm64 與 x86\_64 兩個安裝檔，而非 universal2。** onedir 啟動快、不會在暫存目錄解壓，防毒軟體誤判較少。sidecar 內的每個可執行檔與動態函式庫都必須先簽章，否則 macOS 公證會失敗，這是此架構最容易卡住的一步，應在第 1 階段就打通。
 
 | 建置目標 | GitHub Actions 執行器 | 安裝檔 | 簽章 |
 | --- | --- | --- | --- |
 | macOS arm64 | macos-14 或更新（Apple Silicon） | DMG | Developer ID（含 sidecar 內所有二進位檔）+ notarytool 公證 |
 | macOS x86\_64 | Intel 執行器（需確認仍提供） | DMG | 同上 |
-| Windows x64 | windows-latest | MSI（WiX）與 EXE（NSIS），皆由 Tauri 產生 | Authenticode（開源專案可申請 SignPath 等免費簽章服務，或使用 Azure Trusted Signing） |
 | Windows ARM64 | 第 2 版 | — | — |
-| Windows x64（在 macOS 上建置，試行，ADR 0005） | macOS | 免安裝資料夾（py2bin 組裝核心、cargo-xwin 編譯外殼） | 無 |
+| Windows x64（ADR 0005） | macOS 建置、windows-latest 冒煙測試 | 免安裝資料夾（py2bin 組裝核心、cargo-xwin 編譯外殼），不用 PyInstaller、不出安裝檔 | 尚無 |
 | Linux（開源加碼） | ubuntu-latest | AppImage、deb | 第 2 版評估 |
 
 GitHub 的 Intel macOS 執行器正逐步淘汰，若已無法使用，可改在 Apple Silicon 上以 Rosetta 建置，或自架一台 Intel Mac 執行器。
