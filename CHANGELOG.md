@@ -2,7 +2,11 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## 0.1.0 (unreleased)
+## 0.1.1
+
+- Windows: at start ReGlyph checks for its core folder, the Visual C++ runtime and the WebView2 Runtime; when one is missing it says which and offers to open Microsoft's download page.
+
+## 0.1.0 (2026-12-04, preview)
 
 The first release: the plan's MVP (architecture plan section 13, phases 1–10).
 

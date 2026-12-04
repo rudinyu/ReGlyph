@@ -98,6 +98,21 @@ jobs:
       - name: Start the built core, open a page, render it
         timeout-minutes: 8
         run: python packaging/smoke_sidecar.py portable/ReGlyph/reglyph-core
+      - name: Start the app; its startup check must let it reach the core
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $app = Start-Process portable/ReGlyph/reglyph.exe -PassThru
+          $core = $null
+          foreach ($i in 1..60) {
+            Start-Sleep -Seconds 1
+            $core = Get-Process reglyph-core -ErrorAction SilentlyContinue
+            if ($core -or $app.HasExited) { break }
+          }
+          $alive = -not $app.HasExited
+          Stop-Process -Name reglyph, reglyph-core -Force -ErrorAction SilentlyContinue
+          if (-not ($core -and $alive)) { throw "the app did not start its core (running: $alive)" }
+          "app started its core"
 
   tests:
     needs: models
