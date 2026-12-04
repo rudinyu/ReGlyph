@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -16,14 +17,25 @@ class Client:
     def __init__(self, cache_dir: Path, extra_env: dict | None = None):
         env = {"REGLYPH_CACHE_DIR": str(cache_dir), "REGLYPH_WORKERS": "2",
                "PATH": "/usr/bin:/bin", "REGLYPH_FONT_SCAN": "0", **(extra_env or {})}
+        if os.name == "nt":  # a Windows process needs these to start at all
+            keep = ("SYSTEMROOT", "WINDIR", "PATH", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA")
+            env.update({k: os.environ[k] for k in keep if k in os.environ})
         self.p = subprocess.Popen([sys.executable, "-m", "reglyph_core.rpc"], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
-                                  text=True, encoding="utf-8", bufsize=1)
+                                  text=True, encoding="utf-8", errors="replace", bufsize=1)
         self.msgs: list[dict] = []
         self.raw: list[str] = []
         self._id = 0
         self._cv = threading.Condition()
         threading.Thread(target=self._read, daemon=True).start()
+        self.log: list[str] = []
+        threading.Thread(target=self._read_log, daemon=True).start()
+
+    def _read_log(self):
+        # drained so a talkative core cannot fill the pipe and stop; shown on a timeout
+        for line in self.p.stderr:
+            self.log.append(line)
+            del self.log[:-200]
 
     def _read(self):
         for line in self.p.stdout:
@@ -48,7 +60,8 @@ class Client:
                         return m
                 left = end - time.time()
                 if left <= 0:
-                    raise TimeoutError
+                    raise TimeoutError(f"no reply in {timeout} s (core exit code {self.p.poll()}); core log:\n"
+                                       + "".join(self.log[-40:]))
                 self._cv.wait(left)
 
     def call(self, method, timeout=30, **params):

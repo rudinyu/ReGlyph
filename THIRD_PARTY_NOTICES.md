@@ -26,3 +26,14 @@ PDF rendering and editing use MuPDF and PyMuPDF (Artifex), under AGPL-3.0.
 
 OCR models from PaddlePaddle (Apache-2.0), converted to ONNX; sources and
 hashes in `models/manifest.json`.
+
+## Bundled fonts
+
+Installers carry these fonts, unmodified, under the SIL Open Font License 1.1.
+Sources, versions and checksums are in `fonts/manifest.json`; the license texts
+travel with the fonts and in `THIRD_PARTY_LICENSES.txt`.
+
+- Liberation Serif, Sans and Mono 2.1.5: digitized data copyright © 2010 Google
+  Corporation; copyright © 2012 Red Hat, Inc.
+- Noto Serif CJK TC 2.003 (Regular, Bold): © 2017-2024 Adobe.
+- Noto Sans CJK TC 2.004 (Light, Regular, Bold): © 2014-2021 Adobe.

@@ -6,6 +6,12 @@
  "_extra": [
   {"ecosystem": "generic", "name": "pyinstaller-bootloader", "version": "6.22", "license": "GPL-2.0-or-later WITH Bootloader-exception",
    "purl": "pkg:pypi/pyinstaller@6.22"},
-  {"ecosystem": "generic", "name": "python", "version": "3.12", "license": "PSF-2.0", "purl": "pkg:generic/cpython@3.12"}
+  {"ecosystem": "generic", "name": "python", "version": "3.12", "license": "PSF-2.0", "purl": "pkg:generic/cpython@3.12"},
+  {"ecosystem": "font", "name": "liberation-fonts", "version": "2.1.5", "license": "OFL-1.1",
+   "purl": "pkg:github/liberationfonts/liberation-fonts@2.1.5", "license_files": ["fonts/bundled/LICENSE-Liberation.txt"]},
+  {"ecosystem": "font", "name": "noto-serif-cjk-tc", "version": "2.003", "license": "OFL-1.1",
+   "purl": "pkg:github/notofonts/noto-cjk@Serif2.003", "license_files": ["fonts/bundled/LICENSE-NotoCJK.txt"]},
+  {"ecosystem": "font", "name": "noto-sans-cjk-tc", "version": "2.004", "license": "OFL-1.1",
+   "purl": "pkg:github/notofonts/noto-cjk@Sans2.004", "license_files": ["fonts/bundled/LICENSE-NotoCJK.txt"]}
  ]
 }

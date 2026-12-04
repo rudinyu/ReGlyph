@@ -40,3 +40,6 @@ src-tauri/gen/schemas/
 packaging/build/
 packaging/dist/
 release/
+
+# Bundled open fonts (fetched by tools/fetch_fonts.py, see fonts/manifest.json)
+fonts/bundled/

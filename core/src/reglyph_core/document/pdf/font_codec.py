@@ -30,6 +30,8 @@ from fontTools.encodings.StandardEncoding import StandardEncoding
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont
 
+from ...fonts.shape import outline
+
 
 class UnsupportedFont(Exception):
     pass
@@ -206,6 +208,17 @@ class FontCodec:
         if self.code_len == 1:
             return self.first_char <= code <= self.last_char and self.widths.get(code, 0.0) == 0.0
         return code not in self.widths and abs(self.default_width - pw) > 0.05 * pw
+
+    def outline(self, code: int) -> list[list[tuple[float, float]]] | None:
+        """The glyph's contours in the program, in 1/1000 em."""
+        name = self._glyph_name(code)
+        if name is None or name not in self._glyphs:
+            return None
+        scale = 1000.0 / self._upem if self._hmtx else self._matrix * 1000.0
+        try:
+            return outline(self._glyphs, name, scale)
+        except Exception:  # noqa: BLE001  damaged charstrings raise several types
+            return None
 
     def glyph_has_outline(self, code: int) -> bool:
         name = self._glyph_name(code)

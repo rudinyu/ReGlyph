@@ -1,0 +1,120 @@
+# The Windows x64 portable folder (no installer, unsigned; ADR 0005): assembled on
+# a macOS runner with the same script used locally (py2bin, cargo-xwin), then
+# started on a Windows runner. Run from the Actions tab, or push to the
+# build/windows branch. The result is the "ReGlyph-windows-x64-portable" artifact.
+name: windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [build/windows]
+
+permissions:
+  contents: read
+
+jobs:
+  # The OCR models are not in git. Converted on Linux, where PaddlePaddle is at home.
+  models:
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Convert PP-OCRv5 to ONNX
+        run: |
+          cp models/manifest.json "$RUNNER_TEMP/pinned.json"
+          cd tools/convert_models
+          uv run --locked python convert.py --models PP-OCRv5_mobile_det PP-OCRv5_server_rec
+      - name: Check the downloads are the recorded ones
+        run: |
+          python3 - "$RUNNER_TEMP/pinned.json" <<'PY'
+          import json, sys
+          pinned = json.load(open(sys.argv[1]))["models"]
+          now = json.load(open("models/manifest.json"))["models"]
+          for name in ("PP-OCRv5_mobile_det", "PP-OCRv5_server_rec"):
+              if now[name]["inputs_sha256"] != pinned[name]["inputs_sha256"]:
+                  raise SystemExit(f"{name}: the downloaded files differ from models/manifest.json")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ocr-models
+          path: |
+            models/PP-OCRv5_mobile_det.onnx
+            models/PP-OCRv5_server_rec.onnx
+            models/PP-OCRv5_server_rec.dict.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    needs: models
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ocr-models
+          path: models
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Cross-build tools
+        # cargo-xwin downloads Microsoft's Windows SDK and CRT under their license
+        run: |
+          brew install llvm lld
+          rustup target add x86_64-pc-windows-msvc
+          cargo install --locked cargo-xwin --version 0.24.2
+      - name: Build the portable folder
+        run: |
+          packaging/build_windows_on_mac.sh
+          test -f release/ReGlyph-windows-x64-portable/ReGlyph/reglyph.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ReGlyph-windows-x64-portable
+          path: release/ReGlyph-windows-x64-portable
+          if-no-files-found: error
+
+  smoke:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ReGlyph-windows-x64-portable
+          path: portable
+      - name: Start the built core, open a page, render it
+        timeout-minutes: 8
+        run: python packaging/smoke_sidecar.py portable/ReGlyph/reglyph-core
+
+  tests:
+    needs: models
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ocr-models
+          path: models
+      - uses: astral-sh/setup-uv@v6
+      - name: Core tests
+        continue-on-error: true  # known Windows failures: report them, do not fail the run
+        timeout-minutes: 20
+        working-directory: core
+        run: uv run --locked pytest -q

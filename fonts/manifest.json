@@ -1,0 +1,157 @@
+{
+ "sources": [
+  {
+   "name": "liberation-fonts",
+   "version": "2.1.5",
+   "license": "OFL-1.1",
+   "archive": true,
+   "url": "https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz",
+   "sha256": "7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0",
+   "files": [
+    {
+     "name": "LiberationSerif-BoldItalic.ttf",
+     "member": "liberation-fonts-ttf-2.1.5/LiberationSerif-BoldItalic.ttf",
+     "sha256": "f17db8af71e24d2066b587546021d4f0b296be389512b658dec3c09affeb11a7"
+    },
+    {
+     "name": "LiberationSerif-Italic.ttf",
+     "member": "liberation-fonts-ttf-2.1.5/LiberationSerif-Italic.ttf",
+     "sha256": "0e3dea9f8d613e006ccfa62201f33e265d19167bd0907725c3e145368b04fc2e"
+    },
+    {
+     "name": "LiberationSerif-Bold.ttf",
+     "member": "liberation-fonts-ttf-2.1.5/LiberationSerif-Bold.ttf",
+     "sha256": "d754ba427cfe0bca54ae052384baa8f842da5bd6550ad4da024ac441e7a7d5ce"
+    },
+    {
+     "name": "LiberationSerif-Regular.ttf",
+     "member": "liberation-fonts-ttf-2.1.5/LiberationSerif-Regular.ttf",
+     "sha256": "058ea80864aef09a23f45cbec2bb5400bc3dfbdea01c3f10538a21fcb497fb74"
+    },
+    {
+     "name": "LiberationSans-BoldItalic.ttf",
+     "member": "liberation-fonts-ttf-2.1.5/LiberationSans-BoldItalic.ttf",
+     "sha256": "698da70fc191cc5f33ad4d6d3fe830fe4624b898ea2e3169955928b7c491f1ee"
+    },
+    {
+     "name": "LiberationSans-Italic.ttf",
+     "member": "liberation-fonts-ttf-2.1.5/LiberationSans-Italic.ttf",
+     "sha256": "e5bae5c4cde31f22142753855f4f8fb86da6ff39955ed3c0a11248b0d16948b0"
+    },
+    {
+     "name": "LiberationSans-Bold.ttf",
+     "member": "liberation-fonts-ttf-2.1.5/LiberationSans-Bold.ttf",
+     "sha256": "788abee4c806d660e8aee46689dd8540cd4bb98da03dcc9d171ce3efd99a9173"
+    },
+    {
+     "name": "LiberationSans-Regular.ttf",
+     "member": "liberation-fonts-ttf-2.1.5/LiberationSans-Regular.ttf",
+     "sha256": "76d04c18ea243f426b7de1f3ad208e927008f961dc5945e5aad352d0dfde8ee8"
+    },
+    {
+     "name": "LiberationMono-BoldItalic.ttf",
+     "member": "liberation-fonts-ttf-2.1.5/LiberationMono-BoldItalic.ttf",
+     "sha256": "79451f3c09fe25116098853b7a2ca6e2436220ccc11af022979adbcf195be130"
+    },
+    {
+     "name": "LiberationMono-Italic.ttf",
+     "member": "liberation-fonts-ttf-2.1.5/LiberationMono-Italic.ttf",
+     "sha256": "605c01c711b44480a7508d349dfbf3264e81fa43d69e61cfa7d10b86e764c4d1"
+    },
+    {
+     "name": "LiberationMono-Bold.ttf",
+     "member": "liberation-fonts-ttf-2.1.5/LiberationMono-Bold.ttf",
+     "sha256": "bd62a0672d0b9b6710b01df434c80ad54fa5f0835207eb7b17b7a761463067bb"
+    },
+    {
+     "name": "LiberationMono-Regular.ttf",
+     "member": "liberation-fonts-ttf-2.1.5/LiberationMono-Regular.ttf",
+     "sha256": "f2b83c763e8afd21709333370bed4774337fae82267937e2b5aea7e2fbd922c1"
+    },
+    {
+     "name": "LICENSE-Liberation.txt",
+     "member": "liberation-fonts-ttf-2.1.5/LICENSE",
+     "sha256": "93fed46019c38bbe566b479d22148e2e8a1e85ada614accb0211c37b2c61c19b"
+    }
+   ]
+  },
+  {
+   "name": "NotoSerifCJKtc-Regular",
+   "version": "Serif2.003",
+   "license": "OFL-1.1",
+   "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/Serif2.003/Serif/OTF/TraditionalChinese/NotoSerifCJKtc-Regular.otf",
+   "sha256": "234301038e76e7c35c43113785024700c4e4fe7bdce1d1fbbc42fca7e6683798",
+   "files": [
+    {
+     "name": "NotoSerifCJKtc-Regular.otf",
+     "sha256": "234301038e76e7c35c43113785024700c4e4fe7bdce1d1fbbc42fca7e6683798"
+    }
+   ]
+  },
+  {
+   "name": "NotoSerifCJKtc-Bold",
+   "version": "Serif2.003",
+   "license": "OFL-1.1",
+   "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/Serif2.003/Serif/OTF/TraditionalChinese/NotoSerifCJKtc-Bold.otf",
+   "sha256": "a4441a76dbf56719600c5dcbd5b5e5a068a20944cc41c959487a657133576ee6",
+   "files": [
+    {
+     "name": "NotoSerifCJKtc-Bold.otf",
+     "sha256": "a4441a76dbf56719600c5dcbd5b5e5a068a20944cc41c959487a657133576ee6"
+    }
+   ]
+  },
+  {
+   "name": "NotoSansCJKtc-Regular",
+   "version": "Sans2.004",
+   "license": "OFL-1.1",
+   "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/OTF/TraditionalChinese/NotoSansCJKtc-Regular.otf",
+   "sha256": "dce08bd4fd91aa8aa76ed8fea4b694c2dfb8550f67871e326843212ddbeb88b4",
+   "files": [
+    {
+     "name": "NotoSansCJKtc-Regular.otf",
+     "sha256": "dce08bd4fd91aa8aa76ed8fea4b694c2dfb8550f67871e326843212ddbeb88b4"
+    }
+   ]
+  },
+  {
+   "name": "NotoSansCJKtc-Bold",
+   "version": "Sans2.004",
+   "license": "OFL-1.1",
+   "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/OTF/TraditionalChinese/NotoSansCJKtc-Bold.otf",
+   "sha256": "3ee160e5015106e3ec1a394301df54fa9bbbf8a251519984aec5c0abc50840c0",
+   "files": [
+    {
+     "name": "NotoSansCJKtc-Bold.otf",
+     "sha256": "3ee160e5015106e3ec1a394301df54fa9bbbf8a251519984aec5c0abc50840c0"
+    }
+   ]
+  },
+  {
+   "name": "NotoSansCJKtc-Light",
+   "version": "Sans2.004",
+   "license": "OFL-1.1",
+   "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/OTF/TraditionalChinese/NotoSansCJKtc-Light.otf",
+   "sha256": "a49db53f6aac529d91a036606e55d68e2ab1df1360f507504ac4ff2cbb0f9407",
+   "files": [
+    {
+     "name": "NotoSansCJKtc-Light.otf",
+     "sha256": "a49db53f6aac529d91a036606e55d68e2ab1df1360f507504ac4ff2cbb0f9407"
+    }
+   ]
+  },
+  {
+   "name": "noto-cjk-license",
+   "version": "Serif2.003",
+   "license": "OFL-1.1",
+   "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/Serif2.003/Serif/LICENSE",
+   "sha256": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+   "files": [
+    {
+     "name": "LICENSE-NotoCJK.txt",
+     "sha256": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2"
+    }
+   ]
+  }
+ ]
+}

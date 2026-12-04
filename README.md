@@ -54,6 +54,7 @@ reglyph edit  報價單.pdf --find "12,345.67" --replace "12,500.00" -o 報價�
 需要 [uv](https://docs.astral.sh/uv/)、pnpm、Node.js、Rust（rustup）。OCR 模型與測試字型的取得方式見 [`docs/dependencies.md`](docs/dependencies.md)。
 
 ```bash
+python3 tools/fetch_fonts.py   # 下載內建的開源字型（約 104 MB，驗證 SHA-256）
 tools/check.sh                 # 本機檢查（核心、介面、外殼、版本、授權），並把結果回報到 GitHub
 packaging/build_app.sh         # 建置 App（macOS：ReGlyph.app）
 packaging/release.sh           # 發行用的安裝檔、SBOM、授權文件與原始碼壓縮檔

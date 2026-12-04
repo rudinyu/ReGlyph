@@ -8,9 +8,10 @@ interface Props {
   preferredFont: string | null;
   onChange: (font: string | null) => void;
   disabled?: boolean;
+  label?: string;
 }
 
-export function FallbackFontSelect({ text, preferredFont, onChange, disabled = false }: Props) {
+export function FallbackFontSelect({ text, preferredFont, onChange, disabled = false, label }: Props) {
   const [faces, setFaces] = useState<FontChoice[]>([]);
   const [loaded, setLoaded] = useState(false);
 
@@ -37,7 +38,7 @@ export function FallbackFontSelect({ text, preferredFont, onChange, disabled = f
     !faces.some((face) => face.postscript_name === preferredFont);
   return (
     <label className="row small fallback-font-select">
-      {t("fallbackFontPreference")}{" "}
+      {label ?? t("fallbackFontPreference")}{" "}
       <select value={preferredFont ?? ""} disabled={disabled}
         onChange={(event) => onChange(event.target.value || null)}>
         <option value="">{t("fallbackAutomatic")}</option>

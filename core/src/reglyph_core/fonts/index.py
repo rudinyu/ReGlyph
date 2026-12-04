@@ -37,9 +37,22 @@ FS_NO_SUBSETTING = 0x0100
 FS_BITMAP_ONLY = 0x0200
 
 
+def bundled_font_dir() -> Path:
+    """The open-licensed fonts shipped with the app (tools/fetch_fonts.py)."""
+    if os.environ.get("REGLYPH_BUNDLE_DIR"):  # a packaged folder that is not "frozen" (ADR 0005)
+        return Path(os.environ["REGLYPH_BUNDLE_DIR"]) / "fonts"
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent)) / "fonts"
+    return Path(__file__).resolve().parents[4] / "fonts" / "bundled"
+
+
 def default_font_dirs() -> list[Path]:
     if os.environ.get("REGLYPH_FONT_DIRS"):  # explicit list (tests, portable setups)
         return [Path(p) for p in os.environ["REGLYPH_FONT_DIRS"].split(os.pathsep) if p]
+    return _system_font_dirs() + [bundled_font_dir()]
+
+
+def _system_font_dirs() -> list[Path]:
     home = Path.home()
     if sys.platform == "darwin":
         dirs = [Path("/System/Library/Fonts"), Path("/Library/Fonts"), home / "Library" / "Fonts"]

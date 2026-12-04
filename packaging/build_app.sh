@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Build the ReGlyph desktop app with the packaged core sidecar.
 #
-#   packaging/build_app.sh          sidecar + .app (macOS) / NSIS+MSI (Windows)
+#   packaging/build_app.sh          sidecar + .app (macOS)
+#
+# Windows is not built here: packaging/build_windows_on_mac.sh (ADR 0005).
 #
 # The .app is built without Tauri's DMG step, which drives Finder with AppleScript
 # and opens windows; packaging/macos/make_dmg.sh makes the DMG with hdiutil instead
@@ -19,8 +21,9 @@ renice -n 10 -p $$ >/dev/null 2>&1 || true
 export REGLYPH_CODESIGN_IDENTITY
 
 packaging/build_sidecar.sh
+PY=python3
 # License texts of everything shipped travel inside the app (MIT/BSD/Apache require it).
-python3 tools/license_audit.py --quiet --notices packaging/dist/licenses/THIRD_PARTY_LICENSES.txt
+"$PY" tools/license_audit.py --quiet --notices packaging/dist/licenses/THIRD_PARTY_LICENSES.txt
 cp LICENSE packaging/dist/licenses/LICENSE
 EXTRA=()
 # packaging/release.sh adds the updater key and endpoint through this file.

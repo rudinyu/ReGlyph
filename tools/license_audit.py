@@ -23,6 +23,7 @@ import argparse
 import json
 import platform
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -103,7 +104,9 @@ def spdx_ok(expr: str) -> bool:
 
 
 def _run(cmd: list[str], cwd: Path) -> str:
-    return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout
+    exe = shutil.which(cmd[0]) or cmd[0]  # Windows: pnpm is pnpm.cmd
+    return subprocess.run([exe, *cmd[1:]], cwd=cwd, check=True, capture_output=True, text=True,
+                          encoding="utf-8").stdout
 
 
 def python_components() -> list[dict]:

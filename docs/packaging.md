@@ -68,14 +68,28 @@ OpenCV 只用到少數函式（縮放、輪廓、透視轉換），之後可評�
 
 sidecar 裡的每一個 Mach-O 檔都必須以 hardened runtime 簽章，否則公證會失敗（第 15 節）。`packaging/macos/sign_sidecar.sh` 會由內而外逐一簽章；入口執行檔使用 `packaging/macos/entitlements.plist`（允許 Python 執行環境需要的 unsigned executable memory）。
 
-## Windows（尚未驗證）
+## Windows（免安裝版，ADR 0005）
 
-設定已寫好（`tauri.windows.conf.json`：NSIS 與 MSI、WebView2 bootstrapper、三種介面語言），但尚未在 Windows 上建置；`packaging/release.sh` 可在 Git Bash 中執行。需要一台 Windows 電腦與 Authenticode 簽章，見下方「尚待專案負責人」。
+Windows 版是一個解壓即可執行的資料夾（執行 `ReGlyph\reglyph.exe`，整個資料夾需放在一起，系統需有 WebView2），不用 PyInstaller，也不出安裝檔；未簽章，SmartScreen 會警告。2026-12-04 已確認可在一台 Windows 電腦上開啟檔案，編輯、OCR、存檔尚未在 Windows 上驗證。
+
+GitHub Actions 的 `windows` 工作流程（Actions 頁手動執行，或推送到 `build/windows` 分支）在 macOS 執行器上跑下面的腳本，產物是 `ReGlyph-windows-x64-portable`；再於 Windows 執行器上做冒煙測試與核心測試。
+
+### 在 macOS 上建置
+
+```bash
+packaging/build_windows_on_mac.sh
+```
+
+核心由 py2bin 組裝；外殼需要 `brew install llvm lld`、`rustup target add x86_64-pc-windows-msvc`、`cargo install cargo-xwin`（首次使用會下載 Microsoft 的 Windows SDK，表示接受其授權）。輸出在 `release/ReGlyph-windows-x64-portable/`。
+
+資料夾附帶 Microsoft Visual C++ 執行階段 DLL（`tools/fetch_vc_runtime.py` 下載並以雜湊固定）。公開發行前請確認持有適用的 Visual Studio 授權並符合其 Distributable Code 條款（ADR 0005）。
+
+容器版（不必在本機安裝上述工具；尚未實際執行過）：`packaging/build_windows_in_docker.sh --accept-microsoft-license`。專案以唯讀掛載，結果放在 `release/docker/`；Microsoft SDK 只存在本機的 `reglyph-windows-cache` volume，不要放進映像檔或分享出去。
 
 ## 檔案關聯（第 9 階段）
 
 - **macOS**（`src-tauri/tauri.macos.conf.json`）：PDF 與圖片登記為「替代」編輯器（`LSHandlerRank = Alternate`），出現在「打開方式」中，但不會搶走使用者預設的 PDF 檢視器；`.reglyph` 專案檔由 ReGlyph 擁有，並匯出 UTI `org.reglyph.project`。Finder 雙擊、「打開方式」、`open -a ReGlyph 檔案` 都由 `RunEvent::Opened` 收到。
-- **Windows**（`src-tauri/tauri.windows.conf.json`）：安裝程式只登記 `.reglyph`。Tauri 的 NSIS 安裝程式登記副檔名時會把 ReGlyph 設成預設程式，因此不登記 PDF 與圖片；使用者仍可用「開啟檔案 → 選擇其他應用程式」。檔案路徑由命令列傳入；ReGlyph 已開啟時，第二次啟動由 single-instance 外掛把路徑交給原本的視窗。
+- **Windows**：免安裝版不登記任何副檔名；使用者可用「開啟檔案 → 選擇其他應用程式」。檔案路徑由命令列傳入；ReGlyph 已開啟時，第二次啟動由 single-instance 外掛把路徑交給原本的視窗。
 - 外殼先把要開啟的檔案排隊，等介面就緒（`take_open_requests`）再交出；之後以 `app://open-file` 事件送達。有未儲存的編輯時，開啟其他檔案（任何方式）都會先詢問。
 
 ## 自動更新（第 9 階段）
@@ -100,19 +114,18 @@ cd ui && pnpm tauri signer generate -w ~/.tauri/reglyph-updater.key
 
 ```bash
 python3 tools/version.py --set 0.2.0   # 所有元件同一個版本號（tools/check.sh 會檢查）
-packaging/release.sh                    # 在每個平台各執行一次，輸出到 release/v0.2.0/
+packaging/release.sh                    # 在每個 macOS 平台各執行一次，輸出到 release/v0.2.0/
 gh release create v0.2.0 release/v0.2.0/* --draft --title "ReGlyph 0.2.0"
 ```
 
-`release/vX.Y.Z/` 包含：DMG（macOS，`hdiutil` 製作；有憑證時簽章並公證，`packaging/macos/notarize.sh`）、NSIS 與 MSI 安裝檔（Windows）、更新包與 `.sig`、合併各平台的 `latest.json`（`tools/updater_manifest.py`）、CycloneDX SBOM、AGPL 要求的對應原始碼壓縮檔（`git archive`）、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`THIRD_PARTY_LICENSES.txt`（每個元件的授權全文，也打包在 App 的 `Resources/licenses/`）與 `SHA256SUMS`。腳本不會上傳任何檔案；工作目錄有未提交的變更時拒絕執行（原始碼壓縮檔必須與建置一致）。
+`release/vX.Y.Z/` 包含：DMG（macOS，`hdiutil` 製作；有憑證時簽章並公證，`packaging/macos/notarize.sh`）、更新包與 `.sig`、合併各平台的 `latest.json`（`tools/updater_manifest.py`）、CycloneDX SBOM、AGPL 要求的對應原始碼壓縮檔（`git archive`）、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`THIRD_PARTY_LICENSES.txt`（每個元件的授權全文，也打包在 App 的 `Resources/licenses/`）與 `SHA256SUMS`。腳本不會上傳任何檔案；工作目錄有未提交的變更時拒絕執行（原始碼壓縮檔必須與建置一致）。
 
 公證可用 `xcrun notarytool store-credentials` 建立的鑰匙圈設定檔（`REGLYPH_NOTARY_PROFILE`），或 `APPLE_ID`、`APPLE_PASSWORD`、`APPLE_TEAM_ID`。
 
 ### 尚待專案負責人
 
 - Apple Developer ID 憑證與公證帳號（macOS 簽章、公證）。
-- 一台 Windows 電腦與 Authenticode 簽章（SignPath 或 Azure Trusted Signing）：Windows 安裝檔的設定（NSIS 目前使用者安裝、繁中／簡中／英文介面；MSI 三種語言）已寫好，但尚未在 Windows 上建置。
+- Windows 版的 Authenticode 簽章（SignPath 或 Azure Trusted Signing），以及在 Windows 上完整實測。
 - macOS Intel（x86_64）版：需要 x86_64 的 Python 環境建置 sidecar（PyInstaller 不能跨架構），可在 Intel Mac 或 Rosetta 下執行 `packaging/release.sh`。
 - 更新簽章金鑰（上一節）。
-- WebView2：Windows 安裝程式使用 bootstrapper（Windows 10／11 已內建 WebView2，缺少時才下載）；需要完全離線安裝時可改用 `offlineInstaller`（安裝檔約增加 127 MB）。
 

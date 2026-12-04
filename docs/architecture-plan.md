@@ -124,7 +124,9 @@ AI 代理的角度也站在 Tauri 這邊：React 是 AI 最熟悉的介面技術
 
 **第 2 階段實作（2026-12-02）**：編輯單位是一個文字顯示運算子，選取範圍限於同一個運算子內，運算子不增不減，因此「頁、運算子序號、字形範圍、原文字」可作為修改的穩定錨點；Undo／Redo 與逐項停用都以「還原原始內容串流＋依序重播」實作。尚未支援、會明確拒絕的情況：跨運算子的選取、Form XObject 內的文字、Type 3 字型、缺 ToUnicode 的文字；子集缺字的本機字型補位（步驟 4）依賴第 4 階段的字型索引。已簽章文件的「另存新檔」是複製原檔後以增量儲存附加修改。
 
-**替代字型（2026-12-03）**：步驟 4 找不到同名完整字型（或它不可嵌入、也缺字）時，由 `fonts/substitute.py` 從本機已安裝且允許嵌入的字型中，依原字型名稱推定類別（明體、黑體、楷體；襯線、無襯線、等寬）與粗細，在固定的偏好清單內選一個涵蓋全部新字的字型，介面註明為替代字型。介面也可列出涵蓋新文字且允許嵌入的本機字型，讓使用者設定全域偏好；偏好會隨每筆 PDF 編輯記錄保存，重播時仍依序優先使用同名完整字型、該偏好字型，再使用既有自動替代清單。清單外的字型不會被自動選用；仍沒有時拒絕並說明原因。
+**替代字型（2026-12-03）**：步驟 4 找不到同名完整字型（或它不可嵌入、也缺字）時，由 `fonts/substitute.py` 從本機已安裝且允許嵌入的字型中，依原字型名稱推定類別（明體、黑體、楷體；襯線、無襯線、等寬）與粗細，在固定的偏好清單內選一個涵蓋全部新字的字型，介面註明為替代字型。中文明體類優先 SimSun、黑體類優先 SimHei；阿拉伯數字與金額（只含數字、標點、符號與空白）依序優先 Times New Roman、華文細黑（STXihei，macOS 上為 STHeiti Light）、SimHei，之後才用原類別清單。圖片改字可由使用者指定新字的字型（只套用指定字面，不用其他行的字形；同行已有的字仍取自原圖）。上述商業字型只讀取本機已安裝者，不隨程式附帶。安裝檔另附 OFL 授權的替代字型：Noto Serif CJK TC（代 SimSun）、Noto Sans CJK TC（代 SimHei，Light 代華文細黑）與 Liberation（代 Times New Roman、Arial、Courier），約 104 MB，來源與 SHA-256 固定於 `fonts/manifest.json`，建置時由 `tools/fetch_fonts.py` 下載，不提交版本庫。
+
+**替代字型的字級與基線（2026-12-04）**：以原內嵌字型中同類字元（漢字、數字或英文字母）與替代字型同一字元的字面高度取中位數，按比例調整替代字型的 `Tf` 字級（限 0.75–1.25），以 `Ts` 補回基線。非全形字的前進寬度按同一比例縮放；全形字保留原字距，字形置中。字型名稱判斷不出類別時，以原字形的直橫筆畫粗細比（≥1.6 視為明體／襯線）判斷；楷體仍只依名稱判斷。介面也可列出涵蓋新文字且允許嵌入的本機字型，讓使用者設定全域偏好；偏好會隨每筆 PDF 編輯記錄保存，重播時仍依序優先使用同名完整字型、該偏好字型，再使用既有自動替代清單。清單外的字型不會被自動選用；仍沒有時拒絕並說明原因。
 
 **Type 1 字型（2026-12-03）**：支援內嵌 CFF（FontFile3 `/Type1C`、`/OpenType`）的 Type 1 字型，以及**未內嵌**的 12 個拉丁標準字型（Times、Helvetica、Courier 各四種字重）。未內嵌時，字形存在與否及字寬取自 MuPDF 繪製該字型所用的內建替代字型（PyMuPDF 內含，無新增相依套件），存檔仍不內嵌任何字型。Symbol、ZapfDingbats、其他未內嵌的 Type 1 字型，以及內嵌傳統 PFB（FontFile）程式的字型仍明確拒絕。
 
@@ -625,14 +627,14 @@ ReGlyph/
 
 ## 15. 安裝程式與跨平台 CI/CD
 
-**Tauri 的打包工具負責安裝檔與簽章，Python 核心先用 PyInstaller（onedir）打包成 sidecar 再放進去。macOS 分別建置 arm64 與 x86\_64 兩個安裝檔，而非 universal2。** onedir 啟動快、不會在暫存目錄解壓，防毒軟體誤判較少。sidecar 內的每個可執行檔與動態函式庫都必須先簽章，否則 macOS 公證會失敗，這是此架構最容易卡住的一步，應在第 1 階段就打通。
+**Tauri 的打包工具負責安裝檔與簽章，macOS 的 Python 核心先用 PyInstaller（onedir）打包成 sidecar 再放進去（Windows 改用 ADR 0005 的作法）。macOS 分別建置 arm64 與 x86\_64 兩個安裝檔，而非 universal2。** onedir 啟動快、不會在暫存目錄解壓，防毒軟體誤判較少。sidecar 內的每個可執行檔與動態函式庫都必須先簽章，否則 macOS 公證會失敗，這是此架構最容易卡住的一步，應在第 1 階段就打通。
 
 | 建置目標 | GitHub Actions 執行器 | 安裝檔 | 簽章 |
 | --- | --- | --- | --- |
 | macOS arm64 | macos-14 或更新（Apple Silicon） | DMG | Developer ID（含 sidecar 內所有二進位檔）+ notarytool 公證 |
 | macOS x86\_64 | Intel 執行器（需確認仍提供） | DMG | 同上 |
-| Windows x64 | windows-latest | MSI（WiX）與 EXE（NSIS），皆由 Tauri 產生 | Authenticode（開源專案可申請 SignPath 等免費簽章服務，或使用 Azure Trusted Signing） |
 | Windows ARM64 | 第 2 版 | — | — |
+| Windows x64（ADR 0005） | macOS 建置、windows-latest 冒煙測試 | 免安裝資料夾（py2bin 組裝核心、cargo-xwin 編譯外殼），不用 PyInstaller、不出安裝檔 | 尚無 |
 | Linux（開源加碼） | ubuntu-latest | AppImage、deb | 第 2 版評估 |
 
 GitHub 的 Intel macOS 執行器正逐步淘汰，若已無法使用，可改在 Apple Silicon 上以 Rosetta 建置，或自架一台 Intel Mac 執行器。

@@ -507,6 +507,8 @@ class RasterEditParams(Model):
     fonts: list[str] = Field(default_factory=list, description="font candidates; empty = match first")
     ignore_stamp: bool = Field(False, description="the user judged that no stamp or seal covers the text "
                                                   "(the check is a guess): edit anyway")
+    font: str = Field("", description="installed PostScript name the user chose for the new glyphs; "
+                                      "empty = automatic")
 
 
 class RasterPreviewParams(RasterEditParams):

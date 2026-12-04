@@ -16,14 +16,20 @@ from .index import FontFace, FontIndex
 CJK = {
     ("kai", "TC"): ("dfkaisb", "dfkaishu", "biaukaitc", "stkaititc", "twkai", "stkaiti", "kaiti"),
     ("kai", "SC"): ("stkaitisc", "kaiti", "stkaiti", "simkai"),
-    ("serif", "TC"): ("stsongtitc", "sourcehanseriftc", "notoserifcjktc", "pmingliu", "mingliu", "lisongpro",
-                      "twsung", "stsongtisc", "stsong"),
-    ("serif", "SC"): ("stsongtisc", "stsong", "sourcehanserifsc", "notoserifcjksc", "simsun", "nsimsun"),
-    ("sans", "TC"): ("sourcehansanstc", "notosanscjktc", "microsoftjhenghei", "pingfangtc", "stheititc",
-                     "liheipro"),
-    ("sans", "SC"): ("sourcehansanssc", "notosanscjksc", "microsoftyahei", "pingfangsc", "simhei", "stheitisc",
-                     "hiraginosansgb"),
+    # SimSun / SimHei when installed, else the bundled Noto CJK faces
+    ("serif", "TC"): ("simsun", "nsimsun", "notoserifcjktc", "stsongtitc", "sourcehanseriftc", "pmingliu",
+                      "mingliu", "lisongpro", "twsung", "stsongtisc", "stsong"),
+    ("serif", "SC"): ("simsun", "nsimsun", "stsongtisc", "stsong", "sourcehanserifsc", "notoserifcjksc",
+                      "notoserifcjktc"),
+    ("sans", "TC"): ("simhei", "notosanscjktc", "sourcehansanstc", "microsoftjhenghei", "pingfangtc",
+                     "stheititc", "liheipro"),
+    ("sans", "SC"): ("simhei", "sourcehansanssc", "notosanscjksc", "microsoftyahei", "pingfangsc", "stheitisc",
+                     "hiraginosansgb", "notosanscjktc"),
 }
+# STXihei (named STHeiti Light on macOS), else the bundled light sans
+XIHEI = ("stxihei", "stheititclight", "stheitisclight", "notosanscjktclight")
+# digits and amounts: Times New Roman, then STXihei, then SimHei, else bundled Liberation Serif
+NUMERIC = ("timesnewromanps", "stxihei", "stheititclight", "stheitisclight", "simhei", "liberationserif")
 CJK_LAST = ("arialunicodems",)
 LATIN = {
     "serif": ("timesnewromanps", "timesroman", "times", "liberationserif"),
@@ -42,8 +48,15 @@ def _is_wide(ch: str) -> bool:
     return unicodedata.east_asian_width(ch) in "WF"
 
 
-def _classify(base_font: str, wide: bool) -> tuple[str, str]:
-    """(class, Chinese variant) the original font's name suggests."""
+def _is_numeric(text: str) -> bool:
+    """Digits with only punctuation, signs, currency symbols and spaces."""
+    return any(c.isdigit() for c in text) and not any(c.isalpha() or _is_wide(c) for c in text)
+
+
+def _classify(base_font: str, wide: bool, looks: str | None = None) -> tuple[str, str]:
+    """(class, Chinese variant) the original font's name suggests. ``looks``
+    ("serif" or "sans", from the shape of its strokes) decides when the name
+    says nothing."""
     k = _key(base_font)
     region = "SC" if any(s in k for s in ("simsun", "simhei", "yahei", "pingfangsc", "songtisc", "heitisc",
                                           "kaitisc", "cjksc", "gb2312")) else "TC"
@@ -56,16 +69,35 @@ def _classify(base_font: str, wide: bool) -> tuple[str, str]:
         return "sans", region
     if any(s in k for s in ("ming", "song", "sun", "serif", "times", "roman", "georgia", "cambria", "garamond")):
         return "serif", region
+    if looks:
+        return looks, region
     # unnamed or unknown: Ming is the usual Chinese text face
     return ("serif" if wide else "sans"), region
 
 
-def substitute(index: FontIndex, base_font: str, text: str) -> FontFace | None:
+def usual_faces(index: FontIndex, text: str) -> list[FontFace]:
+    """The Song and Hei faces documents are most often set in, as installed, for
+    a line of Chinese or of amounts: candidates for matching a line in an image."""
+    if not any(_is_wide(c) for c in text) and not _is_numeric(text):
+        return []
+    found = []
+    for name in ("SimSun", "SimHei"):
+        face = index.by_postscript_name(name) or substitute(index, name, text)
+        if face is not None and index.covers(face, text) and face.id not in {f.id for f in found}:
+            found.append(face)
+    return found
+
+
+def substitute(index: FontIndex, base_font: str, text: str, looks: str | None = None) -> FontFace | None:
     """The installed face to draw ``text`` with in place of ``base_font``."""
     wide = any(_is_wide(c) for c in text)
-    cls, region = _classify(base_font, wide)
+    cls, region = _classify(base_font, wide, looks)
     wanted = CJK[(cls, region)] + CJK_LAST if wide else LATIN[cls]
     k = _key(base_font)
+    if "xihei" in k:
+        wanted = XIHEI + wanted
+    if _is_numeric(text):
+        wanted = NUMERIC + wanted
     bold = any(s in k for s in HEAVY)
     italic = "italic" in k or "oblique" in k
     faces = [f for f in index.covering(text) if f.embeddable]
