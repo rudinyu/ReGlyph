@@ -1,0 +1,73 @@
+# Start the Windows zip that is about to be released on a Windows runner. The zip
+# is built on the maintainer's Mac (packaging/build_windows_in_docker.sh) and
+# attached to a draft release; this tests those very bytes before publishing.
+#
+#   gh workflow run windows-release-check.yml -f tag=vX.Y.Z
+name: windows-release-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of the draft release holding the portable zip
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write  # draft releases are only visible with write access; this job runs no project code
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*-windows-x64-portable.zip' --dir zip
+          sha256sum zip/*.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-zip
+          path: zip
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  smoke:
+    needs: fetch
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-zip
+          path: zip
+      - name: Unzip
+        shell: pwsh
+        run: Expand-Archive -Path (Get-Item zip/*.zip) -DestinationPath portable
+      - name: Start the built core, open a page, render it
+        timeout-minutes: 8
+        run: python packaging/smoke_sidecar.py portable/ReGlyph/reglyph-core
+      - name: Start the app; its startup check must let it reach the core
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $app = Start-Process portable/ReGlyph/reglyph.exe -PassThru
+          $core = $null
+          foreach ($i in 1..60) {
+            Start-Sleep -Seconds 1
+            $core = Get-Process reglyph-core -ErrorAction SilentlyContinue
+            if ($core -or $app.HasExited) { break }
+          }
+          $alive = -not $app.HasExited
+          Stop-Process -Name reglyph, reglyph-core -Force -ErrorAction SilentlyContinue
+          if (-not ($core -and $alive)) { throw "the app did not start its core (running: $alive)" }
+          "app started its core"

@@ -13,7 +13,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$ROOT"
 export PATH="/opt/homebrew/opt/rustup/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:$HOME/.cargo/bin:$PATH"
 HOST="$(uname -s)"
-if [ "$HOST" != Darwin ] && [ ! -f /.dockerenv ]; then
+if [ "$HOST" != Darwin ] && [ -z "${REGLYPH_BUILD_CONTAINER:-}" ]; then  # set by the build image
   echo "run this on macOS, or on any machine through packaging/build_windows_in_docker.sh" >&2; exit 1
 fi
 
@@ -57,7 +57,7 @@ rm -rf "$WORK/tool"; python3 -I -m zipfile -e "$WHL" "$WORK/tool"
 HOSTPY="$(uv python find --managed-python 3.12)"
 PYHOME="$(python3 -I -c 'import os,sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$HOSTPY")"
 SANDBOX=()
-if [ "$HOST" = Darwin ]; then  # in Docker the container is the boundary
+if [ "$HOST" = Darwin ]; then  # in a container, the container is the boundary
 cat > "$WORK/sandbox.sb" <<SB
 (version 1)
 (allow default)
@@ -97,8 +97,9 @@ cp models/PP-OCRv5_mobile_det.onnx models/PP-OCRv5_server_rec.onnx models/PP-OCR
 cp fonts/bundled/* "$CORE/fonts/"
 # compiled ahead, so the first start on Windows does not compile every module;
 # unchecked: unzipping changes file times (3.12 byte code is the same across patch releases)
-"$PYHOME/bin/python3.12" -I -m compileall -q -j 0 --invalidation-mode unchecked-hash "$CORE/site-packages" >/dev/null || true
-"$PYHOME/bin/python3.12" -I -m compileall -q --invalidation-mode unchecked-hash "$CORE/sitecustomize.py" >/dev/null
+# -s: the byte code records paths from the app folder, not this machine's
+"$PYHOME/bin/python3.12" -I -m compileall -q -f -j 0 -s "$APP" --invalidation-mode unchecked-hash "$CORE/site-packages" >/dev/null || true
+"$PYHOME/bin/python3.12" -I -m compileall -q -f -s "$APP" --invalidation-mode unchecked-hash "$CORE/sitecustomize.py" >/dev/null
 mkdir -p "$APP/licenses"
 python3 tools/license_audit.py --quiet --target x86_64-pc-windows-msvc --notices "$APP/licenses/THIRD_PARTY_LICENSES.txt"
 cp LICENSE "$APP/licenses/LICENSE"
@@ -108,9 +109,11 @@ cp "$CORE/LICENSE.txt" "$APP/licenses/PYTHON-LICENSE.txt"
 
 if command -v cargo-xwin >/dev/null && rustup target list --installed | grep -q x86_64-pc-windows-msvc; then
   echo "== shell (cargo-xwin)"
+  . packaging/remap_paths.sh
   (cd src-tauri && ../ui/node_modules/.bin/tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --no-bundle)
   cp "${CARGO_TARGET_DIR:-src-tauri/target}/x86_64-pc-windows-msvc/release/reglyph.exe" "$APP/"
   (cd "$OUT" && rm -f ../ReGlyph-windows-x64-portable.zip && zip -qr ../ReGlyph-windows-x64-portable.zip ReGlyph)
+  python3 tools/check_local_paths.py "$OUT/../ReGlyph-windows-x64-portable.zip"  # a zip needs no PyInstaller reader
   echo "portable app: $APP  (and release/ReGlyph-windows-x64-portable.zip)"
 else
   echo "cargo-xwin or the Windows Rust target is missing: built the core only, no reglyph.exe" >&2

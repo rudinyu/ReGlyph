@@ -12,7 +12,7 @@
 #   latest.json                              update manifest (merged across platforms)
 #
 # Windows is not released from here: its portable folder is built by
-# packaging/build_windows_on_mac.sh (ADR 0005) and has no updater.
+# packaging/build_windows_in_docker.sh (ADR 0005) and has no updater.
 #   ReGlyph-X.Y.Z.cdx.json                    SBOM (CycloneDX), from tools/license_audit.py
 #   ReGlyph-X.Y.Z-source.tar.gz               the exact source (AGPL), from git
 #   LICENSE, THIRD_PARTY_NOTICES.md, THIRD_PARTY_LICENSES.txt (full texts), SHA256SUMS
@@ -90,6 +90,9 @@ rm -f "$OUT/updater.conf.json"
 echo "== source and notices"
 git archive --format=tar.gz --prefix="ReGlyph-$VERSION/" -o "$OUT/ReGlyph-$VERSION-source.tar.gz" HEAD
 cp LICENSE THIRD_PARTY_NOTICES.md packaging/dist/licenses/THIRD_PARTY_LICENSES.txt "$OUT/"
+# nothing published may name this machine's folders (the app was checked as it was built)
+uv run --project core --group packaging --locked python tools/check_local_paths.py \
+  "$OUT/ReGlyph-$VERSION-source.tar.gz" "$OUT/ReGlyph-$VERSION.cdx.json" "$OUT/THIRD_PARTY_LICENSES.txt"
 (cd "$OUT" && find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS)
 
 echo

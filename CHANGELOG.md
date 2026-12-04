@@ -2,6 +2,11 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.1.4
+
+- Release files no longer name the build machine's folders: the 0.1.3 builds (and, built the same way, earlier ones) recorded the maintainer's home folder in the Windows byte code and in the app executables. Rust source paths are rewritten, Python byte code records paths inside the app, and the build fails if a published file still names the home folder.
+- Windows: the released folder is now built in a Linux container (Apple `container` or Docker), apart from the maintainer's files, and that zip is started on a Windows runner before it is published.
+
 ## 0.1.3
 
 - Searching a long document no longer keeps every searched page in memory: only the 32 most recently used pages stay parsed (on a synthetic 3,000-page, 890 MB PDF the peak fell from about 710 MB to 355 MB and stopped growing after about 1,000 pages).
