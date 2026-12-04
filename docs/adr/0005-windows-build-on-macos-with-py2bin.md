@@ -21,6 +21,7 @@
 - 資料夾附帶 Microsoft Visual C++ 執行階段（`msvcp140.dll`、`msvcp140_1.dll`、`vcruntime140.dll`、`vcruntime140_1.dll`，14.44.35211.0；ONNX Runtime、PyMuPDF 需要，Windows 本身沒有。2026-12-04 使用者在缺少它的電腦上遇到核心無法啟動後決定附帶）。`tools/fetch_vc_runtime.py` 從 Microsoft 下載 `VC_redist.x64.exe`（不執行），安裝檔與取出的檔案都以 SHA-256 固定。
   - 這些檔案不是開源軟體。轉散布權利來自 Visual Studio 授權的 Distributable Code 條款（安裝檔內附的執行階段授權本身不給轉散布權）：公開發行此資料夾者需持有適用的 Visual Studio 授權（個人與開源專案可用 Community 版）並遵守其條款。
   - 與 AGPL-3.0 的關係：視為作業系統／編譯器的 System Libraries（第 1 節）。這是本專案的判斷，不是法律意見。
+- 啟動時外殼先檢查核心資料夾、VC++ 執行階段（資料夾內或系統內皆可）與 WebView2（`src-tauri/src/prereqs.rs`）；缺少時以系統訊息視窗說明，經使用者同意才用瀏覽器開啟微軟官方下載網頁。ReGlyph 本身不下載任何東西。
 - macOS 上無法執行產物；發行前必須在 Windows 10／11 上實測。
 - embeddable CPython 的 SHA-256（`packaging/windows_cross/fetch.lock`）是首次下載時記錄的，python.org 未公布可比對的 SHA-256。
 - py2bin 是新的單一作者專案；更新版本時要重新檢視並更新雜湊。

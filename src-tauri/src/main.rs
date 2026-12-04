@@ -6,6 +6,8 @@
 mod core_client;
 mod menu;
 mod open_files;
+#[cfg(any(windows, test))]
+mod prereqs;
 mod updates;
 
 use core_client::{CoreCommand, CoreHost, HostEvent, ERR_CORE_EXITED};
@@ -222,6 +224,11 @@ fn forward(app: &AppHandle, tags: &SharedTags, ev: HostEvent) {
 }
 
 fn main() {
+    // the portable Windows folder: say what is missing rather than start half an app
+    #[cfg(windows)]
+    if !prereqs::check() {
+        std::process::exit(1);
+    }
     let tags: SharedTags = Arc::default();
     let context = tauri::generate_context!();
     let can_update = updates::configured(context.config());
