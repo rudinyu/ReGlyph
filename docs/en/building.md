@@ -51,9 +51,9 @@ Needs a Mac with the Xcode command line tools (`xcode-select --install`) and the
 packaging/build_app.sh
 ```
 
-The script, in order: downloads the bundled fonts, freezes the Python core into a sidecar with PyInstaller and smoke-tests it over JSON-RPC, builds the UI and the Tauri shell, signs, checks the signature, and checks that no file names your home folder.
+The script, in order: downloads the bundled fonts, assembles the Python core with py2bin (the bundled CPython plus the locked macOS wheels; ADR 0006) and smoke-tests it over JSON-RPC, builds the UI and the Tauri shell, signs, checks the signature, and checks that no file names your home folder.
 
-The app is `src-tauri/target/release/bundle/macos/ReGlyph.app` (about 490 MB). Start it with `open src-tauri/target/release/bundle/macos/ReGlyph.app`.
+The app is `src-tauri/target/release/bundle/macos/ReGlyph.app` (about 540 MB). Start it with `open src-tauri/target/release/bundle/macos/ReGlyph.app`.
 
 Without a signing identity the app is signed ad hoc: it runs on the Mac that built it, but Gatekeeper blocks it on other computers. To sign with a Developer ID certificate, set the identity first; it signs the shell and every binary in the sidecar with the hardened runtime:
 
@@ -118,17 +118,17 @@ It installs the UI dependencies itself, gathers the locked Windows wheels, assem
 
 ### py2bin (nothing to install by hand)
 
-[py2bin](https://pypi.org/project/python-to-binary/) (PyPI package `python-to-binary`, MIT) assembles the Windows core: it combines python.org's embeddable CPython with the locked Windows wheels. It is a build tool only and is not shipped.
+[py2bin](https://pypi.org/project/python-to-binary/) (PyPI package `python-to-binary`, MIT) assembles the core on both platforms: for Windows it combines python.org's embeddable CPython with the locked Windows wheels, for macOS the uv-managed CPython with the locked macOS wheels (ADR 0006). It is a build tool only and is not shipped.
 
-You do not install it. `build_windows_on_mac.sh` and the container script do it for you on every run:
+You do not install it. `build_sidecar.sh` (macOS), `build_windows_on_mac.sh` and the container script do it for you on every run, through `packaging/py2bin.sh`:
 
 1. download `python_to_binary-0.9.13` from PyPI, only that exact version;
 2. check its SHA-256 against the value pinned in the script (`PY2BIN_SHA`), and stop if it differs;
 3. unpack it into the build folder and run it with the uv-managed Python 3.12 (`uv` installs that Python; see the shared steps). On macOS it runs under `sandbox-exec`, allowed to read only that interpreter and the build folder and to write only the build folder; in the container the container is the boundary.
 
-Only the build folder is touched: nothing goes into your site-packages, `PATH` or home folder. It needs network access: `build_windows_on_mac.sh` on a Mac reuses the verified download in `packaging/build/windows/` on later runs, but the container starts each build from a fresh copy of the source, so it downloads py2bin every time. To try it by hand, run `uv run --no-project --python 3.12 --with python-to-binary==0.9.13 py2bin --help`; a hand install is not hash-checked and is not what the build uses.
+Only the build folder is touched: nothing goes into your site-packages, `PATH` or home folder. It needs network access: on a Mac, `build_sidecar.sh` and `build_windows_on_mac.sh` reuse the verified download in `packaging/build/macos/` and `packaging/build/windows/` on later runs, but the container starts each build from a fresh copy of the source, so it downloads py2bin every time. To try it by hand, run `uv run --no-project --python 3.12 --with python-to-binary==0.9.13 py2bin --help`; a hand install is not hash-checked and is not what the build uses.
 
-To update the version, review the new release, then change `PY2BIN_VERSION` and `PY2BIN_SHA` in `packaging/build_windows_on_mac.sh` together (ADR 0005).
+To update the version, review the new release, then change `PY2BIN_VERSION` and `PY2BIN_SHA` in `packaging/py2bin.sh` together (ADR 0005, 0006).
 
 ### Running and testing the result
 
@@ -144,5 +144,5 @@ The `windows` workflow (Actions page, or a push to the `build/windows` branch) b
 
 - `missing models/…`: do the OCR model step above.
 - Linker warnings `LNK4099` about `libcmt.lib` or `libvcruntime.lib` in the Windows build: harmless. Microsoft's libraries point at debug symbols that are not on your machine, and the release shell is stripped anyway.
-- `check_local_paths: … name a build folder`: a file about to be published contains your home or project folder. The build stops on purpose; do not publish that output. `packaging/remap_paths.sh` handles Rust paths, and the check reads inside zips and PyInstaller archives.
+- `check_local_paths: … name a build folder`: a file about to be published contains your home or project folder. The build stops on purpose; do not publish that output. `packaging/remap_paths.sh` handles Rust paths, and the check reads inside zips and tar archives.
 - `run this on macOS, or … through packaging/build_windows_in_docker.sh`: `build_windows_on_mac.sh` refuses other hosts. Use the container script instead.

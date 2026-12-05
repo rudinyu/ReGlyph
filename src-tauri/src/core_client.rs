@@ -56,7 +56,7 @@ pub struct CoreCommand {
 }
 
 impl CoreCommand {
-    /// Resolution order: `REGLYPH_CORE_CMD`, the packaged PyInstaller sidecar
+    /// Resolution order: `REGLYPH_CORE_CMD`, the packaged core (py2bin, ADR 0005)
     /// in the app's resources, and (debug builds only) `uv run` from the repo.
     pub fn resolve(resource_dir: Option<&Path>) -> Result<CoreCommand, String> {
         if let Ok(cmd) = std::env::var("REGLYPH_CORE_CMD") {

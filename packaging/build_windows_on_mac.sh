@@ -17,8 +17,7 @@ if [ "$HOST" != Darwin ] && [ -z "${REGLYPH_BUILD_CONTAINER:-}" ]; then  # set b
   echo "run this on macOS, or on any machine through packaging/build_windows_in_docker.sh" >&2; exit 1
 fi
 
-PY2BIN_VERSION=0.9.13
-PY2BIN_SHA=551ac38556d67bc9f1932f46661ee6bbef84e1047f8cb2c4fb8545b09f966c39
+. packaging/py2bin.sh
 PYTHON_VERSION=3.12.10  # the embeddable package; its hash is in windows_cross/fetch.lock
 WORK="$ROOT/packaging/build/windows"
 OUT="$ROOT/release/ReGlyph-windows-x64-portable"
@@ -26,7 +25,6 @@ APP="$OUT/ReGlyph"
 rm -rf "$WORK/stage" "$WORK/wheels" "$WORK/frozen" "$OUT"
 mkdir -p "$WORK"/{tool,stage,wheels,home,tmp,fetch} "$APP"
 
-uv python install --quiet 3.12
 # what the license audit reads offline
 uv sync --project core --locked --inexact --quiet
 (cd ui && pnpm install --frozen-lockfile --silent)
@@ -42,40 +40,14 @@ uv run --no-project --python 3.12 --with pip python -m pip download -q -r "$WORK
   --only-binary=:all: --platform win_amd64 --python-version 3.12 --implementation cp --abi cp312 -d "$WORK/wheels"
 uv build --project core --wheel --quiet -o "$WORK/wheels"
 
-echo "== py2bin $PY2BIN_VERSION"
-WHL="$WORK/python_to_binary-$PY2BIN_VERSION-py3-none-any.whl"
-if ! echo "$PY2BIN_SHA  $WHL" | shasum -a 256 -c - >/dev/null 2>&1; then
-  URL="$(curl -sSf "https://pypi.org/pypi/python-to-binary/$PY2BIN_VERSION/json" | python3 -I -c \
-    'import json,sys; print(next(f["url"] for f in json.load(sys.stdin)["urls"] if f["filename"].endswith(".whl")))')"
-  curl -sSfL -o "$WHL" "$URL"
-  echo "$PY2BIN_SHA  $WHL" | shasum -a 256 -c - >/dev/null
-fi
-rm -rf "$WORK/tool"; python3 -I -m zipfile -e "$WHL" "$WORK/tool"
-
-# py2bin is a third-party build tool: it may read the interpreter and this build
-# folder, nothing else of the home directory, and writes only the build folder.
-HOSTPY="$(uv python find --managed-python 3.12)"
-PYHOME="$(python3 -I -c 'import os,sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$HOSTPY")"
-SANDBOX=()
-if [ "$HOST" = Darwin ]; then  # in a container, the container is the boundary
-cat > "$WORK/sandbox.sb" <<SB
-(version 1)
-(allow default)
-(deny file-read* (subpath "$HOME") (subpath "/Volumes"))
-(allow file-read* (subpath "$WORK") (subpath "$PYHOME"))
-(allow file-read-metadata)
-(deny file-write* (subpath "/"))
-(allow file-write* (subpath "$WORK") (literal "/dev/null"))
-SB
-  SANDBOX=(sandbox-exec -f "$WORK/sandbox.sb")
-fi
+py2bin_prepare "$WORK"
+PYHOME="$PY2BIN_PYHOME"
 cp packaging/windows_cross/entry.py "$WORK/stage/"
 cp packaging/windows_cross/fetch.lock "$WORK/fetch.lock"
-(cd "$WORK" && env -i PATH=/usr/bin:/bin HOME="$WORK/home" TMPDIR="$WORK/tmp" PYTHONDONTWRITEBYTECODE=1 \
-  PYTHONPATH="$WORK/tool" ${SANDBOX[@]+"${SANDBOX[@]}"} "$PYHOME/bin/python3.12" -m py2bin freeze stage/entry.py \
+py2bin_run "$WORK" freeze stage/entry.py \
   --source-root stage --dependency-mode none --target windows-x86_64 --auto-fetch \
   --fetch-python "$PYTHON_VERSION" --fetch-cache "$WORK/fetch" --fetch-lock "$WORK/fetch.lock" \
-  --wheel-dir wheels --onedir --name reglyph-core -o frozen)
+  --wheel-dir wheels --onedir --name reglyph-core -o frozen
 
 echo "== assemble the core folder"
 CORE="$APP/reglyph-core"
@@ -113,7 +85,7 @@ if command -v cargo-xwin >/dev/null && rustup target list --installed | grep -q 
   (cd src-tauri && ../ui/node_modules/.bin/tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --no-bundle)
   cp "${CARGO_TARGET_DIR:-src-tauri/target}/x86_64-pc-windows-msvc/release/reglyph.exe" "$APP/"
   (cd "$OUT" && rm -f ../ReGlyph-windows-x64-portable.zip && zip -qr ../ReGlyph-windows-x64-portable.zip ReGlyph)
-  python3 tools/check_local_paths.py "$OUT/../ReGlyph-windows-x64-portable.zip"  # a zip needs no PyInstaller reader
+  python3 tools/check_local_paths.py "$OUT/../ReGlyph-windows-x64-portable.zip"
   echo "portable app: $APP  (and release/ReGlyph-windows-x64-portable.zip)"
 else
   echo "cargo-xwin or the Windows Rust target is missing: built the core only, no reglyph.exe" >&2

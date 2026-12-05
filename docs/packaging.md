@@ -11,9 +11,12 @@
 ```
 ReGlyph.app/Contents/
 ├── MacOS/reglyph                 Tauri 外殼（Rust）
-└── Resources/reglyph-core/       Python 核心 sidecar（PyInstaller onedir）
-    ├── reglyph-core              入口（stdio 上的 JSON-RPC）
-    └── _internal/                Python 執行環境、PyMuPDF 等
+└── Resources/reglyph-core/       Python 核心 sidecar（以 py2bin 組裝，ADR 0006）
+    ├── reglyph-core              入口（stdio 上的 JSON-RPC）：啟動 runtime/bin/python3
+    ├── reglyph_core_main.py      它執行的程式
+    ├── runtime/                  CPython 3.12
+    ├── site-packages/            reglyph_core、PyMuPDF 等
+    └── models/、fonts/           OCR 模型與內建字型
 ```
 
 外殼啟動時依序尋找核心（`src-tauri/src/core_client.rs` 的 `CoreCommand::resolve`）：
@@ -59,6 +62,17 @@ packaging/build_app.sh        # sidecar + ReGlyph.app，並檢查簽章
 
 OpenCV 只用到少數函式（縮放、輪廓、透視轉換），之後可評估改用更小的組建（第 8 階段）。
 
+### 以 py2bin 取代 PyInstaller（2026-12-06，ADR 0006）
+
+| 項目 | 數值 |
+| --- | --- |
+| sidecar（未壓縮） | 523 MB（PyInstaller 版為 417 MB） |
+| 其中 CPython 執行環境 | 59 MB |
+| ReGlyph.app（未壓縮） | 538 MB |
+| sidecar 冷啟動到 `core.ready` | 0.7–1.5 秒 |
+
+py2bin 複製整個套件（原始碼與位元組碼），PyInstaller 只保留實際 import 的模組的位元組碼。
+
 ## 簽章與公證（macOS）
 
 **需要專案負責人提供 Apple Developer ID**，目前尚未取得，所以本機建置一律使用 ad-hoc 簽章：可在本機執行，但不能公證，其他電腦會被 Gatekeeper 擋下。
@@ -92,7 +106,7 @@ packaging/build_windows_on_mac.sh
 
 發布用的 Windows zip 由容器版建置，附在 draft release 上，先以 `gh workflow run windows-release-check.yml -f tag=vX.Y.Z` 在 GitHub 的 Windows 主機啟動驗證，通過才公開。
 
-發布檔不得含建置機器的家目錄路徑：`packaging/remap_paths.sh` 改寫 Rust 原始碼路徑，`tools/check_local_paths.py` 在建置時檢查（含 zip 與 PyInstaller 內部），發現即失敗。
+發布檔不得含建置機器的家目錄路徑：`packaging/remap_paths.sh` 改寫 Rust 原始碼路徑，`tools/check_local_paths.py` 在建置時檢查（含 zip 與 tar 內部），發現即失敗。
 
 ## 檔案關聯（第 9 階段）
 
@@ -134,6 +148,6 @@ gh release create v0.2.0 release/v0.2.0/* --draft --title "ReGlyph 0.2.0"
 
 - Apple Developer ID 憑證與公證帳號（macOS 簽章、公證）。
 - Windows 版的 Authenticode 簽章（SignPath 或 Azure Trusted Signing），以及在 Windows 上完整實測。
-- macOS Intel（x86_64）版：需要 x86_64 的 Python 環境建置 sidecar（PyInstaller 不能跨架構），可在 Intel Mac 或 Rosetta 下執行 `packaging/release.sh`。
+- macOS Intel（x86_64）版：sidecar 依 Mac 本身的架構建置（`darwin-x86_64` 搭配 x86_64 wheel），可在 Intel Mac 或 Rosetta 下執行 `packaging/release.sh`。尚未實際試過。
 - 更新簽章金鑰（上一節）。
 

@@ -40,7 +40,7 @@ if [ "$(uname -s)" = Darwin ]; then
     codesign --force --sign - "$APP"
   fi
   codesign --verify --deep --strict "$APP"
-  uv run --project core --group packaging --locked python tools/check_local_paths.py "$APP"
+  python3 tools/check_local_paths.py "$APP"
   echo "app signature ok (${APPLE_SIGNING_IDENTITY:-ad-hoc})"
   echo "app: $APP ($(du -sh "$APP" | cut -f1))"
 fi

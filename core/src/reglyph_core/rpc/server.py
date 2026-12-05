@@ -1210,7 +1210,7 @@ def _exit_with_parent(poll_s: float = 0.5) -> None:
 
 
 def main() -> None:
-    mp.freeze_support()  # packaged (PyInstaller) builds start workers through this entry point
+    mp.freeze_support()  # a no-op unless frozen; the packaged cores run a plain interpreter
     # The shell writes and reads UTF-8. Without this Windows decodes the pipes
     # with the system code page, and a Chinese file name stops the core.
     sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")

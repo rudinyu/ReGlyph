@@ -4,8 +4,6 @@
  "pypi/pymupdf-layout": {"license": "NOASSERTION", "accept": "empty placeholder kept by PyMuPDF 2.x; contains no code (docs/dependencies.md)"},
  "pypi/pymupdf4llm": {"license": "NOASSERTION", "accept": "empty placeholder kept by PyMuPDF 2.x; contains no code (docs/dependencies.md)"},
  "_extra": [
-  {"ecosystem": "generic", "name": "pyinstaller-bootloader", "version": "6.22", "license": "GPL-2.0-or-later WITH Bootloader-exception",
-   "purl": "pkg:pypi/pyinstaller@6.22"},
   {"ecosystem": "generic", "name": "python", "version": "3.12", "license": "PSF-2.0", "purl": "pkg:generic/cpython@3.12"},
   {"ecosystem": "font", "name": "liberation-fonts", "version": "2.1.5", "license": "OFL-1.1",
    "purl": "pkg:github/liberationfonts/liberation-fonts@2.1.5", "license_files": ["fonts/bundled/LICENSE-Liberation.txt"]},

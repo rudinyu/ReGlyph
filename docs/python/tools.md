@@ -23,7 +23,7 @@
 
 ## packaging/reglyph_core_main.py
 
-PyInstaller 打包的 core 進入點：無參數是 JSON-RPC sidecar，帶 find／edit／info 是命令列工具。
+macOS 打包版 core 的進入點（由 `packaging/macos/reglyph-core.sh` 以內附的 CPython 啟動）：無參數是 JSON-RPC sidecar，帶 find／edit／info 是命令列工具。
 
 原始碼：[packaging/reglyph_core_main.py](../../packaging/reglyph_core_main.py)
 
@@ -207,7 +207,7 @@ def main() -> int
 
 ## tools/check_local_paths.py
 
-發佈檔若含建置機器的家目錄或專案路徑就失敗；會看資料夾、zip、tar.gz 與 PyInstaller 執行檔內部。
+發佈檔若含建置機器的家目錄或專案路徑就失敗；會看資料夾、zip 與 tar.gz 內部。
 
 原始碼：[tools/check_local_paths.py](../../tools/check_local_paths.py)
 
@@ -227,24 +227,6 @@ def needles(folders: list[str]) -> list[bytes]
 
 路徑的各種位元組寫法。
 
-### `_code_paths`
-
-```python
-def _code_paths(code: types.CodeType)
-```
-
-走訪 code object 中的檔名。
-
-### `_pyinstaller`
-
-```python
-def _pyinstaller(name: str, path: Path, wanted: list[bytes])
-```
-
-檢查 PyInstaller 執行檔內的壓縮成員。
-
-呼叫：`_code_paths`
-
 ### `_scan`
 
 ```python
@@ -252,8 +234,6 @@ def _scan(name: str, data: bytes, wanted: list[bytes])
 ```
 
 遞迴檢查一個檔案內容。
-
-呼叫：`_pyinstaller`
 
 ### `find`
 

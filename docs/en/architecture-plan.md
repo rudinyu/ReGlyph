@@ -527,7 +527,7 @@ ReGlyph/
 ├── tests/
 │   ├── unit/  integration/  golden/  bench/
 │   └── e2e/                    # end-to-end and screenshot tests driving Tauri
-├── packaging/                  # PyInstaller .spec, macOS entitlements
+├── packaging/                  # py2bin build scripts, macOS entitlements
 ├── docs/                       # ADRs, developer guide, RPC docs
 └── tools/check.sh              # local checks replacing cloud CI (ADR 0001)
 ```
@@ -629,7 +629,7 @@ The thresholds below are initial targets, recalibrated with measured data at the
 
 ## 15. Installers and cross-platform CI/CD
 
-**Tauri's bundler handles installers and signing; on macOS the Python core is first packaged into a sidecar with PyInstaller (onedir) and put inside (Windows uses the method of ADR 0005 instead). macOS builds separate arm64 and x86\_64 installers rather than universal2.** onedir starts fast, does not unpack into a temporary directory and triggers fewer antivirus false positives. Every executable and dynamic library in the sidecar must be signed first or macOS notarization fails; this is the step this architecture most easily gets stuck on and should be solved in phase 1.
+**Tauri's bundler handles installers and signing; on macOS the Python core is first assembled into a sidecar with py2bin and put inside (ADR 0006; Windows: ADR 0005). macOS builds separate arm64 and x86\_64 installers rather than universal2.** onedir starts fast, does not unpack into a temporary directory and triggers fewer antivirus false positives. Every executable and dynamic library in the sidecar must be signed first or macOS notarization fails; this is the step this architecture most easily gets stuck on and should be solved in phase 1.
 
 | Build target | GitHub Actions runner | Installer | Signing |
 | --- | --- | --- | --- |
@@ -647,7 +647,7 @@ Cloud CI is currently replaced by local checks (ADR 0001, specification in `docs
 
 1. **Every push**: Python (ruff, mypy, pytest) and front end (eslint, tsc, vitest) on a three-platform matrix; check that the RPC schema matches the generated TypeScript types.
 2. **Every merge to main**: integration tests, golden image tests, performance baselines, `license_audit.py` (fails on a license incompatible with AGPL-3.0), end-to-end screenshot tests, unsigned test installers.
-3. **Release tags**: PyInstaller builds the sidecar → sign the sidecar → `tauri build` → sign and notarize → install smoke test on a clean virtual machine (open, edit, export a sample) → generate SBOM (CycloneDX) and third-party license list → publish to GitHub Releases with the corresponding source archive (required by AGPL).
+3. **Release tags**: py2bin assembles the sidecar → sign the sidecar → `tauri build` → sign and notarize → install smoke test on a clean virtual machine (open, edit, export a sample) → generate SBOM (CycloneDX) and third-party license list → publish to GitHub Releases with the corresponding source archive (required by AGPL).
 4. **Models and fonts**: model conversion runs in a separate environment (`tools/convert_models/`) with every dependency locked (including onnx-graphsurgeon, sympy) and `POLYGRAPHY_AUTOINSTALL_DEPS=0`; otherwise paddle2onnx and Polygraphy install missing packages from the network with pip at run time (Spike C). OCR models are included in the installer by default (about 89 MB) to meet the offline requirement; the Noto CJK font pack is an optional download or offline extension. All downloads are verified by SHA-256.
 5. **Auto-update**: Tauri's updater plugin (update packages are signature-verified); the update check sends only the version number and can be turned off.
 
@@ -673,7 +673,7 @@ Tauri shell and front end about 10–15 MB (system WebView; Windows 10/11 includ
 | Apache-2.0 | Yes (compatible with the GPLv3 family, not GPLv2) | PaddleOCR, OpenCV, OpenCC, Tauri (dual licensed) |
 | MIT / BSD | Yes | React, fontTools, ONNX Runtime, NumPy, HarfBuzz |
 | SIL OFL 1.1 | May be bundled; the font keeps its own OFL | Source Han / Noto CJK, Inter, Liberation |
-| GPL + exception | Yes | PyInstaller bootloader |
+| GPL + exception | Yes | (none at present; the PyInstaller bootloader is no longer shipped since ADR 0006) |
 
 ### Font licensing
 

@@ -11,9 +11,12 @@ Corresponds to section 15 of the architecture plan. Verified on macOS (Apple Sil
 ```
 ReGlyph.app/Contents/
 ├── MacOS/reglyph                 Tauri shell (Rust)
-└── Resources/reglyph-core/       Python core sidecar (PyInstaller onedir)
-    ├── reglyph-core              entry (JSON-RPC on stdio)
-    └── _internal/                Python runtime, PyMuPDF and so on
+└── Resources/reglyph-core/       Python core sidecar (assembled with py2bin, ADR 0006)
+    ├── reglyph-core              entry (JSON-RPC on stdio): starts runtime/bin/python3
+    ├── reglyph_core_main.py      the program it runs
+    ├── runtime/                  CPython 3.12
+    ├── site-packages/            reglyph_core, PyMuPDF and so on
+    └── models/, fonts/           OCR models and bundled fonts
 ```
 
 At startup the shell looks for the core in order (`CoreCommand::resolve` in `src-tauri/src/core_client.rs`):
@@ -59,6 +62,17 @@ After excluding the `layout` model shipped in PyMuPDF (49 MB) and unused optiona
 
 OpenCV is used for only a few functions (resizing, contours, perspective transform); a smaller build can be evaluated later (phase 8).
 
+### py2bin instead of PyInstaller (2026-12-06, ADR 0006)
+
+| Item | Value |
+| --- | --- |
+| sidecar (uncompressed) | 523 MB (417 MB with PyInstaller) |
+| of which CPython runtime | 59 MB |
+| ReGlyph.app (uncompressed) | 538 MB |
+| sidecar cold start to `core.ready` | 0.7–1.5 s |
+
+py2bin copies whole packages, source and byte code, where PyInstaller kept only the imported modules' byte code.
+
 ## Signing and notarization (macOS)
 
 **Requires an Apple Developer ID from the project owner**; not yet obtained at the time of writing, so local builds always use ad-hoc signing: they run locally but cannot be notarized, and Gatekeeper blocks them on other computers.
@@ -92,7 +106,7 @@ Container version (no need to install the tools above locally): `packaging/build
 
 The Windows zip for publication is built with the container version and attached to a draft release; first start it on a GitHub Windows host with `gh workflow run windows-release-check.yml -f tag=vX.Y.Z`, and publish only if it passes.
 
-Release files must not contain the build machine's home folder path: `packaging/remap_paths.sh` rewrites Rust source paths and `tools/check_local_paths.py` checks at build time (including inside zips and PyInstaller archives), failing if any is found.
+Release files must not contain the build machine's home folder path: `packaging/remap_paths.sh` rewrites Rust source paths and `tools/check_local_paths.py` checks at build time (including inside zips and tar archives), failing if any is found.
 
 ## File associations (phase 9)
 
@@ -134,5 +148,5 @@ Notarization can use a keychain profile created with `xcrun notarytool store-cre
 
 - Apple Developer ID certificate and notarization account (macOS signing and notarization).
 - Authenticode signing for Windows (SignPath or Azure Trusted Signing), and full testing on Windows.
-- macOS Intel (x86_64) version: needs an x86_64 Python environment to build the sidecar (PyInstaller cannot cross architectures); run `packaging/release.sh` on an Intel Mac or under Rosetta.
+- macOS Intel (x86_64) version: the sidecar is built for the Mac's own architecture (`darwin-x86_64` with x86_64 wheels); run `packaging/release.sh` on an Intel Mac or under Rosetta. Not tried yet.
 - Update signing key (previous section).

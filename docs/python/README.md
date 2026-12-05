@@ -109,12 +109,12 @@
 
 | 檔案 | 用途 |
 | --- | --- |
-| [`packaging/reglyph_core_main.py`](tools.md#packagingreglyph_core_mainpy) | PyInstaller 打包的 core 進入點：無參數是 JSON-RPC sidecar，帶 find／edit／info 是命令列工具。 |
+| [`packaging/reglyph_core_main.py`](tools.md#packagingreglyph_core_mainpy) | macOS 打包版 core 的進入點（由 `packaging/macos/reglyph-core.sh` 以內附的 CPython 啟動）：無參數是 JSON-RPC sidecar，帶 find／edit／info 是命令列工具。 |
 | [`packaging/smoke_sidecar.py`](tools.md#packagingsmoke_sidecarpy) | 建好的 sidecar 冒煙測試：開一個產生的 PDF、渲染圖磚、檢查 OCR 與字型模組、正常結束。只用標準函式庫。 |
 | [`packaging/windows_cross/entry.py`](tools.md#packagingwindows_crossentrypy) | 空檔：供 py2bin 分析用；實際啟動由 sitecustomize.py 負責。 |
 | [`packaging/windows_cross/sitecustomize.py`](tools.md#packagingwindows_crosssitecustomizepy) | 在 macOS 組出的 Windows 資料夾中啟動 core（ADR 0005）：嵌入式 Python 啟動時匯入此檔；worker 行程則照常當一般 Python。 |
 | [`tools/bench.py`](tools.md#toolsbenchpy) | core 熱點效能基準（圖磚、反向渲染、中文與拉丁字型比對）；可存本機基準，慢超過 15% 回傳 3。 |
-| [`tools/check_local_paths.py`](tools.md#toolscheck_local_pathspy) | 發佈檔若含建置機器的家目錄或專案路徑就失敗；會看資料夾、zip、tar.gz 與 PyInstaller 執行檔內部。 |
+| [`tools/check_local_paths.py`](tools.md#toolscheck_local_pathspy) | 發佈檔若含建置機器的家目錄或專案路徑就失敗；會看資料夾、zip 與 tar.gz 內部。 |
 | [`tools/convert_models/convert.py`](tools.md#toolsconvert_modelsconvertpy) | 建置期：下載 PP-OCRv5 Paddle 模型並轉 ONNX，寫入 manifest（來源、版本、SHA-256、授權）。 |
 | [`tools/convert_models/verify.py`](tools.md#toolsconvert_modelsverifypy) | 腳本（無函式）：用隨機輸入比較 Paddle 與 ONNX 輸出差異。 |
 | [`tools/fetch_fonts.py`](tools.md#toolsfetch_fontspy) | 下載隨程式附帶的開放授權字型到 `fonts/bundled/`，依 manifest 固定的 SHA-256 驗證。 |
