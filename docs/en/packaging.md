@@ -2,6 +2,8 @@
 
 [繁體中文](../packaging.md)
 
+Step-by-step instructions for building on macOS and Windows are in [How to build](building.md); this page covers how the packages are made, signed and released.
+
 Corresponds to section 15 of the architecture plan. Verified on macOS (Apple Silicon); the Windows packaging steps were written into the configuration but have not been run on Windows.
 
 ## Structure

@@ -2,6 +2,8 @@
 
 [English](en/packaging.md)
 
+在 macOS 與 Windows 上建置的逐步說明見[如何建置](building.md)；本頁說明套件如何製作、簽章與發布。
+
 對應架構計畫書第 15 節。目前在 macOS（Apple Silicon）上驗證過；Windows 的打包步驟已寫進設定，但尚未在 Windows 上執行。
 
 ## 結構
