@@ -562,9 +562,17 @@ def _save_image_as(self, out: Path, tmp: Path, enabled, xmp: bool, t0: float) ->
 def save_project(self, path: Path) -> str
 ```
 
-把原檔路徑、雜湊與編輯紀錄寫成 `.reglyph`（zip）。
+把原檔路徑、雜湊與編輯紀錄寫成 `.reglyph`（zip）。原檔以相對於專案檔的路徑記錄（`project_source_ref`），分享的專案不透露製作者電腦的資料夾，專案連同原檔一起搬移後仍可開啟。
 
-呼叫：`_now`
+呼叫：`project_source_ref`、`_now`
+
+#### `EditSession.project_source`
+
+```python
+def project_source(project: Path, manifest: dict) -> Path
+```
+
+專案所指的原檔：`source_path` 接在專案檔的資料夾之後（0.1.5 之前存的專案是絕對路徑，接上後不變）。
 
 #### `EditSession.read_project`
 

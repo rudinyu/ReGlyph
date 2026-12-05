@@ -156,9 +156,16 @@ class Server:
     # ------------------------------------------------------------ transport
 
     def send(self, obj: dict) -> None:
-        line = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+        line = json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n"
         with self._out_lock:
-            self._out.write(line + "\n")
+            try:
+                self._out.write(line)
+            except UnicodeEncodeError:
+                # A string taken from a hostile file can hold a lone surrogate (a PDF name with an
+                # invalid UTF-8 byte). The strict UTF-8 pipe refuses it, and the reply, never sent,
+                # left the request waiting for ever. Send it with U+FFFD in its place; the pipe
+                # encoded nothing of this line, so the stream stays in step.
+                self._out.write(line.encode("utf-8", "replace").decode("utf-8"))
             self._out.flush()
 
     def notify(self, method: str, params: P.Model) -> None:
@@ -493,18 +500,20 @@ class Server:
         return P.PathResult(path=s.save_project(Path(p.path)))
 
     def rpc_project_open(self, p: P.ProjectOpenParams, ctx: RequestContext):
+        project = Path(p.path).expanduser()
         try:
-            manifest, records = EditSession.read_project(Path(p.path).expanduser())
+            manifest, records = EditSession.read_project(project)
         except (SessionError, FileNotFoundError) as e:
             raise RpcFailure(ErrorCode.UNSUPPORTED if isinstance(e, SessionError) else ErrorCode.NOT_FOUND,
                              str(e)) from e
-        src = Path(p.source_path or manifest["source_path"]).expanduser().resolve()
+        src = Path(p.source_path).expanduser().resolve() if p.source_path \
+            else EditSession.project_source(project, manifest)
         if not src.exists():
             raise RpcFailure(ErrorCode.SOURCE_CHANGED, f"the original file is missing: {src.name}",
                              {"source_path": str(src), "reason": "missing"})
         info = self.rpc_session_open(P.OpenParams(path=str(src)), ctx)
         d = self._doc(info.doc_id)
-        if not d.key.startswith(manifest["source_sha256"][:16]):
+        if d.key[:16] != manifest["source_sha256"][:16]:
             raise RpcFailure(ErrorCode.SOURCE_CHANGED, f"{src.name} was modified after the project was saved",
                              {"source_path": str(src), "reason": "modified"})
         d, s = self._session(info.doc_id)

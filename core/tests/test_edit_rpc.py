@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import zipfile
 from pathlib import Path
 
 import pymupdf
@@ -110,6 +112,87 @@ def test_project_with_modified_source_is_refused(client, testset, tmp_path):
     src.write_bytes(src.read_bytes() + b"\n% changed\n")
     m = client.call("project.open", path=proj)
     assert m["error"]["code"] == ErrorCode.SOURCE_CHANGED and m["error"]["data"]["reason"] == "modified"
+
+
+def test_project_moved_with_its_source_opens(client, testset, tmp_path):
+    path, ann = testset["truetype_simple"]
+    before = tmp_path / "before"
+    before.mkdir()
+    src = before / "src.pdf"
+    src.write_bytes(path.read_bytes())
+    doc = ok(client.call("session.open", path=str(src)))["doc_id"]
+    x, y = char_point(ann, 0, TOTAL, "3")
+    sel = ok(client.call("edit.select", doc_id=doc, page=0, x=x, y=y))["selection"]
+    ok(client.call("edit.commit", doc_id=doc, selection=sel, text="1,000"))
+    proj = Path(ok(client.call("project.save", doc_id=doc, path=str(before / "p.reglyph")))["path"])
+    ok(client.call("session.close", doc_id=doc))
+    with zipfile.ZipFile(proj) as z:
+        assert json.loads(z.read("manifest.json"))["source_path"] == "src.pdf"
+    after = tmp_path / "after"
+    before.rename(after)  # the folder with both files moves (another machine, a renamed folder)
+    opened = ok(client.call("project.open", path=str(after / "p.reglyph")))
+    assert [e["new_text"] for e in opened["changes"]["history"]["edits"]] == ["NT$ 1,000.00 元"]
+    # the source given explicitly (the "locate the moved file" flow) wins over the manifest
+    m = client.call("project.open", path=str(after / "p.reglyph"), source_path=str(tmp_path / "gone.pdf"))
+    assert m["error"]["code"] == ErrorCode.SOURCE_CHANGED and m["error"]["data"]["reason"] == "missing"
+
+
+def test_project_without_a_valid_source_hash_is_refused(client, testset, tmp_path):
+    """An empty hash used to match every file: a shared project could be pointed at any document."""
+    path, ann = testset["truetype_simple"]
+    src = tmp_path / "src.pdf"
+    src.write_bytes(path.read_bytes())
+    other = tmp_path / "other.pdf"
+    other.write_bytes(path.read_bytes() + b"\n% another document\n")
+    doc = ok(client.call("session.open", path=str(src)))["doc_id"]
+    x, y = char_point(ann, 0, TOTAL, "3")
+    sel = ok(client.call("edit.select", doc_id=doc, page=0, x=x, y=y))["selection"]
+    ok(client.call("edit.commit", doc_id=doc, selection=sel, text="1,000"))
+    proj = ok(client.call("project.save", doc_id=doc, path=str(tmp_path / "p.reglyph")))["path"]
+    with zipfile.ZipFile(proj) as z:
+        manifest, edits = json.loads(z.read("manifest.json")), z.read("edits.jsonl")
+    aimed = dict(manifest, source_path="other.pdf")  # same folder, a different file
+    for bad in ("", "0" * 16, manifest["source_sha256"][:16], "G" * 64, None, 7, [], manifest["source_sha256"].upper()):
+        evil = tmp_path / "evil.reglyph"
+        with zipfile.ZipFile(evil, "w") as z:
+            z.writestr("manifest.json", json.dumps(dict(aimed, source_sha256=bad)))
+            z.writestr("edits.jsonl", edits)
+        m = client.call("project.open", path=str(evil))
+        assert m["error"]["code"] in (ErrorCode.UNSUPPORTED, ErrorCode.SOURCE_CHANGED), (bad, m)
+    gone = {k: v for k, v in aimed.items() if k != "source_sha256"}
+    with zipfile.ZipFile(tmp_path / "evil.reglyph", "w") as z:
+        z.writestr("manifest.json", json.dumps(gone))
+        z.writestr("edits.jsonl", edits)
+    assert client.call("project.open", path=str(tmp_path / "evil.reglyph"))["error"]["code"] == ErrorCode.UNSUPPORTED
+    # the right hash for the wrong file is the "modified" refusal, never an open
+    with zipfile.ZipFile(tmp_path / "evil.reglyph", "w") as z:
+        z.writestr("manifest.json", json.dumps(aimed))
+        z.writestr("edits.jsonl", edits)
+    m = client.call("project.open", path=str(tmp_path / "evil.reglyph"))
+    assert m["error"]["code"] == ErrorCode.SOURCE_CHANGED and m["error"]["data"]["reason"] == "modified"
+    with zipfile.ZipFile(tmp_path / "evil.reglyph", "w") as z:
+        z.writestr("manifest.json", "[1, 2]")
+        z.writestr("edits.jsonl", edits)
+    assert client.call("project.open", path=str(tmp_path / "evil.reglyph"))["error"]["code"] == ErrorCode.UNSUPPORTED
+
+
+def test_a_reply_holding_a_lone_surrogate_is_still_sent(client, tmp_path):
+    """A PDF font name with an invalid UTF-8 byte reached the strict UTF-8 pipe as a lone surrogate:
+    the reply was never written and edit.select waited for ever."""
+    d = pymupdf.open()
+    d.new_page().insert_text((72, 100), "Total 12,345.67", fontsize=14)
+    raw = tmp_path / "raw.pdf"
+    d.save(str(raw), deflate=False, garbage=0)
+    d.close()
+    data = raw.read_bytes()
+    assert b"/BaseFont/Helv" in data
+    bad = tmp_path / "badname.pdf"
+    bad.write_bytes(data.replace(b"/BaseFont/Helv", b"/BaseFont/Hel\xf2"))
+    info = ok(client.call("session.open", path=str(bad)))
+    doc, page_h = info["doc_id"], info["pages"][0]["h"]
+    m = client.call("edit.select", doc_id=doc, page=0, x=76, y=page_h - 100, mode="word", timeout=20)
+    assert "result" in m, m  # answered, not left waiting
+    assert client.call("ping")["result"]["pong"]
 
 
 def test_images_have_no_native_text_selection(client, tmp_path):

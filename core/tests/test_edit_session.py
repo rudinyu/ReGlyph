@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import zipfile
+from pathlib import Path
 
 import pymupdf
 import pypdfium2 as pdfium
@@ -213,6 +214,9 @@ def test_project_round_trip(sess, tmp_path):
         assert set(z.namelist()) == {"manifest.json", "edits.jsonl"}
     manifest, records = EditSession.read_project(p)
     assert manifest["source_sha256"] == sess.source_sha256 and len(records) == 2
+    # the source is named relative to the project file: nothing about this machine's folders
+    assert not Path(manifest["source_path"]).is_absolute() and "\\" not in manifest["source_path"]
+    assert EditSession.project_source(p, manifest) == sess.source
     s2 = EditSession(sess.source, tmp_path / "work2")
     s2.load_records(records)
     t = s2.doc[0].get_text()
@@ -243,3 +247,17 @@ def test_save_as_leaves_the_live_document_editable(sess, tmp_path):
     sess.save_as(tmp_path / "three.pdf")
     with pymupdf.open(str(tmp_path / "three.pdf")) as d:
         assert "NT$ 1,000.00 元" in d[0].get_text() and NS in d.get_xml_metadata()
+
+
+def test_project_source_reference(tmp_path, monkeypatch):
+    from reglyph_core.session.edit_session import project_source_ref
+
+    src = tmp_path / "docs" / "in.pdf"
+    assert project_source_ref(src, tmp_path / "docs") == "in.pdf"
+    assert project_source_ref(src, tmp_path / "projects") == "../docs/in.pdf"
+    # projects saved before 0.1.5 hold an absolute path, which still resolves
+    manifest = {"source_path": str(src)}
+    assert EditSession.project_source(tmp_path / "p.reglyph", manifest) == src
+    # no relative path (another Windows drive): the name alone, found beside the project
+    monkeypatch.setattr("os.path.relpath", lambda *_a: (_ for _ in ()).throw(ValueError("drives")))
+    assert project_source_ref(src, tmp_path) == "in.pdf"
