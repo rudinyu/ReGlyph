@@ -170,6 +170,22 @@ def test_project_without_a_valid_source_hash_is_refused(client, testset, tmp_pat
         z.writestr("edits.jsonl", edits)
     m = client.call("project.open", path=str(tmp_path / "evil.reglyph"))
     assert m["error"]["code"] == ErrorCode.SOURCE_CHANGED and m["error"]["data"]["reason"] == "modified"
+    # the file opened only for that check is closed again: the UI never got its doc_id
+    other_id = ok(client.call("session.open", path=str(other)))["doc_id"]
+    ok(client.call("session.close", doc_id=other_id))
+    m = client.call("project.open", path=str(tmp_path / "evil.reglyph"))
+    assert m["error"]["data"]["reason"] == "modified"
+    assert client.call("view.set_visible", doc_id=other_id, first=0, last=0)["error"]["code"] == ErrorCode.NOT_FOUND
+    # a document the user already had open stays open
+    still = ok(client.call("session.open", path=str(other)))["doc_id"]
+    assert client.call("project.open", path=str(tmp_path / "evil.reglyph"))["error"]["data"]["reason"] == "modified"
+    ok(client.call("view.set_visible", doc_id=still, first=0, last=0))
+    # the cache key's 16-digit prefix right, the rest of the hash wrong: still "modified"
+    with zipfile.ZipFile(tmp_path / "evil.reglyph", "w") as z:
+        z.writestr("manifest.json", json.dumps(dict(manifest, source_sha256=manifest["source_sha256"][:16] + "0" * 48)))
+        z.writestr("edits.jsonl", edits)
+    m = client.call("project.open", path=str(tmp_path / "evil.reglyph"))
+    assert m["error"]["code"] == ErrorCode.SOURCE_CHANGED and m["error"]["data"]["reason"] == "modified", m
     with zipfile.ZipFile(tmp_path / "evil.reglyph", "w") as z:
         z.writestr("manifest.json", "[1, 2]")
         z.writestr("edits.jsonl", edits)
@@ -193,6 +209,19 @@ def test_a_reply_holding_a_lone_surrogate_is_still_sent(client, tmp_path):
     m = client.call("edit.select", doc_id=doc, page=0, x=76, y=page_h - 100, mode="word", timeout=20)
     assert "result" in m, m  # answered, not left waiting
     assert client.call("ping")["result"]["pong"]
+
+
+def test_a_lone_surrogate_is_sent_as_the_replacement_character():
+    import io
+    import threading
+
+    from reglyph_core.rpc.server import Server
+
+    raw = io.BytesIO()
+    out = io.TextIOWrapper(raw, encoding="utf-8", newline="\n")
+    fake = type("S", (), {"_out": out, "_out_lock": threading.Lock()})()
+    Server.send(fake, {"font": "Hel\udcf2", "ok": "é"})
+    assert json.loads(raw.getvalue()) == {"font": "Hel\ufffd", "ok": "é"}
 
 
 def test_save_as_never_overwrites_another_open_document(client, testset, tmp_path):

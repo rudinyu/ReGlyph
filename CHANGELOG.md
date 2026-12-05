@@ -2,6 +2,14 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- The macOS core is packaged with py2bin instead of PyInstaller, the same tool the Windows build uses (ADR 0006). The core folder holds the bundled CPython 3.12 and its packages and is started by a small launcher; the app is larger (about 540 MB against 490 MB).
+- Project files: when the original and the project share no folder but the disk root, or only one above the home folder (a project on a USB stick, the original in your Documents), the project names the original by file name only. The relative path used since 0.1.5 climbed to the top and spelled out the user name and folders.
+- Opening a project whose original does not match no longer leaves that file open in the background, and the whole SHA-256 of the original is compared, not only its first 16 digits.
+- A broken project whose member is encrypted or uses an unknown compression is refused as "not a ReGlyph project" instead of an internal error.
+- A reply holding an invalid character is sent with U+FFFD in its place, as 0.1.5 meant; it was sent as "?".
+
 ## 0.1.5
 
 - Project files (`.reglyph`) name the original file relative to the project file instead of by its absolute path, so a shared project no longer reveals the folders of the computer it was made on, and a project moved together with its original still opens. Projects saved by earlier versions open as before.

@@ -527,7 +527,7 @@ ReGlyph/
 ├── tests/
 │   ├── unit/  integration/  golden/  bench/
 │   └── e2e/                    # 驅動 Tauri 的端對端與截圖測試
-├── packaging/                  # PyInstaller .spec、macOS entitlements
+├── packaging/                  # py2bin 建置腳本、macOS entitlements
 ├── docs/                       # ADR、開發者指南、RPC 文件
 └── tools/check.sh              # 本機檢查，取代雲端 CI（ADR 0001）
 ```
@@ -629,7 +629,7 @@ ReGlyph/
 
 ## 15. 安裝程式與跨平台 CI/CD
 
-**Tauri 的打包工具負責安裝檔與簽章，macOS 的 Python 核心先用 PyInstaller（onedir）打包成 sidecar 再放進去（Windows 改用 ADR 0005 的作法）。macOS 分別建置 arm64 與 x86\_64 兩個安裝檔，而非 universal2。** onedir 啟動快、不會在暫存目錄解壓，防毒軟體誤判較少。sidecar 內的每個可執行檔與動態函式庫都必須先簽章，否則 macOS 公證會失敗，這是此架構最容易卡住的一步，應在第 1 階段就打通。
+**Tauri 的打包工具負責安裝檔與簽章，macOS 的 Python 核心先用 py2bin 組裝成 sidecar 再放進去（ADR 0006；Windows 見 ADR 0005）。macOS 分別建置 arm64 與 x86\_64 兩個安裝檔，而非 universal2。** onedir 啟動快、不會在暫存目錄解壓，防毒軟體誤判較少。sidecar 內的每個可執行檔與動態函式庫都必須先簽章，否則 macOS 公證會失敗，這是此架構最容易卡住的一步，應在第 1 階段就打通。
 
 | 建置目標 | GitHub Actions 執行器 | 安裝檔 | 簽章 |
 | --- | --- | --- | --- |
@@ -647,7 +647,7 @@ GitHub 的 Intel macOS 執行器正逐步淘汰，若已無法使用，可改在
 
 1. **每次推送**：Python（ruff、mypy、pytest）與前端（eslint、tsc、vitest）在三平台矩陣執行；檢查 RPC schema 與自動產生的 TypeScript 型別一致。
 2. **每次合併至主幹**：整合測試、黃金影像測試、效能基準、`license_audit.py`（發現與 AGPL-3.0 不相容的授權即失敗）、端對端截圖測試、產生未簽章的測試安裝檔。
-3. **發行標籤**：PyInstaller 建置 sidecar → 簽章 sidecar → `tauri build` → 簽章與公證 → 乾淨虛擬機安裝冒煙測試（開啟、修改、匯出一份樣本）→ 產生 SBOM（CycloneDX）與第三方授權清單 → 發布到 GitHub Releases，附對應的原始碼壓縮檔（AGPL 要求）。
+3. **發行標籤**：py2bin 組裝 sidecar → 簽章 sidecar → `tauri build` → 簽章與公證 → 乾淨虛擬機安裝冒煙測試（開啟、修改、匯出一份樣本）→ 產生 SBOM（CycloneDX）與第三方授權清單 → 發布到 GitHub Releases，附對應的原始碼壓縮檔（AGPL 要求）。
 4. **模型與字型**：模型轉換在獨立環境（`tools/convert_models/`）執行，鎖定所有相依（含 onnx-graphsurgeon、sympy），並設定 `POLYGRAPHY_AUTOINSTALL_DEPS=0`；否則 paddle2onnx 與 Polygraphy 會在缺少套件時於執行中用 pip 上網安裝（Spike C）。OCR 模型預設內附於安裝檔（約 89 MB），滿足離線要求；Noto CJK 字型包以可選下載或離線擴充包提供。所有下載以 SHA-256 驗證。
 5. **自動更新**：用 Tauri 的 updater 外掛（更新包有簽章驗證）；更新檢查只傳送版本號，可關閉。
 
@@ -673,7 +673,7 @@ Tauri 外殼與前端約 10–15 MB（使用系統 WebView，Windows 10/11 已�
 | Apache-2.0 | 可（與 GPLv3 系列相容，但與 GPLv2 不相容） | PaddleOCR、OpenCV、OpenCC、Tauri（雙授權） |
 | MIT／BSD | 可 | React、fontTools、ONNX Runtime、NumPy、HarfBuzz |
 | SIL OFL 1.1 | 可內附，字型維持自己的 OFL 授權 | 思源／Noto CJK、Inter、Liberation |
-| GPL + 例外條款 | 可 | PyInstaller 啟動程式 |
+| GPL + 例外條款 | 可 | （目前沒有；PyInstaller 啟動程式在 ADR 0006 後已不再附帶） |
 
 ### 字型授權
 

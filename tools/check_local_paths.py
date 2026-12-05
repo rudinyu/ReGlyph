@@ -1,22 +1,18 @@
 #!/usr/bin/env python3
 """Fail when files to be published name the build machine's home or project folder.
 
-    uv run --project core --group packaging python tools/check_local_paths.py PATH...
+    python3 tools/check_local_paths.py PATH...
 
-Looks through folders, .zip and .tar.gz files, and inside PyInstaller
-executables (whose modules are compressed). A DMG is compressed too: check the
-.app it is made from.
+Looks through folders, .zip and .tar.gz files, and the paths compiled into
+Python byte code. A DMG is compressed too: check the .app it is made from.
 """
 
 from __future__ import annotations
 
 import io
-import marshal
 import os
 import sys
 import tarfile
-import tempfile
-import types
 import zipfile
 from pathlib import Path
 
@@ -37,38 +33,6 @@ def needles(folders: list[str]) -> list[bytes]:
     return [f.encode(enc) for f in sorted(forms) for enc in ("utf-8", "utf-16-le")]
 
 
-def _code_paths(code: types.CodeType):
-    yield code.co_filename
-    for c in code.co_consts:
-        if isinstance(c, types.CodeType):
-            yield from _code_paths(c)
-
-
-def _pyinstaller(name: str, path: Path, wanted: list[bytes]):
-    """Compressed members of a PyInstaller executable, when ``path`` is one."""
-    from PyInstaller.archive.readers import ArchiveReadError, CArchiveReader
-
-    try:
-        archive = CArchiveReader(str(path))
-    except ArchiveReadError:
-        return
-    for entry, info in archive.toc.items():
-        if info[-1] == "z":  # the archive of Python modules
-            pyz = archive.open_embedded_archive(entry)
-            for module in pyz.toc:
-                code = pyz.extract(module)
-                if isinstance(code, types.CodeType):
-                    data = "\n".join(_code_paths(code)).encode()
-                    if any(w in data for w in wanted):
-                        yield f"{name}!{module}"
-        else:
-            data = archive.extract(entry)
-            if isinstance(data, types.CodeType):
-                data = marshal.dumps(data)
-            if data and any(w in data for w in wanted):
-                yield f"{name}!{entry}"
-
-
 def _scan(name: str, data: bytes, wanted: list[bytes]):
     if any(w in data for w in wanted):
         yield name
@@ -82,12 +46,6 @@ def _scan(name: str, data: bytes, wanted: list[bytes]):
             for m in t:
                 if m.isfile():
                     yield from _scan(f"{name}!{m.name}", t.extractfile(m).read(), wanted)
-    elif data[:4] in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe") or data[:2] == b"MZ" or data[:4] == b"\x7fELF":
-        if b"MEI\014\013\012\013\016" in data:  # PyInstaller's archive marker
-            with tempfile.TemporaryDirectory() as d:
-                p = Path(d) / "exe"
-                p.write_bytes(data)
-                yield from _pyinstaller(name, p, wanted)
 
 
 def find(paths: list[str], folders: list[str]) -> list[str]:

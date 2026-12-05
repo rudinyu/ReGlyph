@@ -23,7 +23,7 @@
 
 ## packaging/reglyph_core_main.py
 
-PyInstaller entry point of the core: JSON-RPC sidecar without arguments, command line with find / edit / info.
+Entry point of the packaged macOS core (started with the bundled CPython by `packaging/macos/reglyph-core.sh`): JSON-RPC sidecar without arguments, command line with find / edit / info.
 
 Source: [packaging/reglyph_core_main.py](../../../packaging/reglyph_core_main.py)
 
@@ -207,7 +207,7 @@ Calls: `bench_match`, `bench_tile`, `bench_fit`, `server.default_cache_dir`
 
 ## tools/check_local_paths.py
 
-Fails if files to be published name the build machine's home or project folder; looks inside folders, zip, tar.gz and PyInstaller executables.
+Fails if files to be published name the build machine's home or project folder; looks inside folders, zip and tar.gz.
 
 Source: [tools/check_local_paths.py](../../../tools/check_local_paths.py)
 
@@ -227,24 +227,6 @@ def needles(folders: list[str]) -> list[bytes]
 
 Byte forms of the paths.
 
-### `_code_paths`
-
-```python
-def _code_paths(code: types.CodeType)
-```
-
-Walk file names inside code objects.
-
-### `_pyinstaller`
-
-```python
-def _pyinstaller(name: str, path: Path, wanted: list[bytes])
-```
-
-Check compressed members of a PyInstaller executable.
-
-Calls: `_code_paths`
-
 ### `_scan`
 
 ```python
@@ -252,8 +234,6 @@ def _scan(name: str, data: bytes, wanted: list[bytes])
 ```
 
 Recursively check one file's content.
-
-Calls: `_pyinstaller`
 
 ### `find`
 

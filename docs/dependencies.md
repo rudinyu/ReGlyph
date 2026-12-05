@@ -36,7 +36,7 @@
 
 字型索引使用 Python 內建的 sqlite3；字型子集化與輪廓讀取使用既有的 fontTools。
 
-**sidecar 實際打包的內容**（`packaging/reglyph-core.spec`）：只收進核心實際 import 的模組，加上 OCR 模型（行動版偵測、伺服器版辨識與字典）與繁簡字表。排除 PIL、pyyaml、psutil，以及 PyMuPDF wheel 內附的 `pymupdf/layout`（約 49 MB 的版面分析模型）與 `mupdf-devel` 標頭檔。
+**sidecar 實際打包的內容**（`packaging/build_sidecar.sh`，ADR 0006）：以 py2bin 組裝的 CPython 3.12 與鎖定的執行期套件，加上 OCR 模型（行動版偵測、伺服器版辨識與字典）與內建字型。組裝後移除：PyMuPDF wheel 附帶的 `pymupdf/layout` 目錄（約 49 MB 的版面分析模型）、`mupdf-devel` 標頭檔、pymupdf4llm、ONNX Runtime 的 `tools`、`transformers` 與 `quantization`、networkx、psutil、PyYAML 與 tabulate。
 
 **繁簡字表** `core/src/reglyph_core/text/script_tables.json`：由 `tools/gen_script_tables/gen_script_tables.py` 從 OpenCC（Apache-2.0）的 TSCharacters／STCharacters 字典產生，移除兩種書寫系統都使用的字；只用來判定書寫系統與標記 OCR 結果，不做轉換。OpenCC 只在建置時使用，產品不依賴它。
 
@@ -51,14 +51,9 @@
 | charset-normalizer、iniconfig、pluggy、pygments | — | MIT / MIT / MIT / BSD-2-Clause | pytest 與 ReportLab 的相依 |
 | opencc | 1.4.2 | Apache-2.0 | 只用於 `tools/gen_testset` 產生平行的簡體測試文字與量測繁簡互換；產品中的 OpenCC 轉換是預設關閉的選用功能 |
 
-### 打包用（`packaging` 群組，只在建置時使用）
+### 打包用（只在建置時使用）
 
-| 套件 | 版本 | 授權 | 用途 |
-| --- | --- | --- | --- |
-| pyinstaller | 6.22.3 | GPL-2.0-or-later，附 bootloader 例外 | 把核心打包成 onedir sidecar。bootloader 例外允許以任何授權散布打包結果；且 GPL-2.0-or-later 與 AGPL-3.0 相容 |
-| pyinstaller-hooks-contrib | 2026.10 | GPL-2.0-or-later 或 Apache-2.0（依檔案） | PyInstaller 的套件 hook |
-| altgraph、macholib | 0.17.5、1.16.4 | MIT | PyInstaller 的相依（macOS 二進位檔分析） |
-| setuptools | 84.2.1 | MIT | PyInstaller 的相依 |
+macOS 與 Windows 的核心都以 py2bin（python-to-binary 0.9.13，MIT）組裝，由 `packaging/py2bin.sh` 依雜湊取得（ADR 0005、0006）；它列在下方的建置工具，不隨產品發行。
 
 ## ui/（React + TypeScript，pnpm 管理）
 
@@ -132,7 +127,7 @@ pnpm 設定 `allowBuilds: esbuild: false`（`ui/pnpm-workspace.yaml`）：不執
 
 | 工具 | 授權 | 備註 |
 | --- | --- | --- |
-| python-to-binary（py2bin）0.9.13 | MIT | 只用於在 macOS 上組裝 Windows 核心（ADR 0005），雜湊鎖定，不隨產品發行 |
+| python-to-binary（py2bin）0.9.13 | MIT | 組裝 macOS 與 Windows 核心（ADR 0005、0006），雜湊鎖定，不隨產品發行 |
 | cargo-xwin 0.24.2 | MIT | 在 macOS 編譯 Windows 外殼，不隨產品發行；下載的 Windows SDK／CRT 受 Microsoft 授權條款約束 |
 | LLVM、lld 23.1.7（Homebrew） | Apache-2.0 WITH LLVM-exception | 同上 |
 | CPython 3.12.10 embeddable（Windows） | PSF-2.0 | 隨 macOS 建出的 Windows 版散布，授權文字附在 `licenses/` |

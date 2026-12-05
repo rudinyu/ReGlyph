@@ -1,30 +1,81 @@
 #!/usr/bin/env bash
-# Build the ReGlyph core sidecar with PyInstaller (onedir) into packaging/dist/reglyph-core/.
+# Build the ReGlyph core sidecar for macOS into packaging/dist/reglyph-core/.
 #
 #   packaging/build_sidecar.sh            build, then smoke-test it over JSON-RPC
 #
-# Signing (macOS): set REGLYPH_CODESIGN_IDENTITY to a "Developer ID Application: ..."
-# identity to sign every binary with the hardened runtime; without it the files are
-# ad-hoc signed, which runs locally but cannot be notarized.
+# py2bin (pinned by hash, run in a sandbox: packaging/py2bin.sh) puts the uv-managed
+# CPython 3.12 and the locked macOS wheels together; packaging/macos/reglyph-core.sh
+# starts packaging/reglyph_core_main.py with that interpreter.
+#
+# Signing: set REGLYPH_CODESIGN_IDENTITY to a "Developer ID Application: ..." identity
+# to sign every binary with the hardened runtime; without it the files are ad-hoc
+# signed, which runs locally but cannot be notarized.
 set -euo pipefail
-case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*) echo "Windows is built as a portable folder: packaging/build_windows_on_mac.sh (ADR 0005)" >&2; exit 1 ;;
-esac
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if [ "$(uname -s)" != Darwin ]; then
+  echo "the sidecar is built on macOS; Windows is built as a portable folder: packaging/build_windows_on_mac.sh (ADR 0005)" >&2
+  exit 1
+fi
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$ROOT"
 renice -n 10 -p $$ >/dev/null 2>&1 || true
+. packaging/py2bin.sh
 
-PY=python3
-"$PY" tools/fetch_fonts.py  # bundled open fonts, checksum-verified
-rm -rf packaging/build packaging/dist/reglyph-core
-uv run --project core --group packaging --locked pyinstaller packaging/reglyph-core.spec \
-  --noconfirm --clean --log-level WARN \
-  --distpath packaging/dist --workpath packaging/build
+case "$(uname -m)" in
+  arm64) TARGET=darwin-arm64; WHEEL_ARCH=arm64 ;;
+  *) TARGET=darwin-x86_64; WHEEL_ARCH=x86_64 ;;
+esac
+WORK="$ROOT/packaging/build/macos"
+OUT="$ROOT/packaging/dist/reglyph-core"
+rm -rf "$WORK/stage" "$WORK/wheels" "$WORK/frozen" "$OUT"
+mkdir -p "$WORK"/{stage,wheels} "$OUT/models" "$OUT/fonts" packaging/dist/licenses
 
-OUT=packaging/dist/reglyph-core
-if [ "$(uname -s)" = Darwin ]; then
-  packaging/macos/sign_sidecar.sh "$OUT"
-fi
+python3 tools/fetch_fonts.py  # bundled open fonts, checksum-verified
+MODEL_FILES=(PP-OCRv5_mobile_det.onnx PP-OCRv5_server_rec.onnx PP-OCRv5_server_rec.dict.txt)
+for f in "${MODEL_FILES[@]}"; do
+  [ -f "models/$f" ] || { echo "missing models/$f: run tools/convert_models/convert.py first" >&2; exit 1; }
+done
 
-echo "size: $(du -sh "$OUT" | cut -f1)  ($OUT)"
-"$PY" packaging/smoke_sidecar.py "$OUT"
+echo "== locked macOS wheels ($WHEEL_ARCH)"
+uv export --project core --no-dev --no-emit-project --frozen --format requirements-txt --quiet -o "$WORK/req.txt"
+PLATFORMS=()
+for v in 11 12 13 14 15; do PLATFORMS+=(--platform "macosx_${v}_0_$WHEEL_ARCH"); done
+uv run --no-project --python 3.12 --with pip python -m pip download -q -r "$WORK/req.txt" --require-hashes \
+  --only-binary=:all: "${PLATFORMS[@]}" --python-version 3.12 --implementation cp --abi cp312 -d "$WORK/wheels"
+uv build --project core --wheel --quiet -o "$WORK/wheels"
+
+py2bin_prepare "$WORK"
+cp packaging/windows_cross/entry.py "$WORK/stage/"  # what py2bin analyses; the launcher starts the core
+py2bin_run "$WORK" freeze stage/entry.py --source-root stage --dependency-mode none --target "$TARGET" \
+  --wheel-dir wheels --onedir --name reglyph-core -o frozen
+
+echo "== assemble the core folder"
+cp -R "$WORK/frozen/runtime" "$WORK/frozen/site-packages" "$OUT/"
+# Locked dependencies that nothing the core imports loads at run time: PyMuPDF's optional
+# "layout" ML package, C headers and LLM helpers, and ONNX Runtime's model-building tools
+# with what only they import.
+SP="$OUT/site-packages"
+rm -rf "$SP/pymupdf/layout" "$SP/pymupdf/mupdf-devel" "$SP/pymupdf4llm" \
+  "$SP/onnxruntime/tools" "$SP/onnxruntime/transformers" "$SP/onnxruntime/quantization" \
+  "$SP/networkx" "$SP/psutil" "$SP/yaml" "$SP/_yaml" "$SP/tabulate"
+# The interpreter is linked statically: nothing loads libpython, whose install name is this
+# machine's uv folder. The build variables name that folder too; the core never reads them.
+rm -f "$OUT/runtime/lib/libpython3.12.dylib"
+python3 -I - "$OUT/runtime/lib/python3.12" "$PY2BIN_PYHOME" <<'PY'
+import sys
+from pathlib import Path
+for f in Path(sys.argv[1]).glob("_sysconfigdata_*.py"):
+    f.write_text(f.read_text("utf-8").replace(sys.argv[2], "/reglyph-core/runtime"), "utf-8")
+PY
+cp packaging/reglyph_core_main.py "$OUT/"
+install -m 755 packaging/macos/reglyph-core.sh "$OUT/reglyph-core"
+cp "${MODEL_FILES[@]/#/models/}" "$OUT/models/"
+cp fonts/bundled/* "$OUT/fonts/"
+cp "$OUT/runtime/lib/python3.12/LICENSE.txt" packaging/dist/licenses/PYTHON-LICENSE.txt
+# Compiled ahead: the signed app is read-only, and the launcher never writes byte code.
+# unchecked-hash: copying changes file times; -s: paths recorded from the core folder, not this machine's
+"$OUT/runtime/bin/python3" -I -m compileall -q -f -j 0 -s "$ROOT/packaging/dist" --invalidation-mode unchecked-hash \
+  "$OUT/site-packages" "$OUT/reglyph_core_main.py" "$OUT/runtime/lib/python3.12" >/dev/null || true
+
+packaging/macos/sign_sidecar.sh "$OUT"
+echo "core: $OUT ($(du -sh "$OUT" | cut -f1), CPython $("$OUT/runtime/bin/python3" -I -c 'import platform; print(platform.python_version())'))"
+python3 packaging/smoke_sidecar.py "$OUT"

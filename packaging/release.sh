@@ -91,7 +91,7 @@ echo "== source and notices"
 git archive --format=tar.gz --prefix="ReGlyph-$VERSION/" -o "$OUT/ReGlyph-$VERSION-source.tar.gz" HEAD
 cp LICENSE THIRD_PARTY_NOTICES.md packaging/dist/licenses/THIRD_PARTY_LICENSES.txt "$OUT/"
 # nothing published may name this machine's folders (the app was checked as it was built)
-uv run --project core --group packaging --locked python tools/check_local_paths.py \
+python3 tools/check_local_paths.py \
   "$OUT/ReGlyph-$VERSION-source.tar.gz" "$OUT/ReGlyph-$VERSION.cdx.json" "$OUT/THIRD_PARTY_LICENSES.txt"
 (cd "$OUT" && find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS)
 

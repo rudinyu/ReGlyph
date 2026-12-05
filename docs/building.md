@@ -51,9 +51,9 @@ Windows 只有 x64，交叉建置也是。macOS 建置的是執行它的那台 M
 packaging/build_app.sh
 ```
 
-腳本依序：下載內建字型、用 PyInstaller 把 Python 核心凍結成 sidecar 並以 JSON-RPC 做冒煙測試、建置介面與 Tauri 外殼、簽章、檢查簽章，並檢查沒有任何檔案含你的家目錄路徑。
+腳本依序：下載內建字型、用 py2bin 組裝 Python 核心（內附的 CPython 加上鎖定的 macOS wheel；ADR 0006）並以 JSON-RPC 做冒煙測試、建置介面與 Tauri 外殼、簽章、檢查簽章，並檢查沒有任何檔案含你的家目錄路徑。
 
-App 在 `src-tauri/target/release/bundle/macos/ReGlyph.app`（約 490 MB）。用 `open src-tauri/target/release/bundle/macos/ReGlyph.app` 啟動。
+App 在 `src-tauri/target/release/bundle/macos/ReGlyph.app`（約 540 MB）。用 `open src-tauri/target/release/bundle/macos/ReGlyph.app` 啟動。
 
 沒有簽章身分時使用 ad-hoc 簽章：可在建置它的 Mac 上執行，但其他電腦會被 Gatekeeper 擋下。要用 Developer ID 憑證簽章，先設定身分；外殼與 sidecar 裡每個二進位檔都會以強化執行階段簽署：
 
@@ -118,17 +118,17 @@ packaging/build_windows_on_mac.sh
 
 ### py2bin（不用手動安裝）
 
-[py2bin](https://pypi.org/project/python-to-binary/)（PyPI 套件名稱 `python-to-binary`，MIT）負責組裝 Windows 核心：把 python.org 的嵌入式 CPython 與鎖定的 Windows wheel 組合起來。它只是建置工具，不隨產品發行。
+[py2bin](https://pypi.org/project/python-to-binary/)（PyPI 套件名稱 `python-to-binary`，MIT）負責兩個平台的核心組裝：Windows 版把 python.org 的嵌入式 CPython 與鎖定的 Windows wheel 組合起來，macOS 版則是 uv 管理的 CPython 加上鎖定的 macOS wheel（ADR 0006）。它只是建置工具，不隨產品發行。
 
-你不需要自己安裝。`build_windows_on_mac.sh` 與容器腳本每次執行都會自動處理：
+你不需要自己安裝。`build_sidecar.sh`（macOS）、`build_windows_on_mac.sh` 與容器腳本每次執行都會經由 `packaging/py2bin.sh` 自動處理：
 
 1. 從 PyPI 下載 `python_to_binary-0.9.13`，只用這個版本；
 2. 用腳本內固定的 SHA-256（`PY2BIN_SHA`）驗證，不符就停止；
 3. 解開到建置資料夾，並用 uv 管理的 Python 3.12 執行（由 `uv` 安裝，見共同步驟）。在 macOS 上它在 `sandbox-exec` 內執行，只能讀取該直譯器與建置資料夾、只能寫入建置資料夾；在容器裡則以容器為界線。
 
-它只動建置資料夾：不會寫進你的 site-packages、`PATH` 或家目錄。需要網路：在 Mac 上直接執行 `build_windows_on_mac.sh` 時，之後會重用 `packaging/build/windows/` 裡已驗證的下載；容器每次都從一份新的原始碼副本開始建置，所以每次都會重新下載 py2bin。想手動試用：`uv run --no-project --python 3.12 --with python-to-binary==0.9.13 py2bin --help`；手動安裝不會做雜湊驗證，也不是建置使用的方式。
+它只動建置資料夾：不會寫進你的 site-packages、`PATH` 或家目錄。需要網路：在 Mac 上，`build_sidecar.sh` 與 `build_windows_on_mac.sh` 之後會重用 `packaging/build/macos/` 與 `packaging/build/windows/` 裡已驗證的下載；容器每次都從一份新的原始碼副本開始建置，所以每次都會重新下載 py2bin。想手動試用：`uv run --no-project --python 3.12 --with python-to-binary==0.9.13 py2bin --help`；手動安裝不會做雜湊驗證，也不是建置使用的方式。
 
-要更新版本，先審查新版，再同時修改 `packaging/build_windows_on_mac.sh` 內的 `PY2BIN_VERSION` 與 `PY2BIN_SHA`（ADR 0005）。
+要更新版本，先審查新版，再同時修改 `packaging/py2bin.sh` 內的 `PY2BIN_VERSION` 與 `PY2BIN_SHA`（ADR 0005、0006）。
 
 ### 執行與測試成品
 
@@ -144,5 +144,5 @@ Mac 無法執行它，所以要在 Windows 上測：
 
 - `missing models/…`：做上面的 OCR 模型步驟。
 - Windows 建置出現關於 `libcmt.lib` 或 `libvcruntime.lib` 的連結器警告 `LNK4099`：無害。Microsoft 的函式庫指向你機器上沒有的除錯符號，而且發行版外殼本來就已移除符號。
-- `check_local_paths: … name a build folder`：即將發布的檔案含有你的家目錄或專案資料夾路徑。建置會刻意停止，不要發布那份產物。Rust 路徑由 `packaging/remap_paths.sh` 處理，檢查也會讀進 zip 與 PyInstaller 封裝裡面。
+- `check_local_paths: … name a build folder`：即將發布的檔案含有你的家目錄或專案資料夾路徑。建置會刻意停止，不要發布那份產物。Rust 路徑由 `packaging/remap_paths.sh` 處理，檢查也會讀進 zip 與 tar 封裝裡面。
 - `run this on macOS, or … through packaging/build_windows_in_docker.sh`：`build_windows_on_mac.sh` 拒絕其他主機。改用容器腳本。

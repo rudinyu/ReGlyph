@@ -42,14 +42,24 @@ MAX_EDITS_BYTES = 128 << 20
 PROJECT_SUFFIX = ".reglyph"
 
 
-def project_source_ref(source: Path, project_dir: Path) -> str:
+def project_source_ref(source: Path, project_dir: Path, home: Path | None = None) -> str:
     """How a project file names its source: a path relative to the project's
-    folder, with "/" separators on every platform; only the file name when no
-    relative path exists (another Windows drive)."""
+    folder, with "/" separators on every platform. Only the file name when no
+    relative path exists (another Windows drive), or when the relative path
+    would have to name folders above both files: their only common folder is
+    the root of the disk, or lies above the home folder that holds the source.
+    Such a path climbs to the top and spells out the user name and folders the
+    project promises not to reveal."""
+    src, proj = Path(source).resolve(), Path(project_dir).resolve()
+    home = Path(home if home is not None else Path.home()).resolve()
     try:
-        rel = os.path.relpath(Path(source).resolve(), Path(project_dir).resolve())
+        rel = os.path.relpath(src, proj)
+        common = Path(os.path.commonpath([src, proj]))
     except ValueError:
-        return Path(source).name
+        return src.name
+    above_home = src.is_relative_to(home) and common != home and home.is_relative_to(common)
+    if common == Path(common.anchor) or above_home:
+        return src.name
     return Path(rel).as_posix()
 
 
@@ -927,7 +937,9 @@ class EditSession:
             with zipfile.ZipFile(path) as z:
                 manifest = json.loads(_read_member(z, "manifest.json", MAX_MANIFEST_BYTES))
                 lines = _read_member(z, "edits.jsonl", MAX_EDITS_BYTES).decode("utf-8").splitlines()
-        except (zipfile.BadZipFile, KeyError, ValueError, RecursionError, OSError) as e:
+        # RuntimeError: an encrypted member; NotImplementedError: a compression zipfile does not know
+        except (zipfile.BadZipFile, KeyError, ValueError, RecursionError, OSError, RuntimeError,
+                NotImplementedError) as e:
             raise SessionError("unsupported", f"not a ReGlyph project: {type(e).__name__}: {e}") from e
         if not isinstance(manifest, dict):
             raise SessionError("unsupported", "not a ReGlyph project: the manifest is not an object")

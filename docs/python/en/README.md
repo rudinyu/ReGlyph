@@ -109,12 +109,12 @@ Covers all 100 Python files in the repository: 959 functions and methods and 157
 
 | File | Purpose |
 | --- | --- |
-| [`packaging/reglyph_core_main.py`](tools.md#packagingreglyph_core_mainpy) | PyInstaller entry point of the core: JSON-RPC sidecar without arguments, command line with find / edit / info. |
+| [`packaging/reglyph_core_main.py`](tools.md#packagingreglyph_core_mainpy) | Entry point of the packaged macOS core (started with the bundled CPython by `packaging/macos/reglyph-core.sh`): JSON-RPC sidecar without arguments, command line with find / edit / info. |
 | [`packaging/smoke_sidecar.py`](tools.md#packagingsmoke_sidecarpy) | Smoke test of a built sidecar: open a generated PDF, render a tile, check OCR and fonts, exit cleanly. Standard library only. |
 | [`packaging/windows_cross/entry.py`](tools.md#packagingwindows_crossentrypy) | Empty file for py2bin to analyse; real startup is in sitecustomize.py. |
 | [`packaging/windows_cross/sitecustomize.py`](tools.md#packagingwindows_crosssitecustomizepy) | Starts the core in the Windows folder assembled on macOS (ADR 0005): the embedded Python imports this at startup; worker processes stay ordinary Python. |
 | [`tools/bench.py`](tools.md#toolsbenchpy) | Performance benchmark of the core's hot paths (tile rendering, inverse rendering, Chinese and Latin font matching); can store a per-machine baseline; exit 3 if more than 15 % slower. |
-| [`tools/check_local_paths.py`](tools.md#toolscheck_local_pathspy) | Fails if files to be published name the build machine's home or project folder; looks inside folders, zip, tar.gz and PyInstaller executables. |
+| [`tools/check_local_paths.py`](tools.md#toolscheck_local_pathspy) | Fails if files to be published name the build machine's home or project folder; looks inside folders, zip and tar.gz. |
 | [`tools/convert_models/convert.py`](tools.md#toolsconvert_modelsconvertpy) | Build time: download PP-OCRv5 Paddle models and convert to ONNX, writing a manifest (source, revision, SHA-256, licence). |
 | [`tools/convert_models/verify.py`](tools.md#toolsconvert_modelsverifypy) | Script (no functions): compares Paddle and ONNX outputs on random inputs. |
 | [`tools/fetch_fonts.py`](tools.md#toolsfetch_fontspy) | Downloads the open-licensed bundled fonts into `fonts/bundled/`, verified against SHA-256 pinned in the manifest. |
