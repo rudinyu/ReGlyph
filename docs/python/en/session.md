@@ -572,7 +572,7 @@ Calls: `project_source_ref`, `_now`
 def project_source(project: Path, manifest: dict) -> Path
 ```
 
-The source file a project names: its `source_path` joined to the project's folder (absolute in projects saved before 0.1.5, which join unchanged).
+The source file a project names: its `source_path` joined to the project's folder (absolute in projects saved before 0.1.6, which join unchanged).
 
 #### `EditSession.read_project`
 
