@@ -263,6 +263,24 @@ def test_project_source_reference(tmp_path, monkeypatch):
     assert project_source_ref(src, tmp_path) == "in.pdf"
 
 
+def test_project_source_reference_never_names_folders_above_both_files(tmp_path):
+    """A relative path that climbs to the top spells out the user name and folders."""
+    from reglyph_core.session.edit_session import project_source_ref
+
+    home = tmp_path / "Users" / "alice"
+    src = home / "Documents" / "q.pdf"
+    # within the home folder the path stays relative: nothing above home is named
+    assert project_source_ref(src, home / "Desktop", home=home) == "../Documents/q.pdf"
+    assert project_source_ref(src, home / "Documents" / "projects", home=home) == "../q.pdf"
+    # the only common folder is above home: "../../alice/Documents/q.pdf" would name the user
+    assert project_source_ref(src, tmp_path / "Users" / "bob", home=home) == "q.pdf"
+    assert project_source_ref(src, tmp_path / "Volumes" / "USB", home=home) == "q.pdf"
+    # the only common folder is the root of the disk
+    assert project_source_ref(Path("/private/tmp/q.pdf"), Path("/Volumes/USB"), home=home) == "q.pdf"
+    # outside any home folder, a shared parent is fine
+    assert project_source_ref(tmp_path / "a" / "q.pdf", tmp_path / "b", home=home) == "../a/q.pdf"
+
+
 def _project(tmp_path, manifest_bytes, edits_bytes, name="p.reglyph"):
     p = tmp_path / name
     with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as z:
@@ -288,6 +306,14 @@ def test_project_reading_is_bounded_and_malformed_records_are_named(sess, tmp_pa
         assert proj.stat().st_size < 1 << 20
         with pytest.raises(SessionError, match="larger than"):
             EditSession.read_project(proj)
+    # a member whose compression zipfile does not know (or an encrypted one) is "not a project"
+    odd = bytearray(_project(tmp_path, manifest, edits, "odd.reglyph").read_bytes())
+    for sig, at in ((b"PK\x03\x04", 8), (b"PK\x01\x02", 10)):
+        i = odd.find(sig)
+        odd[i + at:i + at + 2] = (99).to_bytes(2, "little")
+    (tmp_path / "odd.reglyph").write_bytes(bytes(odd))
+    with pytest.raises(SessionError, match="not a ReGlyph project: NotImplementedError"):
+        EditSession.read_project(tmp_path / "odd.reglyph")
     row = json.loads(edits.decode().splitlines()[0])
     for n, bad in enumerate(["[]", "null", "12", '{"id": 1}', "{", json.dumps({**row, "page": {"x": 1}}) + " x"]):
         with pytest.raises(SessionError, match="edit record 1 is malformed|not a ReGlyph project"):

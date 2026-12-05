@@ -45,6 +45,7 @@ from .protocol import ErrorCode, RpcFailure
 # (REGLYPH_CACHE_DIR) can sit beside other files; nothing else in them is the core's to delete.
 _WORK_FILE = re.compile(r"w[0-9a-f]+_\d+\.(pdf|png)")
 _PREVIEW_FILE = re.compile(r"preview_[0-9a-f]{12}\.png")
+_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 def default_cache_dir() -> Path:
@@ -173,7 +174,7 @@ class Server:
                 # invalid UTF-8 byte). The strict UTF-8 pipe refuses it, and the reply, never sent,
                 # left the request waiting for ever. Send it with U+FFFD in its place; the pipe
                 # encoded nothing of this line, so the stream stays in step.
-                self._out.write(line.encode("utf-8", "replace").decode("utf-8"))
+                self._out.write(_SURROGATE.sub("\ufffd", line))
             self._out.flush()
 
     def notify(self, method: str, params: P.Model) -> None:
@@ -542,12 +543,24 @@ class Server:
         if not src.exists():
             raise RpcFailure(ErrorCode.SOURCE_CHANGED, f"the original file is missing: {src.name}",
                              {"source_path": str(src), "reason": "missing"})
+        with self._cv:
+            open_before = set(self.docs)
         info = self.rpc_session_open(P.OpenParams(path=str(src)), ctx)
+        modified = RpcFailure(ErrorCode.SOURCE_CHANGED, f"{src.name} was modified after the project was saved",
+                              {"source_path": str(src), "reason": "modified"})
+
+        def refuse() -> RpcFailure:
+            # the UI never learns this doc_id: a file opened only for the check must not stay open
+            if info.doc_id not in open_before:
+                self.rpc_session_close(None, P.DocParams(doc_id=info.doc_id))
+            return modified
+
         d = self._doc(info.doc_id)
         if d.key[:16] != manifest["source_sha256"][:16]:
-            raise RpcFailure(ErrorCode.SOURCE_CHANGED, f"{src.name} was modified after the project was saved",
-                             {"source_path": str(src), "reason": "modified"})
+            raise refuse()
         d, s = self._session(info.doc_id)
+        if s.source_sha256 != manifest["source_sha256"]:  # the whole hash, not only the cache key's prefix
+            raise refuse()
         rep = s.load_records(records, manifest.get("signature_warning_acknowledged", False))
         return P.ProjectOpened(info=info, changes=self._changes(d, s, rep.page_revs))
 
