@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.5
 
 - Project files (`.reglyph`) name the original file relative to the project file instead of by its absolute path, so a shared project no longer reveals the folders of the computer it was made on, and a project moved together with its original still opens. Projects saved by earlier versions open as before.
 - Project files: a `.reglyph` whose recorded hash of the original is missing, empty or malformed is refused. An empty hash used to match every file, so a shared project could be pointed at any other document on the computer.
