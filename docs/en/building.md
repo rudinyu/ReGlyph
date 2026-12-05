@@ -76,7 +76,7 @@ Run it on a clean working tree (the source archive is made from git; `--allow-di
 - `ReGlyph-X.Y.Z.cdx.json` (SBOM), `LICENSE`, `THIRD_PARTY_NOTICES.md`, `THIRD_PARTY_LICENSES.txt`
 - `SHA256SUMS`
 
-The DMG is notarized and stapled when credentials are set, and the step is skipped otherwise. Use either a keychain profile made once with `xcrun notarytool store-credentials` and named in `REGLYPH_NOTARY_PROFILE`, or `APPLE_ID`, `APPLE_PASSWORD` (an app-specific password) and `APPLE_TEAM_ID`. Notarization also needs `APPLE_SIGNING_IDENTITY`. Nothing is uploaded; publish the folder yourself (see [packaging](packaging.md), "Releasing").
+The DMG is notarized and stapled when credentials are set, and the step is skipped otherwise. Use either a keychain profile made once with `xcrun notarytool store-credentials` and named in `REGLYPH_NOTARY_PROFILE`, or `APPLE_ID`, `APPLE_PASSWORD` (an app-specific password) and `APPLE_TEAM_ID`. Notarization also needs `APPLE_SIGNING_IDENTITY`; nothing checks this, so if the notary credentials are set without it, Apple rejects the ad-hoc-signed DMG and `release.sh` stops before writing the source archive and `SHA256SUMS`. Nothing is uploaded; publish the folder yourself (see [packaging](packaging.md), "Releasing").
 
 ## Windows
 
@@ -126,7 +126,7 @@ You do not install it. `build_windows_on_mac.sh` and the container script do it 
 2. check its SHA-256 against the value pinned in the script (`PY2BIN_SHA`), and stop if it differs;
 3. unpack it into the build folder and run it with the uv-managed Python 3.12 (`uv` installs that Python; see the shared steps). On macOS it runs under `sandbox-exec`, allowed to read only that interpreter and the build folder and to write only the build folder; in the container the container is the boundary.
 
-Only the build folder is touched: nothing goes into your site-packages, `PATH` or home folder. It needs network access the first time; later runs reuse the verified download. To try it by hand, run `uv run --no-project --python 3.12 --with python-to-binary==0.9.13 py2bin --help`; a hand install is not hash-checked and is not what the build uses.
+Only the build folder is touched: nothing goes into your site-packages, `PATH` or home folder. It needs network access: `build_windows_on_mac.sh` on a Mac reuses the verified download in `packaging/build/windows/` on later runs, but the container starts each build from a fresh copy of the source, so it downloads py2bin every time. To try it by hand, run `uv run --no-project --python 3.12 --with python-to-binary==0.9.13 py2bin --help`; a hand install is not hash-checked and is not what the build uses.
 
 To update the version, review the new release, then change `PY2BIN_VERSION` and `PY2BIN_SHA` in `packaging/build_windows_on_mac.sh` together (ADR 0005).
 
@@ -135,7 +135,7 @@ To update the version, review the new release, then change `PY2BIN_VERSION` and 
 A Mac cannot run it, so test it on Windows:
 
 1. Unzip the whole archive (run nothing from inside the zip) and start `ReGlyph\reglyph.exe`. The Microsoft Edge WebView2 Runtime must be installed; the app says so if it is missing. The build is not signed, so SmartScreen warns.
-2. To start the core alone: `python packaging\smoke_sidecar.py ReGlyph\reglyph-core`. It opens a page and renders it.
+2. To start the core alone: the script is not in the zip, so this needs a ReGlyph source checkout and Python 3 on the Windows PC. From the checkout, run `python packaging\smoke_sidecar.py <unzipped folder>\ReGlyph\reglyph-core`. It opens a page and renders it.
 3. To test on a GitHub Windows machine without owning one: attach the zip to a draft release, then run `gh workflow run windows-release-check.yml -f tag=vX.Y.Z`. It downloads that zip, starts the core and the app, and fails if either does not start. Publish only if it passes, and delete a draft you made only for the check.
 
 The `windows` workflow (Actions page, or a push to the `build/windows` branch) builds the folder on a macOS runner and tests it on a Windows runner, without a container.

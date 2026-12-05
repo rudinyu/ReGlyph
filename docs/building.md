@@ -76,7 +76,7 @@ packaging/release.sh
 - `ReGlyph-X.Y.Z.cdx.json`（SBOM）、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`THIRD_PARTY_LICENSES.txt`
 - `SHA256SUMS`
 
-設定了憑證時，DMG 會公證並釘上憑單，沒有就略過這一步。憑證二選一：用 `xcrun notarytool store-credentials` 建立一次的鑰匙圈設定檔，並把名稱放在 `REGLYPH_NOTARY_PROFILE`；或設定 `APPLE_ID`、`APPLE_PASSWORD`（App 專用密碼）與 `APPLE_TEAM_ID`。公證也需要 `APPLE_SIGNING_IDENTITY`。腳本不會上傳任何東西，請自行發布該資料夾（見[打包文件](packaging.md)的「發布」）。
+設定了憑證時，DMG 會公證並釘上憑單，沒有就略過這一步。憑證二選一：用 `xcrun notarytool store-credentials` 建立一次的鑰匙圈設定檔，並把名稱放在 `REGLYPH_NOTARY_PROFILE`；或設定 `APPLE_ID`、`APPLE_PASSWORD`（App 專用密碼）與 `APPLE_TEAM_ID`。公證也需要 `APPLE_SIGNING_IDENTITY`；腳本不會檢查，若設定了公證憑證卻沒有簽章身分，Apple 會拒絕 ad-hoc 簽章的 DMG，`release.sh` 會在寫出原始碼壓縮檔與 `SHA256SUMS` 之前停止。腳本不會上傳任何東西，請自行發布該資料夾（見[打包文件](packaging.md)的「發布」）。
 
 ## Windows
 
@@ -126,7 +126,7 @@ packaging/build_windows_on_mac.sh
 2. 用腳本內固定的 SHA-256（`PY2BIN_SHA`）驗證，不符就停止；
 3. 解開到建置資料夾，並用 uv 管理的 Python 3.12 執行（由 `uv` 安裝，見共同步驟）。在 macOS 上它在 `sandbox-exec` 內執行，只能讀取該直譯器與建置資料夾、只能寫入建置資料夾；在容器裡則以容器為界線。
 
-它只動建置資料夾：不會寫進你的 site-packages、`PATH` 或家目錄。第一次需要網路，之後會重用已驗證的下載。想手動試用：`uv run --no-project --python 3.12 --with python-to-binary==0.9.13 py2bin --help`；手動安裝不會做雜湊驗證，也不是建置使用的方式。
+它只動建置資料夾：不會寫進你的 site-packages、`PATH` 或家目錄。需要網路：在 Mac 上直接執行 `build_windows_on_mac.sh` 時，之後會重用 `packaging/build/windows/` 裡已驗證的下載；容器每次都從一份新的原始碼副本開始建置，所以每次都會重新下載 py2bin。想手動試用：`uv run --no-project --python 3.12 --with python-to-binary==0.9.13 py2bin --help`；手動安裝不會做雜湊驗證，也不是建置使用的方式。
 
 要更新版本，先審查新版，再同時修改 `packaging/build_windows_on_mac.sh` 內的 `PY2BIN_VERSION` 與 `PY2BIN_SHA`（ADR 0005）。
 
@@ -135,7 +135,7 @@ packaging/build_windows_on_mac.sh
 Mac 無法執行它，所以要在 Windows 上測：
 
 1. 把整個壓縮檔解壓縮（不要在 zip 裡面直接執行），再啟動 `ReGlyph\reglyph.exe`。系統需要安裝 Microsoft Edge WebView2 執行階段，缺少時程式會說明。這個建置沒有簽章，SmartScreen 會警告。
-2. 只啟動核心：`python packaging\smoke_sidecar.py ReGlyph\reglyph-core`。它會開啟一頁並渲染。
+2. 只啟動核心：這個腳本不在 zip 裡，所以 Windows 電腦上需要一份 ReGlyph 原始碼與 Python 3。在原始碼資料夾執行 `python packaging\smoke_sidecar.py <解壓縮的資料夾>\ReGlyph\reglyph-core`。它會開啟一頁並渲染。
 3. 沒有 Windows 電腦時，可在 GitHub 的 Windows 主機上測：把 zip 附到 draft release，再執行 `gh workflow run windows-release-check.yml -f tag=vX.Y.Z`。它會下載該 zip，啟動核心與程式，任何一個起不來就失敗。通過才公開；只為了檢查而建的 draft 用完請刪除。
 
 `windows` 工作流程（Actions 頁手動執行，或推送到 `build/windows` 分支）在 macOS 執行器上建置資料夾、在 Windows 執行器上測試，不使用容器。
