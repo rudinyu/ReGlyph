@@ -195,6 +195,47 @@ def test_a_reply_holding_a_lone_surrogate_is_still_sent(client, tmp_path):
     assert client.call("ping")["result"]["pong"]
 
 
+def test_save_as_never_overwrites_another_open_document(client, testset, tmp_path):
+    path, ann = testset["truetype_simple"]
+    a, b = tmp_path / "a.pdf", tmp_path / "b.pdf"
+    a.write_bytes(path.read_bytes())
+    b.write_bytes(path.read_bytes() + b"\n% the other document\n")
+    doc_a = ok(client.call("session.open", path=str(a)))["doc_id"]
+    ok(client.call("session.open", path=str(b)))
+    x, y = char_point(ann, 0, TOTAL, "3")
+    sel = ok(client.call("edit.select", doc_id=doc_a, page=0, x=x, y=y))["selection"]
+    ok(client.call("edit.commit", doc_id=doc_a, selection=sel, text="1,000"))
+    before = b.read_bytes()
+    link = tmp_path / "link.pdf"
+    link.symlink_to(b)
+    for target in (b, tmp_path / "x" / ".." / "b.pdf", link):
+        m = client.call("session.save_as", doc_id=doc_a, path=str(target))
+        assert m["error"]["code"] == ErrorCode.REFUSED, m
+    assert b.read_bytes() == before
+    assert ok(client.call("session.save_as", doc_id=doc_a, path=str(tmp_path / "fine.pdf")))["edits"] == 1
+
+
+def test_startup_deletes_only_the_cores_own_leftovers(tmp_path):
+    """REGLYPH_CACHE_DIR may sit beside the user's own files; a folder inside work/ stopped the core."""
+    (tmp_path / "work").mkdir()
+    (tmp_path / "previews").mkdir()
+    mine = [tmp_path / "work" / "w7f3a_12.pdf", tmp_path / "work" / "w7f3a_3.png",
+            tmp_path / "previews" / "preview_0123456789ab.png"]
+    theirs = [tmp_path / "work" / "notes.txt", tmp_path / "work" / "thesis.pdf", tmp_path / "previews" / "photo.png"]
+    for f in mine + theirs:
+        f.write_bytes(b"x")
+    (tmp_path / "work" / "folder").mkdir()
+    (tmp_path / "work" / "folder" / "inside.txt").write_bytes(b"x")
+    c = Client(tmp_path / "cache")
+    try:
+        assert c.wait(lambda m: m.get("method") == "core.ready", 30)
+        assert c.call("ping")["result"]["pong"]
+    finally:
+        c.close()
+    assert not any(f.exists() for f in mine)
+    assert all(f.exists() for f in theirs) and (tmp_path / "work" / "folder" / "inside.txt").exists()
+
+
 def test_images_have_no_native_text_selection(client, tmp_path):
     # image text is selected through OCR (ocr.at) and edited with raster.* (phase 6)
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 50, 50), False)

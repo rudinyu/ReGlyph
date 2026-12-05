@@ -20,6 +20,7 @@ import json
 import math
 import multiprocessing as mp
 import os
+import re
 import sys
 import threading
 import time
@@ -38,6 +39,12 @@ from ..workers.tile_cache import TileCache
 from ..workers.tiles import TileSpec, render_tile, warm
 from . import protocol as P
 from .protocol import ErrorCode, RpcFailure
+
+
+# The files the core writes into its work and preview folders. A cache folder chosen by the user
+# (REGLYPH_CACHE_DIR) can sit beside other files; nothing else in them is the core's to delete.
+_WORK_FILE = re.compile(r"w[0-9a-f]+_\d+\.(pdf|png)")
+_PREVIEW_FILE = re.compile(r"preview_[0-9a-f]{12}\.png")
 
 
 def default_cache_dir() -> Path:
@@ -133,10 +140,11 @@ class Server:
         self._ocr_warm_future: cf.Future | None = None
         self.work_dir = root.parent / "work"
         self.preview_dir = root.parent / "previews"
-        for dd in (self.work_dir, self.preview_dir):
+        for dd, mine in ((self.work_dir, _WORK_FILE), (self.preview_dir, _PREVIEW_FILE)):
             dd.mkdir(parents=True, exist_ok=True)
-            for f in dd.iterdir():  # leftovers of a previous run
-                f.unlink(missing_ok=True)
+            for f in dd.iterdir():  # leftovers of a previous run: only files the core itself names
+                if mine.fullmatch(f.name) and f.is_file() and not f.is_symlink():
+                    f.unlink(missing_ok=True)
         self.n_workers = workers or default_render_workers()
         self.pool = cf.ProcessPoolExecutor(max_workers=self.n_workers, mp_context=mp.get_context("spawn"),
                                            initializer=_worker_init)
@@ -504,6 +512,15 @@ class Server:
 
     def rpc_session_save_as(self, p: P.SaveAsParams, ctx: RequestContext):
         d, s = self._session(p.doc_id)
+        # The session refuses its own original; the other open documents' originals are
+        # ReGlyph's to protect as well.
+        target = Path(p.path).expanduser().resolve()
+        with self._cv:
+            others = [Path(o.path) for o in self.docs.values() if o is not d]
+        for src in others:
+            if src.resolve() == target or (target.exists() and src.exists() and target.samefile(src)):
+                raise RpcFailure(ErrorCode.REFUSED,
+                                 f"{src.name} is open in ReGlyph; ReGlyph never overwrites an open document")
         try:
             return P.ExportReport(**s.save_as(Path(p.path), p.xmp))
         except SessionError as e:

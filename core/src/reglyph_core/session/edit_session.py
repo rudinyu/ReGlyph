@@ -35,6 +35,10 @@ from .xmp import add_edit_record
 
 PROJECT_FORMAT = 1
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+# A project holds a small manifest and one line per edit. Reading is capped, whatever the
+# archive declares: a few kilobytes of deflate can inflate to gigabytes.
+MAX_MANIFEST_BYTES = 1 << 20
+MAX_EDITS_BYTES = 128 << 20
 PROJECT_SUFFIX = ".reglyph"
 
 
@@ -47,6 +51,15 @@ def project_source_ref(source: Path, project_dir: Path) -> str:
     except ValueError:
         return Path(source).name
     return Path(rel).as_posix()
+
+
+def _read_member(z: zipfile.ZipFile, name: str, limit: int) -> bytes:
+    """One archive member, never more than ``limit`` bytes of it in memory."""
+    with z.open(name) as f:
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{name} is larger than {limit // (1 << 20)} MB")
+    return data
 
 
 class SessionError(Exception):
@@ -912,10 +925,10 @@ class EditSession:
     def read_project(path: Path) -> tuple[dict, list[EditRecord]]:
         try:
             with zipfile.ZipFile(path) as z:
-                manifest = json.loads(z.read("manifest.json"))
-                lines = z.read("edits.jsonl").decode("utf-8").splitlines()
-        except (zipfile.BadZipFile, KeyError, json.JSONDecodeError) as e:
-            raise SessionError("unsupported", f"not a ReGlyph project: {e}") from e
+                manifest = json.loads(_read_member(z, "manifest.json", MAX_MANIFEST_BYTES))
+                lines = _read_member(z, "edits.jsonl", MAX_EDITS_BYTES).decode("utf-8").splitlines()
+        except (zipfile.BadZipFile, KeyError, ValueError, RecursionError, OSError) as e:
+            raise SessionError("unsupported", f"not a ReGlyph project: {type(e).__name__}: {e}") from e
         if not isinstance(manifest, dict):
             raise SessionError("unsupported", "not a ReGlyph project: the manifest is not an object")
         if manifest.get("format_version") != PROJECT_FORMAT:
@@ -929,7 +942,16 @@ class EditSession:
         if not isinstance(src, str) or not src or "\0" in src:
             raise SessionError("unsupported", "not a ReGlyph project: source_path is missing or malformed")
         fields = set(EditRecord.__dataclass_fields__)
-        records = [EditRecord(**{k: v for k, v in json.loads(ln).items() if k in fields}) for ln in lines if ln]
+        records = []
+        for n, ln in enumerate(lines, 1):
+            if not ln:
+                continue
+            try:
+                row = json.loads(ln)
+                records.append(EditRecord(**{k: v for k, v in row.items() if k in fields}))
+            except (ValueError, RecursionError, TypeError, AttributeError) as e:
+                raise SessionError("unsupported", f"not a ReGlyph project: edit record {n} is malformed "
+                                                  f"({type(e).__name__})") from e
         return manifest, records
 
     def load_records(self, records: list[EditRecord], acknowledged: bool = False) -> ApplyReport:

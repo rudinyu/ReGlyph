@@ -261,3 +261,35 @@ def test_project_source_reference(tmp_path, monkeypatch):
     # no relative path (another Windows drive): the name alone, found beside the project
     monkeypatch.setattr("os.path.relpath", lambda *_a: (_ for _ in ()).throw(ValueError("drives")))
     assert project_source_ref(src, tmp_path) == "in.pdf"
+
+
+def _project(tmp_path, manifest_bytes, edits_bytes, name="p.reglyph"):
+    p = tmp_path / name
+    with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("manifest.json", manifest_bytes)
+        z.writestr("edits.jsonl", edits_bytes)
+    return p
+
+
+def test_project_reading_is_bounded_and_malformed_records_are_named(sess, tmp_path):
+    import json
+
+    from reglyph_core.session import edit_session
+
+    a, _ = sess.commit(select(sess, TOTAL, "3"), "1,000.00")
+    good = Path(sess.save_project(tmp_path / "good"))
+    with zipfile.ZipFile(good) as z:
+        manifest, edits = z.read("manifest.json"), z.read("edits.jsonl")
+    EditSession.read_project(_project(tmp_path, manifest, edits))
+    # a few kilobytes of deflate that inflate far beyond what a project holds
+    for member in ("manifest", "edits"):
+        big = b" " * (edit_session.MAX_EDITS_BYTES + 1) if member == "edits" else b" " * (edit_session.MAX_MANIFEST_BYTES + 1)
+        proj = _project(tmp_path, big if member == "manifest" else manifest, big if member == "edits" else edits, f"{member}.reglyph")
+        assert proj.stat().st_size < 1 << 20
+        with pytest.raises(SessionError, match="larger than"):
+            EditSession.read_project(proj)
+    row = json.loads(edits.decode().splitlines()[0])
+    for n, bad in enumerate(["[]", "null", "12", '{"id": 1}', "{", json.dumps({**row, "page": {"x": 1}}) + " x"]):
+        with pytest.raises(SessionError, match="edit record 1 is malformed|not a ReGlyph project"):
+            EditSession.read_project(_project(tmp_path, manifest, bad.encode() + b"\n", f"bad{n}.reglyph"))
+
