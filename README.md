@@ -58,6 +58,8 @@ reglyph edit  報價單.pdf --find "12,345.67" --replace "12,500.00" -o 報價�
 
 ## 從原始碼建置
 
+macOS 與 Windows 的逐步說明見[如何建置](docs/building.md)。簡述如下：
+
 需要 [uv](https://docs.astral.sh/uv/)、pnpm、Node.js、Rust（rustup）。OCR 模型與測試字型的取得方式見 [`docs/dependencies.md`](docs/dependencies.md)。
 
 ```bash

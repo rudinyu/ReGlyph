@@ -56,6 +56,8 @@ reglyph edit  quote.pdf --find "12,345.67" --replace "12,500.00" -o quote-edited
 
 ## Building from source
 
+Step-by-step guide for macOS and Windows: [How to build](docs/en/building.md). In short:
+
 Requires [uv](https://docs.astral.sh/uv/), pnpm, Node.js and Rust (rustup). How to obtain the OCR models and test fonts is described in [`docs/dependencies.md`](docs/en/dependencies.md).
 
 ```bash
