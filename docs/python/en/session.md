@@ -562,9 +562,17 @@ Calls: `self._open`, `self._image_pixmap`, `self.page_image`, `SessionError`, `x
 def save_project(self, path: Path) -> str
 ```
 
-Write source path, hash and edit records into a `.reglyph` (zip).
+Write source path, hash and edit records into a `.reglyph` (zip). The source is named relative to the project file (`project_source_ref`), so a shared project reveals no folder of the maker's machine and a project moved together with its source still opens.
 
-Calls: `_now`
+Calls: `project_source_ref`, `_now`
+
+#### `EditSession.project_source`
+
+```python
+def project_source(project: Path, manifest: dict) -> Path
+```
+
+The source file a project names: its `source_path` joined to the project's folder (absolute in projects saved before 0.1.5, which join unchanged).
 
 #### `EditSession.read_project`
 

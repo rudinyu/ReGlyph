@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from reglyph_core.rpc.protocol import ErrorCode
+
 
 class Client:
     def __init__(self, cache_dir: Path, extra_env: dict | None = None):
@@ -143,3 +145,36 @@ def test_stdout_carries_only_json(client, pdf):
     client.call("page.render_tile", doc_id=doc, page=0, scale=1.0)
     for line in client.raw:
         json.loads(line)
+
+
+HOSTILE_LINES = {
+    "array": b"[]",
+    "number": b"42",
+    "null": b"null",
+    "string": b'"x"',
+    "deep nesting": b"[" * 200_000,
+    "number of 5000 digits": b'{"jsonrpc":"2.0","id":1,"method":"ping","params":{"n":' + b"9" * 5000 + b"}}",
+    "id is an object": b'{"jsonrpc":"2.0","id":{"a":1},"method":"session.open","params":{"path":"/x.pdf"}}',
+    "id is a list": b'{"jsonrpc":"2.0","id":[1],"method":"session.open","params":{"path":"/x.pdf"}}',
+    "id is a float": b'{"jsonrpc":"2.0","id":1.5,"method":"ping","params":{}}',
+    "id is a boolean": b'{"jsonrpc":"2.0","id":true,"method":"ping","params":{}}',
+    "bytes that are not UTF-8": b'{"jsonrpc":"2.0","id":3,"method":"ui.log","params":{"message":"\xff\xfe"}}',
+    "method is a number": b'{"jsonrpc":"2.0","id":2,"method":5}',
+    "params is a string": b'{"jsonrpc":"2.0","id":2,"method":"ping","params":"x"}',
+}
+
+
+@pytest.mark.parametrize("name", sorted(HOSTILE_LINES))
+def test_malformed_requests_get_an_error_and_the_core_keeps_serving(client, name):
+    """Found by exploit testing: each of these used to end the core process."""
+    client.p.stdin.buffer.write(HOSTILE_LINES[name] + b"\n")
+    client.p.stdin.buffer.flush()
+    pong = client.call("ping")
+    assert pong.get("result", {}).get("pong") is True, pong
+    assert client.p.poll() is None
+    # a request that is not valid is answered with an error that has no id to match
+    answers = [m for m in client.msgs if m.get("id") is None and "error" in m]
+    if name in ("array", "number", "null", "string", "deep nesting", "number of 5000 digits",
+                "id is an object", "id is a list", "id is a float", "id is a boolean"):
+        assert answers and answers[-1]["error"]["code"] in (ErrorCode.PARSE, ErrorCode.INVALID_REQUEST)
+

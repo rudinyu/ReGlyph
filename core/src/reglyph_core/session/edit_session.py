@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import time
 import uuid
@@ -33,7 +34,32 @@ from ..text.numbers import find_number, parse_format, reformat
 from .xmp import add_edit_record
 
 PROJECT_FORMAT = 1
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+# A project holds a small manifest and one line per edit. Reading is capped, whatever the
+# archive declares: a few kilobytes of deflate can inflate to gigabytes.
+MAX_MANIFEST_BYTES = 1 << 20
+MAX_EDITS_BYTES = 128 << 20
 PROJECT_SUFFIX = ".reglyph"
+
+
+def project_source_ref(source: Path, project_dir: Path) -> str:
+    """How a project file names its source: a path relative to the project's
+    folder, with "/" separators on every platform; only the file name when no
+    relative path exists (another Windows drive)."""
+    try:
+        rel = os.path.relpath(Path(source).resolve(), Path(project_dir).resolve())
+    except ValueError:
+        return Path(source).name
+    return Path(rel).as_posix()
+
+
+def _read_member(z: zipfile.ZipFile, name: str, limit: int) -> bytes:
+    """One archive member, never more than ``limit`` bytes of it in memory."""
+    with z.open(name) as f:
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{name} is larger than {limit // (1 << 20)} MB")
+    return data
 
 
 class SessionError(Exception):
@@ -874,8 +900,12 @@ class EditSession:
         path = Path(path).expanduser().resolve()
         if path.suffix != PROJECT_SUFFIX:
             path = path.with_suffix(PROJECT_SUFFIX)
+        # The source is named relative to the project file, so a shared project
+        # does not reveal the folders of the machine it was made on, and a
+        # project moved together with its source still opens.
         manifest = {"format_version": PROJECT_FORMAT, "app": f"ReGlyph {__version__}", "saved": _now(),
-                    "source_path": str(self.source), "source_sha256": self.source_sha256,
+                    "source_path": project_source_ref(self.source, path.parent),
+                    "source_sha256": self.source_sha256,
                     "signature_warning_acknowledged": self.signature_warning_acknowledged}
         tmp = path.with_name(f".{path.name}.tmp")
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
@@ -886,17 +916,42 @@ class EditSession:
         return str(path)
 
     @staticmethod
+    def project_source(project: Path, manifest: dict) -> Path:
+        """The source file a project names: relative to the project's folder
+        (absolute in projects saved before 0.1.5, which join unchanged)."""
+        return (Path(project).expanduser().resolve().parent / Path(manifest["source_path"]).expanduser()).resolve()
+
+    @staticmethod
     def read_project(path: Path) -> tuple[dict, list[EditRecord]]:
         try:
             with zipfile.ZipFile(path) as z:
-                manifest = json.loads(z.read("manifest.json"))
-                lines = z.read("edits.jsonl").decode("utf-8").splitlines()
-        except (zipfile.BadZipFile, KeyError, json.JSONDecodeError) as e:
-            raise SessionError("unsupported", f"not a ReGlyph project: {e}") from e
+                manifest = json.loads(_read_member(z, "manifest.json", MAX_MANIFEST_BYTES))
+                lines = _read_member(z, "edits.jsonl", MAX_EDITS_BYTES).decode("utf-8").splitlines()
+        except (zipfile.BadZipFile, KeyError, ValueError, RecursionError, OSError) as e:
+            raise SessionError("unsupported", f"not a ReGlyph project: {type(e).__name__}: {e}") from e
+        if not isinstance(manifest, dict):
+            raise SessionError("unsupported", "not a ReGlyph project: the manifest is not an object")
         if manifest.get("format_version") != PROJECT_FORMAT:
             raise SessionError("unsupported", f"project format {manifest.get('format_version')} is not supported")
+        # The hash is what proves the project belongs to the file it names: a missing,
+        # empty or malformed one must never read as "matches" (an empty prefix matches
+        # every file), or a shared project could be pointed at any other document.
+        sha, src = manifest.get("source_sha256"), manifest.get("source_path")
+        if not isinstance(sha, str) or not _SHA256_HEX.fullmatch(sha):
+            raise SessionError("unsupported", "not a ReGlyph project: source_sha256 is missing or malformed")
+        if not isinstance(src, str) or not src or "\0" in src:
+            raise SessionError("unsupported", "not a ReGlyph project: source_path is missing or malformed")
         fields = set(EditRecord.__dataclass_fields__)
-        records = [EditRecord(**{k: v for k, v in json.loads(ln).items() if k in fields}) for ln in lines if ln]
+        records = []
+        for n, ln in enumerate(lines, 1):
+            if not ln:
+                continue
+            try:
+                row = json.loads(ln)
+                records.append(EditRecord(**{k: v for k, v in row.items() if k in fields}))
+            except (ValueError, RecursionError, TypeError, AttributeError) as e:
+                raise SessionError("unsupported", f"not a ReGlyph project: edit record {n} is malformed "
+                                                  f"({type(e).__name__})") from e
         return manifest, records
 
     def load_records(self, records: list[EditRecord], acknowledged: bool = False) -> ApplyReport:
