@@ -928,7 +928,7 @@ class EditSession:
     @staticmethod
     def project_source(project: Path, manifest: dict) -> Path:
         """The source file a project names: relative to the project's folder
-        (absolute in projects saved before 0.1.5, which join unchanged)."""
+        (absolute in projects saved before 0.1.6, which join unchanged)."""
         return (Path(project).expanduser().resolve().parent / Path(manifest["source_path"]).expanduser()).resolve()
 
     @staticmethod

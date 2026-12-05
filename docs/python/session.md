@@ -572,7 +572,7 @@ def save_project(self, path: Path) -> str
 def project_source(project: Path, manifest: dict) -> Path
 ```
 
-專案所指的原檔：`source_path` 接在專案檔的資料夾之後（0.1.5 之前存的專案是絕對路徑，接上後不變）。
+專案所指的原檔：`source_path` 接在專案檔的資料夾之後（0.1.6 之前存的專案是絕對路徑，接上後不變）。
 
 #### `EditSession.read_project`
 

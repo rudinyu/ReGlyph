@@ -255,7 +255,7 @@ def test_project_source_reference(tmp_path, monkeypatch):
     src = tmp_path / "docs" / "in.pdf"
     assert project_source_ref(src, tmp_path / "docs") == "in.pdf"
     assert project_source_ref(src, tmp_path / "projects") == "../docs/in.pdf"
-    # projects saved before 0.1.5 hold an absolute path, which still resolves
+    # projects saved before 0.1.6 hold an absolute path, which still resolves
     manifest = {"source_path": str(src)}
     assert EditSession.project_source(tmp_path / "p.reglyph", manifest) == src
     # no relative path (another Windows drive): the name alone, found beside the project
