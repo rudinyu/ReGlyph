@@ -116,6 +116,20 @@ packaging/build_windows_on_mac.sh
 
 它會自己安裝介面相依套件、取得鎖定版本的 Windows wheel、用 py2bin 以 python.org 的嵌入式 Python 組裝核心（以雜湊固定並在沙箱中執行），再用 `cargo-xwin` 建置外殼。產物：資料夾 `release/ReGlyph-windows-x64-portable/` 與 `release/ReGlyph-windows-x64-portable.zip`。
 
+### py2bin（不用手動安裝）
+
+[py2bin](https://pypi.org/project/python-to-binary/)（PyPI 套件名稱 `python-to-binary`，MIT）負責組裝 Windows 核心：把 python.org 的嵌入式 CPython 與鎖定的 Windows wheel 組合起來。它只是建置工具，不隨產品發行。
+
+你不需要自己安裝。`build_windows_on_mac.sh` 與容器腳本每次執行都會自動處理：
+
+1. 從 PyPI 下載 `python_to_binary-0.9.13`，只用這個版本；
+2. 用腳本內固定的 SHA-256（`PY2BIN_SHA`）驗證，不符就停止；
+3. 解開到建置資料夾，並用 uv 管理的 Python 3.12 執行（由 `uv` 安裝，見共同步驟）。在 macOS 上它在 `sandbox-exec` 內執行，只能讀取該直譯器與建置資料夾、只能寫入建置資料夾；在容器裡則以容器為界線。
+
+它只動建置資料夾：不會寫進你的 site-packages、`PATH` 或家目錄。第一次需要網路，之後會重用已驗證的下載。想手動試用：`uv run --no-project --python 3.12 --with python-to-binary==0.9.13 py2bin --help`；手動安裝不會做雜湊驗證，也不是建置使用的方式。
+
+要更新版本，先審查新版，再同時修改 `packaging/build_windows_on_mac.sh` 內的 `PY2BIN_VERSION` 與 `PY2BIN_SHA`（ADR 0005）。
+
 ### 執行與測試成品
 
 Mac 無法執行它，所以要在 Windows 上測：

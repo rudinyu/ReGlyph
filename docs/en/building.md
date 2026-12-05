@@ -116,6 +116,20 @@ packaging/build_windows_on_mac.sh
 
 It installs the UI dependencies itself, gathers the locked Windows wheels, assembles the core from the python.org embeddable Python with py2bin (pinned by hash and run in a sandbox), and builds the shell with `cargo-xwin`. Result: the folder `release/ReGlyph-windows-x64-portable/` and `release/ReGlyph-windows-x64-portable.zip`.
 
+### py2bin (nothing to install by hand)
+
+[py2bin](https://pypi.org/project/python-to-binary/) (PyPI package `python-to-binary`, MIT) assembles the Windows core: it combines python.org's embeddable CPython with the locked Windows wheels. It is a build tool only and is not shipped.
+
+You do not install it. `build_windows_on_mac.sh` and the container script do it for you on every run:
+
+1. download `python_to_binary-0.9.13` from PyPI, only that exact version;
+2. check its SHA-256 against the value pinned in the script (`PY2BIN_SHA`), and stop if it differs;
+3. unpack it into the build folder and run it with the uv-managed Python 3.12 (`uv` installs that Python; see the shared steps). On macOS it runs under `sandbox-exec`, allowed to read only that interpreter and the build folder and to write only the build folder; in the container the container is the boundary.
+
+Only the build folder is touched: nothing goes into your site-packages, `PATH` or home folder. It needs network access the first time; later runs reuse the verified download. To try it by hand, run `uv run --no-project --python 3.12 --with python-to-binary==0.9.13 py2bin --help`; a hand install is not hash-checked and is not what the build uses.
+
+To update the version, review the new release, then change `PY2BIN_VERSION` and `PY2BIN_SHA` in `packaging/build_windows_on_mac.sh` together (ADR 0005).
+
 ### Running and testing the result
 
 A Mac cannot run it, so test it on Windows:
