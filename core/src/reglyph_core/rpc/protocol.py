@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class ErrorCode(IntEnum):
     PARSE = -32700
+    INVALID_REQUEST = -32600  # not a JSON-RPC request object, or an id that is neither a string nor an integer
     METHOD_NOT_FOUND = -32601
     INVALID_PARAMS = -32602
     INTERNAL = -32603

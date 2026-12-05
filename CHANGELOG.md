@@ -6,6 +6,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 - Project files (`.reglyph`) name the original file relative to the project file instead of by its absolute path, so a shared project no longer reveals the folders of the computer it was made on, and a project moved together with its original still opens. Projects saved by earlier versions open as before.
 - Project files: a `.reglyph` whose recorded hash of the original is missing, empty or malformed is refused. An empty hash used to match every file, so a shared project could be pointed at any other document on the computer.
+- The core answers a malformed request with an error and keeps running. A line that is not a JSON object, an `id` that is not a string or an integer, nesting too deep, a number of thousands of digits, and bytes that are not UTF-8 used to end the process (the app restarted it).
 - A PDF whose font name holds an invalid UTF-8 byte no longer leaves the text selection waiting for ever: the reply is sent with the character replaced.
 
 ## 0.1.4

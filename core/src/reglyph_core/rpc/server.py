@@ -192,13 +192,27 @@ class Server:
             line = line.strip()
             if not line:
                 continue
+            # Whatever arrives on this pipe, the core answers with an error and keeps serving:
+            # a request that ends the process also ends every open document's edits in progress.
             try:
                 msg = json.loads(line)
-            except json.JSONDecodeError as e:
+            except (ValueError, RecursionError) as e:  # bad JSON, nesting too deep, a number of 5000 digits
                 self.send({"jsonrpc": "2.0", "id": None,
-                           "error": {"code": int(ErrorCode.PARSE), "message": str(e)}})
+                           "error": {"code": int(ErrorCode.PARSE), "message": type(e).__name__}})
                 continue
-            self.dispatch(msg)
+            if not isinstance(msg, dict) or isinstance(msg.get("id"), (bool, float, list, dict)):
+                self.send({"jsonrpc": "2.0", "id": None,
+                           "error": {"code": int(ErrorCode.INVALID_REQUEST),
+                                     "message": "a request is an object whose id is a string, an integer or null"}})
+                continue
+            try:
+                self.dispatch(msg)
+            except Exception as e:  # noqa: BLE001  nothing a request holds may stop the loop
+                import traceback
+
+                print(f"[core] {type(e).__name__} dispatching a request: {e}\n{traceback.format_exc()}",
+                      file=sys.stderr, flush=True)
+                self.reply(msg.get("id"), error=(ErrorCode.INTERNAL, type(e).__name__))
         # stdin closed: the shell is gone or shutting us down.
         self.requests.shutdown(wait=False, cancel_futures=True)
         self.pool.shutdown(wait=False, cancel_futures=True)
@@ -1173,7 +1187,9 @@ def main() -> None:
     # Move the real stdin to a private fd too, and point fd 0 at nothing. On
     # Windows a starting worker is handed the standard handles, and it hangs on
     # the pipe the main thread is blocked reading: a document never opens.
-    rpc_in = os.fdopen(os.dup(0), "r", encoding="utf-8")
+    # errors="replace": a byte that is not UTF-8 must not end the core; the line then fails as JSON or
+    # reaches a handler with U+FFFD in it.
+    rpc_in = os.fdopen(os.dup(0), "r", encoding="utf-8", errors="replace")
     null = os.open(os.devnull, os.O_RDONLY)
     os.dup2(null, 0)
     os.close(null)
