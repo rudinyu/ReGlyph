@@ -22,7 +22,7 @@ Current version: **0.1.4 (public preview)**. For what each phase contains and me
 Download from [GitHub Releases](https://github.com/rudinyu/ReGlyph/releases). The current releases are previews without auto-update:
 
 - macOS (Apple Silicon): a DMG, signed with Developer ID and notarized by Apple.
-- Windows x64: an unsigned zip that runs without installation — unzip it completely and run `ReGlyph\reglyph.exe` (WebView2 required; see [ADR 0005](docs/en/adr/0005-windows-build-on-macos-with-py2bin.md)). On Windows only opening files and rendering pages have been confirmed; editing, OCR and saving are not yet fully verified.
+- Windows x64: an unsigned zip that runs without installation — unzip it completely and run `ReGlyph\reglyph.exe` (WebView2 required; see [ADR 0005](docs/en/adr/0005-windows-build-on-macos-with-py2bin.md)). On Windows only opening files and rendering pages have been confirmed; editing, OCR and saving are not yet fully verified. Windows on ARM runs this x64 build through Windows' own emulation; on 2026-12-05 starting the core, rendering a page, OCR and starting the app were confirmed on a Windows 11 ARM64 runner, nothing more. There is no native ARM64 build.
 
 You can also build from source as described below.
 

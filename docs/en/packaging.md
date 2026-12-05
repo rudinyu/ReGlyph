@@ -88,7 +88,7 @@ Every Mach-O file in the sidecar must be signed with the hardened runtime or not
 
 ## Windows (portable version, ADR 0005)
 
-The Windows version is a folder that runs after unzipping (run `ReGlyph\reglyph.exe`; the whole folder must stay together; WebView2 is required on the system), without PyInstaller and without an installer; it is unsigned, so SmartScreen warns. On 2026-12-04 opening files was confirmed on one Windows computer; editing, OCR and saving are not yet verified on Windows.
+The Windows version is a folder that runs after unzipping (run `ReGlyph\reglyph.exe`; the whole folder must stay together; WebView2 is required on the system), without PyInstaller and without an installer; it is unsigned, so SmartScreen warns. On 2026-12-04 opening files was confirmed on one Windows computer; editing, OCR and saving are not yet verified on Windows. There is no native ARM64 build: PyMuPDF 2.2, uharfbuzz and freetype-py publish no Windows ARM64 wheels. The x64 zip runs on Windows 11 ARM64 through emulation; on 2026-12-05 `windows-release-check` steps (core smoke test, rendering, OCR, app start) passed on a GitHub `windows-11-arm` runner.
 
 The `windows` GitHub Actions workflow (run manually from the Actions page, or by pushing to the `build/windows` branch) runs the script below on a macOS runner, producing `ReGlyph-windows-x64-portable`; it then does a smoke test and the core tests on a Windows runner.
 
