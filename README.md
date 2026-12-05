@@ -24,7 +24,7 @@
 從 [GitHub Releases](https://github.com/rudinyu/ReGlyph/releases) 下載。目前是預覽版，沒有自動更新：
 
 - macOS（Apple Silicon）：DMG，已用 Developer ID 簽章並經 Apple 公證。
-- Windows x64：未簽章的免安裝 zip，完整解壓後執行 `ReGlyph\reglyph.exe`（需要 WebView2；見 [ADR 0005](docs/adr/0005-windows-build-on-macos-with-py2bin.md)）。Windows 版目前只確認過開啟檔案與頁面渲染，編輯、OCR、存檔尚未完整驗證。
+- Windows x64：未簽章的免安裝 zip，完整解壓後執行 `ReGlyph\reglyph.exe`（需要 WebView2；見 [ADR 0005](docs/adr/0005-windows-build-on-macos-with-py2bin.md)）。Windows 版目前只確認過開啟檔案與頁面渲染，編輯、OCR、存檔尚未完整驗證。Windows on ARM 透過 Windows 內建的模擬執行這個 x64 版；2026-12-05 在 Windows 11 ARM64 執行器上只確認過啟動核心、渲染頁面、OCR 與啟動程式。沒有原生 ARM64 版。
 
 也可依下方說明從原始碼建置。
 
