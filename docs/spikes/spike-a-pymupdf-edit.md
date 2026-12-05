@@ -1,5 +1,7 @@
 # Spike A：PyMuPDF 原生 PDF 改數字最短路徑
 
+[English](../en/spikes/spike-a-pymupdf-edit.md)
+
 日期：2026-12-01 · 環境：Apple M5 Pro、macOS（Darwin 27.2）、Python 3.12.16、PyMuPDF 2.2／MuPDF 1.28.6
 
 ## 結論

@@ -1,0 +1,96 @@
+# Quality report (phase 10, 2026-12-02; the two unmet validation items fixed the same day)
+
+[繁體中文](../quality-report.md)
+
+Measured against the metrics of section 14 of the architecture plan on a programmatically synthesised test set. Data set and evaluation are reproducible:
+
+```bash
+uv run --project core python tools/gen_testset/gen_dataset.py OUT --lines 30 --seed 7
+cd core && uv run python bench/eval_dataset.py OUT --md report.md --out report.json
+```
+
+## Data set
+
+`tools/gen_testset/gen_dataset.py` produces:
+
+- **450 scanned lines**: Traditional Chinese, Taiwanese household and land administration characters (謄、戶、籍、繳、釐 and so on), Simplified Chinese, Latin and digits, mixed Chinese–English, 30 lines each. Each line is generated at 150 / 200 / 300 dpi, drawn with the product's own FreeType + HarfBuzz renderer (10.5 or 12 pt), then given paper colour gradient, blur (σ 0–0.8), noise, 0–2 degrees skew with 60% probability and JPEG (quality 50–95) with 50% probability. Chinese fonts are Source Han Sans TC / SC and TW-Sung and TW-Kai; English uses 14 macOS system fonts (read locally only; the data set is not committed). Full-width and half-width punctuation are mixed.
+- **3 native PDFs** (Source Han Sans TC, SC, TW-Sung; subset fonts embedded), 4 pages each: bookmarks, internal and external links, images, table lines, one page rotated 90 degrees.
+- Each sample has annotations: text, font, size, colour, skew, quadrilateral of each character, ink bounding box and minimum bounding rectangle.
+
+## Results
+
+Three data sets: seed 7 (used during development), seed 2026 (phase 10 validation set; the first version missed two items here and its failures were looked at during fixing, so it no longer counts as unseen data), and seed 31415 (a new validation set generated after fixing and not used for tuning).
+
+| Metric | Target | Seed 7 | Seed 2026 | Seed 31415 (new validation) | First version (7 / 2026) |
+| --- | --- | --- | --- | --- | --- |
+| OCR character error rate, 300 dpi, Trad. | ≤ 2% | 0.27% | 0.54% | 0.27% | 1.87% / **2.08%** |
+| OCR character error rate, 300 dpi, Simp. | ≤ 2% | 0.00% | 0.00% | 0.00% | 0.00% / 0.00% |
+| OCR character error rate, 300 dpi, Latin and digits | ≤ 1% | 0.00% | 0.08% | 0.24% | 0.00% / 0.08% |
+| OCR character error rate, 150 dpi, all | ≤ 6% | 0.54% | 0.56% | 0.68% | 0.87% / 1.05% |
+| Unflagged Traditional / Simplified swaps | 0 | 0 | 0 | 0 | 0 / 0 |
+| Line box IoU (mean) | ≥ 0.9 | 0.903 | 0.905 | 0.905 | 0.903 / 0.905 |
+| Latin font Top-1 | ≥ 70% | 100% | 96.7% | 96.7% | 93.3% / 83.3% |
+| Latin font Top-5 | ≥ 92% | 100% | 96.7% | 96.7% | 93.3% / **86.7%** |
+| Share of Chinese redraws with SSIM ≥ 0.9 | ≥ 85% | 93.1% | 87.2% | 93.2% | 85.7% / 85.3% |
+| Pixels changed outside the edit | 0 | 0 | 0 | 0 | 0 / 0 |
+| Bookmarks, links, images preserved | 100% | 100% | 100% | 100% | 100% / 100% |
+
+Chinese redraws count only lines OCR read correctly. Lines where the first version missed 「、」 were not counted; after the fix they read correctly, raising the counted lines from 77 / 75 to 87 / 86. The newly counted lines are mostly household and land administration terms (short words separated by 「、」), which at first lowered the share to 81%, so font ranking and measurement were fixed together (see the table below).
+
+Native PDF: all 18 number edits per set (including rotated pages) succeeded; comparing page by page after save as, 0 pixels changed outside the edit boxes, and bookmarks, links and image streams are byte-identical.
+
+Other measurements (Apple M5 Pro): median OCR per line 36 ms; font index 942 fonts; a whole set evaluates in about 2 minutes. Font matching for Latin lines about 0.6–1.1 s (0.5–0.6 s per character); `tools/bench.py` added `match_latin_ms`.
+
+### Image edits (added 2026-12-03)
+
+Every scan sample also has the ideal result of "change one number (or one word when there is no number)": the same line drawn with the new text under exactly the same paper colour, skew, blur, noise and JPEG (`scans_edit/`; the existing scan files are byte-for-byte unchanged by the addition). The evaluation follows the app's own RPC flow: open, whole-page OCR, change the value in the OCR text, top 3 of `fonts.match`, `raster.commit`, save as PNG. Targets were set before the first measurement.
+
+| Metric (seed 31415, 150 edits each) | Target | Whole-line redraw (before) | Now |
+| --- | --- | --- | --- |
+| 300 dpi: re-OCR reads the new value and not the old | ≥ 95% | 98.0% | 98.7% |
+| 300 dpi: edited spot vs ideal SSIM ≥ 0.9 | ≥ 85% | 43.3% | 94.0% |
+| Pixels changed outside the edited line | 0 | 1,215 | 0 |
+| 150 dpi: read-back / SSIM ≥ 0.9 (no target) | — | 87.3% / 34.0% | 94.0% / 69.3% |
+
+How edits are done (ADR 0002): only changed characters are touched; with the same character count they are put back one by one (positions from the ink, not OCR boxes), colour, blur and baseline measured from the old character, size and width calibrated on same-class characters in the line; new characters are multiply-blended with the original grain; textured paper repaired by copying; no editing under stamps.
+
+### Measurement method
+
+- **Character error rate**: edit distance ÷ reference characters. Spaces are ignored (OCR does not output spaces across writing systems; layout handles them). Differences in full / half width punctuation and Latin case are folded first and counted separately so real wrong characters are not hidden (section 14 point 5). "Trad." includes both Traditional Chinese and household / land administration categories.
+- **Traditional / Simplified swaps**: Traditional characters read as the corresponding Simplified (or reverse) that the app would not flag. Lines are grouped by writing system and resolution into "pages" of ten, like deciding the document writing system of one scanned page (same rule as the server). Characters common in both (台、后、乾) do not count. Flagged ones are counted separately (seeds 7 / 2026 / 31415: 25 / 15 / 24); the user sees an underline and candidates. With one line per image, where the writing system cannot be determined, unflagged ones are 14 / 8 / 5 (see limitations below).
+- **Line box IoU**: IoU between OCR line quadrilateral (the whole line when split into segments) and the minimum bounding rectangle of the ink; skewed lines compared with skewed boxes.
+- **Latin fonts**: the product's real flow (OCR character boxes, alignment to word gaps, comparison of all installed fonts). Fonts of identical design count as one class (Helvetica / Arial / Arial Unicode MS, Times / Times New Roman and so on).
+- **Chinese redraw similarity**: the top 3 fonts are fitted by inverse rendering, the closest reproduction redrawn and compared to the original by SSIM; both sides first smoothed with σ=1 (comparing strokes, not scan noise the renderer does not reproduce; unsmoothed: median 0.926, share ≥ 0.9 is 72.7%). Only correctly read lines are counted; misread lines are already in the error rate.
+
+## Problems fixed in this phase using the data sets
+
+| Problem | Cause | Fix | Effect (seed 7) |
+| --- | --- | --- | --- |
+| Many 「、」 missed | PP-OCRv5 misses the centred 「、」 of Taiwanese fonts in large clear crops (46 of 56 missed at 300 dpi) | Lines ≥ 36 px high are also recognised at half size; used when more confident, or when the text is the same plus punctuation, but never when it reads a character into the other writing system | Trad. 300 dpi 5.6% → 1.9% |
+| 謄 read as 騰 | Model confusion (known from Spike C) | Small lexicon: non-words such as 「騰本」「騰寫」 are changed to 謄, keeping the flag and original reading | |
+| Swaps in single-line images unflagged | No flag when evidence of document writing system is insufficient | When one line has both Traditional-only and Simplified-only characters, flag the minority (both if equal) | Unflagged single lines 13 → 12 (the rest are whole segments read as Simplified) |
+| Line boxes too large | The detection model deliberately expands boxes (DB unclip) | Tighten line boxes to the ink inside (ignoring underlines and table lines, threshold slightly darker than Otsu to exclude blur halo) | IoU 0.79 → 0.90 |
+| Wrong size fit on skewed lines | Ink height measured without removing skew; long lines at 2 degrees overestimated by 30% | Measure perpendicular to the baseline | Chinese redraw pass 73% → 84% |
+| Fit stuck in local minima | Objective very steep, coarse search step too large | Estimate the start from line width ratio, fine search around the best start | 84% → 86%; fitting also faster (261 → 216 ms) |
+| Correct Latin font dropped | Level 2 quick comparison took only 3 Latin characters | Take 5 | Top-5 87% → 93% |
+| Damaged PDF froze the core | An extra ")" in the content stream kept the tokenizer from advancing | Skip extra delimiters; pages that cannot be parsed can be shown but not edited | Fuzzing 600 damaged files: no crash, no hang |
+| OCR of image documents differed from in-program results | MuPDF does not list embedded images for image documents, so OCR rendered at 300/72 (about 3× upscaling) | Use the image's own pixel width | Widely spaced words, leading symbols and column gaps no longer lost |
+| Adjacent table columns read as one line | The detector merges columns without ruling lines | Split at blanks ≥ 0.7 × ink height; evenly spaced words not split; distant single Han characters of a row merged | |
+| Word-exported PDFs not editable, digits overlapping | Simple TrueType fonts without ToUnicode; unused characters in the subset have width 0 | Find characters from /Encoding and the (3,1) cmap; write actual widths and update MuPDF's font cache | |
+| 「、」 still missed, 「。」 read as 「·」 | Greedy CTC decoding chose blank at 「、」 (model gave 「、」 0.1–0.5 probability); centred 「。」 of Taiwanese fonts resembles 「·」 | Restore punctuation where a spacing in the line is a full cell wider than character spacing and probability of 「、。，」 there is ≥ 0.1 (max over both sizes); change 「·」 after a Han character to 「。」 when probability of 「。」 ≥ 0.25. Restored characters flagged low confidence with original reading | Trad. 300 dpi 1.87% → 0.27% (2026: 2.08% → 0.54%) |
+| Wrong font ranking for lines with restored 「、」 | Level 4 ranked by mask residual; after blur the thin horizontals of Ming vanish and Hei gets smaller mask residual | Rank by grayscale reproduction error after fitting; font matching ignores punctuation | |
+| Size fit of household lines 16% too large | Centred 「、：」 taken as baseline and height samples, giving a false 0.6 degree skew | Full-width punctuation excluded from baseline, punctuation from height | Chinese redraw (2026) 81% → 87% |
+| Latin fonts Didot, Palatino missed | Hairlines of high-contrast fonts break after scanning, no blank columns between letters, crops span two letters; level 2 samples often one letter five times | Compare Latin lines by whole words (font's own spacing, scaled to measured height, deskewed, blurred like the image); sample different letters; no x-height filter for Latin lines | Top-5 86.7% → 96.7% (2026) |
+| OCR-corrected characters made RPC replies fail | The protocol allowed only `low_confidence` and `cross_script` flags; the lexicon correction `lexicon` failed validation | Add `lexicon` and `restored_punctuation` to the protocol | A bug of the first version, found during fixing |
+
+## Limitations
+
+- All three data sets pass, but each has only 30 Latin font lines, so one line is 3.3 percentage points; remaining errors are Baskerville recognised as Times New Roman (similar design) and one blurred Didot line.
+- Remaining Traditional Chinese errors are mainly at 150 / 200 dpi: 謄、戶、繳 read as the corresponding Simplified (all flagged; the user sees candidates). The real improvement is fine-tuning the recognition model with Taiwanese glyph data (version 2, needs training data).
+- Restored punctuation relies on the model's own probability; a line with no punctuation there and just unusually wide spacing would gain one if the model also gives punctuation a non-low probability there (flagged low confidence). Error rates on the three data sets show it did not happen.
+- **Single-line images**: with only one or two characters to determine the writing system, a whole segment read into the other system cannot be detected automatically; ordinary documents with several lines are unaffected.
+- This report covers only synthetic data. The end-to-end acceptance with real scans required by section 14 needs self-made or licensed documents from the project owner (see `docs/release-checklist.md`).
+
+## Fuzz testing
+
+`core/tests/test_fuzz.py` (40 cases in each local check): random byte flips, truncation, zeroed blocks and duplicated fragments of native PDFs, then open, render, click and search; it must refuse or open normally without crashing or hanging. Before release it is run once with 600 samples.

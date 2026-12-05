@@ -1,5 +1,7 @@
 # 參與貢獻 ReGlyph
 
+[English](CONTRIBUTING.en.md)
+
 ReGlyph 以 AGPL-3.0-or-later 授權發布。設計依據是 [`docs/architecture-plan.md`](docs/architecture-plan.md)；偏離設計的修改請同時更新計畫書，或在 `docs/adr/` 新增 ADR。
 
 ## DCO（Developer Certificate of Origin）

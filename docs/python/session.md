@@ -1,0 +1,611 @@
+# 編輯工作階段
+
+[← 回索引](README.md)｜[導讀](guide.md) | [English](en/session.md)
+
+- [`core/src/reglyph_core/session/__init__.py`](#coresrcreglyph_coresession__init__py)
+- [`core/src/reglyph_core/session/edit_session.py`](#coresrcreglyph_coresessionedit_sessionpy)
+- [`core/src/reglyph_core/session/xmp.py`](#coresrcreglyph_coresessionxmppy)
+
+## core/src/reglyph_core/session/__init__.py
+
+空的套件標記。
+
+原始碼：[core/src/reglyph_core/session/__init__.py](../../core/src/reglyph_core/session/__init__.py)
+
+## core/src/reglyph_core/session/edit_session.py
+
+`EditSession` 是介面做編輯的唯一入口。狀態是「原始文件＋有序的編輯紀錄」：任何變動都先把受影響頁面還原成原始內容，再依序重放已啟用的編輯，所以結果與操作路徑無關。原始檔永不寫入；渲染行程讀工作副本，頁面版本號告訴介面哪些圖磚要重抓。
+
+原始碼：[core/src/reglyph_core/session/edit_session.py](../../core/src/reglyph_core/session/edit_session.py)
+
+### `class SessionError(Exception)`
+
+工作階段錯誤，帶錯誤代碼。
+
+#### `SessionError.__init__`
+
+```python
+def __init__(self, code: str, message: str)
+```
+
+記下代碼與訊息。
+
+### `class EditRecord`
+
+一筆編輯紀錄（PDF 文字或影像兩種引擎），可存進專案檔。
+
+欄位：`id`、`timestamp`、`page`、`op`、`start`、`end`、`old_text`、`new_text`、`layout`、`allow_overflow`、`enabled`、`kind`、`engine`、`raster`、`preferred_font`
+
+#### `EditRecord.anchor`
+
+```python
+def anchor(self) -> Anchor
+```
+
+回傳在內容串流中定位原文字用的 `Anchor`。
+
+呼叫：`editor.Anchor`
+
+### `class Selection`
+
+使用者選到的一段文字及其屬性。
+
+欄位：`page`、`op`、`start`、`end`、`text`、`kind`、`rect`、`font`、`font_size`、`embedded`、`editable`、`reason`、`default_layout`
+
+### `class _Cmd`
+
+復原／重做用的指令（新增、取代、開關、批次）。
+
+欄位：`kind`、`before`、`after`、`batch`
+
+### `class Match`
+
+搜尋結果與上下文。
+
+欄位：`selection`、`context`
+
+### `class ApplyReport`
+
+重放後各編輯狀態與頁面新版本。
+
+欄位：`statuses`、`page_revs`
+
+### `_plain`
+
+```python
+def _plain(v)
+```
+
+把 NumPy 純量與 tuple 轉成可存 JSON 的一般值。
+
+### `_now`
+
+```python
+def _now() -> str
+```
+
+目前 UTC 時間字串。
+
+### `_sha256`
+
+```python
+def _sha256(path: Path) -> str
+```
+
+分段計算檔案 SHA-256。
+
+### `_raster_step`
+
+```python
+def _raster_step(raster: dict, old_text: str, new_text: str, layout: str) -> str
+```
+
+把一筆影像編輯序列化成快取鍵材料。
+
+### `class RasterCache`
+
+影像編輯鏈中各狀態頁面影像的 LRU 快取，有記憶體上限（預設 512 MB）。
+
+#### `RasterCache.__init__`
+
+```python
+def __init__(self, budget_bytes: int=512 << 20)
+```
+
+設定上限。
+
+#### `RasterCache.get`
+
+```python
+def get(self, key: str)
+```
+
+取快取並標為最近使用。
+
+#### `RasterCache.put`
+
+```python
+def put(self, key: str, pixels, status: str) -> None
+```
+
+存入唯讀陣列，超出上限時淘汰最久未用者（共用陣列只計一次）。
+
+#### `RasterCache.clear`
+
+```python
+def clear(self) -> None
+```
+
+清空。
+
+### `class EditSession`
+
+一份文件的編輯工作階段。
+
+#### `EditSession.__init__`
+
+```python
+def __init__(self, source: Path, work_dir: Path, source_sha256: str | None=None, font_index=None, recovery_path: Path | None=None)
+```
+
+開啟文件、建立 `PdfEditor` 與各種快取、設定工作目錄與復原檔。
+
+呼叫：`_sha256`、`RasterCache`、`editor.PdfEditor`、`self._fallbacks`
+
+#### `EditSession._fallbacks`
+
+```python
+def _fallbacks(self, doc)
+```
+
+有字型索引時建立缺字替代字型提供者。
+
+呼叫：`embed.FallbackFonts`
+
+#### `EditSession.is_signed`
+
+```python
+def is_signed(self) -> bool
+```
+
+PDF 是否含數位簽章。
+
+#### `EditSession._open`
+
+```python
+def _open(self)
+```
+
+context manager：持有文件鎖，文件已關閉時拒絕。
+
+呼叫：`SessionError`
+
+#### `EditSession.close`
+
+```python
+def close(self) -> None
+```
+
+等進行中的工作完成後關閉文件並刪工作檔。
+
+呼叫：`self._prefix`
+
+#### `EditSession.page_image`
+
+```python
+def page_image(self, pno: int, doc=None, cache=None)
+```
+
+載入並快取某頁的底層影像（掃描檔或圖片）。
+
+呼叫：`raster.load`、`SessionError`
+
+#### `EditSession.user_to_px`
+
+```python
+def user_to_px(self, pno: int, pts)
+```
+
+PDF 使用者座標轉影像像素。
+
+呼叫：`self.page_image`
+
+#### `EditSession.px_rect_to_user`
+
+```python
+def px_rect_to_user(self, pno: int, bbox) -> tuple[float, float, float, float]
+```
+
+影像像素矩形轉使用者座標。
+
+呼叫：`self.page_image`
+
+#### `EditSession.raster_geometry`
+
+```python
+def raster_geometry(self, pno: int, quad_user, chars_user) -> dict
+```
+
+把 OCR 行與字框轉成影像像素幾何（存入編輯紀錄的格式）。
+
+呼叫：`self.user_to_px`
+
+#### `EditSession._raster_apply`
+
+```python
+def _raster_apply(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str, allow_overflow: bool, dry_run: bool=False)
+```
+
+由紀錄重建幾何與參數，呼叫 `render.raster_edit.apply`。
+
+呼叫：`raster_edit.LineGeometry`、`raster_edit.apply`、`raster_edit.params_from_dict`
+
+#### `EditSession.raster_preview`
+
+```python
+def raster_preview(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str, allow_overflow: bool, out_dir: Path, cancelled=None, draft: bool=False) -> dict
+```
+
+產生影像編輯預覽圖；完整品質且未溢出時順便快取，供提交重用。
+
+呼叫：`_plain`、`self._open`、`interrupt.scope`、`self.page_image`、`self._raster_apply`、`self._next_key`、`self.px_rect_to_user`
+
+#### `EditSession.raster_commit`
+
+```python
+def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str, allow_overflow: bool) -> tuple[dict, ApplyReport]
+```
+
+檢查（或重用預覽結果）後新增影像編輯紀錄並重放。
+
+呼叫：`_plain`、`self._open`、`self.page_image`、`self._next_key`、`self._raster_apply`、`ApplyReport`、`EditRecord`、`_now`、`_Cmd`、`self._do`、`self._replay`
+
+#### `EditSession._next_key`
+
+```python
+def _next_key(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str) -> str
+```
+
+計算「目前啟用的影像編輯再加這一筆」的快取鍵。
+
+呼叫：`self._chain`、`_raster_step`、`_plain`
+
+#### `EditSession._prefix`
+
+```python
+def _prefix(self) -> str
+```
+
+本工作階段工作檔檔名前綴。
+
+#### `EditSession._to_mu`
+
+```python
+def _to_mu(self, pno: int, x: float, y: float) -> tuple[float, float]
+```
+
+使用者座標點轉 MuPDF 座標。
+
+#### `EditSession._rect_to_user`
+
+```python
+def _rect_to_user(self, pno: int, r) -> tuple[float, float, float, float]
+```
+
+MuPDF 矩形轉使用者座標。
+
+#### `EditSession.select`
+
+```python
+def select(self, pno: int, x: float, y: float, mode: str='word') -> Selection | None
+```
+
+依座標選字／詞／行；頁面不可編輯時回傳唯讀選取與原因；數字整段選取時預設靠右或小數點對齊。
+
+呼叫：`self._open`、`SessionError`、`self._to_mu`、`self._raw_hit`、`Selection`、`self._rect_to_user`、`self._expand`
+
+#### `EditSession._raw_hit`
+
+```python
+def _raw_hit(self, pno, xm, ym)
+```
+
+不可編輯頁面上直接從 texttrace 找點到的字。
+
+#### `EditSession._expand`
+
+```python
+def _expand(text: str, i: int, mode: str) -> tuple[int, int, str]
+```
+
+由點到的字元向外擴成詞、數字、中文連段或整行。
+
+呼叫：`numbers.parse_format`、`numbers.find_number`、`cls`
+
+#### `EditSession._expand.cls`
+
+```python
+def cls(c: str) -> str
+```
+
+字元分類（空白、漢字、英數詞、標點）。
+
+#### `EditSession._prepare`
+
+```python
+def _prepare(self, sel: Selection, new_text: str) -> tuple[str, str]
+```
+
+數字模式下依原格式重排使用者輸入。
+
+呼叫：`numbers.reformat`
+
+#### `EditSession.preview`
+
+```python
+def preview(self, sel: Selection, new_text: str, layout: str | None, scale: float, out_dir: Path, allow_overflow: bool=False, preferred_font: str | None=None) -> dict
+```
+
+暫時套用編輯、渲染該區域成 PNG，再還原內容串流。
+
+呼叫：`self._prepare`、`editor.Layout`、`self._open`、`editor.Anchor`、`self._outcome_dict`、`self._user_rect_to_mu`、`self._rect_to_user`
+
+#### `EditSession._user_rect_to_mu`
+
+```python
+def _user_rect_to_mu(self, pno, rect)
+```
+
+使用者座標矩形轉 MuPDF 矩形。
+
+#### `EditSession._outcome_dict`
+
+```python
+def _outcome_dict(o: EditOutcome, text: str) -> dict
+```
+
+把 `EditOutcome` 轉成回應字典。
+
+#### `EditSession.commit`
+
+```python
+def commit(self, sel: Selection, new_text: str, layout: str | None=None, allow_overflow: bool=False, preferred_font: str | None=None) -> tuple[dict, ApplyReport]
+```
+
+先 dry-run；若是修改先前編輯產生的文字就改寫該筆，否則新增，然後重放。
+
+呼叫：`self._prepare`、`editor.Layout`、`self._open`、`editor.Anchor`、`self._outcome_dict`、`ApplyReport`、`_now`、`_Cmd`、`EditRecord`、`self._do`、`self._replay`
+
+#### `EditSession._do`
+
+```python
+def _do(self, cmd: _Cmd) -> None
+```
+
+把指令套到紀錄清單。
+
+#### `EditSession._undo_cmd`
+
+```python
+def _undo_cmd(self, cmd: _Cmd) -> None
+```
+
+反向套用指令。
+
+#### `EditSession.undo`
+
+```python
+def undo(self) -> ApplyReport
+```
+
+復原一步並重放。
+
+呼叫：`self._open`、`ApplyReport`、`self._undo_cmd`、`self._replay`、`self._cmd_pages`
+
+#### `EditSession.redo`
+
+```python
+def redo(self) -> ApplyReport
+```
+
+重做一步並重放。
+
+呼叫：`self._open`、`ApplyReport`、`self._do`、`self._replay`、`self._cmd_pages`
+
+#### `EditSession._cmd_pages`
+
+```python
+def _cmd_pages(cmd: _Cmd) -> set[int]
+```
+
+指令影響的頁。
+
+#### `EditSession.find`
+
+```python
+def find(self, query: str, case_sensitive: bool=False, pages: list[int] | None=None, limit: int=2000, cancelled=None) -> tuple[list[Match], bool]
+```
+
+逐頁搜尋原生文字（正規化比對，限單一文字運算子內），最多 2000 筆、可取消。
+
+呼叫：`normalize.for_matching`、`self._open`、`Selection`、`self._rect_to_user`、`Match`
+
+#### `EditSession.replace_all`
+
+```python
+def replace_all(self, selections: list[Selection], new_text: str, layout: str | None=None, allow_overflow: bool=False, dry_run: bool=False, preferred_font: str | None=None) -> tuple[list[dict], ApplyReport]
+```
+
+批次取代：先逐筆 dry-run；實際套用時通過的併成一個復原步驟。
+
+呼叫：`self._open`、`editor.Layout`、`editor.Anchor`、`self._outcome_dict`、`ApplyReport`、`EditRecord`、`_now`、`_Cmd`、`self._do`、`self._replay`
+
+#### `EditSession.set_enabled`
+
+```python
+def set_enabled(self, edit_id: str, enabled: bool) -> ApplyReport
+```
+
+開關單筆編輯。
+
+呼叫：`self._open`、`SessionError`、`ApplyReport`、`_Cmd`、`self._do`、`self._replay`
+
+#### `EditSession.history`
+
+```python
+def history(self) -> dict
+```
+
+回傳紀錄、狀態與可否復原／重做。
+
+#### `EditSession._apply_records`
+
+```python
+def _apply_records(self, editor: PdfEditor, pages: set[int], images: dict | None=None) -> dict[str, str]
+```
+
+還原指定頁面後依序套用影像與文字編輯，回各筆狀態。
+
+呼叫：`self.page_image`、`raster.restore`、`self._replay_raster`、`editor.Layout`、`raster.write_back`
+
+#### `EditSession._chain`
+
+```python
+def _chain(self, pno: int, recs) -> list[str]
+```
+
+每筆影像編輯後頁面狀態的內容雜湊鍵。
+
+呼叫：`_raster_step`
+
+#### `EditSession._replay_raster`
+
+```python
+def _replay_raster(self, pno: int, im, recs) -> dict[str, str]
+```
+
+從已快取的最長前綴開始重放影像編輯。
+
+呼叫：`self._chain`、`self._raster_apply`
+
+#### `EditSession._replay`
+
+```python
+def _replay(self, pages: set[int]) -> ApplyReport
+```
+
+重放、增加頁面版本、寫工作副本、自動存復原檔。
+
+呼叫：`self._apply_records`、`self._write_working_copy`、`self._autosave`、`ApplyReport`
+
+#### `EditSession._autosave`
+
+```python
+def _autosave(self) -> None
+```
+
+有紀錄就存復原專案，沒有就刪除；失敗只記錄不阻擋編輯。
+
+呼叫：`self.save_project`
+
+#### `EditSession.discard_recovery`
+
+```python
+def discard_recovery(self) -> None
+```
+
+刪除復原檔。
+
+#### `EditSession._write_working_copy`
+
+```python
+def _write_working_copy(self) -> None
+```
+
+寫出給渲染行程讀的工作副本，保留目前與前一份。
+
+呼叫：`self._prefix`、`self._image_pixmap`
+
+#### `EditSession._image_pixmap`
+
+```python
+def _image_pixmap(self) -> pymupdf.Pixmap
+```
+
+影像文件編輯後的 pixmap，保留原 dpi。
+
+呼叫：`self.page_image`
+
+#### `EditSession.save_as`
+
+```python
+def save_as(self, out: Path, xmp: bool=True) -> dict
+```
+
+另存新檔：拒絕覆寫原檔；簽章 PDF 用增量更新保留原簽章版本，其他寫副本後整理壓縮；可寫 XMP 紀錄。
+
+呼叫：`SessionError`、`self._save_image_as`、`self._open`、`self.is_signed`、`editor.PdfEditor`、`self._fallbacks`、`self._apply_records`、`xmp.add_edit_record`、`_now`、`self.discard_recovery`
+
+#### `EditSession._save_image_as`
+
+```python
+def _save_image_as(self, out: Path, tmp: Path, enabled, xmp: bool, t0: float) -> dict
+```
+
+影像文件存成 PNG／JPEG／TIFF／WebP／BMP 或 PDF。
+
+呼叫：`self._open`、`self._image_pixmap`、`self.page_image`、`SessionError`、`xmp.add_edit_record`、`_now`、`self.discard_recovery`
+
+#### `EditSession.save_project`
+
+```python
+def save_project(self, path: Path) -> str
+```
+
+把原檔路徑、雜湊與編輯紀錄寫成 `.reglyph`（zip）。
+
+呼叫：`_now`
+
+#### `EditSession.read_project`
+
+```python
+def read_project(path: Path) -> tuple[dict, list[EditRecord]]
+```
+
+讀取並驗證專案檔。
+
+呼叫：`SessionError`、`EditRecord`
+
+#### `EditSession.load_records`
+
+```python
+def load_records(self, records: list[EditRecord], acknowledged: bool=False) -> ApplyReport
+```
+
+以專案紀錄取代目前狀態並重放。
+
+呼叫：`self._open`、`self._replay`、`ApplyReport`
+
+## core/src/reglyph_core/session/xmp.py
+
+匯出檔的 XMP 編輯紀錄：只記版本、編輯次數與時間，不含文件內容；使用自有命名空間。
+
+原始碼：[core/src/reglyph_core/session/xmp.py](../../core/src/reglyph_core/session/xmp.py)
+
+### `_description`
+
+```python
+def _description(version: str, edits: int, when: str) -> str
+```
+
+產生一段 RDF 描述。
+
+### `add_edit_record`
+
+```python
+def add_edit_record(existing: str, version: str, edits: int, when: str) -> str
+```
+
+加入（或替換舊的）ReGlyph 紀錄，保留其他 XMP 內容。
+
+呼叫：`_description`

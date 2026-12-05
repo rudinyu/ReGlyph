@@ -1,5 +1,7 @@
 # ADR 0003：紋理背景的內容感知填補（PatchMatch，不用 AI 模型）
 
+[English](../en/adr/0003-content-aware-fill-without-ai.md)
+
 日期：2026-12-03 · 狀態：已採用
 
 ## 背景

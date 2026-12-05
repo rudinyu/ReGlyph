@@ -1,5 +1,7 @@
 # 開發進度
 
+[English](en/roadmap.md)
+
 依架構計畫書第 13 節的階段推進；每個階段一個分支與一個 PR，合併前須通過 `tools/check.sh`（`reglyph/local-check`）。
 
 程式碼由 AI 代理撰寫：使用者於 2026-12-02 明確覆寫 專案的模型規則，範圍為實作整份計畫書。

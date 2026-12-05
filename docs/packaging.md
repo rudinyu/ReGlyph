@@ -1,5 +1,7 @@
 # 打包、簽章與公證
 
+[English](en/packaging.md)
+
 對應架構計畫書第 15 節。目前在 macOS（Apple Silicon）上驗證過；Windows 的打包步驟已寫進設定，但尚未在 Windows 上執行。
 
 ## 結構

@@ -1,0 +1,611 @@
+# Edit session
+
+[← Index](README.md) | [Guide](guide.md) | [中文](../session.md)
+
+- [`core/src/reglyph_core/session/__init__.py`](#coresrcreglyph_coresession__init__py)
+- [`core/src/reglyph_core/session/edit_session.py`](#coresrcreglyph_coresessionedit_sessionpy)
+- [`core/src/reglyph_core/session/xmp.py`](#coresrcreglyph_coresessionxmppy)
+
+## core/src/reglyph_core/session/__init__.py
+
+Empty package marker.
+
+Source: [core/src/reglyph_core/session/__init__.py](../../../core/src/reglyph_core/session/__init__.py)
+
+## core/src/reglyph_core/session/edit_session.py
+
+`EditSession` is the only way the UI edits. State is "original document + ordered edit records": any change first restores the affected pages and then replays the enabled edits in order, so the result does not depend on the path taken. The original file is never written; render processes read a working copy and page revision numbers tell the UI which tiles to fetch again.
+
+Source: [core/src/reglyph_core/session/edit_session.py](../../../core/src/reglyph_core/session/edit_session.py)
+
+### `class SessionError(Exception)`
+
+Session error carrying an error code.
+
+#### `SessionError.__init__`
+
+```python
+def __init__(self, code: str, message: str)
+```
+
+Store code and message.
+
+### `class EditRecord`
+
+One edit record (PDF text or image engine), storable in a project file.
+
+Fields: `id`, `timestamp`, `page`, `op`, `start`, `end`, `old_text`, `new_text`, `layout`, `allow_overflow`, `enabled`, `kind`, `engine`, `raster`, `preferred_font`
+
+#### `EditRecord.anchor`
+
+```python
+def anchor(self) -> Anchor
+```
+
+`Anchor` used to locate the original text in the content stream.
+
+Calls: `editor.Anchor`
+
+### `class Selection`
+
+A piece of text the user selected, with its attributes.
+
+Fields: `page`, `op`, `start`, `end`, `text`, `kind`, `rect`, `font`, `font_size`, `embedded`, `editable`, `reason`, `default_layout`
+
+### `class _Cmd`
+
+Undo / redo command (add, replace, toggle, batch).
+
+Fields: `kind`, `before`, `after`, `batch`
+
+### `class Match`
+
+Search hit with context.
+
+Fields: `selection`, `context`
+
+### `class ApplyReport`
+
+Status of each edit and new page revisions after a replay.
+
+Fields: `statuses`, `page_revs`
+
+### `_plain`
+
+```python
+def _plain(v)
+```
+
+Turn NumPy scalars and tuples into JSON-storable values.
+
+### `_now`
+
+```python
+def _now() -> str
+```
+
+Current UTC time string.
+
+### `_sha256`
+
+```python
+def _sha256(path: Path) -> str
+```
+
+File SHA-256, computed in chunks.
+
+### `_raster_step`
+
+```python
+def _raster_step(raster: dict, old_text: str, new_text: str, layout: str) -> str
+```
+
+Serialise one image edit as cache key material.
+
+### `class RasterCache`
+
+LRU cache of page images at each state of the image edit chain, with a memory limit (512 MB by default).
+
+#### `RasterCache.__init__`
+
+```python
+def __init__(self, budget_bytes: int=512 << 20)
+```
+
+Set the limit.
+
+#### `RasterCache.get`
+
+```python
+def get(self, key: str)
+```
+
+Fetch and mark as recently used.
+
+#### `RasterCache.put`
+
+```python
+def put(self, key: str, pixels, status: str) -> None
+```
+
+Store a read-only array; evict least recently used beyond the limit (shared arrays counted once).
+
+#### `RasterCache.clear`
+
+```python
+def clear(self) -> None
+```
+
+Empty it.
+
+### `class EditSession`
+
+Edit session of one document.
+
+#### `EditSession.__init__`
+
+```python
+def __init__(self, source: Path, work_dir: Path, source_sha256: str | None=None, font_index=None, recovery_path: Path | None=None)
+```
+
+Open the document, create the `PdfEditor` and caches, set up work folder and recovery file.
+
+Calls: `_sha256`, `RasterCache`, `editor.PdfEditor`, `self._fallbacks`
+
+#### `EditSession._fallbacks`
+
+```python
+def _fallbacks(self, doc)
+```
+
+With a font index, create the missing-glyph fallback provider.
+
+Calls: `embed.FallbackFonts`
+
+#### `EditSession.is_signed`
+
+```python
+def is_signed(self) -> bool
+```
+
+Whether the PDF has digital signatures.
+
+#### `EditSession._open`
+
+```python
+def _open(self)
+```
+
+Context manager: hold the document lock; refuse if closed.
+
+Calls: `SessionError`
+
+#### `EditSession.close`
+
+```python
+def close(self) -> None
+```
+
+Wait for work in progress, close the document and delete working files.
+
+Calls: `self._prefix`
+
+#### `EditSession.page_image`
+
+```python
+def page_image(self, pno: int, doc=None, cache=None)
+```
+
+Load and cache the underlying image of a page (scan or picture).
+
+Calls: `raster.load`, `SessionError`
+
+#### `EditSession.user_to_px`
+
+```python
+def user_to_px(self, pno: int, pts)
+```
+
+PDF user coordinates to image pixels.
+
+Calls: `self.page_image`
+
+#### `EditSession.px_rect_to_user`
+
+```python
+def px_rect_to_user(self, pno: int, bbox) -> tuple[float, float, float, float]
+```
+
+Image pixel rectangle to user coordinates.
+
+Calls: `self.page_image`
+
+#### `EditSession.raster_geometry`
+
+```python
+def raster_geometry(self, pno: int, quad_user, chars_user) -> dict
+```
+
+Convert an OCR line and character boxes to image pixel geometry (the form stored in edit records).
+
+Calls: `self.user_to_px`
+
+#### `EditSession._raster_apply`
+
+```python
+def _raster_apply(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str, allow_overflow: bool, dry_run: bool=False)
+```
+
+Rebuild geometry and parameters from a record and call `render.raster_edit.apply`.
+
+Calls: `raster_edit.LineGeometry`, `raster_edit.apply`, `raster_edit.params_from_dict`
+
+#### `EditSession.raster_preview`
+
+```python
+def raster_preview(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str, allow_overflow: bool, out_dir: Path, cancelled=None, draft: bool=False) -> dict
+```
+
+Make an image edit preview; a full-quality result without overflow is cached for reuse by commit.
+
+Calls: `_plain`, `self._open`, `interrupt.scope`, `self.page_image`, `self._raster_apply`, `self._next_key`, `self.px_rect_to_user`
+
+#### `EditSession.raster_commit`
+
+```python
+def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str, allow_overflow: bool) -> tuple[dict, ApplyReport]
+```
+
+Check (or reuse the preview), add an image edit record and replay.
+
+Calls: `_plain`, `self._open`, `self.page_image`, `self._next_key`, `self._raster_apply`, `ApplyReport`, `EditRecord`, `_now`, `_Cmd`, `self._do`, `self._replay`
+
+#### `EditSession._next_key`
+
+```python
+def _next_key(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str) -> str
+```
+
+Cache key of "currently enabled image edits plus this one".
+
+Calls: `self._chain`, `_raster_step`, `_plain`
+
+#### `EditSession._prefix`
+
+```python
+def _prefix(self) -> str
+```
+
+File name prefix of this session's working files.
+
+#### `EditSession._to_mu`
+
+```python
+def _to_mu(self, pno: int, x: float, y: float) -> tuple[float, float]
+```
+
+User point to MuPDF coordinates.
+
+#### `EditSession._rect_to_user`
+
+```python
+def _rect_to_user(self, pno: int, r) -> tuple[float, float, float, float]
+```
+
+MuPDF rectangle to user coordinates.
+
+#### `EditSession.select`
+
+```python
+def select(self, pno: int, x: float, y: float, mode: str='word') -> Selection | None
+```
+
+Select character / word / line at a point; returns a read-only selection with the reason on non-editable pages; whole-number selections default to right or decimal alignment.
+
+Calls: `self._open`, `SessionError`, `self._to_mu`, `self._raw_hit`, `Selection`, `self._rect_to_user`, `self._expand`
+
+#### `EditSession._raw_hit`
+
+```python
+def _raw_hit(self, pno, xm, ym)
+```
+
+Find the clicked character directly from texttrace on non-editable pages.
+
+#### `EditSession._expand`
+
+```python
+def _expand(text: str, i: int, mode: str) -> tuple[int, int, str]
+```
+
+Grow from the hit character to a word, number, CJK run or whole line.
+
+Calls: `numbers.parse_format`, `numbers.find_number`, `cls`
+
+#### `EditSession._expand.cls`
+
+```python
+def cls(c: str) -> str
+```
+
+Character class (space, Han, alphanumeric word, punctuation).
+
+#### `EditSession._prepare`
+
+```python
+def _prepare(self, sel: Selection, new_text: str) -> tuple[str, str]
+```
+
+In number mode, rewrite the user's input in the original's format.
+
+Calls: `numbers.reformat`
+
+#### `EditSession.preview`
+
+```python
+def preview(self, sel: Selection, new_text: str, layout: str | None, scale: float, out_dir: Path, allow_overflow: bool=False, preferred_font: str | None=None) -> dict
+```
+
+Apply temporarily, render the area to PNG, then restore the content stream.
+
+Calls: `self._prepare`, `editor.Layout`, `self._open`, `editor.Anchor`, `self._outcome_dict`, `self._user_rect_to_mu`, `self._rect_to_user`
+
+#### `EditSession._user_rect_to_mu`
+
+```python
+def _user_rect_to_mu(self, pno, rect)
+```
+
+User rectangle to MuPDF rectangle.
+
+#### `EditSession._outcome_dict`
+
+```python
+def _outcome_dict(o: EditOutcome, text: str) -> dict
+```
+
+Turn an `EditOutcome` into a reply dict.
+
+#### `EditSession.commit`
+
+```python
+def commit(self, sel: Selection, new_text: str, layout: str | None=None, allow_overflow: bool=False, preferred_font: str | None=None) -> tuple[dict, ApplyReport]
+```
+
+Dry-run first; rewrite the earlier record if the text came from an earlier edit, else add one, then replay.
+
+Calls: `self._prepare`, `editor.Layout`, `self._open`, `editor.Anchor`, `self._outcome_dict`, `ApplyReport`, `_now`, `_Cmd`, `EditRecord`, `self._do`, `self._replay`
+
+#### `EditSession._do`
+
+```python
+def _do(self, cmd: _Cmd) -> None
+```
+
+Apply a command to the record list.
+
+#### `EditSession._undo_cmd`
+
+```python
+def _undo_cmd(self, cmd: _Cmd) -> None
+```
+
+Apply a command in reverse.
+
+#### `EditSession.undo`
+
+```python
+def undo(self) -> ApplyReport
+```
+
+Undo one step and replay.
+
+Calls: `self._open`, `ApplyReport`, `self._undo_cmd`, `self._replay`, `self._cmd_pages`
+
+#### `EditSession.redo`
+
+```python
+def redo(self) -> ApplyReport
+```
+
+Redo one step and replay.
+
+Calls: `self._open`, `ApplyReport`, `self._do`, `self._replay`, `self._cmd_pages`
+
+#### `EditSession._cmd_pages`
+
+```python
+def _cmd_pages(cmd: _Cmd) -> set[int]
+```
+
+Pages a command affects.
+
+#### `EditSession.find`
+
+```python
+def find(self, query: str, case_sensitive: bool=False, pages: list[int] | None=None, limit: int=2000, cancelled=None) -> tuple[list[Match], bool]
+```
+
+Search native text page by page (normalised, within one text operator), at most 2000 hits, cancellable.
+
+Calls: `normalize.for_matching`, `self._open`, `Selection`, `self._rect_to_user`, `Match`
+
+#### `EditSession.replace_all`
+
+```python
+def replace_all(self, selections: list[Selection], new_text: str, layout: str | None=None, allow_overflow: bool=False, dry_run: bool=False, preferred_font: str | None=None) -> tuple[list[dict], ApplyReport]
+```
+
+Batch replace: dry-run each first; when applying, those that pass form one undo step.
+
+Calls: `self._open`, `editor.Layout`, `editor.Anchor`, `self._outcome_dict`, `ApplyReport`, `EditRecord`, `_now`, `_Cmd`, `self._do`, `self._replay`
+
+#### `EditSession.set_enabled`
+
+```python
+def set_enabled(self, edit_id: str, enabled: bool) -> ApplyReport
+```
+
+Toggle one edit.
+
+Calls: `self._open`, `SessionError`, `ApplyReport`, `_Cmd`, `self._do`, `self._replay`
+
+#### `EditSession.history`
+
+```python
+def history(self) -> dict
+```
+
+Records, statuses and whether undo / redo are possible.
+
+#### `EditSession._apply_records`
+
+```python
+def _apply_records(self, editor: PdfEditor, pages: set[int], images: dict | None=None) -> dict[str, str]
+```
+
+Restore the given pages, apply image and text edits in order, return each status.
+
+Calls: `self.page_image`, `raster.restore`, `self._replay_raster`, `editor.Layout`, `raster.write_back`
+
+#### `EditSession._chain`
+
+```python
+def _chain(self, pno: int, recs) -> list[str]
+```
+
+Content hash key of the page state after each image edit.
+
+Calls: `_raster_step`
+
+#### `EditSession._replay_raster`
+
+```python
+def _replay_raster(self, pno: int, im, recs) -> dict[str, str]
+```
+
+Replay image edits starting from the longest cached prefix.
+
+Calls: `self._chain`, `self._raster_apply`
+
+#### `EditSession._replay`
+
+```python
+def _replay(self, pages: set[int]) -> ApplyReport
+```
+
+Replay, bump page revisions, write the working copy, auto-save recovery.
+
+Calls: `self._apply_records`, `self._write_working_copy`, `self._autosave`, `ApplyReport`
+
+#### `EditSession._autosave`
+
+```python
+def _autosave(self) -> None
+```
+
+Save a recovery project when there are records, else delete it; failures are logged and never block editing.
+
+Calls: `self.save_project`
+
+#### `EditSession.discard_recovery`
+
+```python
+def discard_recovery(self) -> None
+```
+
+Delete the recovery file.
+
+#### `EditSession._write_working_copy`
+
+```python
+def _write_working_copy(self) -> None
+```
+
+Write the working copy read by render processes, keeping the current and previous one.
+
+Calls: `self._prefix`, `self._image_pixmap`
+
+#### `EditSession._image_pixmap`
+
+```python
+def _image_pixmap(self) -> pymupdf.Pixmap
+```
+
+Pixmap of an edited image document, keeping its dpi.
+
+Calls: `self.page_image`
+
+#### `EditSession.save_as`
+
+```python
+def save_as(self, out: Path, xmp: bool=True) -> dict
+```
+
+Save as a new file: refuses to overwrite the original; signed PDFs use an incremental update to keep the signed revision, others write a copy and compact it; optional XMP record.
+
+Calls: `SessionError`, `self._save_image_as`, `self._open`, `self.is_signed`, `editor.PdfEditor`, `self._fallbacks`, `self._apply_records`, `xmp.add_edit_record`, `_now`, `self.discard_recovery`
+
+#### `EditSession._save_image_as`
+
+```python
+def _save_image_as(self, out: Path, tmp: Path, enabled, xmp: bool, t0: float) -> dict
+```
+
+Save an image document as PNG / JPEG / TIFF / WebP / BMP or PDF.
+
+Calls: `self._open`, `self._image_pixmap`, `self.page_image`, `SessionError`, `xmp.add_edit_record`, `_now`, `self.discard_recovery`
+
+#### `EditSession.save_project`
+
+```python
+def save_project(self, path: Path) -> str
+```
+
+Write source path, hash and edit records into a `.reglyph` (zip).
+
+Calls: `_now`
+
+#### `EditSession.read_project`
+
+```python
+def read_project(path: Path) -> tuple[dict, list[EditRecord]]
+```
+
+Read and validate a project file.
+
+Calls: `SessionError`, `EditRecord`
+
+#### `EditSession.load_records`
+
+```python
+def load_records(self, records: list[EditRecord], acknowledged: bool=False) -> ApplyReport
+```
+
+Replace the current state with a project's records and replay.
+
+Calls: `self._open`, `self._replay`, `ApplyReport`
+
+## core/src/reglyph_core/session/xmp.py
+
+XMP edit record of exported files: only version, number of edits and time, no document content; own namespace.
+
+Source: [core/src/reglyph_core/session/xmp.py](../../../core/src/reglyph_core/session/xmp.py)
+
+### `_description`
+
+```python
+def _description(version: str, edits: int, when: str) -> str
+```
+
+Build an RDF description.
+
+### `add_edit_record`
+
+```python
+def add_edit_record(existing: str, version: str, edits: int, when: str) -> str
+```
+
+Add (or replace the old) ReGlyph record, keeping other XMP content.
+
+Calls: `_description`

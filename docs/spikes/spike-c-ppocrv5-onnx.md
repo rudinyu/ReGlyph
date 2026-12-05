@@ -1,5 +1,7 @@
 # Spike C：PP-OCRv5 轉 ONNX 與繁簡中文辨識量測
 
+[English](../en/spikes/spike-c-ppocrv5-onnx.md)
+
 日期：2026-12-01 · 環境：Apple M5 Pro、macOS（Darwin 27.2）、Python 3.12.16、ONNX Runtime 1.32.0；轉檔用 PaddlePaddle 3.3.1、paddle2onnx 2.1.0
 
 ## 結論
