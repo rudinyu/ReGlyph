@@ -20,6 +20,7 @@ import json
 import math
 import multiprocessing as mp
 import os
+import re
 import sys
 import threading
 import time
@@ -38,6 +39,12 @@ from ..workers.tile_cache import TileCache
 from ..workers.tiles import TileSpec, render_tile, warm
 from . import protocol as P
 from .protocol import ErrorCode, RpcFailure
+
+
+# The files the core writes into its work and preview folders. A cache folder chosen by the user
+# (REGLYPH_CACHE_DIR) can sit beside other files; nothing else in them is the core's to delete.
+_WORK_FILE = re.compile(r"w[0-9a-f]+_\d+\.(pdf|png)")
+_PREVIEW_FILE = re.compile(r"preview_[0-9a-f]{12}\.png")
 
 
 def default_cache_dir() -> Path:
@@ -133,10 +140,11 @@ class Server:
         self._ocr_warm_future: cf.Future | None = None
         self.work_dir = root.parent / "work"
         self.preview_dir = root.parent / "previews"
-        for dd in (self.work_dir, self.preview_dir):
+        for dd, mine in ((self.work_dir, _WORK_FILE), (self.preview_dir, _PREVIEW_FILE)):
             dd.mkdir(parents=True, exist_ok=True)
-            for f in dd.iterdir():  # leftovers of a previous run
-                f.unlink(missing_ok=True)
+            for f in dd.iterdir():  # leftovers of a previous run: only files the core itself names
+                if mine.fullmatch(f.name) and f.is_file() and not f.is_symlink():
+                    f.unlink(missing_ok=True)
         self.n_workers = workers or default_render_workers()
         self.pool = cf.ProcessPoolExecutor(max_workers=self.n_workers, mp_context=mp.get_context("spawn"),
                                            initializer=_worker_init)
@@ -156,9 +164,16 @@ class Server:
     # ------------------------------------------------------------ transport
 
     def send(self, obj: dict) -> None:
-        line = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+        line = json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n"
         with self._out_lock:
-            self._out.write(line + "\n")
+            try:
+                self._out.write(line)
+            except UnicodeEncodeError:
+                # A string taken from a hostile file can hold a lone surrogate (a PDF name with an
+                # invalid UTF-8 byte). The strict UTF-8 pipe refuses it, and the reply, never sent,
+                # left the request waiting for ever. Send it with U+FFFD in its place; the pipe
+                # encoded nothing of this line, so the stream stays in step.
+                self._out.write(line.encode("utf-8", "replace").decode("utf-8"))
             self._out.flush()
 
     def notify(self, method: str, params: P.Model) -> None:
@@ -185,13 +200,27 @@ class Server:
             line = line.strip()
             if not line:
                 continue
+            # Whatever arrives on this pipe, the core answers with an error and keeps serving:
+            # a request that ends the process also ends every open document's edits in progress.
             try:
                 msg = json.loads(line)
-            except json.JSONDecodeError as e:
+            except (ValueError, RecursionError) as e:  # bad JSON, nesting too deep, a number of 5000 digits
                 self.send({"jsonrpc": "2.0", "id": None,
-                           "error": {"code": int(ErrorCode.PARSE), "message": str(e)}})
+                           "error": {"code": int(ErrorCode.PARSE), "message": type(e).__name__}})
                 continue
-            self.dispatch(msg)
+            if not isinstance(msg, dict) or isinstance(msg.get("id"), (bool, float, list, dict)):
+                self.send({"jsonrpc": "2.0", "id": None,
+                           "error": {"code": int(ErrorCode.INVALID_REQUEST),
+                                     "message": "a request is an object whose id is a string, an integer or null"}})
+                continue
+            try:
+                self.dispatch(msg)
+            except Exception as e:  # noqa: BLE001  nothing a request holds may stop the loop
+                import traceback
+
+                print(f"[core] {type(e).__name__} dispatching a request: {e}\n{traceback.format_exc()}",
+                      file=sys.stderr, flush=True)
+                self.reply(msg.get("id"), error=(ErrorCode.INTERNAL, type(e).__name__))
         # stdin closed: the shell is gone or shutting us down.
         self.requests.shutdown(wait=False, cancel_futures=True)
         self.pool.shutdown(wait=False, cancel_futures=True)
@@ -483,6 +512,15 @@ class Server:
 
     def rpc_session_save_as(self, p: P.SaveAsParams, ctx: RequestContext):
         d, s = self._session(p.doc_id)
+        # The session refuses its own original; the other open documents' originals are
+        # ReGlyph's to protect as well.
+        target = Path(p.path).expanduser().resolve()
+        with self._cv:
+            others = [Path(o.path) for o in self.docs.values() if o is not d]
+        for src in others:
+            if src.resolve() == target or (target.exists() and src.exists() and target.samefile(src)):
+                raise RpcFailure(ErrorCode.REFUSED,
+                                 f"{src.name} is open in ReGlyph; ReGlyph never overwrites an open document")
         try:
             return P.ExportReport(**s.save_as(Path(p.path), p.xmp))
         except SessionError as e:
@@ -493,18 +531,20 @@ class Server:
         return P.PathResult(path=s.save_project(Path(p.path)))
 
     def rpc_project_open(self, p: P.ProjectOpenParams, ctx: RequestContext):
+        project = Path(p.path).expanduser()
         try:
-            manifest, records = EditSession.read_project(Path(p.path).expanduser())
+            manifest, records = EditSession.read_project(project)
         except (SessionError, FileNotFoundError) as e:
             raise RpcFailure(ErrorCode.UNSUPPORTED if isinstance(e, SessionError) else ErrorCode.NOT_FOUND,
                              str(e)) from e
-        src = Path(p.source_path or manifest["source_path"]).expanduser().resolve()
+        src = Path(p.source_path).expanduser().resolve() if p.source_path \
+            else EditSession.project_source(project, manifest)
         if not src.exists():
             raise RpcFailure(ErrorCode.SOURCE_CHANGED, f"the original file is missing: {src.name}",
                              {"source_path": str(src), "reason": "missing"})
         info = self.rpc_session_open(P.OpenParams(path=str(src)), ctx)
         d = self._doc(info.doc_id)
-        if not d.key.startswith(manifest["source_sha256"][:16]):
+        if d.key[:16] != manifest["source_sha256"][:16]:
             raise RpcFailure(ErrorCode.SOURCE_CHANGED, f"{src.name} was modified after the project was saved",
                              {"source_path": str(src), "reason": "modified"})
         d, s = self._session(info.doc_id)
@@ -1164,7 +1204,9 @@ def main() -> None:
     # Move the real stdin to a private fd too, and point fd 0 at nothing. On
     # Windows a starting worker is handed the standard handles, and it hangs on
     # the pipe the main thread is blocked reading: a document never opens.
-    rpc_in = os.fdopen(os.dup(0), "r", encoding="utf-8")
+    # errors="replace": a byte that is not UTF-8 must not end the core; the line then fails as JSON or
+    # reaches a handler with U+FFFD in it.
+    rpc_in = os.fdopen(os.dup(0), "r", encoding="utf-8", errors="replace")
     null = os.open(os.devnull, os.O_RDONLY)
     os.dup2(null, 0)
     os.close(null)

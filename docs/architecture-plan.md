@@ -383,7 +383,7 @@ class EditOp:                   # 一次使用者修改 = 一筆紀錄
 @dataclass
 class Project:
     format_version: int
-    source_path: str
+    source_path: str            # 相對於專案檔：分享的專案不透露製作者電腦的資料夾
     source_sha256: str          # 開啟時驗證原檔未被改動
     edits: list[EditOp] = field(default_factory=list)
     signature_warning_acknowledged: bool = False

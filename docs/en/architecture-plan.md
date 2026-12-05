@@ -383,7 +383,7 @@ class EditOp:                   # one user edit = one record
 @dataclass
 class Project:
     format_version: int
-    source_path: str
+    source_path: str            # relative to the project file: a shared project names no folder of the maker's machine
     source_sha256: str          # verifies the original is unchanged on open
     edits: list[EditOp] = field(default_factory=list)
     signature_warning_acknowledged: bool = False

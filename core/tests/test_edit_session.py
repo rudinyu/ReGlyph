@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import zipfile
+from pathlib import Path
 
 import pymupdf
 import pypdfium2 as pdfium
@@ -213,6 +214,9 @@ def test_project_round_trip(sess, tmp_path):
         assert set(z.namelist()) == {"manifest.json", "edits.jsonl"}
     manifest, records = EditSession.read_project(p)
     assert manifest["source_sha256"] == sess.source_sha256 and len(records) == 2
+    # the source is named relative to the project file: nothing about this machine's folders
+    assert not Path(manifest["source_path"]).is_absolute() and "\\" not in manifest["source_path"]
+    assert EditSession.project_source(p, manifest) == sess.source
     s2 = EditSession(sess.source, tmp_path / "work2")
     s2.load_records(records)
     t = s2.doc[0].get_text()
@@ -243,3 +247,49 @@ def test_save_as_leaves_the_live_document_editable(sess, tmp_path):
     sess.save_as(tmp_path / "three.pdf")
     with pymupdf.open(str(tmp_path / "three.pdf")) as d:
         assert "NT$ 1,000.00 元" in d[0].get_text() and NS in d.get_xml_metadata()
+
+
+def test_project_source_reference(tmp_path, monkeypatch):
+    from reglyph_core.session.edit_session import project_source_ref
+
+    src = tmp_path / "docs" / "in.pdf"
+    assert project_source_ref(src, tmp_path / "docs") == "in.pdf"
+    assert project_source_ref(src, tmp_path / "projects") == "../docs/in.pdf"
+    # projects saved before 0.1.5 hold an absolute path, which still resolves
+    manifest = {"source_path": str(src)}
+    assert EditSession.project_source(tmp_path / "p.reglyph", manifest) == src
+    # no relative path (another Windows drive): the name alone, found beside the project
+    monkeypatch.setattr("os.path.relpath", lambda *_a: (_ for _ in ()).throw(ValueError("drives")))
+    assert project_source_ref(src, tmp_path) == "in.pdf"
+
+
+def _project(tmp_path, manifest_bytes, edits_bytes, name="p.reglyph"):
+    p = tmp_path / name
+    with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("manifest.json", manifest_bytes)
+        z.writestr("edits.jsonl", edits_bytes)
+    return p
+
+
+def test_project_reading_is_bounded_and_malformed_records_are_named(sess, tmp_path):
+    import json
+
+    from reglyph_core.session import edit_session
+
+    a, _ = sess.commit(select(sess, TOTAL, "3"), "1,000.00")
+    good = Path(sess.save_project(tmp_path / "good"))
+    with zipfile.ZipFile(good) as z:
+        manifest, edits = z.read("manifest.json"), z.read("edits.jsonl")
+    EditSession.read_project(_project(tmp_path, manifest, edits))
+    # a few kilobytes of deflate that inflate far beyond what a project holds
+    for member in ("manifest", "edits"):
+        big = b" " * (edit_session.MAX_EDITS_BYTES + 1) if member == "edits" else b" " * (edit_session.MAX_MANIFEST_BYTES + 1)
+        proj = _project(tmp_path, big if member == "manifest" else manifest, big if member == "edits" else edits, f"{member}.reglyph")
+        assert proj.stat().st_size < 1 << 20
+        with pytest.raises(SessionError, match="larger than"):
+            EditSession.read_project(proj)
+    row = json.loads(edits.decode().splitlines()[0])
+    for n, bad in enumerate(["[]", "null", "12", '{"id": 1}', "{", json.dumps({**row, "page": {"x": 1}}) + " x"]):
+        with pytest.raises(SessionError, match="edit record 1 is malformed|not a ReGlyph project"):
+            EditSession.read_project(_project(tmp_path, manifest, bad.encode() + b"\n", f"bad{n}.reglyph"))
+
