@@ -88,7 +88,7 @@ sidecar 裡的每一個 Mach-O 檔都必須以 hardened runtime 簽章，否則�
 
 ## Windows（免安裝版，ADR 0005）
 
-Windows 版是一個解壓即可執行的資料夾（執行 `ReGlyph\reglyph.exe`，整個資料夾需放在一起，系統需有 WebView2），不用 PyInstaller，也不出安裝檔；未簽章，SmartScreen 會警告。2026-12-04 已確認可在一台 Windows 電腦上開啟檔案，編輯、OCR、存檔尚未在 Windows 上驗證。
+Windows 版是一個解壓即可執行的資料夾（執行 `ReGlyph\reglyph.exe`，整個資料夾需放在一起，系統需有 WebView2），不用 PyInstaller，也不出安裝檔；未簽章，SmartScreen 會警告。2026-12-04 已確認可在一台 Windows 電腦上開啟檔案，編輯、OCR、存檔尚未在 Windows 上驗證。沒有原生 ARM64 版：PyMuPDF 2.2、uharfbuzz 與 freetype-py 都沒有發布 Windows ARM64 的 wheel。x64 zip 透過模擬在 Windows 11 ARM64 上執行；2026-12-05 在 GitHub 的 `windows-11-arm` 執行器上，`windows-release-check` 的步驟（核心冒煙測試、渲染、OCR、啟動程式）通過。
 
 GitHub Actions 的 `windows` 工作流程（Actions 頁手動執行，或推送到 `build/windows` 分支）在 macOS 執行器上跑下面的腳本，產物是 `ReGlyph-windows-x64-portable`；再於 Windows 執行器上做冒煙測試與核心測試。
 
