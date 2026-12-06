@@ -21,7 +21,7 @@ ReGlyph.app/Contents/
 
 At startup the shell looks for the core in order (`CoreCommand::resolve` in `src-tauri/src/core_client.rs`):
 
-1. Environment variable `REGLYPH_CORE_CMD` (development and debugging).
+1. Environment variable `REGLYPH_CORE_CMD` (debug builds only; a release build ignores it, so that nobody who can set environment variables for the user's apps can make ReGlyph run another program).
 2. `reglyph-core/reglyph-core` in the app resource directory (release).
 3. Debug builds only: run `core/` from source with `uv run`.
 
