@@ -56,10 +56,21 @@ pub struct CoreCommand {
 }
 
 impl CoreCommand {
-    /// Resolution order: `REGLYPH_CORE_CMD`, the packaged core (py2bin, ADR 0005)
-    /// in the app's resources, and (debug builds only) `uv run` from the repo.
+    /// Resolution order: `REGLYPH_CORE_CMD` (debug builds only), the packaged core
+    /// (py2bin, ADR 0005, ADR 0006) in the app's resources, and (debug builds only)
+    /// `uv run` from the repo.
+    ///
+    /// A release build never reads `REGLYPH_CORE_CMD`: whoever can set an environment
+    /// variable for the user's apps (`launchctl setenv`, a login item, a shell profile)
+    /// would otherwise have ReGlyph run any program they name, with the access the
+    /// user gave ReGlyph, at every start.
     pub fn resolve(resource_dir: Option<&Path>) -> Result<CoreCommand, String> {
-        if let Ok(cmd) = std::env::var("REGLYPH_CORE_CMD") {
+        let from_env = if cfg!(debug_assertions) { std::env::var("REGLYPH_CORE_CMD").ok() } else { None };
+        Self::resolve_with(from_env, resource_dir)
+    }
+
+    fn resolve_with(env_cmd: Option<String>, resource_dir: Option<&Path>) -> Result<CoreCommand, String> {
+        if let Some(cmd) = env_cmd {
             let mut parts = cmd.split_whitespace().map(String::from);
             let program = parts.next().ok_or("REGLYPH_CORE_CMD is empty")?;
             return Ok(CoreCommand { program: program.into(), args: parts.collect() });
@@ -378,12 +389,47 @@ mod tests {
     }
 
     #[test]
-    fn env_command_wins() {
-        std::env::set_var("REGLYPH_CORE_CMD", "python3 -m reglyph_core.rpc");
-        let c = CoreCommand::resolve(None).unwrap();
-        std::env::remove_var("REGLYPH_CORE_CMD");
+    fn env_command_wins_in_debug_builds() {
+        let c = CoreCommand::resolve_with(Some("python3 -m reglyph_core.rpc".into()), None).unwrap();
         assert_eq!(c.program, PathBuf::from("python3"));
         assert_eq!(c.args, vec!["-m", "reglyph_core.rpc"]);
+        assert!(CoreCommand::resolve_with(Some("  ".into()), None).is_err());
+    }
+
+    /// `resolve` is what the app calls: a release build must not take its core from the
+    /// environment, a debug build (this test) does.
+    #[test]
+    fn resolve_reads_the_environment_only_in_debug_builds() {
+        let dir = std::env::temp_dir().join(format!("reglyph-env-{}", std::process::id()));
+        let exe = dir.join("reglyph-core").join(if cfg!(windows) { "reglyph-core.exe" } else { "reglyph-core" });
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"").unwrap();
+        let before = std::env::var("REGLYPH_CORE_CMD").ok();
+        std::env::set_var("REGLYPH_CORE_CMD", "/bin/evil injected");
+        let c = CoreCommand::resolve(Some(&dir)).unwrap();
+        match before {
+            Some(v) => std::env::set_var("REGLYPH_CORE_CMD", v),
+            None => std::env::remove_var("REGLYPH_CORE_CMD"),
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        if cfg!(debug_assertions) {
+            assert_eq!(c.program, PathBuf::from("/bin/evil"));
+        } else {
+            assert_eq!(c.program, exe);
+            assert!(c.args.is_empty());
+        }
+    }
+
+    /// The release behaviour on its own, whatever profile the tests are built with.
+    #[test]
+    fn without_an_env_command_the_packaged_core_is_used() {
+        let dir = std::env::temp_dir().join(format!("reglyph-pkg-{}", std::process::id()));
+        let exe = dir.join("reglyph-core").join(if cfg!(windows) { "reglyph-core.exe" } else { "reglyph-core" });
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"").unwrap();
+        let c = CoreCommand::resolve_with(None, Some(&dir)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(c.program, exe);
     }
 
     #[test]
@@ -392,18 +438,17 @@ mod tests {
         let exe = dir.join("reglyph-core").join(if cfg!(windows) { "reglyph-core.exe" } else { "reglyph-core" });
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(&exe, b"").unwrap();
-        // env var unset in this test (env_command_wins removes it again)
-        let found = CoreCommand::resolve(Some(&dir));
+        let found = CoreCommand::resolve_with(None, Some(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
-        if std::env::var("REGLYPH_CORE_CMD").is_err() {
-            let c = found.unwrap();
-            assert_eq!(c.program, exe);
-            assert!(c.args.is_empty());
-        }
+        let c = found.unwrap();
+        assert_eq!(c.program, exe);
+        assert!(c.args.is_empty());
         // no sidecar: debug builds fall back to running the core from the repo
-        let dev = CoreCommand::resolve(Some(Path::new("/nonexistent"))).unwrap();
-        if std::env::var("REGLYPH_CORE_CMD").is_err() {
-            assert_eq!(dev.program, PathBuf::from("uv"));
+        let dev = CoreCommand::resolve_with(None, Some(Path::new("/nonexistent")));
+        if cfg!(debug_assertions) {
+            assert_eq!(dev.unwrap().program, PathBuf::from("uv"));
+        } else {
+            assert!(dev.is_err());
         }
     }
 

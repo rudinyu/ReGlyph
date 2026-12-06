@@ -179,8 +179,8 @@ mod win {
 /// Check this PC; when something is missing, say so and return false.
 #[cfg(windows)]
 pub fn check() -> bool {
-    // a development run takes its core from the source tree or REGLYPH_CORE_CMD
-    let packaged = !cfg!(debug_assertions) && std::env::var_os("REGLYPH_CORE_CMD").is_none();
+    // a development run takes its core from the source tree or REGLYPH_CORE_CMD (debug builds only)
+    let packaged = !cfg!(debug_assertions);
     let core_dir = packaged
         .then(|| std::env::current_exe().ok()?.parent().map(|d| d.join("reglyph-core")))
         .flatten();

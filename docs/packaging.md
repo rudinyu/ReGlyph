@@ -21,7 +21,7 @@ ReGlyph.app/Contents/
 
 外殼啟動時依序尋找核心（`src-tauri/src/core_client.rs` 的 `CoreCommand::resolve`）：
 
-1. 環境變數 `REGLYPH_CORE_CMD`（開發與除錯用）。
+1. 環境變數 `REGLYPH_CORE_CMD`（只有除錯版讀取；發行版忽略它，避免能替使用者的 App 設定環境變數的人讓 ReGlyph 執行別的程式）。
 2. App 資源目錄中的 `reglyph-core/reglyph-core`（正式版）。
 3. 只在 debug 建置：以 `uv run` 從原始碼執行 `core/`。
 

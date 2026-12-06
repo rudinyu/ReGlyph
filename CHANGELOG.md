@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- A release build no longer reads the environment variable `REGLYPH_CORE_CMD`, which made ReGlyph run any program named there in place of its core. Anyone who could set environment variables for your apps (for example with `launchctl setenv` or a login item) could have ReGlyph start their program, with the access you gave ReGlyph, every time it opened. Only debug builds (development) read it. Found by exploit testing of 0.1.6.
+
 ## 0.1.6
 
 - The macOS core is packaged with py2bin instead of PyInstaller, the same tool the Windows build uses (ADR 0006). The core folder holds the bundled CPython 3.12 and its packages and is started by a small launcher; the app is larger (about 540 MB against 490 MB).
