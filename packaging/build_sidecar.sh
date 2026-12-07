@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Build the ReGlyph core sidecar for macOS into packaging/dist/reglyph-core/.
+# REGLYPH_SIDECAR=capi builds it with compile-capi instead (packaging/build_sidecar_capi.sh).
 #
 #   packaging/build_sidecar.sh            build, then smoke-test it over JSON-RPC
 #
@@ -17,6 +18,8 @@ if [ "$(uname -s)" != Darwin ]; then
 fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$ROOT"
+# REGLYPH_SIDECAR=capi: the core compiled with py2bin's compile-capi (ADR 0007), not frozen with CPython
+if [ "${REGLYPH_SIDECAR:-freeze}" = capi ]; then exec packaging/build_sidecar_capi.sh; fi
 renice -n 10 -p $$ >/dev/null 2>&1 || true
 . packaging/py2bin.sh
 

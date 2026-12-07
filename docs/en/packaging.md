@@ -62,6 +62,10 @@ After excluding the `layout` model shipped in PyMuPDF (49 MB) and unused optiona
 
 OpenCV is used for only a few functions (resizing, contours, perspective transform); a smaller build can be evaluated later (phase 8).
 
+### Optional: compile-capi (2026-12-07, ADR 0007)
+
+`REGLYPH_SIDECAR=capi` builds `Resources/reglyph-core/` as a launcher script, `Core.app` (executable with the core compiled in, CPython framework, packages), `models/` and `fonts/`. Same size as the default (522 MB folder, 552 MB app); the launcher clears `PYTHON*` variables first. Details and measurements: the ADR.
+
 ### py2bin instead of PyInstaller (2026-12-06, ADR 0006)
 
 | Item | Value |
