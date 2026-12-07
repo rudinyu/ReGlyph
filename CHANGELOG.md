@@ -2,6 +2,11 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Text of annotations and form fields is only set aside when at least one glyph of the page's own text could be checked against it; a page whose text has no Unicode mapping at all stays refused instead of being guessed.
+- Document fonts panel: opening another document no longer shows the previous document's list for a moment, and a slow answer to an earlier request can no longer overwrite a newer one.
+
 ## 0.1.9
 
 - A page with text in a form field, a FreeText comment or a stamp could not be edited at all: the whole page was refused with "text on this page is drawn in a way ReGlyph cannot edit yet". The page's own text is now editable; the text of the annotations and form fields stays as it is. If the page's text and the glyph trace do not agree in any other way, the page is still refused.

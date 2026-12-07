@@ -94,3 +94,30 @@ def test_text_drawn_with_a_stroke_is_one_piece_of_text(mode, tmp_path):
     assert sel is not None and sel.editable and sel.text == "Hello"
     res, _ = s.commit(sel, "Holle")
     assert res["status"] == "ok"
+
+
+def test_nothing_is_guessed_when_no_leading_glyph_can_be_checked(tmp_path, monkeypatch):
+    """Codes without a Unicode mapping prove nothing: with none verified, the surplus
+    glyphs are not taken for annotation text and the page stays refused."""
+    from reglyph_core.document.pdf.editor import PdfEditor
+
+    doc = pymupdf.open()
+    p = _page(doc)
+    _freetext(p)
+    src = tmp_path / "c.pdf"
+    doc.save(src)
+    s = EditSession(src, tmp_path / "work")
+    assert s.editor.page_model(0).problem is None  # sanity: verifiable, so editable
+    s.editor.invalidate(0)
+    real = PdfEditor.codec_for
+
+    class NoUnicode:  # the real codec, minus its Unicode mapping
+        def __init__(self, codec):
+            self._codec = codec
+            self.to_unicode = {}
+
+        def __getattr__(self, name):
+            return getattr(self._codec, name)
+
+    monkeypatch.setattr(PdfEditor, "codec_for", lambda self, pno, op: NoUnicode(real(self, pno, op)))
+    assert s.editor.page_model(0).problem is not None
