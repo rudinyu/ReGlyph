@@ -122,9 +122,11 @@ Release files must not contain the build machine's home folder path: `packaging/
 
 Using Tauri's updater plugin according to point 5 of section 15:
 
-- **Only release builds can update themselves.** When `packaging/updater.pub` exists, `packaging/release.sh` adds the public key, the update endpoint (`latest.json` on GitHub Releases) and `requireSignedVersion` (rejecting downgrade attacks that pass off an old signature as new) to the build configuration. Other builds lack these settings and "Check for updates…" says this build cannot update itself.
+- **Only release builds can update themselves.** When `packaging/updater.pub` exists, `packaging/release.sh` adds the public key, the update endpoint (`latest.json` in a fixed GitHub release named `updater`) and `requireSignedVersion` (rejecting downgrade attacks that pass off an old signature as new) to the build configuration. Other builds lack these settings and "Check for updates…" says this build cannot update itself.
 - **Privacy**: checking for updates downloads one JSON file only; the request carries no parameters or document data. Automatic checking is off by default (the product can be used fully offline); the user can tick "Check for updates automatically" in the menu, after which it checks at most once a day; manual "Check for updates…" is always available. The setting is stored in `settings.json` in the app config directory.
 - **Installation**: update packages are installed only after verification with the public key, then the app restarts; with unsaved edits it asks first.
+- **Endpoint**: `https://github.com/rudinyu/ReGlyph/releases/download/updater/latest.json`. Versions are published as prereleases, and GitHub's `releases/latest` skips those (it answers 404), so a fixed release named `updater` holds only `latest.json`. Every installed build keeps this address, so it must not change. The download URLs inside `latest.json` point at each version's own release (`releases/download/vX.Y.Z/`), so the `latest.json` in `updater` is replaced only after that version is published (not a draft).
+- **macOS only**: the Windows build is a portable zip, and Tauri's updater installs only NSIS / MSI, so the Windows build carries no public key and "Check for updates…" sends people to GitHub Releases.
 
 ### Generating the update signing key (project owner, once)
 

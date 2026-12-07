@@ -122,9 +122,11 @@ packaging/build_windows_on_mac.sh
 
 依第 15 節第 5 點使用 Tauri 的 updater 外掛：
 
-- **只有發行版能自我更新**。`packaging/release.sh` 在 `packaging/updater.pub` 存在時，把公鑰、更新端點（GitHub Releases 的 `latest.json`）與 `requireSignedVersion`（拒絕以舊版簽章冒充新版的降級攻擊）加入建置設定。其他建置沒有這些設定，「檢查更新…」會說明此版本無法自動更新。
+- **只有發行版能自我更新**。`packaging/release.sh` 在 `packaging/updater.pub` 存在時，把公鑰、更新端點（GitHub 上固定名為 `updater` 的發行項中的 `latest.json`）與 `requireSignedVersion`（拒絕以舊版簽章冒充新版的降級攻擊）加入建置設定。其他建置沒有這些設定，「檢查更新…」會說明此版本無法自動更新。
 - **隱私**：檢查更新只下載一個 JSON 檔，請求不帶任何參數或文件資料。自動檢查預設關閉（產品可完全離線使用），使用者可在選單勾選「自動檢查更新」，之後每天最多檢查一次；手動「檢查更新…」隨時可用。設定存在 App 設定目錄的 `settings.json`。
 - **安裝**：更新包以公鑰驗證後才安裝，完成後 App 重新啟動；有未儲存的編輯時先詢問。
+- **端點**：`https://github.com/rudinyu/ReGlyph/releases/download/updater/latest.json`。版本以預覽版發布，而 GitHub 的 `releases/latest` 會略過預覽版（回 404），所以另設一個只放 `latest.json` 的固定發行項 `updater`。這個網址寫在每個已安裝的版本裡，不能更改。`latest.json` 內的下載網址指向各版本自己的發行項（`releases/download/vX.Y.Z/`），所以要等該版本公開（不是草稿）後才更新 `updater` 中的 `latest.json`。
+- **只有 macOS**：Windows 版是免安裝 zip，Tauri 的更新功能只能安裝 NSIS／MSI，所以 Windows 版不帶公鑰，「檢查更新…」會請使用者到 GitHub Releases 下載。
 
 ### 產生更新簽章金鑰（專案負責人，一次）
 

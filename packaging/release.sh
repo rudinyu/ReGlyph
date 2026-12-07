@@ -59,10 +59,13 @@ if [ -f packaging/updater.pub ]; then
 import json, sys
 from pathlib import Path
 out, repo = sys.argv[1], sys.argv[2]
-# no createUpdaterArtifacts: Tauri would pack the app before build_app.sh seals it again
+# no createUpdaterArtifacts: Tauri would pack the app before build_app.sh seals it again.
+# The endpoint is a fixed release named "updater" that holds only latest.json: releases are
+# published as prereleases, and GitHub's releases/latest skips those (it answers 404).
+# Every installed build keeps this address, so it must not change.
 cfg = {"plugins": {"updater": {
            "pubkey": Path("packaging/updater.pub").read_text().strip(),
-           "endpoints": [f"https://github.com/{repo}/releases/latest/download/latest.json"],
+           "endpoints": [f"https://github.com/{repo}/releases/download/updater/latest.json"],
            "requireSignedVersion": True}}}
 Path(out).write_text(json.dumps(cfg, indent=1))
 PY
@@ -104,3 +107,7 @@ ls -lh "$OUT"
 echo
 echo "publish (after building every platform into the same folder):"
 echo "  gh release create v$VERSION $OUT/* --draft --title \"ReGlyph $VERSION\""
+if [ $UPDATER = 1 ]; then
+  echo "then, once v$VERSION is published (not a draft), offer it to installed apps:"
+  echo "  gh release upload updater $OUT/latest.json --clobber"
+fi

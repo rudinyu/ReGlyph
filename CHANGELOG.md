@@ -8,7 +8,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - Cancelling a page's OCR no longer throws away the reading: the page is read to the end and kept, so asking again does not start over (unless the page was edited meanwhile).
 - The OCR results kept between runs are limited to 256 MB (`REGLYPH_OCR_CACHE_MB`); the results used least recently are deleted first. They used to pile up for ever.
 - OCR results keep the recogniser's own marks on characters it corrected from its word list or punctuation it put back, with the original reading, so they are underlined for review like other uncertain characters.
-- Release builds: the update package is packed and signed after the app's last seal, so it holds exactly the app in the DMG, and its signature must be bound to the version (`packaging/sign_update.sh`). The build itself no longer sees the signing key. No release is signed for updates yet.
+- Release builds: the update package is packed and signed after the app's last seal, so it holds exactly the app in the DMG, and its signature must be bound to the version (`packaging/sign_update.sh`). The build itself no longer sees the signing key. Builds look for updates in a fixed release named `updater` (`releases/download/updater/latest.json`), because GitHub's "latest release" skips prereleases. No release is signed for updates yet.
 
 ## 0.1.9
 
