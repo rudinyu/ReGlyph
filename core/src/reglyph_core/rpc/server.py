@@ -45,6 +45,10 @@ from .protocol import ErrorCode, RpcFailure
 # (REGLYPH_CACHE_DIR) can sit beside other files; nothing else in them is the core's to delete.
 _WORK_FILE = re.compile(r"w[0-9a-f]+_\d+\.(pdf|png)")
 _PREVIEW_FILE = re.compile(r"preview_[0-9a-f]{12}\.png")
+_OCR_FILE = re.compile(r"[0-9a-f]{20}\.(json|tmp)")
+# Bump when the cached OCR result holds different fields for the same reading (2: the
+# pipeline's lexicon and restored-punctuation flags and their alternatives are kept).
+_OCR_CACHE_FORMAT = 2
 _SURROGATE = re.compile("[\ud800-\udfff]")
 
 
@@ -56,6 +60,36 @@ def default_cache_dir() -> Path:
     else:
         base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
     return base / "ReGlyph" / "tiles"
+
+
+def default_ocr_cache_bytes() -> int:
+    # Recognised text of every page read, kept between runs; the oldest unused results go first.
+    return int(os.environ.get("REGLYPH_OCR_CACHE_MB", "256")) * 1024 * 1024
+
+
+def prune_ocr_cache(folder: Path, limit_bytes: int) -> int:
+    """Delete the least recently used OCR results until ``folder`` holds at most
+    ``limit_bytes``; leftover temporary files go always. Only files the core names
+    are touched. Returns the number of files deleted."""
+    files = []
+    for f in folder.iterdir():
+        if not _OCR_FILE.fullmatch(f.name) or f.is_symlink() or not f.is_file():
+            continue
+        try:
+            st = f.stat()
+        except OSError:
+            continue
+        files.append((st.st_mtime, st.st_size, f))
+    gone = 0
+    total = sum(size for _m, size, f in files if f.suffix == ".json")
+    for _m, size, f in sorted(files):
+        if f.suffix == ".json":
+            if total <= limit_bytes:
+                continue
+            total -= size
+        f.unlink(missing_ok=True)
+        gone += 1
+    return gone
 
 
 def default_render_workers() -> int:
@@ -76,7 +110,8 @@ class _Doc:
     visible: tuple[int, int] = (0, 0)
     session: EditSession | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
-    scanned: bool = False
+    scanned: bool = False  # judged from the first page only
+    image_pages: dict[int, bool] = field(default_factory=dict)  # page -> one image, no text layer
     script: ScriptTally = field(default_factory=ScriptTally)  # from OCR results (plan section 5)
 
     @property
@@ -121,7 +156,7 @@ class RequestContext:
 
 class Server:
     def __init__(self, cache_dir: Path | None = None, workers: int | None = None, out=None,
-                 cache_limit_bytes: int | None = None):
+                 cache_limit_bytes: int | None = None, ocr_cache_limit_bytes: int | None = None):
         self._out = out or sys.stdout
         root = Path(cache_dir or os.environ.get("REGLYPH_CACHE_DIR") or default_cache_dir())
         self.docs: dict[str, _Doc] = {}
@@ -136,6 +171,9 @@ class Server:
         self.recovery_dir.mkdir(parents=True, exist_ok=True)
         self.ocr_dir = root.parent / "ocr"
         self.ocr_dir.mkdir(parents=True, exist_ok=True)
+        self.ocr_cache_limit = default_ocr_cache_bytes() if ocr_cache_limit_bytes is None else ocr_cache_limit_bytes
+        self._ocr_writes = 0
+        prune_ocr_cache(self.ocr_dir, self.ocr_cache_limit)
         self._ocr_pool: cf.ProcessPoolExecutor | None = None
         self._ocr_lock = threading.Lock()
         self._ocr_warm_future: cf.Future | None = None
@@ -665,7 +703,7 @@ class Server:
         from ..render.inverse import rerank
         from ..render.raster_edit import params_to_dict
 
-        if d.kind == "pdf" and not d.scanned:
+        if not self._image_page(d, page):
             return None
         _d, s = self._session(d.doc_id)
         try:
@@ -791,8 +829,6 @@ class Server:
         OCR, from the cache, or read now: clicking a line reads only that
         line): on a dot-matrix or typewritten page the document's own glyphs
         match where no installed font does."""
-        import json as _json
-
         from ..ocr.models import find_models
         from ..render.raster_edit import donor_glyphs
 
@@ -802,10 +838,11 @@ class Server:
             return base
         f = self._ocr_cache_path(d, page, models.id, original=True)
         try:
-            if not f.exists():
+            res = self._read_ocr_cache(f)
+            if res is None:
                 # an edited page's working copy shows the edits: read the file as opened
-                self._ocr_page_to(d, d.path if d.rev(page) else d.render_path, page, f, ctx)
-            lines = _json.loads(f.read_text("utf-8"))["lines"]
+                res = self._ocr_page_to(d, d.path if d.rev(page) else d.render_path, page, f, ctx)
+            lines = res["lines"]
         except (OSError, ValueError, KeyError):
             return base
         cand = []
@@ -922,12 +959,27 @@ class Server:
         with self._ocr_lock:
             self._ocr_warm_future = fut
 
+    def _image_page(self, d: _Doc, page: int) -> bool:
+        """Whether a page is a scanned image with no text layer, judged page by page:
+        a PDF can mix native pages and scans, whatever its first page is."""
+        if d.kind != "pdf":
+            return True
+        hit = d.image_pages.get(page)
+        if hit is None:
+            import pymupdf
+
+            with pymupdf.open(d.render_path) as doc:
+                pg = doc[page]
+                hit = bool(pg.get_images()) and not pg.get_text("text").strip()
+            d.image_pages[page] = hit
+        return hit
+
     def _wait(self, fut: cf.Future, ctx: RequestContext):
         while True:
             try:
                 return fut.result(timeout=0.1)
             except cf.TimeoutError:
-                ctx.check()  # cancelled: stop waiting (a page result is still cached when it arrives)
+                ctx.check()  # cancelled: stop waiting (the caller decides what happens to the result)
 
     def _ocr_cache_path(self, d: _Doc, page: int, models: str, original: bool = False) -> Path:
         import hashlib
@@ -938,8 +990,33 @@ class Server:
         # token keeps another session's (or an earlier run's) edits apart
         rev = 0 if original else d.rev(page)
         edit_tag = f"{d.session.token}:{rev}" if rev and d.session is not None else "0"
-        key = hashlib.sha1(f"{d.key}|{page}|{edit_tag}|{models}|{PIPELINE_VERSION}".encode()).hexdigest()[:20]
+        key = hashlib.sha1(f"{d.key}|{page}|{edit_tag}|{models}|{PIPELINE_VERSION}|{_OCR_CACHE_FORMAT}"
+                           .encode()).hexdigest()[:20]
         return self.ocr_dir / f"{key}.json"
+
+    def _read_ocr_cache(self, cache: Path) -> dict | None:
+        """A cached page result, marked as just used (the cache drops the least recently used)."""
+        import json as _json
+
+        try:
+            res = _json.loads(cache.read_text("utf-8"))
+        except (OSError, ValueError):
+            return None
+        try:
+            os.utime(cache)
+        except OSError:
+            pass
+        return res
+
+    def _write_ocr_cache(self, cache: Path, res: dict) -> None:
+        import json as _json
+
+        tmp = cache.with_suffix(".tmp")
+        tmp.write_text(_json.dumps(res, ensure_ascii=False), "utf-8")
+        os.replace(tmp, cache)
+        self._ocr_writes += 1
+        if self._ocr_writes % 16 == 0:
+            prune_ocr_cache(self.ocr_dir, self.ocr_cache_limit)
 
     def _flag(self, d: _Doc, lines: list[dict]) -> tuple[list[P.OcrLine], str]:
         # Low-confidence and cross-script flags. Nothing is ever converted.
@@ -975,20 +1052,34 @@ class Server:
                            providers=m.rec_providers if m else [], warm=warm)
 
     def _ocr_page_to(self, d: _Doc, path: str, page: int, cache: Path, ctx: RequestContext) -> dict:
-        """OCR a whole page of ``path`` and keep the result in ``cache``."""
-        import json as _json
+        """OCR a whole page of ``path`` and keep the result in ``cache``.
 
-        res = self._wait(self._ocr().submit(ocr_worker.run, ocr_worker.OcrJob(path, page, None, None)), ctx)
-        tmp = cache.with_suffix(".tmp")
-        tmp.write_text(_json.dumps(res, ensure_ascii=False), "utf-8")
-        os.replace(tmp, cache)
+        When the request is cancelled the page is still read to the end and kept,
+        so asking again does not start over, unless the page changed meanwhile
+        (``cache`` names one state of the page)."""
+        fut = self._ocr().submit(ocr_worker.run, ocr_worker.OcrJob(path, page, None, None))
+        rev, session = d.rev(page), d.session
+        try:
+            res = self._wait(fut, ctx)
+        except RpcFailure:
+            def keep(f: cf.Future) -> None:
+                if f.cancelled() or f.exception() is not None:
+                    return
+                if path != d.path and (d.rev(page) != rev or d.session is not session):
+                    return  # the working copy changed: this result may show either state
+                try:
+                    self._write_ocr_cache(cache, f.result())
+                except OSError:
+                    pass
+
+            fut.add_done_callback(keep)
+            raise
+        self._write_ocr_cache(cache, res)
         for ln in res["lines"]:
             d.script.add(ln["text"])
         return res
 
     def rpc_ocr_page(self, p: P.OcrPageParams, ctx: RequestContext):
-        import json as _json
-
         from ..ocr.models import find_models
 
         d = self._doc(p.doc_id)
@@ -999,10 +1090,9 @@ class Server:
             raise RpcFailure(ErrorCode.UNSUPPORTED, "OCR models are not installed")
         t = time.perf_counter()
         cache = self._ocr_cache_path(d, p.page, models.id)
-        cached = cache.exists()
-        if cached:
-            res = _json.loads(cache.read_text("utf-8"))
-        else:
+        res = self._read_ocr_cache(cache)
+        cached = res is not None
+        if res is None:
             ctx.progress(0, 1, "ocr")
             res = self._ocr_page_to(d, d.render_path, p.page, cache, ctx)
             ctx.progress(1, 1, "ocr")
@@ -1011,8 +1101,6 @@ class Server:
                                ms=round((time.perf_counter() - t) * 1000, 1))
 
     def rpc_ocr_at(self, p: P.OcrAtParams, ctx: RequestContext):
-        import json as _json
-
         import pymupdf
 
         from ..ocr.models import find_models
@@ -1047,8 +1135,9 @@ class Server:
             return done(line, reason, cached)
 
         cache = self._ocr_cache_path(d, p.page, models.id)  # a whole-page result may exist
-        if cache.exists():
-            for ln in _json.loads(cache.read_text("utf-8"))["lines"]:
+        hit = self._read_ocr_cache(cache)
+        if hit is not None:
+            for ln in hit["lines"]:
                 if _contains(ln["quad"], (p.x, p.y)):
                     return answer(ln, "ok", cached=True)
         band = 72.0  # detect in a band one inch above and below; recognise only the clicked line
@@ -1058,8 +1147,7 @@ class Server:
         if line is None or _tilt(line["quad"]) > AT_MAX_TILT_DEG:
             # a slanted line leaves the band and comes back cut short, or not at
             # all: read the whole page (cached for the next click)
-            self._ocr_page_to(d, d.render_path, p.page, cache, ctx)
-            whole = _json.loads(cache.read_text("utf-8"))["lines"]
+            whole = self._ocr_page_to(d, d.render_path, p.page, cache, ctx)["lines"]
             line = next((ln for ln in whole if _contains(ln["quad"], (p.x, p.y))), line)
         if line is None:
             return answer(None, "no_text")

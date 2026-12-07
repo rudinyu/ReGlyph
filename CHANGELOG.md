@@ -2,6 +2,14 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- A scanned page that follows a native page in the same PDF can be edited: whether a PDF was a scan was judged from its first page alone, so a scan behind a native cover page could be read but not edited. Each page is now judged by itself.
+- Cancelling a page's OCR no longer throws away the reading: the page is read to the end and kept, so asking again does not start over (unless the page was edited meanwhile).
+- The OCR results kept between runs are limited to 256 MB (`REGLYPH_OCR_CACHE_MB`); the results used least recently are deleted first. They used to pile up for ever.
+- OCR results keep the recogniser's own marks on characters it corrected from its word list or punctuation it put back, with the original reading, so they are underlined for review like other uncertain characters.
+- Release builds: the update package is packed and signed after the app's last seal, so it holds exactly the app in the DMG, and its signature must be bound to the version (`packaging/sign_update.sh`). The build itself no longer sees the signing key. No release is signed for updates yet.
+
 ## 0.1.9
 
 - A page with text in a form field, a FreeText comment or a stamp could not be edited at all: the whole page was refused with "text on this page is drawn in a way ReGlyph cannot edit yet". The page's own text is now editable; the text of the annotations and form fields stays as it is. If the page's text and the glyph trace do not agree in any other way, the page is still refused.

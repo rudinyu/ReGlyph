@@ -134,7 +134,7 @@ cd ui && pnpm tauri signer generate -w ~/.tauri/reglyph-updater.key
 
 - Set a password when prompted. The private key (`~/.tauri/reglyph-updater.key`) **must not be committed**; back it up separately; if lost, installed versions can no longer be updated.
 - Save the generated public key (contents of `.key.pub`) as `packaging/updater.pub` and commit it.
-- For releases set `TAURI_SIGNING_PRIVATE_KEY` (key content or path) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+- For releases set `TAURI_SIGNING_PRIVATE_KEY_PATH` (the key file; or `TAURI_SIGNING_PRIVATE_KEY` with its text) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. The build itself never reads the key: after `packaging/build_app.sh` has finished (the app's last seal), `packaging/sign_update.sh` packs the app into the update package and signs it, bound to the version number, and fails when it is not bound. So the update package holds exactly the app in the DMG.
 
 ## Releasing
 

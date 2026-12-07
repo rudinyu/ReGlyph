@@ -134,7 +134,7 @@ cd ui && pnpm tauri signer generate -w ~/.tauri/reglyph-updater.key
 
 - 依提示設定密碼。私鑰（`~/.tauri/reglyph-updater.key`）**不可提交**，請另外備份；遺失後已安裝的版本將無法再更新。
 - 把產生的公鑰（`.key.pub` 的內容）存成 `packaging/updater.pub` 並提交。
-- 發行時設定 `TAURI_SIGNING_PRIVATE_KEY`（私鑰內容或路徑）與 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。
+- 發行時設定 `TAURI_SIGNING_PRIVATE_KEY_PATH`（私鑰檔案；或以 `TAURI_SIGNING_PRIVATE_KEY` 給私鑰內容）與 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。建置本身不會讀到私鑰：`packaging/build_app.sh` 完成（App 最後一次封簽）後，`packaging/sign_update.sh` 才把 App 打包成更新包並簽章，簽章綁定版本號，沒有綁定就失敗。所以更新包內的 App 與 DMG 內的完全相同。
 
 ## 發行
 
