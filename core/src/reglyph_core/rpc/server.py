@@ -604,6 +604,19 @@ class Server:
                 postscript_name=face.postscript_name, family=face.family, style=face.style))
         return P.FontsCoveringResult(faces=list(unique.values()))
 
+    def rpc_fonts_document(self, p: P.DocParams, ctx: RequestContext):
+        """The fonts of a PDF and which of them are not installed here."""
+        from ..fonts.report import document_fonts
+
+        d = self._doc(p.doc_id)
+        if d.kind != "pdf" or d.scanned:
+            return P.DocFontsResult(fonts=[], kind=d.kind, scanned=True)
+        ctx.check()
+        with d.lock, self._fonts_lock:  # the work copy can change under an edit
+            fonts = document_fonts(d.render_path, self.fonts)
+        ctx.check()
+        return P.DocFontsResult(fonts=[P.DocFont(**vars(f)) for f in fonts], kind=d.kind, scanned=False)
+
     def _line_crop(self, d: _Doc, page: int, line: P.OcrLine, scale: float = 300 / 72):
         """Gray + BGR crop around an OCR line, the clip (MuPDF space) and character
         boxes in crop pixels."""

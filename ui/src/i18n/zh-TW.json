@@ -134,5 +134,22 @@
  "updateDownloading": "正在下載更新… {pct}%",
  "rasterStamp": "偵測到這段文字可能壓在印章下。請自行確認：如果不是印章，可以繼續修改。",
  "notAStamp": "不是印章，仍要修改",
- "stampIgnored": "已略過印章檢查。套用前請看預覽，重疊的彩色圖案可能被一起改掉。"
+ "stampIgnored": "已略過印章檢查。套用前請看預覽，重疊的彩色圖案可能被一起改掉。",
+ "docFonts": "文件字型",
+ "fontsRescan": "重新掃描",
+ "fontsImageNote": "這是圖片或掃描檔，沒有字型資料。辨識文字時只能列出本機「很像的字型」，不保證是原字型。",
+ "fontsMissingCount": "有 {n} 個字型這台電腦沒有。",
+ "fontsAllHere": "文件用到的字型，這台電腦都有或不需要。",
+ "fontStatus_installed": "已安裝",
+ "fontStatus_missing": "本機沒有",
+ "fontStatus_builtin": "PDF 內建",
+ "fontMissingEmbedded": "檔案裡只有這個字型用到的部分字形：頁面看起來正常，但不能用它打新的字。",
+ "fontMissingNotEmbedded": "檔案沒有內嵌這個字型，其他電腦的 PDF 閱讀器也可能改用別的字型顯示。",
+ "fontGet": "請取得這個字型（下載或購買授權版本）並安裝，再按「重新掃描」。",
+ "fontFree": "這個字型家族採開放授權，可以免費下載。",
+ "fontSourceUnknown": "ReGlyph 不知道它的來源與授權，請用下方的字型名稱向字型廠商或授權網站查詢。",
+ "fontStandIn": "在你取得之前，新打的字會改用「{font}」。這只是很像的字型，不保證是原字型。",
+ "fontCopyName": "複製字型名稱",
+ "fontCopied": "已複製",
+ "fontNotEmbeddable": "本機這個字型的授權不允許嵌入 PDF。"
 }
