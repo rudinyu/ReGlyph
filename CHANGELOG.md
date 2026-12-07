@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.8
 
 - Document fonts: a new panel lists the fonts a PDF uses and says which of them are not installed on this computer. For each missing font it says whether the file holds a subset of it (the page looks right but new text cannot be typed in it) or nothing at all, tells you to get the font (download it or buy a licensed copy) and shows the name to look for, with a button that copies it. Only families known to be under an open license are called free; for any other name it says the source is unknown. Where a stand-in will be used for new text it is named and described as a similar font, not guaranteed to be the original. Pictures and scans have no font data and are told so. Nothing goes online.
 - Option for the macOS build: `REGLYPH_SIDECAR=capi` builds the core with py2bin's compile-capi instead of freezing CPython and the source (ADR 0007). Not the default: it starts faster, but selecting text and editing take about twice as long. A signed DMG of it was notarized by Apple.
