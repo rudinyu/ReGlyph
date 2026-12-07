@@ -127,7 +127,7 @@ pnpm 設定 `allowBuilds: esbuild: false`（`ui/pnpm-workspace.yaml`）：不執
 
 | 工具 | 授權 | 備註 |
 | --- | --- | --- |
-| python-to-binary（py2bin）0.9.13 | MIT | 組裝 macOS 與 Windows 核心（ADR 0005、0006），雜湊鎖定，不隨產品發行 |
+| python-to-binary（py2bin）0.9.13 | MIT | 組裝 macOS 與 Windows 核心（ADR 0005、0006），雜湊鎖定，不隨產品發行。選用的 compile-capi 建置（ADR 0007）使用作者程式庫的固定 commit |
 | cargo-xwin 0.24.2 | MIT | 在 macOS 編譯 Windows 外殼，不隨產品發行；下載的 Windows SDK／CRT 受 Microsoft 授權條款約束 |
 | LLVM、lld 23.1.7（Homebrew） | Apache-2.0 WITH LLVM-exception | 同上 |
 | CPython 3.12.10 embeddable（Windows） | PSF-2.0 | 隨 macOS 建出的 Windows 版散布，授權文字附在 `licenses/` |

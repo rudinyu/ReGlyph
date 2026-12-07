@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Option for the macOS build: `REGLYPH_SIDECAR=capi` builds the core with py2bin's compile-capi instead of freezing CPython and the source (ADR 0007). Not the default: it starts faster, but selecting text and editing take about twice as long. A signed DMG of it was notarized by Apple.
+
 ## 0.1.7
 
 - A release build no longer reads the environment variable `REGLYPH_CORE_CMD`, which made ReGlyph run any program named there in place of its core. Anyone who could set environment variables for your apps (for example with `launchctl setenv` or a login item) could have ReGlyph start their program, with the access you gave ReGlyph, every time it opened. Only debug builds (development) read it. Found by exploit testing of 0.1.6.

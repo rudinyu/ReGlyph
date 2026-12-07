@@ -63,6 +63,8 @@ APPLE_SIGNING_IDENTITY="Developer ID Application: 你的名字 (TEAMID)" packagi
 
 只建置核心 sidecar 並做冒煙測試：`packaging/build_sidecar.sh`。
 
+想試用以 py2bin 的 compile-capi 編譯的核心（ADR 0007，試行）：`REGLYPH_SIDECAR=capi packaging/build_app.sh`。它會從作者的程式庫下載固定 commit 的 py2bin。
+
 ### 建置發行版
 
 ```bash

@@ -63,6 +63,8 @@ APPLE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)" packaging/
 
 To build only the core sidecar and smoke-test it: `packaging/build_sidecar.sh`.
 
+To try the core compiled with py2bin's compile-capi instead (ADR 0007, trial): `REGLYPH_SIDECAR=capi packaging/build_app.sh`. It downloads py2bin from the author's repository at a pinned commit.
+
 ### Build a release
 
 ```bash

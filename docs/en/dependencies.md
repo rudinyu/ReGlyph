@@ -127,7 +127,7 @@ pnpm sets `allowBuilds: esbuild: false` (`ui/pnpm-workspace.yaml`): esbuild's po
 
 | Tool | License | Notes |
 | --- | --- | --- |
-| python-to-binary (py2bin) 0.9.13 | MIT | Assembles the macOS and Windows cores (ADR 0005, 0006), hash-pinned, not shipped |
+| python-to-binary (py2bin) 0.9.13 | MIT | Assembles the macOS and Windows cores (ADR 0005, 0006), hash-pinned, not shipped. The optional compile-capi build (ADR 0007) uses the author's repository at a pinned commit |
 | cargo-xwin 0.24.2 | MIT | Compiles the Windows shell on macOS, not shipped; the downloaded Windows SDK / CRT is subject to Microsoft's license terms |
 | LLVM, lld 23.1.7 (Homebrew) | Apache-2.0 WITH LLVM-exception | Same |
 | CPython 3.12.10 embeddable (Windows) | PSF-2.0 | Shipped with the Windows version built on macOS; license text in `licenses/` |

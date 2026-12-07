@@ -62,6 +62,10 @@ packaging/build_app.sh        # sidecar + ReGlyph.app，並檢查簽章
 
 OpenCV 只用到少數函式（縮放、輪廓、透視轉換），之後可評估改用更小的組建（第 8 階段）。
 
+### 選用：compile-capi（2026-12-07，ADR 0007）
+
+`REGLYPH_SIDECAR=capi` 把 `Resources/reglyph-core/` 建成：啟動腳本、`Core.app`（編進核心的執行檔、CPython 框架、套件）、`models/` 與 `fonts/`。大小與預設相同（資料夾 522 MB、App 552 MB）；啟動腳本會先清掉 `PYTHON*` 變數。細節與實測見 ADR。
+
 ### 以 py2bin 取代 PyInstaller（2026-12-06，ADR 0006）
 
 | 項目 | 數值 |

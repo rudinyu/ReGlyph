@@ -33,6 +33,13 @@ if [ -n "${REGLYPH_TAURI_EXTRA_CONFIG:-}" ]; then EXTRA=(--config "$REGLYPH_TAUR
 
 if [ "$(uname -s)" = Darwin ]; then
   APP="src-tauri/target/release/bundle/macos/ReGlyph.app"
+  if [ "${REGLYPH_SIDECAR:-freeze}" = capi ]; then
+    # Tauri copies resources without their symbolic links, which turns the CPython framework in
+    # Core.app into a different, broken one (Apple rejects it). Put the folder back as it was built,
+    # then seal the app again; the code inside keeps the signatures it was given.
+    rsync -a --delete packaging/dist/reglyph-core/ "$APP/Contents/Resources/reglyph-core/"
+    codesign --force --options runtime --timestamp --sign "${APPLE_SIGNING_IDENTITY:--}" "$APP"
+  fi
   python3 packaging/smoke_sidecar.py "$APP/Contents/Resources/reglyph-core"
   if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
     # No Developer ID: seal the bundle with an ad-hoc signature so it runs locally.
