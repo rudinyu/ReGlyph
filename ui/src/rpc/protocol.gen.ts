@@ -88,6 +88,25 @@ export interface CoreStats {
   tile_cache_limit_bytes: number;
 }
 
+export interface DocFont {
+  name: string;
+  kind: string;
+  embedded: boolean;
+  subset: boolean;
+  pages: number[];
+  status: "installed" | "missing" | "builtin";
+  installed_as: string;
+  embeddable: boolean;
+  stand_in: string;
+  free: boolean;
+}
+
+export interface DocFontsResult {
+  fonts: DocFont[];
+  kind: string;
+  scanned: boolean;
+}
+
 export interface DocParams {
   doc_id: string;
 }
@@ -635,6 +654,8 @@ export interface Methods {
   "fonts.rebuild": { params: Empty; result: FontsRebuilt };
   /** installed embeddable faces covering text */
   "fonts.covering": { params: FontCoveringParams; result: FontsCoveringResult };
+  /** fonts a document uses and which are missing here */
+  "fonts.document": { params: DocParams; result: DocFontsResult };
   /** installed fonts that look like an OCR line */
   "fonts.match": { params: FontMatchParams; result: FontMatchResult };
   /** inverse-render an OCR line (plan section 7) */

@@ -13,6 +13,7 @@ import {
 } from "./rpc/client";
 import type { Changes, FindMatch, History, OcrLine, Selection } from "./rpc/protocol.gen";
 import { EditPopover } from "./edit/EditPopover";
+import { FontsPanel } from "./edit/FontsPanel";
 import { HistoryPanel } from "./edit/HistoryPanel";
 import { OcrPopover } from "./edit/OcrPopover";
 import { SearchPanel } from "./edit/SearchPanel";
@@ -63,6 +64,7 @@ export function App() {
   const [ocrPages, setOcrPages] = useState<Record<number, OcrLine[]>>({});
   const [recognizing, setRecognizing] = useState<{ page: number; abort: AbortController } | null>(null);
   const [searching, setSearching] = useState(false);
+  const [showFonts, setShowFonts] = useState(false);
   const [hits, setHits] = useState<FindMatch[]>([]);
   const view = useRef<DocumentViewHandle>(null);
   const dirtyRef = useRef(false);
@@ -456,6 +458,9 @@ export function App() {
             {t("search")}</button>
         )}
         {info && (
+          <button onClick={() => setShowFonts((v) => !v)} aria-pressed={showFonts}>{t("docFonts")}</button>
+        )}
+        {info && (
           <button onClick={() => setShowHistory((v) => !v)} aria-pressed={showHistory}>{t("showHistory")}</button>
         )}
       </div>
@@ -503,7 +508,11 @@ export function App() {
             onGoTo={(pg) => view.current?.scrollToPage(pg)}
             onApplied={(c) => applyChanges(c)} onClose={() => { setSearching(false); setHits([]); }} />
         )}
-        {info && showHistory && !searching && (
+        {info && showFonts && !searching && (
+          <FontsPanel info={info} revision={history.edits.length} onClose={() => setShowFonts(false)}
+            onGoTo={(pg) => view.current?.scrollToPage(pg)} />
+        )}
+        {info && showHistory && !searching && !showFonts && (
           <HistoryPanel history={history} onUndo={undo} onRedo={redo}
             onGoTo={(pg) => view.current?.scrollToPage(pg)}
             onToggle={(id, enabled) => void historyCall(() => call("edit.set_enabled", { doc_id: info.doc_id, edit_id: id, enabled }))} />

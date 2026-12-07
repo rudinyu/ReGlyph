@@ -437,6 +437,25 @@ class FontsCoveringResult(Model):
     faces: list[FontChoice]
 
 
+class DocFont(Model):
+    name: str
+    kind: str
+    embedded: bool
+    subset: bool
+    pages: list[int]
+    status: Literal["installed", "missing", "builtin"]
+    installed_as: str = ""
+    embeddable: bool = True
+    stand_in: str = ""
+    free: bool = False
+
+
+class DocFontsResult(Model):
+    fonts: list[DocFont]
+    kind: str  # pdf or image
+    scanned: bool  # the pages are pictures: there are no font resources to list
+
+
 class FontsRebuilt(Model):
     files: int
     scanned: int
@@ -604,6 +623,7 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("fonts.rebuild", Empty, FontsRebuilt, "thread", "rescan installed fonts (incremental)"),
     Method("fonts.covering", FontCoveringParams, FontsCoveringResult, "thread",
            "installed embeddable faces covering text"),
+    Method("fonts.document", DocParams, DocFontsResult, "thread", "fonts a document uses and which are missing here"),
     Method("fonts.match", FontMatchParams, FontMatchResult, "thread", "installed fonts that look like an OCR line"),
     Method("render.fit", RenderFitParams, RenderFitResult, "thread", "inverse-render an OCR line (plan section 7)"),
     Method("raster.preview", RasterPreviewParams, RasterPreviewResult, "thread", "preview new text in an image line"),

@@ -134,5 +134,22 @@
  "updateDownloading": "Downloading update… {pct}%",
  "rasterStamp": "This text may lie under a stamp or seal. Check for yourself: if it is not one, you can still edit it.",
  "notAStamp": "Not a stamp, edit anyway",
- "stampIgnored": "Stamp check skipped. Look at the preview before applying: coloured art that overlaps may be changed too."
+ "stampIgnored": "Stamp check skipped. Look at the preview before applying: coloured art that overlaps may be changed too.",
+ "docFonts": "Document fonts",
+ "fontsRescan": "Rescan",
+ "fontsImageNote": "This is a picture or a scan, so it has no font data. For recognised text we can only list installed fonts that look similar; none is guaranteed to be the original.",
+ "fontsMissingCount": "{n} font(s) are not installed on this computer.",
+ "fontsAllHere": "Every font the document uses is installed here or needs nothing.",
+ "fontStatus_installed": "Installed",
+ "fontStatus_missing": "Not installed",
+ "fontStatus_builtin": "Built into PDF",
+ "fontMissingEmbedded": "The file holds only the glyphs it uses of this font: pages look right, but you cannot type new text in it.",
+ "fontMissingNotEmbedded": "The file does not embed this font, so PDF viewers on other computers may show another font too.",
+ "fontGet": "Get this font (download it or buy a licensed copy), install it, then press Rescan.",
+ "fontFree": "This font family is published under an open license and is free to download.",
+ "fontSourceUnknown": "ReGlyph does not know where it comes from or how it is licensed; search for the name below with the foundry or a font store.",
+ "fontStandIn": "Until you have it, new text uses {font}. That is only a similar font, not guaranteed to be the original.",
+ "fontCopyName": "Copy font name",
+ "fontCopied": "Copied",
+ "fontNotEmbeddable": "The license of the installed copy does not allow embedding it in a PDF."
 }
