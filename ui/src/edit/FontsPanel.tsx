@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { call } from "../rpc/client";
 import type { DocFontsResult, DocumentInfo } from "../rpc/protocol.gen";
 import { t } from "../i18n";
@@ -20,19 +20,27 @@ export function FontsPanel({ info, revision, onGoTo, onClose }: Props) {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState("");
 
+  // Only the newest request may fill the list: a slow answer for an earlier
+  // request (or for the document that was open before) must not overwrite it.
+  const latest = useRef(0);
+
   const load = useCallback(async (rescan: boolean) => {
+    const mine = ++latest.current;
     setBusy(true);
     setError("");
     try {
       if (rescan) await call("fonts.rebuild", {});
-      setResult(await call("fonts.document", { doc_id: info.doc_id }));
+      const res = await call("fonts.document", { doc_id: info.doc_id });
+      if (mine === latest.current) setResult(res);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (mine === latest.current) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (mine === latest.current) setBusy(false);
     }
   }, [info.doc_id]);
 
+  // another document: drop the previous document's list at once
+  useEffect(() => { setResult(null); setError(""); setCopied(""); }, [info.doc_id]);
   useEffect(() => { void load(false); }, [load, revision]);
 
   const copy = (name: string) => {
