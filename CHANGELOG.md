@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- A page with text in a form field, a FreeText comment or a stamp could not be edited at all: the whole page was refused with "text on this page is drawn in a way ReGlyph cannot edit yet". The page's own text is now editable; the text of the annotations and form fields stays as it is. If the page's text and the glyph trace do not agree in any other way, the page is still refused.
+
 ## 0.1.8
 
 - Document fonts: a new panel lists the fonts a PDF uses and says which of them are not installed on this computer. For each missing font it says whether the file holds a subset of it (the page looks right but new text cannot be typed in it) or nothing at all, tells you to get the font (download it or buy a licensed copy) and shows the name to look for, with a button that copies it. Only families known to be under an open license are called free; for any other name it says the source is unknown. Where a stand-in will be used for new text it is named and described as a similar font, not guaranteed to be the original. Pictures and scans have no font data and are told so. Nothing goes online.

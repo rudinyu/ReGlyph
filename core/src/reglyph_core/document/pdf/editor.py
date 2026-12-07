@@ -166,6 +166,8 @@ class PdfEditor:
         try:
             per_op = [(op, self.op_codes(pno, op)) for op in ops]
             total = sum(len(c) for _, c in per_op)
+            if len(flat) > total and self._annotation_glyphs_follow(pno, page, per_op, flat):
+                flat = flat[:total]  # the rest is the text of annotations and form fields: not editable here
             if total != len(flat):
                 problem = (f"text on this page is drawn in a way ReGlyph cannot edit yet "
                            f"(texttrace {len(flat)} glyphs, content streams {total}; {', '.join(notes) or 'Type 3?'})")
@@ -188,6 +190,27 @@ class PdfEditor:
         while len(self._pages) > PAGE_MODEL_CACHE:
             self._pages.popitem(last=False)  # rebuilt from the document when asked for again
         return m
+
+    def _annotation_glyphs_follow(self, pno: int, page: pymupdf.Page, per_op, flat) -> bool:
+        """True when the surplus glyphs of the trace are annotation text.
+
+        MuPDF draws a page's own content first and its annotations and form
+        fields after it, so the trace is the content's glyphs followed by theirs.
+        That is only believed when the page has annotations and every leading
+        glyph is the character its code maps to; anything else stays refused.
+        """
+        if page.first_annot is None and page.first_widget is None:
+            return False
+        k = 0
+        for op, codes in per_op:
+            codec = self.codec_for(pno, op)
+            for code in codes:
+                u = codec.to_unicode.get(code)
+                ch = flat[k][2][0]
+                if u is not None and len(u) == 1 and ch >= 0 and u != chr(ch):
+                    return False
+                k += 1
+        return True
 
     def invalidate(self, pno: int) -> None:
         self._pages.pop(pno, None)
