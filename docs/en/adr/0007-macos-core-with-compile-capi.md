@@ -15,6 +15,7 @@ ADR 0006 packages the macOS core with py2bin's `freeze` mode, which ships CPytho
 - py2bin comes from the author's repository at one commit, pinned by commit and by a hash of every file (`packaging/py2bin.sh`): the PyPI wheel (0.9.13, still pinned for Windows) predates the fixes, and the repository's version number has not changed since.
 - Only the locked wheels the core imports are bundled, installed from the hash-checked downloads into a folder of their own.
 - The launcher removes every `PYTHON*` variable from the environment and sets `PYTHONSAFEPATH` and `PYTHONNOUSERSITE` before starting the executable. An executable of this kind has no `-E -s -P` of its own: started directly with `PYTHONPATH` or `PYTHONUSERBASE` set, it imports from there. Everything ReGlyph starts goes through the launcher; worker processes inherit the cleaned environment.
+- Tauri copies resources without their symbolic links, which breaks the framework in `Core.app` (Apple rejected the first submission: "The signature of the binary is invalid" for the framework and the executable). `build_app.sh` therefore puts the folder back with `rsync -a` after Tauri's build and seals the app again.
 - py2bin's `Python.framework` is only a binary; the build gives it the structure of a framework (`Info.plist`, `Current`) so that `codesign` accepts the app, signs every Mach-O file, the framework and `Core.app` with the hardened runtime, and replaces the build machine's folder in the framework's install name and in the standard library's recorded build variables.
 
 ## Measured (Apple Silicon, 2026-12-07, py2bin commit 08fff04)
@@ -24,9 +25,11 @@ ADR 0006 packages the macOS core with py2bin's `freeze` mode, which ships CPytho
 - The exploit test of 0.1.5 (96 checks) passes on the core inside the signed app; module hijacking by working folder and `PYTHON*` variables, dylib injection and tampering detection behave as with `freeze`.
 - Not faster where the core spends its time. MuPDF rendering is about 12 % quicker; numpy and onnxruntime calls are the same; integer arithmetic about 25 % quicker; but attribute reads (1.7×), method calls (2.9×) and object creation (2.1×) are slower, because each is a full C-API call where CPython 3.12 caches the lookup per call site. Selecting text and committing an edit, which are made of those, take about twice as long (150 selections: 69 ms against 31 ms).
 
+- Notarization (2026-12-07): the signed app, in a signed DMG, was accepted by Apple once the symbolic links were kept, stapled, passes Gatekeeper ("Notarized Developer ID"), and starts its core when run from the mounted DMG.
+
 ## Not verified
 
-- Notarization of this layout (a hand-built framework inside a nested app); Windows; an Intel Mac; the first start of a downloaded copy.
+- Windows; an Intel Mac; the first start of a copy downloaded and quarantined by a browser.
 - The tool is new and moves quickly: every version so far fixed something the core hit. A new py2bin version needs the whole exploit test and a notarization again.
 
 ## Consequences

@@ -4,7 +4,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## Unreleased
 
-- Option for the macOS build: `REGLYPH_SIDECAR=capi` builds the core with py2bin's compile-capi instead of freezing CPython and the source (ADR 0007). Not the default: it starts faster, but selecting text and editing take about twice as long, and its notarization has not been tried.
+- Option for the macOS build: `REGLYPH_SIDECAR=capi` builds the core with py2bin's compile-capi instead of freezing CPython and the source (ADR 0007). Not the default: it starts faster, but selecting text and editing take about twice as long. A signed DMG of it was notarized by Apple.
 
 ## 0.1.7
 
