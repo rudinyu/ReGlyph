@@ -8,12 +8,13 @@
 
 *English: ReGlyph edits text in PDFs, scans and images while matching the original font and layout. It runs fully offline on macOS and Windows. Licensed AGPL-3.0-or-later. Documentation in English: [README](README.en.md) and [Python core reading guide](docs/python/en/guide.md).*
 
-目前版本：**0.1.4（公開預覽版）**。各階段的內容與實測見 [`docs/roadmap.md`](docs/roadmap.md)，品質量測見 [`docs/quality-report.md`](docs/quality-report.md)，完整設計見 [`docs/architecture-plan.md`](docs/architecture-plan.md)。Python 核心的導讀與逐函式說明見 [`docs/python/`](docs/python/guide.md)。
+目前版本：**0.1.9（公開預覽版）**。各版的變更見 [`CHANGELOG.md`](CHANGELOG.md)。各階段的內容與實測見 [`docs/roadmap.md`](docs/roadmap.md)，品質量測見 [`docs/quality-report.md`](docs/quality-report.md)，完整設計見 [`docs/architecture-plan.md`](docs/architecture-plan.md)。Python 核心的導讀與逐函式說明見 [`docs/python/`](docs/python/guide.md)。
 
 ## 功能
 
-- **原生 PDF**：直接改寫內容串流中的文字與數字，保留原本的嵌入字型與字距；缺字時自動用本機字型補上。數字保留原本的格式（千分位、小數位數、貨幣符號），可選擇對齊方式。
+- **原生 PDF**：直接改寫內容串流中的文字與數字，保留原本的嵌入字型與字距；缺字時自動用本機字型補上，也可以指定偏好的補字字型。數字保留原本的格式（千分位、小數位數、貨幣符號），可選擇對齊方式。支援 TrueType、CID 與 Type 1 字型；頁面上的註解、表單欄位與假粗體（填色加描邊）文字不會讓整頁無法編輯。
 - **掃描檔與圖片**：OCR（PP-OCRv5，繁中／簡中／英文）找到文字，從本機字型中找出最像的字型，以 Inverse Rendering 推算字級、字寬、旋轉、模糊與顏色，修補背景後畫上新文字，其餘像素維持原樣。
+- **文件字型**：列出 PDF 用到的字型，標出本機沒有安裝的，說明檔案內是否帶有子集、要去下載或購買，並可複製字型名稱；替代字型一律標示為「相似字型，不保證是原字型」。不連網。
 - **尋找與全部取代**：先逐一檢查每一處，只取代可以安全取代的部分，整批算一步 Undo；也有命令列版本。
 - **安全**：永遠另存新檔，不覆蓋原檔；有數位簽章的 PDF 先警告；未儲存的編輯在當機或強制結束後可以還原；匯出的 PDF 在 XMP 中繼資料記錄修改。
 - **繁簡不互換**：OCR 讀成另一種書寫系統的字會標示出來讓使用者確認，絕不靜默轉換。
@@ -24,7 +25,7 @@
 從 [GitHub Releases](https://github.com/rudinyu/ReGlyph/releases) 下載。目前是預覽版，沒有自動更新：
 
 - macOS（Apple Silicon）：DMG，已用 Developer ID 簽章並經 Apple 公證。
-- Windows x64：未簽章的免安裝 zip，完整解壓後執行 `ReGlyph\reglyph.exe`（需要 WebView2；見 [ADR 0005](docs/adr/0005-windows-build-on-macos-with-py2bin.md)）。Windows 版目前只確認過開啟檔案與頁面渲染，編輯、OCR、存檔尚未完整驗證。Windows on ARM 透過 Windows 內建的模擬執行這個 x64 版；2026-12-05 在 Windows 11 ARM64 執行器上只確認過啟動核心、渲染頁面、OCR 與啟動程式。沒有原生 ARM64 版。
+- Windows x64：未簽章的免安裝 zip，完整解壓後執行 `ReGlyph\reglyph.exe`（需要 WebView2；見 [ADR 0005](docs/adr/0005-windows-build-on-macos-with-py2bin.md)）。Windows 版的開檔、編輯、OCR 與存檔已由維護者手動測過，但 0.1.9 尚未重測；每次發行前會在 Windows 執行器上啟動並開檔。Windows on ARM 透過 Windows 內建的模擬執行這個 x64 版；2026-12-05 在 Windows 11 ARM64 執行器上只確認過啟動核心、渲染頁面、OCR 與啟動程式。沒有原生 ARM64 版。
 
 也可依下方說明從原始碼建置。
 
@@ -40,7 +41,7 @@
 
 - 中文字少於 5 個字、或掃描低於 200 dpi 時，相近的黑體或宋體無法可靠區分。
 - 原字型不在本機時，替代字型的中文字面與筆畫風格可能看得出差異。
-- 單色、漸層與一般紙張紋理背景可以修補；照片或雜亂背景上的文字會拒絕修改。印章或印鑑覆蓋的文字不會修改。
+- 單色、漸層與一般紙張紋理背景可以修補；照片或雜亂背景上的文字會拒絕修改。印章或印鑑覆蓋的文字預設不修改；若判斷有誤，使用者可確認後照常修改（[ADR 0004](docs/adr/0004-user-override-of-stamp-check.md)）。
 - 直排文字、跨行重排、表格結構、向量外框文字屬第 2 版範圍。
 - 修改有數位簽章的 PDF 必然使簽章失效（這是簽章的用途）。
 
