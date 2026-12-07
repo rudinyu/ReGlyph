@@ -7,8 +7,9 @@
 ## 一次性準備（專案負責人）
 
 - [ ] Apple Developer ID Application 憑證，並以 `xcrun notarytool store-credentials` 建立公證設定檔（`REGLYPH_NOTARY_PROFILE`）。
-- [ ] Windows 電腦與 Authenticode 簽章服務（SignPath 或 Azure Trusted Signing），並在 Windows 上完成第一次 `packaging/release.sh`。
+- [ ] Authenticode 簽章服務（SignPath 或 Azure Trusted Signing）。Windows 版在 Linux 容器中建置（`packaging/build_windows_in_docker.sh`，ADR 0005），目前未簽章。
 - [ ] 更新簽章金鑰：`pnpm tauri signer generate`，私鑰離線備份，公鑰存成 `packaging/updater.pub` 並提交（`docs/packaging.md`）。
+- [ ] 更新端點：建立固定的發行項 `updater`（只放 `latest.json`），`gh release create updater --prerelease --title "ReGlyph updates" --notes "Update manifest for installed apps. Not a version."`。
 - [ ] Intel Mac（或 Rosetta 下的 x86_64 Python）以建置 macOS Intel 版。
 - [ ] 請熟悉開源授權的律師複核第三方授權（計畫書第 16 節；`THIRD_PARTY_LICENSES.txt` 與 SBOM 可直接提供）。
 - [ ] 以自行製作或取得授權的真實中文 PDF 與掃描檔做少量端對端驗收（第 14 節）。
@@ -25,5 +26,6 @@
 4. [ ] 更新 `CHANGELOG.md`，設定版本：`python3 tools/version.py --set X.Y.Z`，提交。
 5. [ ] 在乾淨的工作目錄、每個平台執行 `packaging/release.sh`，輸出到同一個 `release/vX.Y.Z/`。
 6. [ ] 在乾淨的虛擬機安裝冒煙測試：安裝 → 開啟樣本 PDF → 修改一個數字 → 另存 → 重新開啟確認；掃描檔同樣測一次；確認 Gatekeeper／SmartScreen 不阻擋。
-7. [ ] 若有更新金鑰：確認 `latest.json` 含所有平台；以前一版測試「檢查更新」能找到並安裝新版。
+7. [ ] 若有更新金鑰：確認 `latest.json` 含所有要更新的平台；`packaging/release.sh` 已確認更新包的簽章綁定版本號。
 8. [ ] `git tag -s vX.Y.Z`，推送標籤；`gh release create vX.Y.Z release/vX.Y.Z/* --draft`，檢查附件（安裝檔、更新包、`latest.json`、SBOM、原始碼壓縮檔、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`THIRD_PARTY_LICENSES.txt`、`SHA256SUMS`）後再發布。
+9. [ ] 若有更新金鑰，在 vX.Y.Z 公開後：`gh release upload updater release/vX.Y.Z/latest.json --clobber`；以 `curl -sL https://github.com/rudinyu/ReGlyph/releases/download/updater/latest.json` 確認版本號；以上一個簽章版本實際執行「檢查更新…」，確認能找到、安裝並重新啟動（第一個簽章版本沒有上一版可測，已安裝 0.1.x 的使用者須手動安裝一次）。

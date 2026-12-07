@@ -18,8 +18,9 @@
 #   LICENSE, THIRD_PARTY_NOTICES.md, THIRD_PARTY_LICENSES.txt (full texts), SHA256SUMS
 #
 # Updates: when packaging/updater.pub exists, the build embeds that public key and
-# the GitHub endpoint, and TAURI_SIGNING_PRIVATE_KEY (+ _PASSWORD) must be set to
-# sign the update packages (docs/packaging.md, "Updates").
+# the GitHub endpoint, and TAURI_SIGNING_PRIVATE_KEY_PATH (or TAURI_SIGNING_PRIVATE_KEY,
+# + _PASSWORD) must be set: packaging/sign_update.sh packs and signs the finished app
+# (docs/packaging.md, "Updates"). The key is only read after the build, never by it.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -48,8 +49,9 @@ python3 tools/license_audit.py --sbom "$OUT/ReGlyph-$VERSION.cdx.json"
 
 UPDATER=0
 if [ -f packaging/updater.pub ]; then
-  if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
-    echo "release: packaging/updater.pub exists, so TAURI_SIGNING_PRIVATE_KEY must be set to sign updates" >&2
+  if [ -z "${TAURI_SIGNING_PRIVATE_KEY_PATH:-}" ] && [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+    echo "release: packaging/updater.pub exists, so TAURI_SIGNING_PRIVATE_KEY_PATH (or" \
+      "TAURI_SIGNING_PRIVATE_KEY) must be set to sign updates" >&2
     exit 1
   fi
   UPDATER=1
@@ -57,10 +59,13 @@ if [ -f packaging/updater.pub ]; then
 import json, sys
 from pathlib import Path
 out, repo = sys.argv[1], sys.argv[2]
-cfg = {"bundle": {"createUpdaterArtifacts": True},
-       "plugins": {"updater": {
+# no createUpdaterArtifacts: Tauri would pack the app before build_app.sh seals it again.
+# The endpoint is a fixed release named "updater" that holds only latest.json: releases are
+# published as prereleases, and GitHub's releases/latest skips those (it answers 404).
+# Every installed build keeps this address, so it must not change.
+cfg = {"plugins": {"updater": {
            "pubkey": Path("packaging/updater.pub").read_text().strip(),
-           "endpoints": [f"https://github.com/{repo}/releases/latest/download/latest.json"],
+           "endpoints": [f"https://github.com/{repo}/releases/download/updater/latest.json"],
            "requireSignedVersion": True}}}
 Path(out).write_text(json.dumps(cfg, indent=1))
 PY
@@ -68,7 +73,9 @@ PY
 fi
 
 echo "== build"
-packaging/build_app.sh
+# the build itself never sees the signing key (pnpm, cargo and the core build run here)
+env -u TAURI_SIGNING_PRIVATE_KEY -u TAURI_SIGNING_PRIVATE_KEY_PATH -u TAURI_SIGNING_PRIVATE_KEY_PASSWORD \
+  packaging/build_app.sh
 
 BUNDLE=src-tauri/target/release/bundle
 if [ "$OS" = macos ]; then
@@ -77,8 +84,7 @@ if [ "$OS" = macos ]; then
   packaging/macos/notarize.sh "$DMG"
   if [ $UPDATER = 1 ]; then
     PKG="$OUT/ReGlyph-$VERSION-macos-$ARCH.app.tar.gz"
-    cp "$BUNDLE/macos/ReGlyph.app.tar.gz" "$PKG"
-    cp "$BUNDLE/macos/ReGlyph.app.tar.gz.sig" "$PKG.sig"
+    packaging/sign_update.sh "$BUNDLE/macos/ReGlyph.app" "$PKG" "$VERSION"
   fi
 fi
 if [ $UPDATER = 1 ] && [ -n "${PKG:-}" ]; then
@@ -101,3 +107,7 @@ ls -lh "$OUT"
 echo
 echo "publish (after building every platform into the same folder):"
 echo "  gh release create v$VERSION $OUT/* --draft --title \"ReGlyph $VERSION\""
+if [ $UPDATER = 1 ]; then
+  echo "then, once v$VERSION is published (not a draft), offer it to installed apps:"
+  echo "  gh release upload updater $OUT/latest.json --clobber"
+fi

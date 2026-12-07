@@ -415,3 +415,28 @@ def test_a_seals_own_text_is_known_and_not_edited():
     for ignore in (False, True):
         o, pix = apply(img, geo, "TOTAL 1,234.00", "TOTAL 1,239.00", p, (110, 240), "align_left", ignore_stamp=ignore)
         assert o.status == "seal_text" and pix is None
+
+
+def test_a_scanned_page_after_a_native_first_page_can_be_edited(client, tmp_path):
+    """Whether a PDF is a scan used to be judged from its first page alone, so a scan
+    behind a native cover page could be read but never edited."""
+    png = write_png(tmp_path / "scan.png", scene())
+    img = cv2.imread(str(png))
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 72), "Cover page", fontname="helv")
+    page = doc.new_page(width=img.shape[1] * 72 / 300, height=img.shape[0] * 72 / 300)
+    page.insert_image(page.rect, filename=str(png))
+    src = tmp_path / "mixed.pdf"
+    doc.save(src)
+    info = ok(client.call("session.open", path=str(src)))
+    assert info["scanned"] is False
+    doc_id = info["doc_id"]
+    lines = ok(client.call("ocr.page", doc_id=doc_id, page=1, timeout=120))["lines"]
+    line = max(lines, key=lambda ln: len(ln["text"]))
+    new = line["text"].replace("12", "98", 1)
+    pv = ok(client.call("raster.preview", doc_id=doc_id, page=1, line=line, text=new,
+                        fonts=["SourceHanSansTC-Regular"], timeout=180))
+    assert pv["status"] == "ok"
+    m = client.call("raster.preview", doc_id=doc_id, page=0, line=line, text=new,
+                    fonts=["SourceHanSansTC-Regular"], timeout=60)
+    assert "error" in m  # the native cover page is still not an image to edit

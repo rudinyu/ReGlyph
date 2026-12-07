@@ -5,8 +5,9 @@
 
 Adds (or replaces) one platform's entry; run it once per platform build and
 publish the merged file with the release. The download URL points at the
-release asset of the same name on GitHub, which is where the app's updater
-endpoint (`releases/latest/download/latest.json`) finds the manifest.
+release asset of the same name on GitHub (`releases/download/vX.Y.Z/`). The
+merged file is then uploaded to the fixed release named ``updater``, which is
+the app's updater endpoint (`releases/download/updater/latest.json`).
 Platforms: darwin-aarch64, darwin-x86_64, windows-x86_64, linux-x86_64.
 """
 

@@ -7,8 +7,9 @@ Corresponds to the "release tags" pipeline in section 15 of the architecture pla
 ## One-time preparation (project owner)
 
 - [ ] Apple Developer ID Application certificate, and a notarization profile created with `xcrun notarytool store-credentials` (`REGLYPH_NOTARY_PROFILE`).
-- [ ] A Windows computer and an Authenticode signing service (SignPath or Azure Trusted Signing), and a first `packaging/release.sh` run on Windows.
+- [ ] An Authenticode signing service (SignPath or Azure Trusted Signing). The Windows build is made in a Linux container (`packaging/build_windows_in_docker.sh`, ADR 0005) and is unsigned for now.
 - [ ] Update signing key: `pnpm tauri signer generate`, back up the private key offline, save the public key as `packaging/updater.pub` and commit it (`docs/packaging.md`).
+- [ ] Update endpoint: create the fixed release `updater` (it holds only `latest.json`): `gh release create updater --prerelease --title "ReGlyph updates" --notes "Update manifest for installed apps. Not a version."`.
 - [ ] An Intel Mac (or x86_64 Python under Rosetta) to build the macOS Intel version.
 - [ ] Have a lawyer familiar with open-source licensing review third-party licenses (section 16 of the plan; `THIRD_PARTY_LICENSES.txt` and the SBOM can be handed over directly).
 - [ ] A little end-to-end acceptance with real Chinese PDFs and scans that are self-made or licensed (section 14).
@@ -25,5 +26,6 @@ Corresponds to the "release tags" pipeline in section 15 of the architecture pla
 4. [ ] Update `CHANGELOG.md`, set the version with `python3 tools/version.py --set X.Y.Z`, commit.
 5. [ ] On a clean working tree, run `packaging/release.sh` on each platform, output into the same `release/vX.Y.Z/`.
 6. [ ] Install smoke test on a clean virtual machine: install → open a sample PDF → change a number → save as → reopen and confirm; test a scan the same way; confirm Gatekeeper / SmartScreen do not block.
-7. [ ] If there is an update key: confirm `latest.json` contains all platforms; test that "check for updates" in the previous version finds and installs the new one.
+7. [ ] If there is an update key: confirm `latest.json` contains every platform that updates; `packaging/release.sh` has checked that the update package's signature is bound to the version.
 8. [ ] `git tag -s vX.Y.Z`, push the tag; `gh release create vX.Y.Z release/vX.Y.Z/* --draft`, check the attachments (installers, update packages, `latest.json`, SBOM, source archive, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `THIRD_PARTY_LICENSES.txt`, `SHA256SUMS`) before publishing.
+9. [ ] If there is an update key, once vX.Y.Z is published: `gh release upload updater release/vX.Y.Z/latest.json --clobber`; confirm the version with `curl -sL https://github.com/rudinyu/ReGlyph/releases/download/updater/latest.json`; from the previous signed build, run "Check for updates…" and confirm it finds, installs and restarts (the first signed version has no previous one to test from, and people on 0.1.x install it by hand once).
