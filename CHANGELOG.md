@@ -5,6 +5,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## Unreleased
 
 - A page with text in a form field, a FreeText comment or a stamp could not be edited at all: the whole page was refused with "text on this page is drawn in a way ReGlyph cannot edit yet". The page's own text is now editable; the text of the annotations and form fields stays as it is. If the page's text and the glyph trace do not agree in any other way, the page is still refused.
+- Text drawn with a stroke as well as a fill (the usual fake bold of headings in Word and WPS documents, render mode 2) is no longer counted twice, which made ReGlyph refuse every page that held such text.
 
 ## 0.1.8
 

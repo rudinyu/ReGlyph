@@ -76,3 +76,21 @@ def test_a_page_whose_trace_does_not_start_with_its_own_text_is_still_refused(tm
     s = EditSession(src, tmp_path / "work")
     sel = s.select(0, 80, 842 - 116, "word")
     assert sel is None or not sel.editable
+
+
+@pytest.mark.parametrize("mode", [1, 2], ids=["outline only", "fill and stroke (fake bold)"])
+def test_text_drawn_with_a_stroke_is_one_piece_of_text(mode, tmp_path):
+    """Render mode 2 is reported by MuPDF as a fill span and a stroke span with the same
+    glyphs; the doubled count used to refuse the whole page."""
+    doc = pymupdf.open()
+    p = doc.new_page()
+    p.insert_font("LS", str(FONT))
+    p.insert_text((72, 72), "Hello world", fontname="LS", render_mode=mode, border_width=0.5)
+    src = tmp_path / "t.pdf"
+    doc.save(src)
+    s = EditSession(src, tmp_path / "work")
+    assert [g.char for g in s.editor.page_model(0).glyphs] == list("Hello world")
+    sel = s.select(0, 80, 842 - 68, "word")
+    assert sel is not None and sel.editable and sel.text == "Hello"
+    res, _ = s.commit(sel, "Holle")
+    assert res["status"] == "ok"

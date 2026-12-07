@@ -100,6 +100,25 @@ class EditOutcome:
     rect_mu: tuple[float, float, float, float] | None = None  # area that changed
 
 
+def _drawn_spans(trace: list[dict]) -> list[tuple[int, dict]]:
+    """The trace's spans, each piece of text once.
+
+    Text drawn with render mode 2 (fill and stroke, the usual fake bold) is
+    reported by MuPDF twice: a fill span, then a stroke span with the very same
+    glyphs. The stroke half is dropped; a stroke span that is not preceded by
+    its fill (render mode 1, outline text) is kept.
+    """
+    out = []
+    prev = None
+    for si, span in enumerate(trace):
+        same = (prev is not None and prev["type"] == 0 and span["type"] == 1
+                and [(c[0], tuple(c[2])) for c in prev["chars"]] == [(c[0], tuple(c[2])) for c in span["chars"]])
+        if not same:
+            out.append((si, span))
+        prev = span
+    return out
+
+
 def _fmt_num(x: float) -> bytes:
     s = f"{x:.3f}".rstrip("0").rstrip(".")
     return (s if s not in ("-0", "") else "0").encode()
@@ -158,7 +177,7 @@ class PdfEditor:
         except ValueError as e:  # damaged content stream: show the page, but edit nothing on it
             ops, notes = [], [f"content stream not readable: {e}"]
         trace = page.get_texttrace()
-        flat = [(si, span, ch) for si, span in enumerate(trace) for ch in span["chars"]]
+        flat = [(si, span, ch) for si, span in _drawn_spans(trace) for ch in span["chars"]]
         glyphs: list[GlyphInfo] = []
         by_op: dict[int, list[GlyphInfo]] = {}
         span_of = []
