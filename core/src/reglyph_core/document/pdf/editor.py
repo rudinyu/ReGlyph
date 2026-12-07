@@ -100,6 +100,25 @@ class EditOutcome:
     rect_mu: tuple[float, float, float, float] | None = None  # area that changed
 
 
+def _drawn_spans(trace: list[dict]) -> list[tuple[int, dict]]:
+    """The trace's spans, each piece of text once.
+
+    Text drawn with render mode 2 (fill and stroke, the usual fake bold) is
+    reported by MuPDF twice: a fill span, then a stroke span with the very same
+    glyphs. The stroke half is dropped; a stroke span that is not preceded by
+    its fill (render mode 1, outline text) is kept.
+    """
+    out = []
+    prev = None
+    for si, span in enumerate(trace):
+        same = (prev is not None and prev["type"] == 0 and span["type"] == 1
+                and [(c[0], tuple(c[2])) for c in prev["chars"]] == [(c[0], tuple(c[2])) for c in span["chars"]])
+        if not same:
+            out.append((si, span))
+        prev = span
+    return out
+
+
 def _fmt_num(x: float) -> bytes:
     s = f"{x:.3f}".rstrip("0").rstrip(".")
     return (s if s not in ("-0", "") else "0").encode()
@@ -158,7 +177,7 @@ class PdfEditor:
         except ValueError as e:  # damaged content stream: show the page, but edit nothing on it
             ops, notes = [], [f"content stream not readable: {e}"]
         trace = page.get_texttrace()
-        flat = [(si, span, ch) for si, span in enumerate(trace) for ch in span["chars"]]
+        flat = [(si, span, ch) for si, span in _drawn_spans(trace) for ch in span["chars"]]
         glyphs: list[GlyphInfo] = []
         by_op: dict[int, list[GlyphInfo]] = {}
         span_of = []
@@ -166,6 +185,8 @@ class PdfEditor:
         try:
             per_op = [(op, self.op_codes(pno, op)) for op in ops]
             total = sum(len(c) for _, c in per_op)
+            if len(flat) > total and self._annotation_glyphs_follow(pno, page, per_op, flat):
+                flat = flat[:total]  # the rest is the text of annotations and form fields: not editable here
             if total != len(flat):
                 problem = (f"text on this page is drawn in a way ReGlyph cannot edit yet "
                            f"(texttrace {len(flat)} glyphs, content streams {total}; {', '.join(notes) or 'Type 3?'})")
@@ -188,6 +209,27 @@ class PdfEditor:
         while len(self._pages) > PAGE_MODEL_CACHE:
             self._pages.popitem(last=False)  # rebuilt from the document when asked for again
         return m
+
+    def _annotation_glyphs_follow(self, pno: int, page: pymupdf.Page, per_op, flat) -> bool:
+        """True when the surplus glyphs of the trace are annotation text.
+
+        MuPDF draws a page's own content first and its annotations and form
+        fields after it, so the trace is the content's glyphs followed by theirs.
+        That is only believed when the page has annotations and every leading
+        glyph is the character its code maps to; anything else stays refused.
+        """
+        if page.first_annot is None and page.first_widget is None:
+            return False
+        k = 0
+        for op, codes in per_op:
+            codec = self.codec_for(pno, op)
+            for code in codes:
+                u = codec.to_unicode.get(code)
+                ch = flat[k][2][0]
+                if u is not None and len(u) == 1 and ch >= 0 and u != chr(ch):
+                    return False
+                k += 1
+        return True
 
     def invalidate(self, pno: int) -> None:
         self._pages.pop(pno, None)
