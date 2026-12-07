@@ -4,6 +4,8 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## Unreleased
 
+- Text of annotations and form fields is only set aside when at least one glyph of the page's own text could be checked against it; a page whose text has no Unicode mapping at all stays refused instead of being guessed.
+- Document fonts panel: opening another document no longer shows the previous document's list for a moment, and a slow answer to an earlier request can no longer overwrite a newer one.
 - A scanned page that follows a native page in the same PDF can be edited: whether a PDF was a scan was judged from its first page alone, so a scan behind a native cover page could be read but not edited. Each page is now judged by itself.
 - Cancelling a page's OCR no longer throws away the reading: the page is read to the end and kept, so asking again does not start over (unless the page was edited meanwhile).
 - The OCR results kept between runs are limited to 256 MB (`REGLYPH_OCR_CACHE_MB`); the results used least recently are deleted first. They used to pile up for ever.

@@ -217,19 +217,24 @@ class PdfEditor:
         fields after it, so the trace is the content's glyphs followed by theirs.
         That is only believed when the page has annotations and every leading
         glyph is the character its code maps to; anything else stays refused.
+        A code with no mapping proves nothing, so at least one glyph must have
+        been checked and found equal.
         """
         if page.first_annot is None and page.first_widget is None:
             return False
         k = 0
+        checked = 0
         for op, codes in per_op:
             codec = self.codec_for(pno, op)
             for code in codes:
                 u = codec.to_unicode.get(code)
                 ch = flat[k][2][0]
-                if u is not None and len(u) == 1 and ch >= 0 and u != chr(ch):
-                    return False
+                if u is not None and len(u) == 1 and ch >= 0:
+                    if u != chr(ch):
+                        return False
+                    checked += 1
                 k += 1
-        return True
+        return checked > 0
 
     def invalidate(self, pno: int) -> None:
         self._pages.pop(pno, None)

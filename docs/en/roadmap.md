@@ -9,7 +9,7 @@ The code is written by AI agents: on 2026-12-02 the user explicitly overrode the
 | Phase | Content | Status |
 | --- | --- | --- |
 | Spikes | Spike A / B / C (`docs/spikes/`) | Done (PR #1) |
-| 1 | Tauri shell, Python sidecar, JSON-RPC, page tile rendering, packaging and signing flow | Done (PR #2; production signing waits for a certificate) |
+| 1 | Tauri shell, Python sidecar, JSON-RPC, page tile rendering, packaging and signing flow | Done (PR #2; the macOS build is now signed with Developer ID and notarized by Apple) |
 | 2 | Native PDF text and number editing, Undo / Redo, project files | Done (PR #3) |
 | 3 | Traditional / Simplified Chinese and English OCR (ONNX) | Done (PR #4) |
 | 4 | Font index and automatic matching | Done (PR #5) |
@@ -17,8 +17,8 @@ The code is written by AI agents: on 2026-12-02 the user explicitly overrode the
 | 6 | Image text editing, background repair (plain backgrounds) | Done (PR #7) |
 | 7 | Find and replace, batch preview, command line | Done (PR #8) |
 | 8 | Performance optimisation | Done (PR #9) |
-| 9 | Installer polish, auto-update | Done (PR #10; production signing and Windows build wait for certificates and a machine) |
-| 10 | Test data sets, license review, release | In progress (branch `phase10/dataset-release`; formal release waits for certificates) |
+| 9 | Installer polish, auto-update | Done (PR #10; the Windows portable build is made in a Linux container since 0.1.4, unsigned; no update signing key yet) |
+| 10 | Test data sets, license review, release | Done; 0.1.0 released on 2026-12-04 (preview) |
 
 ## Phase 1
 
@@ -193,3 +193,19 @@ Done (details and numbers in `docs/quality-report.md`):
 - **Release documents**: rewrote `README.md` (features, privacy, limitations, building), added `CHANGELOG.md`, `SECURITY.md` (private vulnerability reporting), `docs/release-checklist.md` (one-time preparation and per-release steps).
 
 Pending from the project owner: Apple Developer ID and notarization, Windows computer and signing, update signing key, legal license review, a little end-to-end acceptance with real documents; then release 0.1.0 following `docs/release-checklist.md`.
+
+## After release (0.1.0 – 0.1.9)
+
+Versions after 0.1.0 are mostly fixes, security hardening and small features; see [`CHANGELOG.md`](../../CHANGELOG.md) for each one. Highlights:
+
+- **Large documents** (0.1.2, 0.1.3): long work is no longer reported as a core timeout; searching a long document keeps only the 32 most recently parsed pages.
+- **Release files and security** (0.1.4 – 0.1.7): release files no longer name the build machine's folders; the Windows build is made in a Linux container and started, with a file opened, on a Windows runner before release; project files name the original by relative path and are read within limits; the core answers malformed requests with an error instead of exiting; release builds no longer read `REGLYPH_CORE_CMD`.
+- **Packaging** (0.1.6, 0.1.8): the macOS core is packaged with py2bin (ADR 0006); an optional compile-capi build (ADR 0007, not the default).
+- **Document fonts** (0.1.8): lists the fonts a PDF uses and those missing here, and says how to get them; stand-ins are called similar fonts.
+- **Whole-page refusals fixed** (0.1.9): annotations, form fields and fake-bold text no longer make the whole page uneditable.
+
+Current state:
+
+- macOS (Apple Silicon): signed with Developer ID and notarized by Apple.
+- Windows x64: opening, editing, OCR and saving tested by hand by the maintainer, not yet with 0.1.9; unsigned, no installer.
+- Not done yet: end-to-end acceptance with real documents (the quality report covers synthetic data only), an update signing key (so auto-update is not enabled), Windows signing, an Intel Mac build, legal review of the licenses.
