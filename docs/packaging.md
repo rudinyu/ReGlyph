@@ -106,7 +106,7 @@ packaging/build_windows_on_mac.sh
 
 資料夾附帶 Microsoft Visual C++ 執行階段 DLL（`tools/fetch_vc_runtime.py` 下載並以雜湊固定）。公開發行前請確認持有適用的 Visual Studio 授權並符合其 Distributable Code 條款（ADR 0005）。
 
-容器版（不必在本機安裝上述工具）：`packaging/build_windows_in_docker.sh --accept-microsoft-license`。有 Apple 的 `container` 就用它，否則用 Docker（`REGLYPH_CONTAINER_ENGINE` 可指定）；預設 8 核心、16 GB（`REGLYPH_BUILD_CPUS`、`REGLYPH_BUILD_MEMORY`）。專案以唯讀掛載，結果放在 `release/docker/`；Microsoft SDK 只存在本機的 `reglyph-windows-cache` volume，不要放進映像檔或分享出去。Apple `container` 1.6.1 首次建置約 7 分鐘（2026-12-04），檔案清單與 macOS 直接建置相同；Docker 尚未實際執行過。
+容器版（不必在本機安裝上述工具）：`packaging/build_windows_in_docker.sh --accept-microsoft-license`。有 Apple 的 `container` 就用它，否則用 Docker（`REGLYPH_CONTAINER_ENGINE` 可指定）；預設 8 核心、16 GB（`REGLYPH_BUILD_CPUS`、`REGLYPH_BUILD_MEMORY`）。專案以唯讀掛載，結果放在 `release/docker/`；Microsoft SDK 只存在本機的 `reglyph-windows-cache` volume，不要放進映像檔或分享出去。Apple `container` 1.6.1 首次建置約 7 分鐘（2026-12-04），檔案清單與 macOS 直接建置相同；Docker 尚未實際執行過。替其他專案建 Windows 版的通用版本是獨立的 [windows-cross](https://github.com/rudinyu/windows-cross)。
 
 發布用的 Windows zip 由容器版建置，附在 draft release 上，先以 `gh workflow run windows-release-check.yml -f tag=vX.Y.Z` 在 GitHub 的 Windows 主機啟動驗證，通過才公開。
 

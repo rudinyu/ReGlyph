@@ -99,6 +99,7 @@ packaging/build_windows_in_docker.sh --accept-microsoft-license
 - Microsoft SDK 只存在本機的 `reglyph-windows-cache` 磁碟區。不要把這個磁碟區或含有它的映像放到任何公開的地方。
 - 第一次建置約 7 分鐘，之後會重用快取。
 - 產物：`release/docker/ReGlyph-windows-x64-portable.zip`（約 290 MB）。
+- 這個腳本只建 ReGlyph。要用同樣方式替其他專案（Rust／Tauri、C／C++、Python、Electron）建 Windows 版，請用獨立的 [windows-cross](https://github.com/rudinyu/windows-cross)；它的映像與磁碟區（`windows-cross`、`wincross-*`）與這裡的 `reglyph-windows-*` 各自獨立。
 
 ### 直接在 macOS 上
 
