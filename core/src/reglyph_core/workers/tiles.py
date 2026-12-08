@@ -71,6 +71,52 @@ def encode_png(pix) -> bytes:
     return pix.tobytes("png")
 
 
+_native: dict[tuple[str, int], tuple[object, float]] = {}  # (path, page) -> (pixels, px per pt), last two
+
+
+def _magnified(page, path: str, pno: int, scale: float, clip):
+    """An image document shown larger than its own pixels: resampled from those
+    pixels with Lanczos. MuPDF interpolates smoothly enough that a 757 px wide
+    contract scan looked visibly softer in ReGlyph than in other viewers.
+    None for PDFs and wherever the image is not magnified (MuPDF is right there)."""
+    import cv2
+    import numpy as np
+    import pymupdf
+
+    doc = page.parent
+    if doc.is_pdf:
+        return None
+    key = (path, pno)
+    if key not in _native:
+        native_w = pymupdf.Pixmap(path).width if pno == 0 else 0
+        ns = native_w / page.rect.width if native_w and page.rect.width else 0.0
+        if ns <= 0:
+            return None
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(ns, ns), alpha=False)
+        arr = np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w, pix.n).copy()
+        while len(_native) >= 2:
+            _native.pop(next(iter(_native)))
+        _native[key] = (arr, ns)
+    arr, ns = _native[key]
+    k = scale / ns
+    if k <= 1.05:
+        return None
+    r = page.rect if clip is None else clip
+    ir = (r * pymupdf.Matrix(scale, scale)).irect  # the pixels MuPDF would draw (same size)
+    w, h = ir.width, ir.height
+    if w <= 0 or h <= 0:
+        return None
+    # pixel centres: source (sx + 0.5) / ns points -> destination pt * scale - ir.x0 - 0.5
+    x00, y00 = page.rect.x0 * scale, page.rect.y0 * scale
+    m = np.float32([[k, 0, 0.5 * k - 0.5 + x00 - ir.x0],
+                    [0, k, 0.5 * k - 0.5 + y00 - ir.y0]])
+    out = cv2.warpAffine(arr, m, (w, h), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE)
+    if out.ndim == 2:
+        out = out[:, :, None]
+    cs = pymupdf.csGRAY if out.shape[2] == 1 else pymupdf.csRGB
+    return pymupdf.Pixmap(cs, w, h, np.ascontiguousarray(out).tobytes(), False)
+
+
 def render_tile(spec: TileSpec, cache_dir: str) -> dict:
     import time
 
@@ -82,13 +128,14 @@ def render_tile(spec: TileSpec, cache_dir: str) -> dict:
     t0 = time.perf_counter()
     page = _doc(spec.path)[spec.page]
     m = pymupdf.Matrix(spec.scale, spec.scale)
-    if spec.tx < 0:
-        pix = page.get_pixmap(matrix=m, alpha=False)
-    else:
+    clip = None
+    if spec.tx >= 0:
         r = page.rect
         t = spec.tile_px / spec.scale  # tile edge in points
         clip = pymupdf.Rect(r.x0 + spec.tx * t, r.y0 + spec.ty * t,
                             r.x0 + (spec.tx + 1) * t, r.y0 + (spec.ty + 1) * t) & r
+    pix = _magnified(page, spec.path, spec.page, spec.scale, clip)
+    if pix is None:
         pix = page.get_pixmap(matrix=m, clip=clip, alpha=False)
     t1 = time.perf_counter()
     data = pix.tobytes("jpeg", jpg_quality=80) if spec.fmt == "jpeg" else encode_png(pix)

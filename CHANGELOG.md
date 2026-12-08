@@ -2,6 +2,12 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Editing one part of a line in an image or a scan erased the character just before it when OCR had read that character as a separate piece (「如」 before 「《企业财税综合服务协议》」): its ink went to the nearest character of the part being edited, and 「《」, drawn off-centre in its cell, reached into it. Ink beside the edited part's first and last characters is now kept.
+- Images shown larger than their own pixels look sharper: they are resampled from the image's pixels (Lanczos) instead of MuPDF's smooth magnification, which made a 757 px wide contract scan look visibly softer in ReGlyph than in other viewers. PDFs, and images shown at or below their own size, are drawn as before.
+- Clicking text in an image or a scan offered the first piece of the clicked line instead of the piece under the pointer; on a contract the first piece was a comma read as nothing, so every click on the line said "No text found here". The piece under the pointer (or the nearest one) is offered now, and pieces read as nothing never are.
+
 ## 0.1.11
 
 - Editing text in an image or a scan with tight line spacing drew the new text twice as large, grey and blurred, and to the left of the line (seen on a contract set solid, 16 px characters 3 px apart). The area read around a line reaches a little above and below it, and the bottoms and tops of the neighbouring lines were taken for its own ink. Only ink that lies mostly within the line's own character boxes is measured now. The same mistake had made a background with light blotches beside the text be refused; such lines are now edited, and blotches dark enough to merge with the text are still refused.

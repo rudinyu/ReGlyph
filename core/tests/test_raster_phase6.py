@@ -477,3 +477,36 @@ def test_a_line_without_characters_is_refused_cleanly(client, tmp_path):
     for method, extra in (("raster.preview", {"text": "x"}), ("raster.commit", {"text": "x"}), ("fonts.match", {})):
         m = client.call(method, doc_id=doc, page=0, line=empty, timeout=60, **extra)
         assert m.get("error", {}).get("code") == -32602, (method, m)
+
+
+SC = FONTS / "SourceHanSansSC-Regular.otf"
+
+
+@pytest.mark.skipif(not SC.exists(), reason="Simplified Chinese test font missing")
+def test_the_neighbouring_ocr_line_keeps_its_ink():
+    """OCR reads 「如」 and 「《合同》终止，」 as two lines. Editing the second
+    erased the first: 「《」 is drawn off-centre in its cell, its cell reaches
+    into 「如」, and every ink piece went to the nearest character of the line
+    being edited. Ink beside the line's first and last boxes is now kept."""
+    from reglyph_core.render.raster_edit import LineGeometry, apply
+
+    p = RenderParams(FaceRef(str(SC)), 46, color=(30, 30, 30))
+    whole, first = "如《合同》终止，", 1  # the edited line starts after 「如」
+    origin = (90.0, 150.0)
+    bg = np.full((260, 900, 3), (245, 245, 245), np.uint8)
+    r = render(whole, p)
+    img = composite(bg, r, p, origin)
+    ends = r.char_x[1:] + [r.advance]
+    chars = tuple((ch, (origin[0] + a, origin[1] - 42, origin[0] + b, origin[1] + 6), 0.99)
+                  for ch, a, b in list(zip(whole, r.char_x, ends))[first:])
+    old = whole[first:]
+    new = "终止《合同》，"
+    q = ((chars[0][1][0], origin[1] - 42), (chars[-1][1][2], origin[1] - 42),
+         (chars[-1][1][2], origin[1] + 6), (chars[0][1][0], origin[1] + 6))
+    o, out = apply(img, LineGeometry(q, chars), old, new, p, (origin[0] + r.char_x[first], origin[1]),
+                   "align_left", span=True)
+    assert o.status == "ok"
+    ru = (slice(90, 165), slice(int(origin[0]), int(origin[0] + r.char_x[1]) - 2))  # 「如」 up to its cell end
+    g = [cv2.cvtColor(x, cv2.COLOR_BGR2GRAY)[ru] for x in (img, out)]
+    assert (g[0] < 128).sum() > 100  # the glyph is there
+    assert (np.abs(g[0].astype(int) - g[1].astype(int)) > 25).sum() <= 0.05 * (g[0] < 128).sum()

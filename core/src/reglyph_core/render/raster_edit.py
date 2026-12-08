@@ -792,11 +792,19 @@ def _ownership(ink: np.ndarray, boxes, text: str, changed: set[int], band: tuple
         return region, keep
     n, labels, stats, cent = cv2.connectedComponentsWithStats((clean > 0).astype(np.uint8), connectivity=8)
     changed_col = np.array([owner_of_col[x] in changed for x in range(W)])
+    # Ink beside the line's first and last boxes is another line's (OCR reads
+    # 「如」 and 「《…》」 as two lines): it is nobody's here, so it is kept. The
+    # nearest box would claim it, and a glyph drawn off-centre in its cell (《)
+    # puts its cell edge on the neighbour.
+    line_x0 = min(boxes[i][0] for i in solid)
+    line_x1 = max(boxes[i][2] for i in solid)
     for k in range(1, n):
         x, _, w, _, _ = stats[k]
         inside = [c for c in centres if x <= c < x + w]
         mask = labels == k
-        if len(inside) <= 1:
+        if not inside and not line_x0 <= cent[k][0] <= line_x1:
+            keep[mask] = 255
+        elif len(inside) <= 1:
             mine = owner_of_col[int(np.clip(round(cent[k][0]), 0, W - 1))] in changed
             (region if mine else keep)[mask] = 255
         else:
