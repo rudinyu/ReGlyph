@@ -22,7 +22,8 @@ pytestmark = pytest.mark.skipif(find_models() is None or not SANS.exists(), reas
 OLD = "合計金額 NT$ 12,345.67 元"
 
 
-def scene(texture: float = 0.0, neighbour: str | None = None, seed: int = 0, blob: float = 3) -> np.ndarray:
+def scene(texture: float = 0.0, neighbour: str | None = None, seed: int = 0, blob: float = 3,
+          text: str = OLD) -> np.ndarray:
     """A 300-dpi 'scan': light gradient, grain, a table rule under the line;
     ``texture``: spread of blotches of about ``blob`` px."""
     H, W = 260, 1500
@@ -36,7 +37,7 @@ def scene(texture: float = 0.0, neighbour: str | None = None, seed: int = 0, blo
     img = np.clip(img, 0, 255).astype(np.uint8)
     cv2.line(img, (60, 168), (1440, 168), (70, 70, 70), 2)
     p = RenderParams(FaceRef(str(SANS)), 46, color=(40, 35, 30))
-    img = composite(img, render(OLD, p), p, (90.3, 150.6))
+    img = composite(img, render(text, p), p, (90.3, 150.6))
     if neighbour:
         img = composite(img, render(neighbour, p), p, (760.0, 150.6))
     return img
@@ -205,12 +206,37 @@ def test_blotchy_background_is_repaired(client, tmp_path):
 
 def test_dark_blotches_are_refused(client, tmp_path):
     """Background blotches as dark as the text cannot be told apart from it."""
-    png = write_png(tmp_path / "tex.png", scene(texture=45, blob=12))
+    png = write_png(tmp_path / "tex.png", scene(texture=75, blob=12))
     doc = ok(client.call("session.open", path=str(png)))["doc_id"]
     line = ocr_line(client, doc)
+    assert line["text"].replace(" ", "") == OLD.replace(" ", "")
     pv = ok(client.call("raster.preview", doc_id=doc, page=0, line=line, text=OLD.replace("12", "99"),
                         fonts=["SourceHanSansTC-Regular"], timeout=180))
     assert pv["status"] == "complex_background" and pv["file"] is None
+
+
+def test_lighter_blotches_beside_the_text_are_edited(client, tmp_path):
+    """Blotches that stay apart from the strokes are background. They used to be
+    refused for the wrong reason: the fit counted those above and below the line
+    as its ink, fitted the line far too large, and the oversized area to erase
+    could not be filled. The digits are now redrawn close to the ideal result."""
+    new = OLD.replace("12", "99")
+    src, ideal = scene(texture=45, blob=12), scene(texture=45, blob=12, text=new)
+    png = write_png(tmp_path / "tex.png", src)
+    doc = ok(client.call("session.open", path=str(png)))["doc_id"]
+    line = ocr_line(client, doc)
+    res = ok(client.call("raster.commit", doc_id=doc, page=0, line=line, text=new,
+                         fonts=["SourceHanSansTC-Regular"], timeout=180))
+    assert res["status"] == "ok"
+    out = tmp_path / "out.png"
+    ok(client.call("session.save_as", doc_id=doc, path=str(out)))
+    edited = cv2.imread(str(out))
+    box = (slice(95, 150), slice(370, 445))  # the two changed digits
+
+    def g(a):
+        return cv2.cvtColor(a, cv2.COLOR_BGR2GRAY).astype(np.float32)[box]
+
+    assert np.abs(g(edited) - g(ideal)).mean() < 0.4 * np.abs(g(src) - g(ideal)).mean()
 
 
 def test_overflow_into_the_next_column_is_reported(client, tmp_path):
@@ -440,3 +466,14 @@ def test_a_scanned_page_after_a_native_first_page_can_be_edited(client, tmp_path
     m = client.call("raster.preview", doc_id=doc_id, page=0, line=line, text=new,
                     fonts=["SourceHanSansTC-Regular"], timeout=60)
     assert "error" in m  # the native cover page is still not an image to edit
+
+
+def test_a_line_without_characters_is_refused_cleanly(client, tmp_path):
+    """A mark the recogniser read as nothing (an empty line) is refused as invalid,
+    not answered with an internal error from deep in the fit."""
+    png = write_png(tmp_path / "scan.png", scene())
+    doc = ok(client.call("session.open", path=str(png)))["doc_id"]
+    empty = {"text": "", "quad": [[20, 30], [26, 30], [26, 40], [20, 40]], "confidence": 0.5, "chars": []}
+    for method, extra in (("raster.preview", {"text": "x"}), ("raster.commit", {"text": "x"}), ("fonts.match", {})):
+        m = client.call(method, doc_id=doc, page=0, line=empty, timeout=60, **extra)
+        assert m.get("error", {}).get("code") == -32602, (method, m)
