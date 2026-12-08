@@ -2,6 +2,11 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Editing text in an image or a scan with tight line spacing drew the new text twice as large, grey and blurred, and to the left of the line (seen on a contract set solid, 16 px characters 3 px apart). The area read around a line reaches a little above and below it, and the bottoms and tops of the neighbouring lines were taken for its own ink. Only ink that lies mostly within the line's own character boxes is measured now. The same mistake had made a background with light blotches beside the text be refused; such lines are now edited, and blotches dark enough to merge with the text are still refused.
+- Clicking a mark that the recogniser reads as nothing no longer offers an empty line to edit, which then failed with an internal error; a line without characters is refused as invalid.
+
 ## 0.1.10
 
 - Text of annotations and form fields is only set aside when at least one glyph of the page's own text could be checked against it; a page whose text has no Unicode mapping at all stays refused instead of being guessed.

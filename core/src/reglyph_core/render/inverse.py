@@ -53,6 +53,26 @@ def _is_punct(c: str) -> bool:
     return unicodedata.category(c).startswith("P")
 
 
+def _own_line(ink: np.ndarray, chars: list[tuple[str, tuple[float, float, float, float]]]) -> np.ndarray:
+    """Only the ink of this line: pieces that lie mostly outside the rows of its
+    character boxes belong to the lines above and below. With tight line spacing
+    the crop around a line holds their ink bottoms and tops, which made the line
+    look twice as tall (a 16 px line was fitted at 33 px, grey and blurred)."""
+    boxes = [b for c, b in chars if not c.isspace()]
+    if not boxes:
+        return ink
+    top, bottom = min(b[1] for b in boxes), max(b[3] for b in boxes)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    keep = np.zeros(n, bool)
+    for i in range(1, n):
+        y, h = stats[i, cv2.CC_STAT_TOP], stats[i, cv2.CC_STAT_HEIGHT]
+        inside = min(y + h, bottom) - max(y, top)
+        keep[i] = inside >= 0.5 * h
+    if not keep.any():
+        return ink
+    return np.where(keep[labels], ink, 0).astype(np.uint8)
+
+
 def measure(img: np.ndarray, chars: list[tuple[str, tuple[float, float, float, float]]]) -> Measured:
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
     _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
@@ -64,6 +84,7 @@ def measure(img: np.ndarray, chars: list[tuple[str, tuple[float, float, float, f
 
     box_h = [b[3] - b[1] for c, b in chars if not c.isspace()]
     ink = cv2.bitwise_and(ink, cv2.bitwise_not(rules(ink, float(np.median(box_h)) if box_h else 20.0)))
+    ink = _own_line(ink, chars)
     bgr = img if img.ndim == 3 else cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
     # text colour: the most saturated ink (blur lightens stroke edges and thin strokes)
     fg = ink > 0

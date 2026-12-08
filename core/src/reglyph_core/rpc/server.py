@@ -858,6 +858,8 @@ class Server:
         d = self._doc(p.doc_id)
         if p.page >= len(d.pages):
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        if not p.line.text.strip() or not p.line.chars:
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, "the line has no recognised characters")
         rf = self._raster_fit(d, p.page, p.line, p.fonts, ctx, p.font)
         if rf is None:
             raise RpcFailure(ErrorCode.UNSUPPORTED, "this page has no image text to edit")
@@ -905,6 +907,8 @@ class Server:
         d = self._doc(p.doc_id)
         if p.page >= len(d.pages):
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        if not p.line.text.strip() or not p.line.chars:
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, "the line has no recognised characters")
         t = time.perf_counter()
         _w, _h, _to_user, to_view = d.pages[p.page]
         a, b, c, dd, e, f = to_view
@@ -1149,7 +1153,7 @@ class Server:
             # all: read the whole page (cached for the next click)
             whole = self._ocr_page_to(d, d.render_path, p.page, cache, ctx)["lines"]
             line = next((ln for ln in whole if _contains(ln["quad"], (p.x, p.y))), line)
-        if line is None:
+        if line is None or not line["text"].strip():  # a mark read as nothing is not a line to edit
             return answer(None, "no_text")
         return answer(line, "ok")
 
