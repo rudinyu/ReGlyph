@@ -194,7 +194,7 @@ Done (details and numbers in `docs/quality-report.md`):
 
 Pending from the project owner: Apple Developer ID and notarization, Windows computer and signing, update signing key, legal license review, a little end-to-end acceptance with real documents; then release 0.1.0 following `docs/release-checklist.md`.
 
-## After release (0.1.0 – 0.1.9)
+## After release (0.1.0 – 0.1.10)
 
 Versions after 0.1.0 are mostly fixes, security hardening and small features; see [`CHANGELOG.md`](../../CHANGELOG.md) for each one. Highlights:
 
@@ -203,9 +203,10 @@ Versions after 0.1.0 are mostly fixes, security hardening and small features; se
 - **Packaging** (0.1.6, 0.1.8): the macOS core is packaged with py2bin (ADR 0006); an optional compile-capi build (ADR 0007, not the default).
 - **Document fonts** (0.1.8): lists the fonts a PDF uses and those missing here, and says how to get them; stand-ins are called similar fonts.
 - **Whole-page refusals fixed** (0.1.9): annotations, form fields and fake-bold text no longer make the whole page uneditable.
+- **Scanned pages and OCR** (0.1.10): each page of a PDF is judged by itself, so a scanned page behind a native cover can be edited; cancelling OCR keeps the reading; the OCR cache is limited to 256 MB.
 
 Current state:
 
 - macOS (Apple Silicon): signed with Developer ID and notarized by Apple.
-- Windows x64: opening, editing, OCR and saving tested by hand by the maintainer, not yet with 0.1.9; unsigned, no installer.
+- Windows x64: opening, editing, OCR and saving tested by hand by the maintainer, not yet with 0.1.10; unsigned, no installer.
 - Not done yet: end-to-end acceptance with real documents (the quality report covers synthetic data only), an update signing key (so auto-update is not enabled), Windows signing, an Intel Mac build, legal review of the licenses.
