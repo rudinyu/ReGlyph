@@ -179,7 +179,7 @@ GUI 實測（2026-12-02，打包後的 ReGlyph.app，經使用者同意開啟視
 - **發行腳本**：`packaging/release.sh` 產生 DMG／安裝檔、更新包與 `latest.json`（`tools/updater_manifest.py` 合併各平台）、SBOM、對應原始碼壓縮檔（AGPL）、授權文件與 `SHA256SUMS`，不上傳。
 - **Windows 安裝檔設定**：NSIS（目前使用者安裝、繁中／簡中／英文）與 MSI（三種語言）。
 
-待專案負責人提供：Apple Developer ID 與公證帳號、Windows 電腦與 Authenticode 簽章、更新簽章金鑰（步驟見 `docs/packaging.md`）；Intel Mac 版需 x86_64 Python 環境建置 sidecar。
+待專案負責人提供：Apple Developer ID 與公證帳號、Windows 電腦與 Authenticode 簽章、更新簽章金鑰（步驟見 `docs/packaging.md`）；Intel Mac 版暫不發行（PyMuPDF 2.x 與 onnxruntime 新版沒有 Intel Mac 版本）。
 
 ## 第 10 階段
 
@@ -209,4 +209,4 @@ GUI 實測（2026-12-02，打包後的 ReGlyph.app，經使用者同意開啟視
 
 - macOS（Apple Silicon）：Developer ID 簽章並經 Apple 公證。
 - Windows x64：開檔、編輯、OCR 與存檔已由維護者手動測過，0.1.10 尚未重測；未簽章、沒有安裝程式。
-- 尚未完成：以真實文件做端對端驗收（品質報告只涵蓋合成資料）、更新簽章金鑰（自動更新因此尚未啟用）、Windows 簽章、Intel Mac 版、律師複核授權。
+- 尚未完成：以真實文件做端對端驗收（品質報告只涵蓋合成資料）、更新簽章金鑰（自動更新因此尚未啟用）、Windows 簽章、律師複核授權。Intel Mac 版暫不發行（同上）。

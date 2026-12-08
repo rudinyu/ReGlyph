@@ -179,7 +179,7 @@ Done:
 - **Release script**: `packaging/release.sh` produces DMG / installers, update packages and `latest.json` (`tools/updater_manifest.py` merges platforms), SBOM, corresponding source archive (AGPL), license documents and `SHA256SUMS`, uploading nothing.
 - **Windows installer settings**: NSIS (current user install, Traditional / Simplified Chinese / English) and MSI (three languages).
 
-Pending from the project owner: Apple Developer ID and notarization account, a Windows computer and Authenticode signing, the update signing key (steps in `docs/packaging.md`); the Intel Mac version needs an x86_64 Python environment to build the sidecar.
+Pending from the project owner: Apple Developer ID and notarization account, a Windows computer and Authenticode signing, the update signing key (steps in `docs/packaging.md`); no Intel Mac version for now (PyMuPDF 2.x and current onnxruntime are not published for Intel Macs).
 
 ## Phase 10
 
@@ -209,4 +209,4 @@ Current state:
 
 - macOS (Apple Silicon): signed with Developer ID and notarized by Apple.
 - Windows x64: opening, editing, OCR and saving tested by hand by the maintainer, not yet with 0.1.10; unsigned, no installer.
-- Not done yet: end-to-end acceptance with real documents (the quality report covers synthetic data only), an update signing key (so auto-update is not enabled), Windows signing, an Intel Mac build, legal review of the licenses.
+- Not done yet: end-to-end acceptance with real documents (the quality report covers synthetic data only), an update signing key (so auto-update is not enabled), Windows signing, legal review of the licenses. No Intel Mac build for now (see above).

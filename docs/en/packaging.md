@@ -154,5 +154,5 @@ Notarization can use a keychain profile created with `xcrun notarytool store-cre
 
 - Apple Developer ID certificate and notarization account (macOS signing and notarization).
 - Authenticode signing for Windows (SignPath or Azure Trusted Signing), and full testing on Windows.
-- macOS Intel (x86_64) version: the sidecar is built for the Mac's own architecture (`darwin-x86_64` with x86_64 wheels); run `packaging/release.sh` on an Intel Mac or under Rosetta. Not tried yet.
+- macOS Intel (x86_64) version: not released for now. Checked on 2026-12-08: of the locked packages, PyMuPDF 2.2 (Intel Macs only up to 1.28.2) and onnxruntime 1.32.0 (only up to 1.23.2) have no macOS x86_64 wheel; all others do. An Intel build would need these two cross-compiled from source, or older versions on Intel (which behave differently). `build_sidecar.sh` still picks `darwin-x86_64` from the Mac's own architecture.
 - Update signing key (previous section).

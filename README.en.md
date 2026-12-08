@@ -22,7 +22,7 @@ Current version: **0.1.10 (public preview)**. Changes in each version are listed
 
 Download from [GitHub Releases](https://github.com/rudinyu/ReGlyph/releases). The current releases are previews without auto-update:
 
-- macOS (Apple Silicon): a DMG, signed with Developer ID and notarized by Apple.
+- macOS (Apple Silicon): a DMG, signed with Developer ID and notarized by Apple. There is no Intel build: PyMuPDF 2.x and current onnxruntime are no longer published for Intel Macs.
 - Windows x64: an unsigned zip that runs without installation — unzip it completely and run `ReGlyph\reglyph.exe` (WebView2 required; see [ADR 0005](docs/en/adr/0005-windows-build-on-macos-with-py2bin.md)). On Windows, opening, editing, OCR and saving have been tested by hand by the maintainer, but not yet with 0.1.10; before each release the zip is started and a file opened on a Windows runner. Windows on ARM runs this x64 build through Windows' own emulation; on 2026-12-05 starting the core, rendering a page, OCR and starting the app were confirmed on a Windows 11 ARM64 runner, nothing more. There is no native ARM64 build.
 
 You can also build from source as described below.

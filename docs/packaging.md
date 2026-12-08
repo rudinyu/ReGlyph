@@ -154,6 +154,6 @@ gh release create v0.2.0 release/v0.2.0/* --draft --title "ReGlyph 0.2.0"
 
 - Apple Developer ID 憑證與公證帳號（macOS 簽章、公證）。
 - Windows 版的 Authenticode 簽章（SignPath 或 Azure Trusted Signing），以及在 Windows 上完整實測。
-- macOS Intel（x86_64）版：sidecar 依 Mac 本身的架構建置（`darwin-x86_64` 搭配 x86_64 wheel），可在 Intel Mac 或 Rosetta 下執行 `packaging/release.sh`。尚未實際試過。
+- macOS Intel（x86_64）版：暫不發行。2026-12-08 檢查鎖定的套件，PyMuPDF 2.2（Intel Mac 只出到 1.28.2）與 onnxruntime 1.32.0（只出到 1.23.2）沒有 macOS x86_64 的 wheel，其他套件都有。要出 Intel 版需自行從原始碼交叉編譯這兩個套件，或在 Intel 版改用舊版（行為會不同）。`build_sidecar.sh` 仍依 Mac 本身的架構選 `darwin-x86_64`。
 - 更新簽章金鑰（上一節）。
 
