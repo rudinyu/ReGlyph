@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.10
 
 - Text of annotations and form fields is only set aside when at least one glyph of the page's own text could be checked against it; a page whose text has no Unicode mapping at all stays refused instead of being guessed.
 - Document fonts panel: opening another document no longer shows the previous document's list for a moment, and a slow answer to an earlier request can no longer overwrite a newer one.
