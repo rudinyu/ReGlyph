@@ -6,7 +6,7 @@ A cross-platform (macOS / Windows) editor for text in PDFs and images: open a fi
 
 > **Open → Click → Edit → Preview → Save**
 
-Current version: **0.1.10 (public preview)**. Changes in each version are listed in [`CHANGELOG.md`](CHANGELOG.md). For what each phase contains and measured results see [`docs/roadmap.md`](docs/en/roadmap.md), for quality measurements [`docs/quality-report.md`](docs/en/quality-report.md), and for the full design [`docs/architecture-plan.md`](docs/en/architecture-plan.md). The Python core has a [reading guide and per-function reference](docs/python/en/guide.md).
+Current version: **0.1.11 (public preview)**. Changes in each version are listed in [`CHANGELOG.md`](CHANGELOG.md). For what each phase contains and measured results see [`docs/roadmap.md`](docs/en/roadmap.md), for quality measurements [`docs/quality-report.md`](docs/en/quality-report.md), and for the full design [`docs/architecture-plan.md`](docs/en/architecture-plan.md). The Python core has a [reading guide and per-function reference](docs/python/en/guide.md).
 
 ## Features
 
@@ -23,7 +23,7 @@ Current version: **0.1.10 (public preview)**. Changes in each version are listed
 Download from [GitHub Releases](https://github.com/rudinyu/ReGlyph/releases). The current releases are previews without auto-update:
 
 - macOS (Apple Silicon): a DMG, signed with Developer ID and notarized by Apple. There is no Intel build: PyMuPDF 2.x and current onnxruntime are no longer published for Intel Macs.
-- Windows x64: an unsigned zip that runs without installation — unzip it completely and run `ReGlyph\reglyph.exe` (WebView2 required; see [ADR 0005](docs/en/adr/0005-windows-build-on-macos-with-py2bin.md)). On Windows, opening, editing, OCR and saving have been tested by hand by the maintainer, but not yet with 0.1.10; before each release the zip is started and a file opened on a Windows runner. Windows on ARM runs this x64 build through Windows' own emulation; on 2026-12-05 starting the core, rendering a page, OCR and starting the app were confirmed on a Windows 11 ARM64 runner, nothing more. There is no native ARM64 build.
+- Windows x64: an unsigned zip that runs without installation — unzip it completely and run `ReGlyph\reglyph.exe` (WebView2 required; see [ADR 0005](docs/en/adr/0005-windows-build-on-macos-with-py2bin.md)). On Windows, opening, editing, OCR and saving have been tested by hand by the maintainer, but not yet with 0.1.11; before each release the zip is started and a file opened on a Windows runner. Windows on ARM runs this x64 build through Windows' own emulation; on 2026-12-05 starting the core, rendering a page, OCR and starting the app were confirmed on a Windows 11 ARM64 runner, nothing more. There is no native ARM64 build.
 
 You can also build from source as described below.
 
