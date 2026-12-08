@@ -99,7 +99,7 @@ packaging/build_windows_in_docker.sh --accept-microsoft-license
 - The Microsoft SDK is kept only in the local volume `reglyph-windows-cache`. Do not put that volume or an image holding it anywhere public.
 - The first build takes about 7 minutes; later ones reuse the caches.
 - Result: `release/docker/ReGlyph-windows-x64-portable.zip` (about 290 MB).
-- This script builds ReGlyph only. To build Windows versions of other projects (Rust/Tauri, C/C++, Python, Electron) the same way, use the separate [windows-cross](https://github.com/rudinyu/windows-cross); its images and volumes (`windows-cross`, `wincross-*`) are independent of the `reglyph-windows-*` ones here.
+- This script builds ReGlyph only. To build Windows versions of other projects (Rust/Tauri, C/C++, Python, Electron) the same way, use the separate [windows-cross](https://github.com/rudinyu/windows-cross). For Python it has two routes: `wincross-pyapp` (embeddable CPython + wheels + its own launcher) and `wincross-py2bin` (py2bin `freeze`, with py2bin's launcher replaced as ReGlyph does, so multiprocessing works). Its images and volumes (`windows-cross`, `wincross-*`) are independent of the `reglyph-windows-*` ones here.
 
 ### Directly on macOS
 
