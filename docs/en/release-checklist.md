@@ -10,7 +10,7 @@ Corresponds to the "release tags" pipeline in section 15 of the architecture pla
 - [ ] An Authenticode signing service (SignPath or Azure Trusted Signing). The Windows build is made in a Linux container (`packaging/build_windows_in_docker.sh`, ADR 0005) and is unsigned for now.
 - [ ] Update signing key: `pnpm tauri signer generate`, back up the private key offline, save the public key as `packaging/updater.pub` and commit it (`docs/packaging.md`).
 - [ ] Update endpoint: create the fixed release `updater` (it holds only `latest.json`): `gh release create updater --prerelease --title "ReGlyph updates" --notes "Update manifest for installed apps. Not a version."`.
-- [ ] An Intel Mac (or x86_64 Python under Rosetta) to build the macOS Intel version.
+- [ ] macOS Intel version: not released for now; PyMuPDF 2.x and current onnxruntime have no Intel Mac wheels (`docs/packaging.md`).
 - [ ] Have a lawyer familiar with open-source licensing review third-party licenses (section 16 of the plan; `THIRD_PARTY_LICENSES.txt` and the SBOM can be handed over directly).
 - [ ] A little end-to-end acceptance with real Chinese PDFs and scans that are self-made or licensed (section 14).
 

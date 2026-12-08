@@ -6,12 +6,12 @@ A cross-platform (macOS / Windows) editor for text in PDFs and images: open a fi
 
 > **Open → Click → Edit → Preview → Save**
 
-Current version: **0.1.9 (public preview)**. Changes in each version are listed in [`CHANGELOG.md`](CHANGELOG.md). For what each phase contains and measured results see [`docs/roadmap.md`](docs/en/roadmap.md), for quality measurements [`docs/quality-report.md`](docs/en/quality-report.md), and for the full design [`docs/architecture-plan.md`](docs/en/architecture-plan.md). The Python core has a [reading guide and per-function reference](docs/python/en/guide.md).
+Current version: **0.1.10 (public preview)**. Changes in each version are listed in [`CHANGELOG.md`](CHANGELOG.md). For what each phase contains and measured results see [`docs/roadmap.md`](docs/en/roadmap.md), for quality measurements [`docs/quality-report.md`](docs/en/quality-report.md), and for the full design [`docs/architecture-plan.md`](docs/en/architecture-plan.md). The Python core has a [reading guide and per-function reference](docs/python/en/guide.md).
 
 ## Features
 
 - **Native PDF**: rewrites text and numbers directly in the content stream, keeping the original embedded font and spacing; missing characters are filled in from local fonts, and a preferred fallback font can be chosen. Numbers keep their original format (thousands separators, decimals, currency symbols), and alignment can be chosen. TrueType, CID and Type 1 fonts are supported; annotations, form fields and fake-bold (fill and stroke) text on a page do not make the whole page uneditable.
-- **Scans and images**: OCR (PP-OCRv5; Traditional Chinese, Simplified Chinese, English) finds the text, the closest local font is picked, inverse rendering estimates size, width, rotation, blur and colour, the background is repaired and the new text drawn; all other pixels stay as they were.
+- **Scans and images**: OCR (PP-OCRv5; Traditional Chinese, Simplified Chinese, English) finds the text, the closest local font is picked, inverse rendering estimates size, width, rotation, blur and colour, the background is repaired and the new text drawn; all other pixels stay as they were. A PDF may mix native and scanned pages; each page is judged by itself.
 - **Document fonts**: lists the fonts a PDF uses and marks those not installed on this computer, says whether the file carries a subset, that the font has to be downloaded or bought, and copies its name; a stand-in is always called a similar font, not guaranteed to be the original. Nothing goes online.
 - **Find and replace all**: every occurrence is checked first and only those that can be replaced safely are replaced, as a single undo step. A command-line version is available.
 - **Safety**: always saves to a new file and never overwrites the original; warns before editing digitally signed PDFs; unsaved edits can be recovered after a crash or forced quit; exported PDFs record the changes in XMP metadata.
@@ -22,8 +22,8 @@ Current version: **0.1.9 (public preview)**. Changes in each version are listed 
 
 Download from [GitHub Releases](https://github.com/rudinyu/ReGlyph/releases). The current releases are previews without auto-update:
 
-- macOS (Apple Silicon): a DMG, signed with Developer ID and notarized by Apple.
-- Windows x64: an unsigned zip that runs without installation — unzip it completely and run `ReGlyph\reglyph.exe` (WebView2 required; see [ADR 0005](docs/en/adr/0005-windows-build-on-macos-with-py2bin.md)). On Windows, opening, editing, OCR and saving have been tested by hand by the maintainer, but not yet with 0.1.9; before each release the zip is started and a file opened on a Windows runner. Windows on ARM runs this x64 build through Windows' own emulation; on 2026-12-05 starting the core, rendering a page, OCR and starting the app were confirmed on a Windows 11 ARM64 runner, nothing more. There is no native ARM64 build.
+- macOS (Apple Silicon): a DMG, signed with Developer ID and notarized by Apple. There is no Intel build: PyMuPDF 2.x and current onnxruntime are no longer published for Intel Macs.
+- Windows x64: an unsigned zip that runs without installation — unzip it completely and run `ReGlyph\reglyph.exe` (WebView2 required; see [ADR 0005](docs/en/adr/0005-windows-build-on-macos-with-py2bin.md)). On Windows, opening, editing, OCR and saving have been tested by hand by the maintainer, but not yet with 0.1.10; before each release the zip is started and a file opened on a Windows runner. Windows on ARM runs this x64 build through Windows' own emulation; on 2026-12-05 starting the core, rendering a page, OCR and starting the app were confirmed on a Windows 11 ARM64 runner, nothing more. There is no native ARM64 build.
 
 You can also build from source as described below.
 

@@ -179,7 +179,7 @@ GUI 實測（2026-12-02，打包後的 ReGlyph.app，經使用者同意開啟視
 - **發行腳本**：`packaging/release.sh` 產生 DMG／安裝檔、更新包與 `latest.json`（`tools/updater_manifest.py` 合併各平台）、SBOM、對應原始碼壓縮檔（AGPL）、授權文件與 `SHA256SUMS`，不上傳。
 - **Windows 安裝檔設定**：NSIS（目前使用者安裝、繁中／簡中／英文）與 MSI（三種語言）。
 
-待專案負責人提供：Apple Developer ID 與公證帳號、Windows 電腦與 Authenticode 簽章、更新簽章金鑰（步驟見 `docs/packaging.md`）；Intel Mac 版需 x86_64 Python 環境建置 sidecar。
+待專案負責人提供：Apple Developer ID 與公證帳號、Windows 電腦與 Authenticode 簽章、更新簽章金鑰（步驟見 `docs/packaging.md`）；Intel Mac 版暫不發行（PyMuPDF 2.x 與 onnxruntime 新版沒有 Intel Mac 版本）。
 
 ## 第 10 階段
 
@@ -194,7 +194,7 @@ GUI 實測（2026-12-02，打包後的 ReGlyph.app，經使用者同意開啟視
 
 待專案負責人：Apple Developer ID 與公證、Windows 電腦與簽章、更新簽章金鑰、律師複核授權、少量真實文件的端對端驗收；之後依 `docs/release-checklist.md` 發行 0.1.0。
 
-## 發行之後（0.1.0 – 0.1.9）
+## 發行之後（0.1.0 – 0.1.10）
 
 0.1.0 之後的版本以修正、安全強化與小功能為主，每版內容見 [`CHANGELOG.md`](../CHANGELOG.md)。重點：
 
@@ -203,9 +203,10 @@ GUI 實測（2026-12-02，打包後的 ReGlyph.app，經使用者同意開啟視
 - **打包**（0.1.6、0.1.8）：macOS 核心改以 py2bin 打包（ADR 0006）；可選的 compile-capi 建置（ADR 0007，非預設）。
 - **文件字型**（0.1.8）：列出 PDF 用到的字型與本機缺少的字型，說明如何取得；替代字型標示為相似字型。
 - **整頁拒絕編輯的修正**（0.1.9）：註解、表單欄位與假粗體文字不再讓整頁無法編輯。
+- **掃描頁與 OCR**（0.1.10）：混合 PDF 的每一頁各自判斷是否為掃描頁，原生封面後的掃描頁可以編輯；取消辨識會保留結果；OCR 快取上限 256 MB。
 
 目前狀態：
 
 - macOS（Apple Silicon）：Developer ID 簽章並經 Apple 公證。
-- Windows x64：開檔、編輯、OCR 與存檔已由維護者手動測過，0.1.9 尚未重測；未簽章、沒有安裝程式。
-- 尚未完成：以真實文件做端對端驗收（品質報告只涵蓋合成資料）、更新簽章金鑰（自動更新因此尚未啟用）、Windows 簽章、Intel Mac 版、律師複核授權。
+- Windows x64：開檔、編輯、OCR 與存檔已由維護者手動測過，0.1.10 尚未重測；未簽章、沒有安裝程式。
+- 尚未完成：以真實文件做端對端驗收（品質報告只涵蓋合成資料）、更新簽章金鑰（自動更新因此尚未啟用）、Windows 簽章、律師複核授權。Intel Mac 版暫不發行（同上）。

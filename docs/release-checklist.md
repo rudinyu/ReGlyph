@@ -10,7 +10,7 @@
 - [ ] Authenticode 簽章服務（SignPath 或 Azure Trusted Signing）。Windows 版在 Linux 容器中建置（`packaging/build_windows_in_docker.sh`，ADR 0005），目前未簽章。
 - [ ] 更新簽章金鑰：`pnpm tauri signer generate`，私鑰離線備份，公鑰存成 `packaging/updater.pub` 並提交（`docs/packaging.md`）。
 - [ ] 更新端點：建立固定的發行項 `updater`（只放 `latest.json`），`gh release create updater --prerelease --title "ReGlyph updates" --notes "Update manifest for installed apps. Not a version."`。
-- [ ] Intel Mac（或 Rosetta 下的 x86_64 Python）以建置 macOS Intel 版。
+- [ ] macOS Intel 版：暫不發行，PyMuPDF 2.x 與 onnxruntime 新版沒有 Intel Mac 的 wheel（`docs/packaging.md`）。
 - [ ] 請熟悉開源授權的律師複核第三方授權（計畫書第 16 節；`THIRD_PARTY_LICENSES.txt` 與 SBOM 可直接提供）。
 - [ ] 以自行製作或取得授權的真實中文 PDF 與掃描檔做少量端對端驗收（第 14 節）。
 
