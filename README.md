@@ -8,7 +8,7 @@
 
 *English: ReGlyph edits text in PDFs, scans and images while matching the original font and layout. It runs fully offline on macOS and Windows. Licensed AGPL-3.0-or-later. Documentation in English: [README](README.en.md) and [Python core reading guide](docs/python/en/guide.md).*
 
-目前版本：**0.1.11（公開預覽版）**。各版的變更見 [`CHANGELOG.md`](CHANGELOG.md)。各階段的內容與實測見 [`docs/roadmap.md`](docs/roadmap.md)，品質量測見 [`docs/quality-report.md`](docs/quality-report.md)，完整設計見 [`docs/architecture-plan.md`](docs/architecture-plan.md)。Python 核心的導讀與逐函式說明見 [`docs/python/`](docs/python/guide.md)。
+目前版本：**0.1.12（公開預覽版）**。各版的變更見 [`CHANGELOG.md`](CHANGELOG.md)。各階段的內容與實測見 [`docs/roadmap.md`](docs/roadmap.md)，品質量測見 [`docs/quality-report.md`](docs/quality-report.md)，完整設計見 [`docs/architecture-plan.md`](docs/architecture-plan.md)。Python 核心的導讀與逐函式說明見 [`docs/python/`](docs/python/guide.md)。
 
 ## 功能
 
@@ -25,7 +25,7 @@
 從 [GitHub Releases](https://github.com/rudinyu/ReGlyph/releases) 下載。目前是預覽版，沒有自動更新：
 
 - macOS（Apple Silicon）：DMG，已用 Developer ID 簽章並經 Apple 公證。沒有 Intel 版：PyMuPDF 2.x 與 onnxruntime 新版已不提供 Intel Mac 版本。
-- Windows x64：未簽章的免安裝 zip，完整解壓後執行 `ReGlyph\reglyph.exe`（需要 WebView2；見 [ADR 0005](docs/adr/0005-windows-build-on-macos-with-py2bin.md)）。Windows 版的開檔、編輯、OCR 與存檔已由維護者手動測過，但 0.1.11 尚未重測；每次發行前會在 Windows 執行器上啟動並開檔。Windows on ARM 透過 Windows 內建的模擬執行這個 x64 版；2026-12-05 在 Windows 11 ARM64 執行器上只確認過啟動核心、渲染頁面、OCR 與啟動程式。沒有原生 ARM64 版。
+- Windows x64：未簽章的免安裝 zip，完整解壓後執行 `ReGlyph\reglyph.exe`（需要 WebView2；見 [ADR 0005](docs/adr/0005-windows-build-on-macos-with-py2bin.md)）。Windows 版的開檔、編輯、OCR 與存檔已由維護者手動測過，但 0.1.12 尚未重測；每次發行前會在 Windows 執行器上啟動並開檔。Windows on ARM 透過 Windows 內建的模擬執行這個 x64 版；2026-12-05 在 Windows 11 ARM64 執行器上只確認過啟動核心、渲染頁面、OCR 與啟動程式。沒有原生 ARM64 版。
 
 也可依下方說明從原始碼建置。
 
