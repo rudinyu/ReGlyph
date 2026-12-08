@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.12
 
 - Editing one part of a line in an image or a scan erased the character just before it when OCR had read that character as a separate piece (「如」 before 「《企业财税综合服务协议》」): its ink went to the nearest character of the part being edited, and 「《」, drawn off-centre in its cell, reached into it. Ink beside the edited part's first and last characters is now kept.
 - Images shown larger than their own pixels look sharper: they are resampled from the image's pixels (Lanczos) instead of MuPDF's smooth magnification, which made a 757 px wide contract scan look visibly softer in ReGlyph than in other viewers. PDFs, and images shown at or below their own size, are drawn as before.
