@@ -1147,7 +1147,7 @@ class Server:
         band = 72.0  # detect in a band one inch above and below; recognise only the clicked line
         job = ocr_worker.OcrJob(d.render_path, p.page, (0.0, my - band, w, my + band), None, (mx, my))
         res = self._wait(self._ocr().submit(ocr_worker.run, job), ctx)
-        line = res["lines"][0] if res["lines"] else None
+        line = _piece_at(res["lines"], (p.x, p.y))
         if line is None or _tilt(line["quad"]) > AT_MAX_TILT_DEG:
             # a slanted line leaves the band and comes back cut short, or not at
             # all: read the whole page (cached for the next click)
@@ -1240,6 +1240,22 @@ def _tilt(quad) -> float:
     """How far a line's top edge is from level, in degrees."""
     (x0, y0), (x1, y1) = quad[0], quad[1]
     return math.degrees(math.atan2(abs(y1 - y0), abs(x1 - x0)))
+
+
+def _piece_at(lines: list[dict], pt) -> dict | None:
+    """The piece of the clicked line under ``pt``. Recognition splits a detected
+    line at wide gaps (「，」「如」「《…》」…), and the first piece is not the one
+    clicked: on a contract it was a comma read as nothing. Blank pieces never
+    count; without a piece under the point, the nearest one along the line."""
+    pieces = [ln for ln in lines if ln["text"].strip()]
+    hit = next((ln for ln in pieces if _contains(ln["quad"], pt)), None)
+    if hit is not None or not pieces:
+        return hit
+
+    def gap(ln):
+        xs = [q[0] for q in ln["quad"]]
+        return max(min(xs) - pt[0], pt[0] - max(xs), 0.0)
+    return min(pieces, key=gap)
 
 
 def _contains(quad, pt) -> bool:
