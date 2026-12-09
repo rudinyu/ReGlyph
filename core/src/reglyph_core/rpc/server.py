@@ -110,7 +110,6 @@ class _Doc:
     visible: tuple[int, int] = (0, 0)
     session: EditSession | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
-    scanned: bool = False  # judged from the first page only
     image_pages: dict[int, bool] = field(default_factory=dict)  # page -> one image, no text layer
     script: ScriptTally = field(default_factory=ScriptTally)  # from OCR results (plan section 5)
 
@@ -397,11 +396,10 @@ class Server:
         doc_id = f"{key}_{hashlib.sha1(str(path).encode()).hexdigest()[:8]}"
         with self._cv:
             if doc_id not in self.docs:
-                self.docs[doc_id] = _Doc(doc_id, str(path), key, info["pages"], info["kind"],
-                                         scanned=info.get("scanned", False))
+                self.docs[doc_id] = _Doc(doc_id, str(path), key, info["pages"], info["kind"])
                 self._adopt_legacy_recovery(self.docs[doc_id])
             d = self.docs[doc_id]
-        if d.kind == "image" or d.scanned:
+        if d.kind == "image" or info["first_page_scan"]:  # a hint only: OCR is likely needed soon
             self._ocr_warm()
         for _ in range(self.n_workers):  # open the document in every render worker up front
             self.pool.submit(warm, d.render_path)
@@ -437,7 +435,7 @@ class Server:
     def _info(self, d: _Doc, path: Path, is_signed: bool, size: int) -> P.DocumentInfo:
         return P.DocumentInfo(doc_id=d.doc_id, name=path.name, kind=d.kind, page_count=len(d.pages),
                               pages=[P.PageSize(w=w, h=h, to_user=tu, to_view=tv) for w, h, tu, tv in d.pages],
-                              is_signed=is_signed, file_bytes=size, scanned=d.scanned,
+                              is_signed=is_signed, file_bytes=size,
                               recovery_edits=self._recovery_edits(d))
 
     def rpc_project_recover(self, p: P.DocParams, ctx: RequestContext):
@@ -647,13 +645,15 @@ class Server:
         from ..fonts.report import document_fonts
 
         d = self._doc(p.doc_id)
-        if d.kind != "pdf" or d.scanned:
+        if d.kind != "pdf":
             return P.DocFontsResult(fonts=[], kind=d.kind, scanned=True)
         ctx.check()
         with d.lock, self._fonts_lock:  # the work copy can change under an edit
             fonts = document_fonts(d.render_path, self.fonts)
         ctx.check()
-        return P.DocFontsResult(fonts=[P.DocFont(**vars(f)) for f in fonts], kind=d.kind, scanned=False)
+        # Every page is read, whatever the first one is: the fonts of the native
+        # pages of a mixed PDF are listed; a PDF with none is all pictures.
+        return P.DocFontsResult(fonts=[P.DocFont(**vars(f)) for f in fonts], kind=d.kind, scanned=not fonts)
 
     def _line_crop(self, d: _Doc, page: int, line: P.OcrLine, scale: float = 300 / 72):
         """Gray + BGR crop around an OCR line, the clip (MuPDF space) and character
@@ -972,11 +972,21 @@ class Server:
         if hit is None:
             import pymupdf
 
-            with pymupdf.open(d.render_path) as doc:
-                pg = doc[page]
-                hit = bool(pg.get_images()) and not pg.get_text("text").strip()
+            from ..document.opener import page_is_scan
+
+            # the original, never written: edits do not change what kind a page
+            # is, and the work copy can be rewritten under this read
+            with pymupdf.open(d.path) as doc:
+                hit = page_is_scan(doc[page])
             d.image_pages[page] = hit
         return hit
+
+    def rpc_page_kind(self, p: P.PageParams, ctx: RequestContext):
+        """Whether one page is a scanned image (the UI offers "Recognise page" there)."""
+        d = self._doc(p.doc_id)
+        if p.page >= len(d.pages):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        return P.PageKind(scanned=self._image_page(d, p.page))
 
     def _wait(self, fut: cf.Future, ctx: RequestContext):
         while True:
@@ -1125,7 +1135,7 @@ class Server:
         w, h, _to_user, to_view = d.pages[p.page]
         a, b, c, dd, e, f = to_view
         mx, my = a * p.x + c * p.y + e, b * p.x + dd * p.y + f  # user -> MuPDF page space
-        if d.kind == "pdf" and not d.scanned:
+        if d.kind == "pdf":  # judged on this page: a PDF can mix native pages and scans
             with pymupdf.open(d.render_path) as doc:
                 if not doc[p.page].get_images():
                     return done(None, "native_text")  # plan section 5: no OCR on native PDF text
