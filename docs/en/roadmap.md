@@ -194,7 +194,7 @@ Done (details and numbers in `docs/quality-report.md`):
 
 Pending from the project owner: Apple Developer ID and notarization, Windows computer and signing, update signing key, legal license review, a little end-to-end acceptance with real documents; then release 0.1.0 following `docs/release-checklist.md`.
 
-## After release (0.1.0 – 0.1.12)
+## After release (0.1.0 – 0.1.13)
 
 Versions after 0.1.0 are mostly fixes, security hardening and small features; see [`CHANGELOG.md`](../../CHANGELOG.md) for each one. Highlights:
 
@@ -206,9 +206,10 @@ Versions after 0.1.0 are mostly fixes, security hardening and small features; se
 - **Scanned pages and OCR** (0.1.10): each page of a PDF is judged by itself, so a scanned page behind a native cover can be edited; cancelling OCR keeps the reading; the OCR cache is limited to 256 MB.
 - **Image edits on tight line spacing** (0.1.11): a line is measured without the ink of the lines above and below, so new text is no longer drawn twice as large, grey and off to the left.
 - **Image editing, tested in the app** (0.1.12): editing one piece of a line no longer erases the piece before it, clicking image text picks the piece under the pointer, and magnified images are resampled with Lanczos so they look sharper.
+- **Clicking beside image text** (0.1.13): a click on a leading comma read as nothing, or just inside a line's edge, offers the nearest piece of that line instead of "No text found here" or the line above.
 
 Current state:
 
 - macOS (Apple Silicon): signed with Developer ID and notarized by Apple.
-- Windows x64: opening, editing, OCR and saving tested by hand by the maintainer, not yet with 0.1.12; unsigned, no installer.
+- Windows x64: opening, editing, OCR and saving tested by hand by the maintainer, not yet with 0.1.12 or 0.1.13 (0.1.13 has not been run on Windows at all); unsigned, no installer.
 - Not done yet: end-to-end acceptance with real documents (the quality report covers synthetic data only), an update signing key (so auto-update is not enabled), Windows signing, legal review of the licenses. No Intel Mac build for now (see above).
