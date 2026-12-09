@@ -138,8 +138,8 @@ To update the version, review the new release, then change `PY2BIN_VERSION` and 
 A Mac cannot run it, so test it on Windows:
 
 1. Unzip the whole archive (run nothing from inside the zip) and start `ReGlyph\reglyph.exe`. The Microsoft Edge WebView2 Runtime must be installed; the app says so if it is missing. The build is not signed, so SmartScreen warns.
-2. To start the core alone: the script is not in the zip, so this needs a ReGlyph source checkout and Python 3 on the Windows PC. From the checkout, run `python packaging\smoke_sidecar.py <unzipped folder>\ReGlyph\reglyph-core`. It opens a page and renders it.
-3. To test on a GitHub Windows machine without owning one: attach the zip to a draft release, then run `gh workflow run windows-release-check.yml -f tag=vX.Y.Z`. It downloads that zip, starts the core and the app, and fails if either does not start. Publish only if it passes, and delete a draft you made only for the check.
+2. To start the core alone: the script is not in the zip, so this needs a ReGlyph source checkout and Python 3 on the Windows PC. From the checkout, run `python packaging\smoke_sidecar.py <unzipped folder>\ReGlyph\reglyph-core`. In a folder with a Chinese name it changes a number in a PDF and in an image, runs OCR, saves and reads the files back, then runs the command line's `find` and `info`.
+3. To test on a GitHub Windows machine without owning one: attach the zip to a draft release, then run `gh workflow run windows-release-check.yml -f tag=vX.Y.Z`. It downloads that zip, runs the smoke test of the previous step on Windows, starts the app, and runs the core tests of the tag's source; it fails if any of them fails. Publish only if it passes, and delete a draft you made only for the check.
 
 The `windows` workflow (Actions page, or a push to the `build/windows` branch) builds the folder on a macOS runner and tests it on a Windows runner, without a container.
 

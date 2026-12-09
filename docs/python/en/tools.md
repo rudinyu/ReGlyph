@@ -29,7 +29,7 @@ Source: [packaging/reglyph_core_main.py](../../../packaging/reglyph_core_main.py
 
 ## packaging/smoke_sidecar.py
 
-Smoke test of a built sidecar: open a generated PDF, render a tile, check OCR and fonts, exit cleanly. Standard library only.
+Smoke test of a built sidecar, with every file in a folder whose name holds Chinese characters and a space: open a generated PDF and render a tile; change a number in the native text, Save As, reopen and check; OCR the rendered page as an image, change the number in the image, save a PNG and read it back with OCR; run the command line's `find` and `info`; exit cleanly. Standard library only.
 
 Source: [packaging/smoke_sidecar.py](../../../packaging/smoke_sidecar.py)
 
@@ -99,7 +99,15 @@ def main() -> None
 
 Run the whole test.
 
-Calls: `tiny_pdf`, `Core`
+Calls: `tiny_pdf`, `Core`, `cli`
+
+### `cli`
+
+```python
+def cli(exe: Path, env: dict, *args: str) -> str
+```
+
+Run the packaged command line; fail on a non-zero exit code. Its output is read back as UTF-8.
 
 ## packaging/windows_cross/entry.py
 

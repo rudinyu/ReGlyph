@@ -15,6 +15,7 @@ from reglyph_core.render.raster_edit import LineGeometry, apply
 from reglyph_core.render.text_renderer import FaceRef, RenderParams, composite, render
 
 from .test_raster_phase6 import OLD, SANS, _paper, client, ok, write_png  # noqa: F401  (client: fixture)
+from .test_raster_phase6 import pytestmark  # noqa: F401  same guard: models and test fonts (Windows runners have neither)
 
 LINES = ["合計金額 NT$ 12,345.67 元", "運費 NT$ 1,250.00 元", "訂金 NT$ 5,000.00 元"]
 NEW = {"12,345.67": "76,543.21", "1,250.00": "2,480.00", "5,000.00": "6,000.00"}

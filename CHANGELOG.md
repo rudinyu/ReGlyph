@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Windows checks before a release go further. The smoke test of the built core now edits a number in a PDF and in an image, runs OCR, saves and reads the files back, and runs the command line, all in a folder with a Chinese name. `windows-release-check` also runs the core tests of the released source on Windows, and those tests now fail the run instead of only being reported. Five tests that had failed on Windows needed fonts that the runner lacks; they now skip there, like the other tests that need them.
+
 ## 0.1.12
 
 - Editing one part of a line in an image or a scan erased the character just before it when OCR had read that character as a separate piece (「如」 before 「《企业财税综合服务协议》」): its ink went to the nearest character of the part being edited, and 「《」, drawn off-centre in its cell, reached into it. Ink beside the edited part's first and last characters is now kept.

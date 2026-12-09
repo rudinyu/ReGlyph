@@ -1,6 +1,15 @@
-"""Start a built sidecar, open a generated PDF, render one tile, and shut it down.
+"""Start a built sidecar and use it the way the app does, then shut it down.
 
     python3 packaging/smoke_sidecar.py packaging/dist/reglyph-core
+
+Every file lives under a folder whose name holds Chinese characters and a space
+(Windows once stopped the core on such names). The steps:
+
+1. open a generated PDF, render a tile;
+2. change a number in the native text, Save As, reopen the copy and find it;
+3. open the rendered page as an image, OCR it, change the number in the image,
+   save a PNG and read it back with OCR;
+4. run the command-line interface (find, info) on the same files.
 
 Uses only the standard library so it runs with any Python 3.
 """
@@ -19,7 +28,7 @@ from pathlib import Path
 
 
 def tiny_pdf(path: Path) -> None:
-    content = b"BT /F1 24 Tf 72 720 Td (ReGlyph smoke test) Tj ET"
+    content = b"BT /F1 24 Tf 72 720 Td (Invoice total 2026) Tj ET"
     objs = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -91,12 +100,23 @@ class Core:
         return m["result"]
 
 
+def cli(exe: Path, env: dict, *args: str) -> str:
+    """The packaged command-line interface; its output must come back as UTF-8 text."""
+    r = subprocess.run([str(exe), *args], capture_output=True, env=env, timeout=TIMEOUT_S)
+    out, err = r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+    if r.returncode != 0:
+        raise SystemExit(f"smoke failed: reglyph {' '.join(args[:1])} exited with {r.returncode}\n{err}")
+    return out
+
+
 def main() -> None:
     exe = Path(sys.argv[1]) / ("reglyph-core.exe" if os.name == "nt" else "reglyph-core")
     tmp = Path(tempfile.mkdtemp())
     core = None
     try:
-        pdf = tmp / "smoke.pdf"
+        work = tmp / "測試 資料夾"  # non-ASCII and a space, as in a real Documents folder
+        work.mkdir()
+        pdf = work / "報價單 smoke.pdf"
         tiny_pdf(pdf)
         env = dict(os.environ, REGLYPH_CACHE_DIR=str(tmp / "cache"), REGLYPH_RENDER_WORKERS="2")
         t0 = time.perf_counter()
@@ -104,22 +124,70 @@ def main() -> None:
         ready = core.read_until(lambda m: m.get("method") == "core.ready", "core.ready")
         startup = time.perf_counter() - t0
 
+        # 1. open and render
         info = core.call("session.open", path=str(pdf))
-        core.call("view.set_visible", doc_id=info["doc_id"], first=0, last=0)
-        tile = core.call("page.render_tile", doc_id=info["doc_id"], page=0, scale=2.0, tx=0, ty=0)
+        doc = info["doc_id"]
+        core.call("view.set_visible", doc_id=doc, first=0, last=0)
+        tile = core.call("page.render_tile", doc_id=doc, page=0, scale=2.0, tx=0, ty=0)
         assert Path(tile["file"]).read_bytes()[:4] == b"\x89PNG", tile
         status = core.call("ocr.status")
         assert status["available"], status  # models were bundled
-        fonts = core.call("fonts.status")  # font index module is bundled and answers
-        assert fonts["faces"] >= 0, fonts
+        fonts = core.call("fonts.rebuild")  # the installed fonts, for the image edit below
+        assert fonts["faces"] > 0, fonts
+
+        # 2. a native PDF edit, saved to a new file and read back
+        found = core.call("edit.find", doc_id=doc, query="2026")["matches"]
+        if len(found) != 1:
+            core.fail(f"edit.find 2026: {len(found)} matches")
+        done = core.call("edit.commit", doc_id=doc, selection=found[0]["selection"], text="2027")
+        if done["status"] != "ok":
+            core.fail(f"edit.commit: {done['status']} {done['detail']}")
+        edited = work / "報價單-修改.pdf"
+        saved = core.call("session.save_as", doc_id=doc, path=str(edited))
+        # resolved: temp folders have other spellings (/private/var on macOS, 8.3 names on Windows)
+        assert Path(saved["path"]).resolve() == edited.resolve() and edited.read_bytes()[:5] == b"%PDF-", saved
+        assert pdf.read_bytes()[:5] == b"%PDF-"  # the original is still there, never written
+        again = core.call("session.open", path=str(edited))["doc_id"]
+        if len(core.call("edit.find", doc_id=again, query="2027")["matches"]) != 1:
+            core.fail("the saved copy does not hold the edit")
+        core.call("view.set_visible", doc_id=again, first=0, last=0)
+        page_png = core.call("page.render_tile", doc_id=again, page=0, scale=2.0, tx=0, ty=0)["file"]
+
+        # 3. OCR and an image edit on the rendered page, saved as PNG and read back
+        scan = work / "掃描 影像.png"
+        shutil.copyfile(page_png, scan)
+        img = core.call("session.open", path=str(scan))["doc_id"]
+        lines = core.call("ocr.page", doc_id=img, page=0)["lines"]
+        line = next((ln for ln in lines if "2027" in ln["text"]), None)
+        if line is None:
+            core.fail(f"OCR did not read 2027: {[ln['text'] for ln in lines]}")
+        new_text = line["text"].replace("2027", "2028")
+        pv = core.call("raster.preview", doc_id=img, page=0, line=line, text=new_text)
+        if pv["status"] != "ok":
+            core.fail(f"raster.preview: {pv['status']} {pv['detail']}")
+        core.call("raster.commit", doc_id=img, page=0, line=line, text=new_text)
+        scan_out = work / "掃描-修改.png"
+        core.call("session.save_as", doc_id=img, path=str(scan_out))
+        back = core.call("session.open", path=str(scan_out))["doc_id"]
+        reread = [ln["text"] for ln in core.call("ocr.page", doc_id=back, page=0)["lines"]]
+        if not any("2028" in t for t in reread):
+            core.fail(f"the saved image does not read 2028: {reread}")
+
         core.p.stdin.close()
         try:
             core.p.wait(30)
         except subprocess.TimeoutExpired:
             core.fail("the core did not exit when its input closed")
+
+        # 4. the command-line interface on the same files
+        found_cli = cli(exe, env, "find", str(edited), "2027")
+        assert found_cli.startswith("p.1\t") and "2027" in found_cli, found_cli
+        kind = json.loads(cli(exe, env, "info", str(edited)))
+        assert kind["kind"] == "pdf" and kind["pages"] == 1, kind
+
         print(f"smoke ok: core {ready['params']['version']}, startup {startup * 1000:.0f} ms, "
-              f"{info['page_count']} page, tile {tile['w']}x{tile['h']}, OCR {status['models']} "
-              f"on {status['providers'][0]}")
+              f"tile {tile['w']}x{tile['h']}, OCR {status['models']} on {status['providers'][0]}, "
+              f"{fonts['faces']} font faces; PDF edit, image edit, OCR, Save As and CLI under {work.name}")
     finally:
         if core is not None and core.p.poll() is None:
             core.p.kill()

@@ -25,7 +25,7 @@
 3. [ ] 效能基準沒有退步超過 15%：`cd core && uv run python ../tools/bench.py`。
 4. [ ] 更新 `CHANGELOG.md`，設定版本：`python3 tools/version.py --set X.Y.Z`，提交。
 5. [ ] 在乾淨的工作目錄、每個平台執行 `packaging/release.sh`，輸出到同一個 `release/vX.Y.Z/`。
-6. [ ] 在乾淨的虛擬機安裝冒煙測試：安裝 → 開啟樣本 PDF → 修改一個數字 → 另存 → 重新開啟確認；掃描檔同樣測一次；確認 Gatekeeper／SmartScreen 不阻擋。
+6. [ ] 在乾淨的虛擬機安裝冒煙測試：安裝 → 開啟樣本 PDF → 修改一個數字 → 另存 → 重新開啟確認；掃描檔同樣測一次；確認 Gatekeeper／SmartScreen 不阻擋。Windows：在 Windows 10 或 11 上把 zip 完整解壓，以中文檔名的 PDF 與一張掃描圖各做一次；沒有做時，在發行說明寫明這一版的 Windows 沒有手測。
 7. [ ] 若有更新金鑰：確認 `latest.json` 含所有要更新的平台；`packaging/release.sh` 已確認更新包的簽章綁定版本號。
-8. [ ] `git tag -s vX.Y.Z`，推送標籤；`gh release create vX.Y.Z release/vX.Y.Z/* --draft`，檢查附件（安裝檔、更新包、`latest.json`、SBOM、原始碼壓縮檔、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`THIRD_PARTY_LICENSES.txt`、`SHA256SUMS`）後再發布。
+8. [ ] `git tag -s vX.Y.Z`，推送標籤；`gh release create vX.Y.Z release/vX.Y.Z/* --draft`，檢查附件（安裝檔、更新包、`latest.json`、SBOM、原始碼壓縮檔、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`THIRD_PARTY_LICENSES.txt`、`SHA256SUMS`），並以 `gh workflow run windows-release-check.yml -f tag=vX.Y.Z` 在 Windows 執行器上測試 draft 裡的 zip（核心改 PDF 與圖片、OCR、另存、命令列，App 能啟動核心，以及這個標籤原始碼的核心測試），全部通過後再發布。
 9. [ ] 若有更新金鑰，在 vX.Y.Z 公開後：`gh release upload updater release/vX.Y.Z/latest.json --clobber`；以 `curl -sL https://github.com/rudinyu/ReGlyph/releases/download/updater/latest.json` 確認版本號；以上一個簽章版本實際執行「檢查更新…」，確認能找到、安裝並重新啟動（第一個簽章版本沒有上一版可測，已安裝 0.1.x 的使用者須手動安裝一次）。
