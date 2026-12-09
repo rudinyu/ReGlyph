@@ -110,6 +110,9 @@ def cli(exe: Path, env: dict, *args: str) -> str:
 
 
 def main() -> None:
+    # The report names the CJK work folder; a Windows console may be cp1252.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     exe = Path(sys.argv[1]) / ("reglyph-core.exe" if os.name == "nt" else "reglyph-core")
     tmp = Path(tempfile.mkdtemp())
     core = None
