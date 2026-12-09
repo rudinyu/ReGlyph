@@ -140,6 +140,17 @@ def test_cross_script_characters_are_flagged_not_converted(client, tmp_path):
     assert flagged[0]["confidence"] <= 0.5 and "low_confidence" in flagged[0]["flags"]
 
 
+def test_no_ocr_on_a_native_page_behind_a_scanned_first_page(client, tmp_path):
+    """The first page used to decide for the whole PDF: behind a scanned first page,
+    a click on native text was sent to OCR."""
+    doc = pymupdf.open(str(_scanned_pdf(tmp_path)))
+    doc.new_page().insert_text((72, 72), "Native text", fontname="helv")
+    src = tmp_path / "scan-then-native.pdf"
+    doc.save(src)
+    doc_id = ok(client.call("session.open", path=str(src)))["doc_id"]
+    assert ok(client.call("ocr.at", doc_id=doc_id, page=1, x=80, y=720))["reason"] == "native_text"
+
+
 def test_no_ocr_on_native_pdf_text(client, testset):
     path, _ = testset["cff_identity_h"]
     with pymupdf.open(str(path)) as d:

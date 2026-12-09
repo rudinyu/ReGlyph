@@ -454,9 +454,8 @@ def test_a_scanned_page_after_a_native_first_page_can_be_edited(client, tmp_path
     page.insert_image(page.rect, filename=str(png))
     src = tmp_path / "mixed.pdf"
     doc.save(src)
-    info = ok(client.call("session.open", path=str(src)))
-    assert info["scanned"] is False
-    doc_id = info["doc_id"]
+    doc_id = ok(client.call("session.open", path=str(src)))["doc_id"]
+    assert [ok(client.call("page.kind", doc_id=doc_id, page=i))["scanned"] for i in (0, 1)] == [False, True]
     lines = ok(client.call("ocr.page", doc_id=doc_id, page=1, timeout=120))["lines"]
     line = max(lines, key=lambda ln: len(ln["text"]))
     new = line["text"].replace("12", "98", 1)

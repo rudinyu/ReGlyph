@@ -62,6 +62,9 @@ export function App() {
   const [dirty, setDirty] = useState(false);
   const [ocr, setOcr] = useState<{ page: number; line: OcrLine; script: string } | null>(null);
   const [ocrPages, setOcrPages] = useState<Record<number, OcrLine[]>>({});
+  // "doc_id:page" -> the page is a scan; each page judged by itself (a PDF can mix both)
+  const [scanPages, setScanPages] = useState<Record<string, boolean>>({});
+  const askedScan = useRef(new Set<string>());
   const [recognizing, setRecognizing] = useState<{ page: number; abort: AbortController } | null>(null);
   const [searching, setSearching] = useState(false);
   const [showFonts, setShowFonts] = useState(false);
@@ -355,6 +358,17 @@ export function App() {
 
   const zoomBy = useCallback((dir: 1 | -1) => setMode({ kind: "fixed", zoom: stepZoom(zoom, dir) }), [zoom]);
 
+  // Whether the page on screen is a scan, asked once per page: "Recognise page" is offered there.
+  useEffect(() => {
+    if (!info || info.kind !== "pdf") return;
+    const key = `${info.doc_id}:${page}`;
+    if (askedScan.current.has(key)) return;
+    askedScan.current.add(key);
+    call("page.kind", { doc_id: info.doc_id, page })
+      .then((r) => setScanPages((m) => ({ ...m, [key]: r.scanned })))
+      .catch(() => askedScan.current.delete(key));  // ask again next time this page is shown
+  }, [info, page]);
+
   // Keyboard shortcuts.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -449,7 +463,7 @@ export function App() {
                 <button className="link" onClick={() => opening.abort.abort()}>{t("cancel")}</button></>
             : info ? `${dirty ? "● " : ""}${info.name} · ${info.page_count === 1 ? t("onePage") : t("pages", { n: info.page_count })}` : ""}
         </span>
-        {info && (info.kind === "image" || info.scanned) && (recognizing
+        {info && (info.kind === "image" || scanPages[`${info.doc_id}:${page}`]) && (recognizing
           ? <span className="status">{t("recognizing", { n: recognizing.page + 1 })}
               <button className="link" onClick={() => recognizing.abort.abort()}>{t("cancel")}</button></span>
           : <button onClick={() => void recognizePage()}>{t("recognizePage")}</button>)}

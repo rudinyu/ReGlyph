@@ -103,7 +103,6 @@ def test_pages_of_a_mixed_pdf_are_judged_one_by_one(server, tmp_path):
     src = tmp_path / "mixed.pdf"
     doc.save(src)
     d = _doc(str(src))
-    assert d.scanned is False  # the first page decides that flag
     assert server._image_page(d, 0) is False
     assert server._image_page(d, 1) is True
 

@@ -39,9 +39,17 @@ Calls: `protocol.RpcFailure`
 def probe(path: Path) -> dict
 ```
 
-Check file type and password; return page sizes and coordinate matrices, signed and scanned flags; raise `RpcFailure` if unsupported.
+Check file type and password; return page sizes and coordinate matrices, the signed flag, and whether the first page is a scan (only a hint to warm up OCR early); raise `RpcFailure` if unsupported.
 
-Calls: `protocol.RpcFailure`
+Calls: `protocol.RpcFailure`, `page_is_scan`
+
+### `page_is_scan`
+
+```python
+def page_is_scan(page) -> bool
+```
+
+Whether a PDF page is a scanned image with no text layer. Each page is judged by itself: a PDF can mix native pages and scans; a scan with an OCR text layer counts as native text.
 
 ## core/src/reglyph_core/document/pdf/__init__.py
 
