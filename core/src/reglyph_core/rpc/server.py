@@ -1141,18 +1141,20 @@ class Server:
         cache = self._ocr_cache_path(d, p.page, models.id)  # a whole-page result may exist
         hit = self._read_ocr_cache(cache)
         if hit is not None:
-            for ln in hit["lines"]:
-                if _contains(ln["quad"], (p.x, p.y)):
-                    return answer(ln, "ok", cached=True)
+            line = _piece_at(hit["lines"], (p.x, p.y))
+            if line is not None:
+                return answer(line, "ok", cached=True)
         band = 72.0  # detect in a band one inch above and below; recognise only the clicked line
         job = ocr_worker.OcrJob(d.render_path, p.page, (0.0, my - band, w, my + band), None, (mx, my))
         res = self._wait(self._ocr().submit(ocr_worker.run, job), ctx)
-        line = _piece_at(res["lines"], (p.x, p.y))
+        line = _piece_at(res["lines"], (p.x, p.y), row_slack=0.0)
         if line is None or _tilt(line["quad"]) > AT_MAX_TILT_DEG:
             # a slanted line leaves the band and comes back cut short, or not at
-            # all: read the whole page (cached for the next click)
+            # all; a click beside the text (a leading comma read as nothing, the
+            # edge between two rows) finds no piece of the detected line: read
+            # the whole page (cached for the next click)
             whole = self._ocr_page_to(d, d.render_path, p.page, cache, ctx)["lines"]
-            line = next((ln for ln in whole if _contains(ln["quad"], (p.x, p.y))), line)
+            line = _piece_at(whole, (p.x, p.y)) or line
         if line is None or not line["text"].strip():  # a mark read as nothing is not a line to edit
             return answer(None, "no_text")
         return answer(line, "ok")
@@ -1242,20 +1244,29 @@ def _tilt(quad) -> float:
     return math.degrees(math.atan2(abs(y1 - y0), abs(x1 - x0)))
 
 
-def _piece_at(lines: list[dict], pt) -> dict | None:
-    """The piece of the clicked line under ``pt``. Recognition splits a detected
-    line at wide gaps (「，」「如」「《…》」…), and the first piece is not the one
-    clicked: on a contract it was a comma read as nothing. Blank pieces never
-    count; without a piece under the point, the nearest one along the line."""
-    pieces = [ln for ln in lines if ln["text"].strip()]
-    hit = next((ln for ln in pieces if _contains(ln["quad"], pt)), None)
-    if hit is not None or not pieces:
-        return hit
-
-    def gap(ln):
-        xs = [q[0] for q in ln["quad"]]
-        return max(min(xs) - pt[0], pt[0] - max(xs), 0.0)
-    return min(pieces, key=gap)
+def _piece_at(lines: list[dict], pt, row_slack: float = 0.25) -> dict | None:
+    """The piece of text under ``pt``, from the clicked line or a whole page.
+    Recognition splits a line at wide gaps (「，」「如」「《…》」…), and on a contract
+    the leading comma was read as nothing. Blank pieces never count. Without a
+    piece under the point, the nearest one on the same row (no farther than two
+    character heights to the side, ``row_slack`` of one above or below; the row
+    first, then the side): the box detected for a click can start after such a
+    comma, and a whole page's pieces leave it out altogether. The pieces of one
+    detected line cannot tell whether another row is nearer, so for those the
+    point must lie within the row's height (``row_slack=0``)."""
+    best = None
+    for ln in lines:
+        if not ln["text"].strip():
+            continue
+        if _contains(ln["quad"], pt):
+            return ln
+        xs, ys = [q[0] for q in ln["quad"]], [q[1] for q in ln["quad"]]
+        h = max(ys) - min(ys)
+        dx = max(min(xs) - pt[0], pt[0] - max(xs), 0.0)
+        dy = max(min(ys) - pt[1], pt[1] - max(ys), 0.0)
+        if dx <= 2 * h and dy <= h * row_slack and (best is None or (dy, dx) < best[0]):
+            best = ((dy, dx), ln)
+    return best[1] if best else None
 
 
 def _contains(quad, pt) -> bool:

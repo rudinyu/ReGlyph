@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Clicking the leading comma of a line in an image or a scan still said "No text found here" on some clicks after 0.1.12: the box detected for the click could start just after the comma, and the whole-page reading used as a fallback leaves the comma out of every piece. A click beside the text now offers the nearest piece of the same row (no farther than two character heights), and a click just inside a row's edge no longer offers the row above. A page already read whole answers clicks the same way, and never offers a piece read as nothing.
+
 ## 0.1.12
 
 - Editing one part of a line in an image or a scan erased the character just before it when OCR had read that character as a separate piece (「如」 before 「《企业财税综合服务协议》」): its ink went to the nearest character of the part being edited, and 「《」, drawn off-centre in its cell, reached into it. Ink beside the edited part's first and last characters is now kept.
