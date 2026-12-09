@@ -99,7 +99,31 @@ def main() -> None
 
 執行整個測試流程。
 
-呼叫：`tiny_pdf`、`Core`、`cli`
+呼叫：`tiny_pdf`、`Core`、`descendants`、`alive`、`kill`、`cli`
+
+### `descendants`
+
+```python
+def descendants(pid: int) -> set[int]
+```
+
+列出 `pid` 直接或間接啟動的所有行程（即 core 的工作程序）；Windows 用 PowerShell 的 `Get-CimInstance`，其他系統用 `ps`。
+
+### `alive`
+
+```python
+def alive(pid: int) -> bool
+```
+
+行程是否還在；Windows 用行程 handle 查結束碼（`os.kill(pid, 0)` 在 Windows 會結束該行程）。
+
+### `kill`
+
+```python
+def kill(pid: int) -> None
+```
+
+結束殘留的行程。
 
 ### `cli`
 

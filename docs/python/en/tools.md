@@ -99,7 +99,31 @@ def main() -> None
 
 Run the whole test.
 
-Calls: `tiny_pdf`, `Core`, `cli`
+Calls: `tiny_pdf`, `Core`, `descendants`, `alive`, `kill`, `cli`
+
+### `descendants`
+
+```python
+def descendants(pid: int) -> set[int]
+```
+
+Every process `pid` started, directly or not (the core's workers); PowerShell's `Get-CimInstance` on Windows, `ps` elsewhere.
+
+### `alive`
+
+```python
+def alive(pid: int) -> bool
+```
+
+Whether the process is still running; on Windows from its exit code through a process handle (`os.kill(pid, 0)` would end the process there).
+
+### `kill`
+
+```python
+def kill(pid: int) -> None
+```
+
+End a leftover process.
 
 ### `cli`
 

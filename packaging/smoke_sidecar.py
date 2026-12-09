@@ -9,6 +9,7 @@ Every file lives under a folder whose name holds Chinese characters and a space
 2. change a number in the native text, Save As, reopen the copy and find it;
 3. open the rendered page as an image, OCR it, change the number in the image,
    save a PNG and read it back with OCR;
+   close the core's input: it must exit, and every worker process with it;
 4. run the command-line interface (find, info) on the same files.
 
 Uses only the standard library so it runs with any Python 3.
@@ -100,6 +101,58 @@ class Core:
         return m["result"]
 
 
+def descendants(pid: int) -> set[int]:
+    """Every process started, directly or not, by ``pid``: the core's workers."""
+    if os.name == "nt":
+        cmd = ["powershell", "-NoProfile", "-Command",
+               "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId)\" }"]
+    else:
+        cmd = ["ps", "-A", "-o", "pid=", "-o", "ppid="]
+    children: dict[int, list[int]] = {}
+    for row in subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.splitlines():
+        if len(row.split()) == 2:
+            child, parent = map(int, row.split())
+            children.setdefault(parent, []).append(child)
+    found, todo = set(), [pid]
+    while todo:
+        for child in children.get(todo.pop(), []):
+            if child not in found and child != pid:
+                found.add(child)
+                todo.append(child)
+    return found
+
+
+def alive(pid: int) -> bool:
+    if os.name == "nt":  # os.kill(pid, 0) would end the process on Windows
+        import _winapi
+
+        try:
+            h = _winapi.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        except OSError:
+            return False
+        try:
+            return _winapi.GetExitCodeProcess(h) == 259  # STILL_ACTIVE
+        finally:
+            _winapi.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def kill(pid: int) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+    else:
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+
+
 def cli(exe: Path, env: dict, *args: str) -> str:
     """The packaged command-line interface; its output must come back as UTF-8 text."""
     r = subprocess.run([str(exe), *args], capture_output=True, env=env, timeout=TIMEOUT_S)
@@ -176,11 +229,22 @@ def main() -> None:
         if not any("2028" in t for t in reread):
             core.fail(f"the saved image does not read 2028: {reread}")
 
+        workers = descendants(core.p.pid)
+        if not workers:
+            core.fail("the core shows no worker processes")
         core.p.stdin.close()
         try:
             core.p.wait(30)
         except subprocess.TimeoutExpired:
             core.fail("the core did not exit when its input closed")
+        # The workers must follow it: a leftover worker keeps the user's files open.
+        end = time.monotonic() + 15
+        while (left := {w for w in workers if alive(w)}) and time.monotonic() < end:
+            time.sleep(0.25)
+        if left:
+            for w in left:
+                kill(w)
+            raise SystemExit(f"smoke failed: {len(left)} of {len(workers)} worker processes outlived the core")
 
         # 4. the command-line interface on the same files
         found_cli = cli(exe, env, "find", str(edited), "2027")

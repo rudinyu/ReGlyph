@@ -110,7 +110,7 @@
 | 檔案 | 用途 |
 | --- | --- |
 | [`packaging/reglyph_core_main.py`](tools.md#packagingreglyph_core_mainpy) | macOS 打包版 core 的進入點（由 `packaging/macos/reglyph-core.sh` 以內附的 CPython 啟動）：無參數是 JSON-RPC sidecar，帶 find／edit／info 是命令列工具。 |
-| [`packaging/smoke_sidecar.py`](tools.md#packagingsmoke_sidecarpy) | 建好的 sidecar 冒煙測試：在中文名稱的資料夾改 PDF 與圖片、OCR、另存並讀回、執行命令列。只用標準函式庫。 |
+| [`packaging/smoke_sidecar.py`](tools.md#packagingsmoke_sidecarpy) | 建好的 sidecar 冒煙測試：在中文名稱的資料夾改 PDF 與圖片、OCR、另存並讀回、確認 core 結束後沒有殘留的工作程序、執行命令列。只用標準函式庫。 |
 | [`packaging/windows_cross/entry.py`](tools.md#packagingwindows_crossentrypy) | 空檔：供 py2bin 分析用；實際啟動由 sitecustomize.py 負責。 |
 | [`packaging/windows_cross/sitecustomize.py`](tools.md#packagingwindows_crosssitecustomizepy) | 在 macOS 組出的 Windows 資料夾中啟動 core（ADR 0005）：嵌入式 Python 啟動時匯入此檔；worker 行程則照常當一般 Python。 |
 | [`tools/bench.py`](tools.md#toolsbenchpy) | core 熱點效能基準（圖磚、反向渲染、中文與拉丁字型比對）；可存本機基準，慢超過 15% 回傳 3。 |
@@ -171,4 +171,5 @@
 | [`core/tests/test_stdio_encoding.py`](tests.md#coreteststest_stdio_encodingpy) | stdio 一律 UTF-8。 |
 | [`core/tests/test_type1_fonts.py`](tests.md#coreteststest_type1_fontspy) | Type 1 字型編輯、替代字型、字型偏好、尺寸匹配。 |
 | [`core/tests/test_windows_startup.py`](tests.md#coreteststest_windows_startuppy) | Windows 資料夾啟動方式（以本機直譯器模擬）。 |
+| [`core/tests/test_worker_exit.py`](tests.md#coreteststest_worker_exitpy) | core 以 `os._exit` 結束時，渲染與 OCR 工作程序也跟著結束。 |
 | [`core/tests/test_word_pdf.py`](tests.md#coreteststest_word_pdfpy) | Word 匯出的 PDF（無 ToUnicode、寬度 0）。 |
