@@ -4,7 +4,7 @@
     reglyph edit  IN.pdf --find "old" --replace "new" -o OUT.pdf
                   [--page N ...] [--layout align_left|...] [--allow-overflow]
                   [--dry-run] [--no-xmp] [--no-font-index] [--project OUT.reglyph] [--json]
-    reglyph info  IN.pdf
+    reglyph info  IN.pdf     (kind, pages, signed, scanned = every page is a scan, scanned_pages)
 
 The same core as the app, without a window. ``edit`` never writes the input
 file, checks every match first, and writes the output only if at least one
@@ -132,15 +132,24 @@ def cmd_edit(args) -> int:
 
 
 def cmd_info(args) -> int:
-    from .document.opener import probe
+    import pymupdf
+
+    from .document.opener import page_is_scan, probe
     from .rpc.protocol import RpcFailure
 
+    path = Path(args.input).resolve()
     try:
-        info = probe(Path(args.input).resolve())
+        info = probe(path)
     except RpcFailure as e:
         return _fail(e.message)
-    print(json.dumps({"kind": info["kind"], "pages": len(info["pages"]), "signed": info["is_signed"],
-                      "scanned": info["scanned"],
+    n = len(info["pages"])
+    if info["kind"] == "pdf":  # each page judged by itself: a PDF can mix native pages and scans
+        with pymupdf.open(str(path)) as doc:
+            scans = [i + 1 for i in range(n) if page_is_scan(doc[i])]
+    else:
+        scans = list(range(1, n + 1))
+    print(json.dumps({"kind": info["kind"], "pages": n, "signed": info["is_signed"],
+                      "scanned": len(scans) == n, "scanned_pages": scans,
                       "page_size_pt": [info["pages"][0][0], info["pages"][0][1]]}, indent=1))
     return 0
 

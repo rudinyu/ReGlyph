@@ -87,9 +87,9 @@ def cmd_edit(args) -> int
 def cmd_info(args) -> int
 ```
 
-`info` 子命令：用 `probe` 取得文件種類、頁數、是否簽章/掃描檔、首頁尺寸並以 JSON 印出。
+`info` 子命令：以 JSON 印出文件種類、頁數、是否簽章、首頁尺寸，以及逐頁判斷的掃描頁（`scanned_pages`，從 1 起算；`scanned` 表示每一頁都是掃描）。
 
-呼叫：`opener.probe`、`_fail`
+呼叫：`opener.probe`、`opener.page_is_scan`、`_fail`
 
 ### `main`
 
@@ -271,9 +271,9 @@ def __init__(self, code: ErrorCode, message: str, data: dict | None=None)
 
 ### `class DocumentInfo(Model)`
 
-開啟文件的資訊（含簽章、掃描檔、可復原編輯數）。
+開啟文件的資訊（含簽章、可復原編輯數）。某一頁是否為掃描，以 `page.kind` 逐頁詢問。
 
-欄位：`doc_id`、`name`、`kind`、`page_count`、`pages`、`is_signed`、`file_bytes`、`scanned`、`recovery_edits`
+欄位：`doc_id`、`name`、`kind`、`page_count`、`pages`、`is_signed`、`file_bytes`、`recovery_edits`
 
 ### `class DocParams(Model)`
 
@@ -472,6 +472,18 @@ OCR 一行文字。
 上述結果與原因（含印章、原生文字、缺模型）。
 
 欄位：`line`、`reason`、`script`、`cached`、`ms`
+
+### `class PageParams(Model)`
+
+一頁：`doc_id` 與頁碼。
+
+欄位：`doc_id`、`page`
+
+### `class PageKind(Model)`
+
+這一頁是否為沒有文字層的掃描影像（圖片文件一律是）。
+
+欄位：`scanned`
 
 ### `class OcrPageParams(Model)`
 
@@ -687,7 +699,7 @@ def default_render_workers() -> int
 
 伺服器端的一份開啟文件狀態。
 
-欄位：`doc_id`、`path`、`key`、`pages`、`kind`、`visible`、`session`、`lock`、`scanned`、`script`
+欄位：`doc_id`、`path`、`key`、`pages`、`kind`、`visible`、`session`、`lock`、`image_pages`、`script`
 
 #### `_Doc.render_path`
 
@@ -912,6 +924,16 @@ def rpc_page_render_tile(self, mid, p: P.TileParams)
 `page.render_tile`：版本過舊回 STALE；快取命中立即回覆，否則排入佇列。
 
 呼叫：`self._doc`、`protocol.RpcFailure`、`tiles.TileSpec`、`protocol.TileResult`、`_TileReq`
+
+#### `Server.rpc_page_kind`
+
+```python
+def rpc_page_kind(self, p: P.PageParams, ctx: RequestContext)
+```
+
+`page.kind`：這一頁是否為掃描影像（逐頁判斷並快取）；介面依此在掃描頁顯示「辨識本頁」。
+
+呼叫：`self._doc`、`self._image_page`、`protocol.RpcFailure`、`protocol.PageKind`
 
 #### `Server.rpc_session_open`
 

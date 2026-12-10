@@ -119,8 +119,6 @@ export interface DocumentInfo {
   pages: PageSize[];
   is_signed: boolean;
   file_bytes: number;
-  /** PDF whose first page is an image without a text layer */
-  scanned: boolean;
   /** unsaved edits from an earlier session that can be restored */
   recovery_edits: number;
 }
@@ -316,6 +314,16 @@ export interface Ok {
 
 export interface OpenParams {
   path: string;
+}
+
+export interface PageKind {
+  /** the page is one image without a text layer (images: always) */
+  scanned: boolean;
+}
+
+export interface PageParams {
+  doc_id: string;
+  page: number;
 }
 
 export interface PageSize {
@@ -616,6 +624,8 @@ export interface Methods {
   "view.set_visible": { params: VisibleParams; result: Ok };
   /** render one tile into the cache */
   "page.render_tile": { params: TileParams; result: TileResult };
+  /** whether a page is a scanned image */
+  "page.kind": { params: PageParams; result: PageKind };
   /** write a benchmark report */
   "bench.write_report": { params: BenchReportParams; result: Ok };
   /** selection under a point */

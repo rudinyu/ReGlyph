@@ -110,7 +110,6 @@ class _Doc:
     visible: tuple[int, int] = (0, 0)
     session: EditSession | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
-    scanned: bool = False  # judged from the first page only
     image_pages: dict[int, bool] = field(default_factory=dict)  # page -> one image, no text layer
     script: ScriptTally = field(default_factory=ScriptTally)  # from OCR results (plan section 5)
 
@@ -397,11 +396,10 @@ class Server:
         doc_id = f"{key}_{hashlib.sha1(str(path).encode()).hexdigest()[:8]}"
         with self._cv:
             if doc_id not in self.docs:
-                self.docs[doc_id] = _Doc(doc_id, str(path), key, info["pages"], info["kind"],
-                                         scanned=info.get("scanned", False))
+                self.docs[doc_id] = _Doc(doc_id, str(path), key, info["pages"], info["kind"])
                 self._adopt_legacy_recovery(self.docs[doc_id])
             d = self.docs[doc_id]
-        if d.kind == "image" or d.scanned:
+        if d.kind == "image" or info["first_page_scan"]:  # a hint only: OCR is likely needed soon
             self._ocr_warm()
         for _ in range(self.n_workers):  # open the document in every render worker up front
             self.pool.submit(warm, d.render_path)
@@ -437,7 +435,7 @@ class Server:
     def _info(self, d: _Doc, path: Path, is_signed: bool, size: int) -> P.DocumentInfo:
         return P.DocumentInfo(doc_id=d.doc_id, name=path.name, kind=d.kind, page_count=len(d.pages),
                               pages=[P.PageSize(w=w, h=h, to_user=tu, to_view=tv) for w, h, tu, tv in d.pages],
-                              is_signed=is_signed, file_bytes=size, scanned=d.scanned,
+                              is_signed=is_signed, file_bytes=size,
                               recovery_edits=self._recovery_edits(d))
 
     def rpc_project_recover(self, p: P.DocParams, ctx: RequestContext):
@@ -647,13 +645,15 @@ class Server:
         from ..fonts.report import document_fonts
 
         d = self._doc(p.doc_id)
-        if d.kind != "pdf" or d.scanned:
+        if d.kind != "pdf":
             return P.DocFontsResult(fonts=[], kind=d.kind, scanned=True)
         ctx.check()
         with d.lock, self._fonts_lock:  # the work copy can change under an edit
             fonts = document_fonts(d.render_path, self.fonts)
         ctx.check()
-        return P.DocFontsResult(fonts=[P.DocFont(**vars(f)) for f in fonts], kind=d.kind, scanned=False)
+        # Every page is read, whatever the first one is: the fonts of the native
+        # pages of a mixed PDF are listed; a PDF with none is all pictures.
+        return P.DocFontsResult(fonts=[P.DocFont(**vars(f)) for f in fonts], kind=d.kind, scanned=not fonts)
 
     def _line_crop(self, d: _Doc, page: int, line: P.OcrLine, scale: float = 300 / 72):
         """Gray + BGR crop around an OCR line, the clip (MuPDF space) and character
@@ -972,11 +972,21 @@ class Server:
         if hit is None:
             import pymupdf
 
-            with pymupdf.open(d.render_path) as doc:
-                pg = doc[page]
-                hit = bool(pg.get_images()) and not pg.get_text("text").strip()
+            from ..document.opener import page_is_scan
+
+            # the original, never written: edits do not change what kind a page
+            # is, and the work copy can be rewritten under this read
+            with pymupdf.open(d.path) as doc:
+                hit = page_is_scan(doc[page])
             d.image_pages[page] = hit
         return hit
+
+    def rpc_page_kind(self, p: P.PageParams, ctx: RequestContext):
+        """Whether one page is a scanned image (the UI offers "Recognise page" there)."""
+        d = self._doc(p.doc_id)
+        if p.page >= len(d.pages):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        return P.PageKind(scanned=self._image_page(d, p.page))
 
     def _wait(self, fut: cf.Future, ctx: RequestContext):
         while True:
@@ -1125,7 +1135,7 @@ class Server:
         w, h, _to_user, to_view = d.pages[p.page]
         a, b, c, dd, e, f = to_view
         mx, my = a * p.x + c * p.y + e, b * p.x + dd * p.y + f  # user -> MuPDF page space
-        if d.kind == "pdf" and not d.scanned:
+        if d.kind == "pdf":  # judged on this page: a PDF can mix native pages and scans
             with pymupdf.open(d.render_path) as doc:
                 if not doc[p.page].get_images():
                     return done(None, "native_text")  # plan section 5: no OCR on native PDF text
@@ -1141,18 +1151,20 @@ class Server:
         cache = self._ocr_cache_path(d, p.page, models.id)  # a whole-page result may exist
         hit = self._read_ocr_cache(cache)
         if hit is not None:
-            for ln in hit["lines"]:
-                if _contains(ln["quad"], (p.x, p.y)):
-                    return answer(ln, "ok", cached=True)
+            line = _piece_at(hit["lines"], (p.x, p.y))
+            if line is not None:
+                return answer(line, "ok", cached=True)
         band = 72.0  # detect in a band one inch above and below; recognise only the clicked line
         job = ocr_worker.OcrJob(d.render_path, p.page, (0.0, my - band, w, my + band), None, (mx, my))
         res = self._wait(self._ocr().submit(ocr_worker.run, job), ctx)
-        line = _piece_at(res["lines"], (p.x, p.y))
+        line = _piece_at(res["lines"], (p.x, p.y), row_slack=0.0)
         if line is None or _tilt(line["quad"]) > AT_MAX_TILT_DEG:
             # a slanted line leaves the band and comes back cut short, or not at
-            # all: read the whole page (cached for the next click)
+            # all; a click beside the text (a leading comma read as nothing, the
+            # edge between two rows) finds no piece of the detected line: read
+            # the whole page (cached for the next click)
             whole = self._ocr_page_to(d, d.render_path, p.page, cache, ctx)["lines"]
-            line = next((ln for ln in whole if _contains(ln["quad"], (p.x, p.y))), line)
+            line = _piece_at(whole, (p.x, p.y)) or line
         if line is None or not line["text"].strip():  # a mark read as nothing is not a line to edit
             return answer(None, "no_text")
         return answer(line, "ok")
@@ -1242,20 +1254,29 @@ def _tilt(quad) -> float:
     return math.degrees(math.atan2(abs(y1 - y0), abs(x1 - x0)))
 
 
-def _piece_at(lines: list[dict], pt) -> dict | None:
-    """The piece of the clicked line under ``pt``. Recognition splits a detected
-    line at wide gaps (「，」「如」「《…》」…), and the first piece is not the one
-    clicked: on a contract it was a comma read as nothing. Blank pieces never
-    count; without a piece under the point, the nearest one along the line."""
-    pieces = [ln for ln in lines if ln["text"].strip()]
-    hit = next((ln for ln in pieces if _contains(ln["quad"], pt)), None)
-    if hit is not None or not pieces:
-        return hit
-
-    def gap(ln):
-        xs = [q[0] for q in ln["quad"]]
-        return max(min(xs) - pt[0], pt[0] - max(xs), 0.0)
-    return min(pieces, key=gap)
+def _piece_at(lines: list[dict], pt, row_slack: float = 0.25) -> dict | None:
+    """The piece of text under ``pt``, from the clicked line or a whole page.
+    Recognition splits a line at wide gaps (「，」「如」「《…》」…), and on a contract
+    the leading comma was read as nothing. Blank pieces never count. Without a
+    piece under the point, the nearest one on the same row (no farther than two
+    character heights to the side, ``row_slack`` of one above or below; the row
+    first, then the side): the box detected for a click can start after such a
+    comma, and a whole page's pieces leave it out altogether. The pieces of one
+    detected line cannot tell whether another row is nearer, so for those the
+    point must lie within the row's height (``row_slack=0``)."""
+    best = None
+    for ln in lines:
+        if not ln["text"].strip():
+            continue
+        if _contains(ln["quad"], pt):
+            return ln
+        xs, ys = [q[0] for q in ln["quad"]], [q[1] for q in ln["quad"]]
+        h = max(ys) - min(ys)
+        dx = max(min(xs) - pt[0], pt[0] - max(xs), 0.0)
+        dy = max(min(ys) - pt[1], pt[1] - max(ys), 0.0)
+        if dx <= 2 * h and dy <= h * row_slack and (best is None or (dy, dx) < best[0]):
+            best = ((dy, dx), ln)
+    return best[1] if best else None
 
 
 def _contains(quad, pt) -> bool:

@@ -87,9 +87,9 @@ Calls: `_fail`, `_session`, `_pages`
 def cmd_info(args) -> int
 ```
 
-`info` subcommand: use `probe` to print kind, page count, signed/scanned flags and first page size as JSON.
+`info` subcommand: print as JSON the kind, page count, signed flag, first page size and the scanned pages judged one by one (`scanned_pages`, from 1; `scanned` means every page is a scan).
 
-Calls: `opener.probe`, `_fail`
+Calls: `opener.probe`, `opener.page_is_scan`, `_fail`
 
 ### `main`
 
@@ -271,9 +271,9 @@ Fields: `w`, `h`, `to_user`, `to_view`
 
 ### `class DocumentInfo(Model)`
 
-Information about an open document (signed, scanned, number of recoverable edits, …).
+Information about an open document (signed, number of recoverable edits, …). Whether a page is a scan is asked page by page with `page.kind`.
 
-Fields: `doc_id`, `name`, `kind`, `page_count`, `pages`, `is_signed`, `file_bytes`, `scanned`, `recovery_edits`
+Fields: `doc_id`, `name`, `kind`, `page_count`, `pages`, `is_signed`, `file_bytes`, `recovery_edits`
 
 ### `class DocParams(Model)`
 
@@ -472,6 +472,18 @@ Fields: `doc_id`, `page`, `x`, `y`
 That result and the reason (seal, native text, models missing, …).
 
 Fields: `line`, `reason`, `script`, `cached`, `ms`
+
+### `class PageParams(Model)`
+
+One page: `doc_id` and page number.
+
+Fields: `doc_id`, `page`
+
+### `class PageKind(Model)`
+
+Whether the page is a scanned image without a text layer (always, for image documents).
+
+Fields: `scanned`
 
 ### `class OcrPageParams(Model)`
 
@@ -687,7 +699,7 @@ Number of render processes (environment variable, otherwise 1–4).
 
 Server-side state of one open document.
 
-Fields: `doc_id`, `path`, `key`, `pages`, `kind`, `visible`, `session`, `lock`, `scanned`, `script`
+Fields: `doc_id`, `path`, `key`, `pages`, `kind`, `visible`, `session`, `lock`, `image_pages`, `script`
 
 #### `_Doc.render_path`
 
@@ -912,6 +924,16 @@ def rpc_page_render_tile(self, mid, p: P.TileParams)
 `page.render_tile`: STALE for an old revision; reply at once on a cache hit, else queue.
 
 Calls: `self._doc`, `protocol.RpcFailure`, `tiles.TileSpec`, `protocol.TileResult`, `_TileReq`
+
+#### `Server.rpc_page_kind`
+
+```python
+def rpc_page_kind(self, p: P.PageParams, ctx: RequestContext)
+```
+
+`page.kind`: whether a page is a scanned image (judged page by page and cached); the UI offers "Recognise page" on such pages.
+
+Calls: `self._doc`, `self._image_page`, `protocol.RpcFailure`, `protocol.PageKind`
 
 #### `Server.rpc_session_open`
 

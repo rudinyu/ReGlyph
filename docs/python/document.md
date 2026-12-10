@@ -39,9 +39,17 @@ def content_key(path: Path, progress: Callable[[int, int], None] | None=None, ca
 def probe(path: Path) -> dict
 ```
 
-檢查檔案類型與密碼，回傳各頁尺寸與座標矩陣、是否簽章、是否掃描檔；不支援時丟 `RpcFailure`。
+檢查檔案類型與密碼，回傳各頁尺寸與座標矩陣、是否簽章，以及第一頁是否為掃描（只用來提早預熱 OCR）；不支援時丟 `RpcFailure`。
 
-呼叫：`protocol.RpcFailure`
+呼叫：`protocol.RpcFailure`、`page_is_scan`
+
+### `page_is_scan`
+
+```python
+def page_is_scan(page) -> bool
+```
+
+一頁 PDF 是否為沒有文字層的掃描影像。每一頁各自判斷：PDF 可以混合原生頁與掃描頁；帶 OCR 文字層的掃描頁算原生文字。
 
 ## core/src/reglyph_core/document/pdf/__init__.py
 

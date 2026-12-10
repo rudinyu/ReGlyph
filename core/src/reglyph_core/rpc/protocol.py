@@ -140,7 +140,6 @@ class DocumentInfo(Model):
     pages: list[PageSize]
     is_signed: bool
     file_bytes: int
-    scanned: bool = Field(False, description="PDF whose first page is an image without a text layer")
     recovery_edits: int = Field(0, description="unsaved edits from an earlier session that can be restored")
 
 
@@ -404,6 +403,15 @@ class OcrAtResult(Model):
     ms: float
 
 
+class PageParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+
+
+class PageKind(Model):
+    scanned: bool = Field(description="the page is one image without a text layer (images: always)")
+
+
 class OcrPageParams(Model):
     doc_id: str
     page: int = Field(ge=0)
@@ -453,7 +461,7 @@ class DocFont(Model):
 class DocFontsResult(Model):
     fonts: list[DocFont]
     kind: str  # pdf or image
-    scanned: bool  # the pages are pictures: there are no font resources to list
+    scanned: bool  # no font resources on any page: the document is pictures only
 
 
 class FontsRebuilt(Model):
@@ -603,6 +611,7 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("session.close", DocParams, Ok, "inline", "forget an open document"),
     Method("view.set_visible", VisibleParams, Ok, "inline", "pages currently on screen"),
     Method("page.render_tile", TileParams, TileResult, "tile", "render one tile into the cache"),
+    Method("page.kind", PageParams, PageKind, "thread", "whether a page is a scanned image"),
     Method("bench.write_report", BenchReportParams, Ok, "thread", "write a benchmark report"),
     Method("edit.select", SelectParams, SelectResult, "thread", "selection under a point"),
     Method("edit.preview", PreviewParams, PreviewResult, "thread", "render an edit without keeping it"),

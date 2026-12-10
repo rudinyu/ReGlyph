@@ -64,7 +64,14 @@ def probe(path: Path) -> dict:
                           [round(v, 6) + 0.0 for v in (inv.a, inv.b, inv.c, inv.d, inv.e, inv.f)],
                           [round(v, 6) + 0.0 for v in (tm.a, tm.b, tm.c, tm.d, tm.e, tm.f)]))
         signed = bool(doc.is_pdf and doc.get_sigflags() > 0)
-        first = doc[0]
-        # A PDF whose first page is an image with no text layer is probably a scan.
-        scanned = bool(doc.is_pdf and first.get_images() and not first.get_text("text").strip())
-    return {"kind": kind, "pages": pages, "is_signed": signed, "scanned": scanned}
+        # Only a hint for warming up OCR at open: whether a page is a scan is
+        # judged page by page (page_is_scan), since a PDF can mix both.
+        first_page_scan = bool(doc.is_pdf and page_is_scan(doc[0]))
+    return {"kind": kind, "pages": pages, "is_signed": signed, "first_page_scan": first_page_scan}
+
+
+def page_is_scan(page) -> bool:
+    """Whether a PDF page is a scanned image with no text layer. Each page is
+    judged by itself: a native cover page can come before scans, and the
+    other way round. (A scan with an OCR text layer counts as native text.)"""
+    return bool(page.get_images()) and not page.get_text("text").strip()
