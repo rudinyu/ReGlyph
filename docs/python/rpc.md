@@ -1525,7 +1525,7 @@ def _worker_init() -> None
 def _exit_with_parent(poll_s: float=0.5) -> None
 ```
 
-啟動監看執行緒，父行程消失就結束自己。
+啟動監看執行緒，父行程消失就結束自己。Windows 的 core 一律以 `os._exit` 結束、不會關閉工作池，且 Windows 不會改掛孤兒行程（`os.getppid` 不變），所以另外看 `multiprocessing` 給的父行程 sentinel（Windows 是行程 handle，POSIX 是管線）。
 
 呼叫：`watch`
 
@@ -1535,7 +1535,17 @@ def _exit_with_parent(poll_s: float=0.5) -> None
 def watch() -> None
 ```
 
-定期檢查父行程 id。
+定期檢查父行程是否還在，不在就 `os._exit(0)`。
+
+呼叫：`gone`
+
+#### `_exit_with_parent.gone`
+
+```python
+def gone() -> bool
+```
+
+父行程 id 變了，或父行程的 sentinel 表示它已結束。
 
 ### `main`
 

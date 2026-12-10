@@ -110,7 +110,7 @@ Covers all 100 Python files in the repository: 959 functions and methods and 157
 | File | Purpose |
 | --- | --- |
 | [`packaging/reglyph_core_main.py`](tools.md#packagingreglyph_core_mainpy) | Entry point of the packaged macOS core (started with the bundled CPython by `packaging/macos/reglyph-core.sh`): JSON-RPC sidecar without arguments, command line with find / edit / info. |
-| [`packaging/smoke_sidecar.py`](tools.md#packagingsmoke_sidecarpy) | Smoke test of a built sidecar: open a generated PDF, render a tile, check OCR and fonts, exit cleanly. Standard library only. |
+| [`packaging/smoke_sidecar.py`](tools.md#packagingsmoke_sidecarpy) | Smoke test of a built sidecar: in a folder with a Chinese name, edit a PDF and an image, OCR, save and read back, check that no worker outlives the core, run the command line. Standard library only. |
 | [`packaging/windows_cross/entry.py`](tools.md#packagingwindows_crossentrypy) | Empty file for py2bin to analyse; real startup is in sitecustomize.py. |
 | [`packaging/windows_cross/sitecustomize.py`](tools.md#packagingwindows_crosssitecustomizepy) | Starts the core in the Windows folder assembled on macOS (ADR 0005): the embedded Python imports this at startup; worker processes stay ordinary Python. |
 | [`tools/bench.py`](tools.md#toolsbenchpy) | Performance benchmark of the core's hot paths (tile rendering, inverse rendering, Chinese and Latin font matching); can store a per-machine baseline; exit 3 if more than 15 % slower. |
@@ -171,4 +171,5 @@ Covers all 100 Python files in the repository: 959 functions and methods and 157
 | [`core/tests/test_stdio_encoding.py`](tests.md#coreteststest_stdio_encodingpy) | stdio is always UTF-8. |
 | [`core/tests/test_type1_fonts.py`](tests.md#coreteststest_type1_fontspy) | Type 1 editing, substitutes, font preference, size matching. |
 | [`core/tests/test_windows_startup.py`](tests.md#coreteststest_windows_startuppy) | Startup of the Windows folder (simulated with the local interpreter). |
+| [`core/tests/test_worker_exit.py`](tests.md#coreteststest_worker_exitpy) | Render and OCR workers end when their core leaves with `os._exit`. |
 | [`core/tests/test_word_pdf.py`](tests.md#coreteststest_word_pdfpy) | PDFs exported by Word (no ToUnicode, width 0). |

@@ -29,7 +29,7 @@ macOS 打包版 core 的進入點（由 `packaging/macos/reglyph-core.sh` 以內
 
 ## packaging/smoke_sidecar.py
 
-建好的 sidecar 冒煙測試：開一個產生的 PDF、渲染圖磚、檢查 OCR 與字型模組、正常結束。只用標準函式庫。
+建好的 sidecar 冒煙測試，所有檔案放在中文名稱、含空格的資料夾：開一個產生的 PDF 並渲染圖磚；改原生文字的數字、另存、重開確認；把渲染的頁面當圖片做 OCR、改圖中的數字、存成 PNG 再以 OCR 讀回；執行命令列 `find` 與 `info`；正常結束。只用標準函式庫。
 
 原始碼：[packaging/smoke_sidecar.py](../../packaging/smoke_sidecar.py)
 
@@ -99,7 +99,39 @@ def main() -> None
 
 執行整個測試流程。
 
-呼叫：`tiny_pdf`、`Core`
+呼叫：`tiny_pdf`、`Core`、`descendants`、`alive`、`kill`、`cli`
+
+### `descendants`
+
+```python
+def descendants(pid: int) -> set[int]
+```
+
+列出 `pid` 直接或間接啟動的所有行程（即 core 的工作程序）；Windows 用 PowerShell 的 `Get-CimInstance`，其他系統用 `ps`。
+
+### `alive`
+
+```python
+def alive(pid: int) -> bool
+```
+
+行程是否還在；Windows 用行程 handle 查結束碼（`os.kill(pid, 0)` 在 Windows 會結束該行程）。
+
+### `kill`
+
+```python
+def kill(pid: int) -> None
+```
+
+結束殘留的行程。
+
+### `cli`
+
+```python
+def cli(exe: Path, env: dict, *args: str) -> str
+```
+
+執行打包好的命令列，結束碼不是 0 就失敗；輸出以 UTF-8 讀回。
 
 ## packaging/windows_cross/entry.py
 

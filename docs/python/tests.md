@@ -33,6 +33,7 @@
 - [`core/tests/test_stdio_encoding.py`](#coreteststest_stdio_encodingpy)
 - [`core/tests/test_type1_fonts.py`](#coreteststest_type1_fontspy)
 - [`core/tests/test_windows_startup.py`](#coreteststest_windows_startuppy)
+- [`core/tests/test_worker_exit.py`](#coreteststest_worker_exitpy)
 - [`core/tests/test_word_pdf.py`](#coreteststest_word_pdfpy)
 
 ## core/tests/__init__.py
@@ -3092,6 +3093,28 @@ def test_a_core_that_cannot_load_exits_instead_of_reading_requests(tmp_path)
 ```
 
 載入失敗時退出並說明缺什麼。
+
+## core/tests/test_worker_exit.py
+
+core 以 `os._exit` 結束時（Windows 的 core 一律如此），渲染與 OCR 工作程序也跟著結束。
+
+原始碼：[core/tests/test_worker_exit.py](../../core/tests/test_worker_exit.py)
+
+### `alive`
+
+```python
+def alive(pid: int) -> bool
+```
+
+行程是否還在；Windows 用行程 handle 查結束碼。
+
+### `test_worker_exits_when_its_core_leaves_with_os_exit`
+
+```python
+def test_worker_exits_when_its_core_leaves_with_os_exit(tmp_path, pool)
+```
+
+父行程在工作池運作中以 `os._exit` 結束，工作程序須在 15 秒內結束。
 
 ## core/tests/test_word_pdf.py
 

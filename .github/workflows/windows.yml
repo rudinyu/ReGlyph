@@ -129,7 +129,7 @@ jobs:
           path: models
       - uses: astral-sh/setup-uv@v6
       - name: Core tests
-        continue-on-error: true  # known Windows failures: report them, do not fail the run
+        # Tests that need the maintainer's test fonts skip here; every other one must pass.
         timeout-minutes: 20
         working-directory: core
         run: uv run --locked pytest -q

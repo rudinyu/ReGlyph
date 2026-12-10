@@ -1,6 +1,9 @@
-# Start the Windows zip that is about to be released on a Windows runner. The zip
+# Test the Windows zip that is about to be released on a Windows runner. The zip
 # is built on the maintainer's Mac (packaging/build_windows_in_docker.sh) and
-# attached to a draft release; this tests those very bytes before publishing.
+# attached to a draft release; this tests those very bytes before publishing:
+# the core edits a PDF and an image, runs OCR, saves and answers the command
+# line under a Chinese folder name (packaging/smoke_sidecar.py), the app starts
+# its core, and the core tests of the tagged source pass on Windows.
 #
 #   gh workflow run windows-release-check.yml -f tag=vX.Y.Z
 name: windows-release-check
@@ -53,8 +56,8 @@ jobs:
       - name: Unzip
         shell: pwsh
         run: Expand-Archive -Path (Get-Item zip/*.zip) -DestinationPath portable
-      - name: Start the built core, open a page, render it
-        timeout-minutes: 8
+      - name: Use the built core - PDF and image edits, OCR, Save As, CLI
+        timeout-minutes: 10
         run: python packaging/smoke_sidecar.py portable/ReGlyph/reglyph-core
       - name: Start the app; its startup check must let it reach the core
         timeout-minutes: 3
@@ -71,3 +74,30 @@ jobs:
           Stop-Process -Name reglyph, reglyph-core -Force -ErrorAction SilentlyContinue
           if (-not ($core -and $alive)) { throw "the app did not start its core (running: $alive)" }
           "app started its core"
+
+  tests:
+    needs: fetch
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}  # the source of the release, not this workflow's branch
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-zip
+          path: zip
+      - name: Take the OCR models from the zip
+        shell: pwsh
+        run: |
+          Expand-Archive -Path (Get-Item zip/*.zip) -DestinationPath portable
+          Copy-Item portable/ReGlyph/reglyph-core/models/* models/
+      - uses: astral-sh/setup-uv@v6
+      - name: Core tests
+        # Tests that need the maintainer's test fonts skip here; every other one must pass.
+        timeout-minutes: 20
+        working-directory: core
+        run: uv run --locked pytest -q

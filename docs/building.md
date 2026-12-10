@@ -138,8 +138,8 @@ packaging/build_windows_on_mac.sh
 Mac 無法執行它，所以要在 Windows 上測：
 
 1. 把整個壓縮檔解壓縮（不要在 zip 裡面直接執行），再啟動 `ReGlyph\reglyph.exe`。系統需要安裝 Microsoft Edge WebView2 執行階段，缺少時程式會說明。這個建置沒有簽章，SmartScreen 會警告。
-2. 只啟動核心：這個腳本不在 zip 裡，所以 Windows 電腦上需要一份 ReGlyph 原始碼與 Python 3。在原始碼資料夾執行 `python packaging\smoke_sidecar.py <解壓縮的資料夾>\ReGlyph\reglyph-core`。它會開啟一頁並渲染。
-3. 沒有 Windows 電腦時，可在 GitHub 的 Windows 主機上測：把 zip 附到 draft release，再執行 `gh workflow run windows-release-check.yml -f tag=vX.Y.Z`。它會下載該 zip，啟動核心與程式，任何一個起不來就失敗。通過才公開；只為了檢查而建的 draft 用完請刪除。
+2. 只啟動核心：這個腳本不在 zip 裡，所以 Windows 電腦上需要一份 ReGlyph 原始碼與 Python 3。在原始碼資料夾執行 `python packaging\smoke_sidecar.py <解壓縮的資料夾>\ReGlyph\reglyph-core`。它在中文名稱的資料夾裡改一份 PDF 與一張圖片的數字、做 OCR、另存並讀回，再執行命令列的 `find` 與 `info`。
+3. 沒有 Windows 電腦時，可在 GitHub 的 Windows 主機上測：把 zip 附到 draft release，再執行 `gh workflow run windows-release-check.yml -f tag=vX.Y.Z`。它會下載該 zip，在 Windows 上跑上一步的冒煙測試、啟動程式，並以這個標籤的原始碼跑核心測試，任何一項失敗就失敗。通過才公開；只為了檢查而建的 draft 用完請刪除。
 
 `windows` 工作流程（Actions 頁手動執行，或推送到 `build/windows` 分支）在 macOS 執行器上建置資料夾、在 Windows 執行器上測試，不使用容器。
 

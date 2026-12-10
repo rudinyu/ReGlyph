@@ -33,6 +33,7 @@
 - [`core/tests/test_stdio_encoding.py`](#coreteststest_stdio_encodingpy)
 - [`core/tests/test_type1_fonts.py`](#coreteststest_type1_fontspy)
 - [`core/tests/test_windows_startup.py`](#coreteststest_windows_startuppy)
+- [`core/tests/test_worker_exit.py`](#coreteststest_worker_exitpy)
 - [`core/tests/test_word_pdf.py`](#coreteststest_word_pdfpy)
 
 ## core/tests/__init__.py
@@ -3092,6 +3093,28 @@ def test_a_core_that_cannot_load_exits_instead_of_reading_requests(tmp_path)
 ```
 
 A core that cannot load exits and says why.
+
+## core/tests/test_worker_exit.py
+
+Render and OCR workers end when their core leaves with `os._exit` (as the Windows core always does).
+
+Source: [core/tests/test_worker_exit.py](../../../core/tests/test_worker_exit.py)
+
+### `alive`
+
+```python
+def alive(pid: int) -> bool
+```
+
+Whether the process is still running; on Windows from its exit code through a process handle.
+
+### `test_worker_exits_when_its_core_leaves_with_os_exit`
+
+```python
+def test_worker_exits_when_its_core_leaves_with_os_exit(tmp_path, pool)
+```
+
+The parent leaves with `os._exit` while its pool runs; the worker must end within 15 s.
 
 ## core/tests/test_word_pdf.py
 
