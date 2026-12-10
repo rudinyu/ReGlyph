@@ -1317,14 +1317,25 @@ def _exit_with_parent(poll_s: float = 0.5) -> None:
     """Exit when the core that started this worker is gone.
 
     A crashed or SIGKILLed core cannot stop its pool; without this the
-    workers (each holding open documents) would linger as orphans.
+    workers (each holding open documents) would linger as orphans. The
+    Windows core always ends that way: its start-up hook leaves with
+    ``os._exit``, which skips the pool's own shutdown. Windows does not
+    reparent a process whose parent dies, so ``os.getppid`` never changes
+    there; the parent's sentinel from ``multiprocessing`` (a process handle
+    on Windows, a pipe on POSIX) is what reports it.
     """
     parent = os.getppid()
+    parent_process = mp.parent_process()
+
+    def gone() -> bool:
+        if os.getppid() != parent:
+            return True
+        return parent_process is not None and not parent_process.is_alive()
 
     def watch() -> None:
         while True:
             time.sleep(poll_s)
-            if os.getppid() != parent:
+            if gone():
                 os._exit(0)
 
     threading.Thread(target=watch, name="parent-watch", daemon=True).start()

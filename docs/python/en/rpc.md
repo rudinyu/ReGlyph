@@ -1503,7 +1503,7 @@ Calls: `_exit_with_parent`
 def _exit_with_parent(poll_s: float=0.5) -> None
 ```
 
-Start a watcher thread; exit when the parent is gone.
+Start a watcher thread; exit when the parent is gone. The Windows core always leaves with `os._exit` and never shuts its pools down, and Windows does not reparent an orphan (`os.getppid` stays the same), so the parent's sentinel from `multiprocessing` is watched as well (a process handle on Windows, a pipe on POSIX).
 
 Calls: `watch`
 
@@ -1513,7 +1513,17 @@ Calls: `watch`
 def watch() -> None
 ```
 
-Poll the parent process id.
+Check now and then whether the parent is still there; `os._exit(0)` when it is not.
+
+Calls: `gone`
+
+#### `_exit_with_parent.gone`
+
+```python
+def gone() -> bool
+```
+
+The parent process id changed, or the parent's sentinel says it has ended.
 
 ### `main`
 
