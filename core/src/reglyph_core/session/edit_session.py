@@ -130,6 +130,7 @@ class _Cmd:
 class Match:
     selection: Selection
     context: str  # the operator's text, for showing the hit in a list
+    replacement: str | None = None  # a regex search's replacement template, expanded for this match
 
 
 @dataclass
@@ -605,14 +606,44 @@ class EditSession:
     # ------------------------------------------------------------ search and replace (phase 7)
 
     def find(self, query: str, case_sensitive: bool = False, pages: list[int] | None = None,
-             limit: int = 2000, cancelled=None) -> tuple[list[Match], bool]:
+             limit: int = 2000, cancelled=None, regex: bool = False,
+             replacement: str | None = None) -> tuple[list[Match], bool]:
         """Native text only (plan section 12). A match lies inside one text-show
-        operator; text split across operators is not found (same limit as editing)."""
+        operator; text split across operators is not found (same limit as editing).
+
+        With ``regex`` the query is a regular expression (``text.pattern``);
+        matches of no characters are skipped. A ``replacement`` template is then
+        expanded for each match (``Match.replacement``), its groups taken from
+        the original text. An invalid pattern or template raises SessionError
+        ``invalid_params``."""
+        from ..document.pdf.editor import SUBSET_TAG
         from ..text.normalize import for_matching
+        from ..text.pattern import PatternError, check_template, compile_pattern, expand
 
         if self.is_image or not query:
             return [], False
-        q = for_matching(query, case_sensitive)
+        if regex:
+            try:
+                rx = compile_pattern(query, case_sensitive)
+                if replacement is not None:
+                    check_template(replacement, rx)
+            except PatternError as e:
+                raise SessionError("invalid_params", str(e)) from None
+        else:
+            q = for_matching(query, case_sensitive)
+
+        def spans(text: str):
+            if regex:
+                for mt in rx.finditer(for_matching(text, True)):
+                    if mt.end() > mt.start():
+                        yield mt.start(), mt.end(), expand(replacement, mt, text) if replacement is not None else None
+                return
+            norm = for_matching(text, case_sensitive)
+            i = norm.find(q)
+            while i >= 0:
+                yield i, i + len(q), None
+                i = norm.find(q, i + max(1, len(q)))
+
         out: list[Match] = []
         with self._open():
             for pno in (pages if pages is not None else range(self.doc.page_count)):
@@ -623,30 +654,33 @@ class EditSession:
                     continue
                 for op in m.ops:
                     text = self.editor.op_text(pno, op.ordinal)
-                    norm = for_matching(text, case_sensitive)
-                    i = norm.find(q)
-                    while i >= 0:
-                        glyphs = m.by_op[op.ordinal][i:i + len(q)]
+                    for a, b, new in spans(text):
+                        glyphs = m.by_op[op.ordinal][a:b]
                         rect = (min(g.bbox[0] for g in glyphs), min(g.bbox[1] for g in glyphs),
                                 max(g.bbox[2] for g in glyphs), max(g.bbox[3] for g in glyphs))
                         codec = self.editor.codec_for(pno, op)
-                        from ..document.pdf.editor import SUBSET_TAG
-
-                        sel = Selection(pno, op.ordinal, i, i + len(q), text[i:i + len(q)], "text",
+                        sel = Selection(pno, op.ordinal, a, b, text[a:b], "text",
                                         self._rect_to_user(pno, rect), SUBSET_TAG.sub("", codec.base_font),
                                         op.state.size, codec.program_kind != "", True)
-                        out.append(Match(sel, text))
+                        out.append(Match(sel, text, new))
                         if len(out) >= limit:
                             return out, True
-                        i = norm.find(q, i + max(1, len(q)))
         return out, False
 
     def replace_all(self, selections: list[Selection], new_text: str, layout: str | None = None,
                     allow_overflow: bool = False, dry_run: bool = False,
-                    preferred_font: str | None = None) -> tuple[list[dict], ApplyReport]:
+                    preferred_font: str | None = None,
+                    texts: list[str] | None = None) -> tuple[list[dict], ApplyReport]:
         """Batch replace (plan section 12, with batch preview). ``dry_run`` checks
         every match without changing anything; otherwise the ones that pass are
-        applied together as one undo step."""
+        applied together as one undo step. ``texts`` gives each selection its own
+        new text (a regex replacement expanded per match) instead of ``new_text``."""
+        if texts is not None and len(texts) != len(selections):
+            raise SessionError("invalid_params", "texts must give one new text per selection")
+
+        def new_for(k: int) -> str:
+            return texts[k] if texts is not None else new_text
+
         results, ok = [], []
         with self._open():
             # later matches in the same operator first, so earlier anchors stay valid when checking
@@ -656,9 +690,9 @@ class EditSession:
             for k in order:
                 sel = selections[k]
                 lay = Layout(layout or sel.default_layout)
-                o = self.editor.replace(Anchor(sel.page, sel.op, sel.start, sel.end, sel.text), new_text, lay,
+                o = self.editor.replace(Anchor(sel.page, sel.op, sel.start, sel.end, sel.text), new_for(k), lay,
                                         allow_overflow, dry_run=True, preferred_font=preferred_font)
-                checks[k] = self._outcome_dict(o, new_text)
+                checks[k] = self._outcome_dict(o, new_for(k))
                 if o.status == EditStatus.OK:
                     ok.append(k)
             results = [dict(checks[k], index=k) for k in range(len(selections))]
@@ -668,7 +702,7 @@ class EditSession:
             for k in sorted(ok, key=lambda k: (selections[k].page, selections[k].op, -selections[k].start)):
                 sel = selections[k]
                 recs.append(EditRecord(uuid.uuid4().hex[:12], _now(), sel.page, sel.op, sel.start, sel.end,
-                                       sel.text, new_text, (layout or sel.default_layout), allow_overflow, True,
+                                       sel.text, new_for(k), (layout or sel.default_layout), allow_overflow, True,
                                        "text", preferred_font=preferred_font))
             cmd = _Cmd("batch", None, None, recs)
             self._do(cmd)

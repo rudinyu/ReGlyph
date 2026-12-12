@@ -98,6 +98,7 @@
 | --- | --- |
 | [`core/src/reglyph_core/text/__init__.py`](workers-text.md#coresrcreglyph_coretext__init__py) | 空的套件標記。 |
 | [`core/src/reglyph_core/text/normalize.py`](workers-text.md#coresrcreglyph_coretextnormalizepy) | 搜尋用正規化：一對一字元對映（不間斷空白、各式連字號、全形），位置不變；只用於比對，不改儲存內容。 |
+| [`core/src/reglyph_core/text/pattern.py`](workers-text.md#coresrcreglyph_coretextpatternpy) | 在正規化文字上做規則運算式搜尋；取代範本以原始文字填入。 |
 | [`core/src/reglyph_core/text/numbers.py`](workers-text.md#coresrcreglyph_coretextnumberspy) | 數字編輯模式：沿用原數字的寫法（千分位、小數位、貨幣符號、百分比、負號樣式、全形）；不默默四捨五入。 |
 | [`core/src/reglyph_core/text/script.py`](workers-text.md#coresrcreglyph_coretextscriptpy) | 判斷文字是繁體或簡體，並把另一字體的字標為低信心（附對應字）；不做任何轉換。 |
 | [`core/src/reglyph_core/workers/__init__.py`](workers-text.md#coresrcreglyph_coreworkers__init__py) | 空的套件標記。 |

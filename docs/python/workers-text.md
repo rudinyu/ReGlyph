@@ -5,6 +5,7 @@
 - [`core/src/reglyph_core/text/__init__.py`](#coresrcreglyph_coretext__init__py)
 - [`core/src/reglyph_core/text/normalize.py`](#coresrcreglyph_coretextnormalizepy)
 - [`core/src/reglyph_core/text/numbers.py`](#coresrcreglyph_coretextnumberspy)
+- [`core/src/reglyph_core/text/pattern.py`](#coresrcreglyph_coretextpatternpy)
 - [`core/src/reglyph_core/text/script.py`](#coresrcreglyph_coretextscriptpy)
 - [`core/src/reglyph_core/workers/__init__.py`](#coresrcreglyph_coreworkers__init__py)
 - [`core/src/reglyph_core/workers/ocr.py`](#coresrcreglyph_coreworkersocrpy)
@@ -86,6 +87,52 @@ def reformat(original: str, typed: str) -> str | None
 把輸入值改寫成原樣式；任一不是數字回 None。
 
 呼叫：`parse_format`、`parse_input`、`apply_format`
+
+## core/src/reglyph_core/text/pattern.py
+
+規則運算式搜尋與取代範本：在正規化後的文字上比對（樣式中的全形括號是字面字元，不是群組）；取代文字中的 `\1`、`\g<n>`、`\g<name>` 以原始文字填入。
+
+原始碼：[core/src/reglyph_core/text/pattern.py](../../core/src/reglyph_core/text/pattern.py)
+
+### `class PatternError`
+
+樣式或取代範本無效。
+
+### `compile_pattern`
+
+```python
+def compile_pattern(query: str, case_sensitive: bool) -> re.Pattern
+```
+
+編譯用於正規化文字的樣式；會被正規化成別的字元的字，改成跳脫後的字面字元。無效時丟出 `PatternError`。
+
+### `check_template`
+
+```python
+def check_template(template: str, rx: re.Pattern) -> None
+```
+
+範本引用了樣式沒有的群組，或有多餘的反斜線時，丟出 `PatternError`。
+
+呼叫：`_parts`
+
+### `_parts`
+
+```python
+def _parts(template: str, rx: re.Pattern) -> list[str | int]
+```
+
+把範本拆成字面文字與群組編號。
+
+### `expand`
+
+```python
+def expand(template: str, m: re.Match, original: str) -> str
+```
+
+一處符合的取代文字，群組從原始文字切出（沒有參與比對的群組為空字串）。
+
+呼叫：`_parts`
 
 ## core/src/reglyph_core/text/script.py
 

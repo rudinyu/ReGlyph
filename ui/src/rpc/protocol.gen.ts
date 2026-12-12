@@ -152,6 +152,8 @@ export interface ExportReport {
 export interface FindMatch {
   selection: SelectionOutput;
   context: string;
+  /** the replacement template expanded for this match */
+  replacement: string | null;
 }
 
 export interface FindParams {
@@ -160,6 +162,10 @@ export interface FindParams {
   case_sensitive?: boolean;
   /** 0-based pages; None = whole document */
   pages?: number[] | null;
+  /** query is a regular expression (matched on normalised text) */
+  regex?: boolean;
+  /** with regex: a template (\1, \g<name>) expanded per match */
+  replacement?: string | null;
 }
 
 export interface FindResult {
@@ -493,6 +499,8 @@ export interface ReplaceAllParams {
   doc_id: string;
   selections: SelectionInput[];
   text: string;
+  /** one new text per selection (regex replacement); overrides text */
+  texts?: string[] | null;
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   allow_overflow?: boolean;
   dry_run?: boolean;

@@ -423,20 +423,20 @@ def _cmd_pages(cmd: _Cmd) -> set[int]
 #### `EditSession.find`
 
 ```python
-def find(self, query: str, case_sensitive: bool=False, pages: list[int] | None=None, limit: int=2000, cancelled=None) -> tuple[list[Match], bool]
+def find(self, query: str, case_sensitive: bool=False, pages: list[int] | None=None, limit: int=2000, cancelled=None, regex: bool=False, replacement: str | None=None) -> tuple[list[Match], bool]
 ```
 
-逐頁搜尋原生文字（正規化比對，限單一文字運算子內），最多 2000 筆、可取消。
+逐頁搜尋原生文字（正規化比對，限單一文字運算子內），最多 2000 筆、可取消。`regex` 時查詢字串是規則運算式（略過長度為零的符合），`replacement` 範本逐處展開到 `Match.replacement`；樣式或範本無效時丟出 `invalid_params`。
 
-呼叫：`normalize.for_matching`、`self._open`、`Selection`、`self._rect_to_user`、`Match`
+呼叫：`normalize.for_matching`、`pattern.compile_pattern`、`pattern.check_template`、`pattern.expand`、`self._open`、`Selection`、`self._rect_to_user`、`Match`
 
 #### `EditSession.replace_all`
 
 ```python
-def replace_all(self, selections: list[Selection], new_text: str, layout: str | None=None, allow_overflow: bool=False, dry_run: bool=False, preferred_font: str | None=None) -> tuple[list[dict], ApplyReport]
+def replace_all(self, selections: list[Selection], new_text: str, layout: str | None=None, allow_overflow: bool=False, dry_run: bool=False, preferred_font: str | None=None, texts: list[str] | None=None) -> tuple[list[dict], ApplyReport]
 ```
 
-批次取代：先逐筆 dry-run；實際套用時通過的併成一個復原步驟。
+批次取代：先逐筆 dry-run；實際套用時通過的併成一個復原步驟。`texts` 讓每處選取各有自己的新文字（規則運算式的取代）。
 
 呼叫：`self._open`、`editor.Layout`、`editor.Anchor`、`self._outcome_dict`、`ApplyReport`、`EditRecord`、`_now`、`_Cmd`、`self._do`、`self._replay`
 

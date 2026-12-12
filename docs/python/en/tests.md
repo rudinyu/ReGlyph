@@ -28,6 +28,7 @@
 - [`core/tests/test_rpc.py`](#coreteststest_rpcpy)
 - [`core/tests/test_script.py`](#coreteststest_scriptpy)
 - [`core/tests/test_search_phase7.py`](#coreteststest_search_phase7py)
+- [`core/tests/test_search_regex.py`](#coreteststest_search_regexpy)
 - [`core/tests/test_session_safety.py`](#coreteststest_session_safetypy)
 - [`core/tests/test_spike_a_edit.py`](#coreteststest_spike_a_editpy)
 - [`core/tests/test_stdio_encoding.py`](#coreteststest_stdio_encodingpy)
@@ -2513,6 +2514,144 @@ def test_find_and_replace_over_rpc(testset, tmp_path)
 ```
 
 Find and replace over RPC.
+
+Calls: `test_rpc.Client`
+
+## core/tests/test_search_regex.py
+
+Regular-expression search, per-match replacements, CLI batches.
+
+Source: [core/tests/test_search_regex.py](../../../core/tests/test_search_regex.py)
+
+### `_expand`
+
+```python
+def _expand(pattern, template, original, case_sensitive=True)
+```
+
+Helper: expand a template for the first match.
+
+Calls: `pattern.compile_pattern`, `normalize.for_matching`, `pattern.expand`
+
+### `test_groups_come_from_the_original_text`
+
+```python
+def test_groups_come_from_the_original_text()
+```
+
+Groups are taken from the original text (full-width digits stay full-width).
+
+Calls: `_expand`
+
+### `test_full_width_pattern_characters_are_literals`
+
+```python
+def test_full_width_pattern_characters_are_literals()
+```
+
+Full-width brackets in a pattern are literals, not groups.
+
+Calls: `pattern.compile_pattern`, `normalize.for_matching`
+
+### `test_case_is_handled_by_the_flag`
+
+```python
+def test_case_is_handled_by_the_flag()
+```
+
+Case is handled by the IGNORECASE flag.
+
+Calls: `pattern.compile_pattern`
+
+### `test_bad_patterns_and_templates_are_refused`
+
+```python
+def test_bad_patterns_and_templates_are_refused(pattern, template)
+```
+
+Invalid patterns and templates raise PatternError.
+
+Calls: `pattern.compile_pattern`, `pattern.check_template`
+
+### `sess`
+
+```python
+def sess(request, testset, tmp_path)
+```
+
+Fixture.
+
+Calls: `edit_session.EditSession`
+
+### `test_regex_find_and_per_match_replace`
+
+```python
+def test_regex_find_and_per_match_replace(sess)
+```
+
+A regex find with a group template, replaced per match as one undo step.
+
+### `test_regex_without_replacement_and_empty_matches`
+
+```python
+def test_regex_without_replacement_and_empty_matches(sess)
+```
+
+Without a template, no replacement; empty matches are skipped.
+
+### `test_invalid_regex_and_mismatched_texts_are_refused`
+
+```python
+def test_invalid_regex_and_mismatched_texts_are_refused(sess)
+```
+
+Invalid patterns and a wrong number of texts are refused.
+
+### `run_cli`
+
+```python
+def run_cli(*args)
+```
+
+Run the CLI in a subprocess.
+
+### `test_cli_regex_find_and_edit`
+
+```python
+def test_cli_regex_find_and_edit(testset, tmp_path)
+```
+
+`find` and `edit` with `--regex`; an invalid pattern exits with 1.
+
+Calls: `run_cli`
+
+### `test_cli_batch_over_a_folder`
+
+```python
+def test_cli_batch_over_a_folder(testset, tmp_path)
+```
+
+A folder batch writes each PDF under its own name, never into the originals, and refuses colliding names.
+
+Calls: `run_cli`
+
+### `test_cli_batch_reports_files_without_a_match`
+
+```python
+def test_cli_batch_reports_files_without_a_match(testset, tmp_path)
+```
+
+Files without a match give exit status 2.
+
+Calls: `run_cli`
+
+### `test_regex_over_rpc`
+
+```python
+def test_regex_over_rpc(testset, tmp_path)
+```
+
+Regex find and per-match replace over JSON-RPC; an invalid pattern is an error.
 
 Calls: `test_rpc.Client`
 

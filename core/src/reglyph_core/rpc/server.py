@@ -522,9 +522,14 @@ class Server:
 
     def rpc_edit_find(self, p: P.FindParams, ctx: RequestContext):
         d, s = self._session(p.doc_id)
-        matches, truncated = s.find(p.query, p.case_sensitive, p.pages, cancelled=ctx.cancelled)
+        try:
+            matches, truncated = s.find(p.query, p.case_sensitive, p.pages, cancelled=ctx.cancelled,
+                                        regex=p.regex, replacement=p.replacement if p.regex else None)
+        except SessionError as e:
+            raise _failure(e) from e
         ctx.check()
-        return P.FindResult(matches=[P.FindMatch(selection=P.Selection(**_sel_dict(m.selection)), context=m.context)
+        return P.FindResult(matches=[P.FindMatch(selection=P.Selection(**_sel_dict(m.selection)), context=m.context,
+                                                 replacement=m.replacement)
                                      for m in matches], truncated=truncated)
 
     def rpc_edit_replace_all(self, p: P.ReplaceAllParams, ctx: RequestContext):
@@ -534,8 +539,11 @@ class Server:
                              "this document is digitally signed; editing invalidates the signature")
         if not p.dry_run and s.is_signed:
             s.signature_warning_acknowledged = True
-        results, rep = s.replace_all([_to_sel(x) for x in p.selections], p.text, p.layout, p.allow_overflow,
-                                     p.dry_run, p.preferred_font)
+        try:
+            results, rep = s.replace_all([_to_sel(x) for x in p.selections], p.text, p.layout, p.allow_overflow,
+                                         p.dry_run, p.preferred_font, texts=p.texts)
+        except SessionError as e:
+            raise _failure(e) from e
         keys = P.ReplaceOutcome.model_fields
         outs = [P.ReplaceOutcome(**{k: v for k, v in r.items() if k in keys}) for r in results]
         changes = None if p.dry_run else self._changes(d, s, rep.page_revs)
