@@ -98,6 +98,7 @@ Covers all 100 Python files in the repository: 959 functions and methods and 157
 | --- | --- |
 | [`core/src/reglyph_core/text/__init__.py`](workers-text.md#coresrcreglyph_coretext__init__py) | Empty package marker. |
 | [`core/src/reglyph_core/text/normalize.py`](workers-text.md#coresrcreglyph_coretextnormalizepy) | Search normalisation: one-to-one character mapping (non-breaking space, hyphen variants, full-width), positions unchanged; used for matching only, never changes stored content. |
+| [`core/src/reglyph_core/text/pattern.py`](workers-text.md#coresrcreglyph_coretextpatternpy) | Regular-expression search on normalised text; replacement templates filled from the original text. |
 | [`core/src/reglyph_core/text/numbers.py`](workers-text.md#coresrcreglyph_coretextnumberspy) | Number edit mode: keeps how the original number is written (thousands separators, decimals, currency, percent, negative style, full-width); never rounds silently. |
 | [`core/src/reglyph_core/text/script.py`](workers-text.md#coresrcreglyph_coretextscriptpy) | Tells whether text is Traditional or Simplified and flags characters of the other script as low confidence (with counterparts); never converts. |
 | [`core/src/reglyph_core/workers/__init__.py`](workers-text.md#coresrcreglyph_coreworkers__init__py) | Empty package marker. |

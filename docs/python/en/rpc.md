@@ -41,7 +41,7 @@ def _session(path: Path, args, work: Path)
 
 Create an `EditSession`; print a message and exit if the file is missing or cannot be opened.
 
-Calls: `edit_session.EditSession`, `_font_index`, `_fail`
+Calls: `_open`, `_fail`
 
 ### `_fail`
 
@@ -67,9 +67,9 @@ Calls: `_fail`
 def cmd_find(args) -> int
 ```
 
-`find` subcommand: open the document in a temporary folder, search, and list results with `[ ]`-marked context or as JSON.
+`find` subcommand: open the document in a temporary folder, search (`--regex` for a regular expression), and list results with `[ ]`-marked context or as JSON.
 
-Calls: `_session`, `_pages`
+Calls: `_session`, `_find`
 
 ### `cmd_edit`
 
@@ -77,9 +77,55 @@ Calls: `_session`, `_pages`
 def cmd_edit(args) -> int
 ```
 
-`edit` subcommand: refuse to overwrite the input, search, call `replace_all`; unless dry-run, save as a new file (optionally with an XMP record and a `.reglyph` project) and print a per-match report.
+`edit` subcommand. One file: edit it into `-o`. Several files or a folder (its PDFs): a batch into the folder `-o`, each output under its input's name; duplicate names and a `--project` are refused, a failed file does not stop the others, and the exit status is the worst one. Prints a per-match report or JSON.
 
-Calls: `_fail`, `_session`, `_pages`
+Calls: `_inputs`, `_edit_one`, `_print_report`, `_fail`
+
+### `_open`
+
+```python
+def _open(path: Path, args, work: Path)
+```
+
+Open an `EditSession`; return it with `None`, or `None` with the reason it could not be opened.
+
+Calls: `edit_session.EditSession`, `_font_index`
+
+### `_find`
+
+```python
+def _find(s, args, query: str, replacement: str | None=None)
+```
+
+Search with the command's options (`--regex`, `--case-sensitive`, `--page`); exit with a message for an invalid pattern.
+
+Calls: `_pages`, `_fail`
+
+### `_inputs`
+
+```python
+def _inputs(args) -> tuple[list[Path], bool]
+```
+
+The files to edit (a folder: the PDFs directly in it) and whether this is a batch.
+
+### `_edit_one`
+
+```python
+def _edit_one(src: Path, out: Path, args, project: Path | None) -> tuple[dict, int]
+```
+
+Edit one file: refuse to overwrite the input, search, call `replace_all` (per-match texts with `--regex`); unless dry-run, save as a new file (optionally with an XMP record and a `.reglyph` project). Returns its report and exit status.
+
+Calls: `_open`, `_find`
+
+### `_print_report`
+
+```python
+def _print_report(r: dict, args, prefix: str='') -> None
+```
+
+Print one file's per-match lines and summary (prefixed with the file name in a batch).
 
 ### `cmd_info`
 

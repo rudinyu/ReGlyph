@@ -423,20 +423,20 @@ Pages a command affects.
 #### `EditSession.find`
 
 ```python
-def find(self, query: str, case_sensitive: bool=False, pages: list[int] | None=None, limit: int=2000, cancelled=None) -> tuple[list[Match], bool]
+def find(self, query: str, case_sensitive: bool=False, pages: list[int] | None=None, limit: int=2000, cancelled=None, regex: bool=False, replacement: str | None=None) -> tuple[list[Match], bool]
 ```
 
-Search native text page by page (normalised, within one text operator), at most 2000 hits, cancellable.
+Search native text page by page (normalised, within one text operator), at most 2000 hits, cancellable. With `regex`, the query is a regular expression (empty matches skipped) and a `replacement` template is expanded per match into `Match.replacement`; an invalid pattern or template raises `invalid_params`.
 
-Calls: `normalize.for_matching`, `self._open`, `Selection`, `self._rect_to_user`, `Match`
+Calls: `normalize.for_matching`, `pattern.compile_pattern`, `pattern.check_template`, `pattern.expand`, `self._open`, `Selection`, `self._rect_to_user`, `Match`
 
 #### `EditSession.replace_all`
 
 ```python
-def replace_all(self, selections: list[Selection], new_text: str, layout: str | None=None, allow_overflow: bool=False, dry_run: bool=False, preferred_font: str | None=None) -> tuple[list[dict], ApplyReport]
+def replace_all(self, selections: list[Selection], new_text: str, layout: str | None=None, allow_overflow: bool=False, dry_run: bool=False, preferred_font: str | None=None, texts: list[str] | None=None) -> tuple[list[dict], ApplyReport]
 ```
 
-Batch replace: dry-run each first; when applying, those that pass form one undo step.
+Batch replace: dry-run each first; when applying, those that pass form one undo step. `texts` gives each selection its own new text (a regex replacement).
 
 Calls: `self._open`, `editor.Layout`, `editor.Anchor`, `self._outcome_dict`, `ApplyReport`, `EditRecord`, `_now`, `_Cmd`, `self._do`, `self._replay`
 

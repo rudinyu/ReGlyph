@@ -5,6 +5,7 @@
 - [`core/src/reglyph_core/text/__init__.py`](#coresrcreglyph_coretext__init__py)
 - [`core/src/reglyph_core/text/normalize.py`](#coresrcreglyph_coretextnormalizepy)
 - [`core/src/reglyph_core/text/numbers.py`](#coresrcreglyph_coretextnumberspy)
+- [`core/src/reglyph_core/text/pattern.py`](#coresrcreglyph_coretextpatternpy)
 - [`core/src/reglyph_core/text/script.py`](#coresrcreglyph_coretextscriptpy)
 - [`core/src/reglyph_core/workers/__init__.py`](#coresrcreglyph_coreworkers__init__py)
 - [`core/src/reglyph_core/workers/ocr.py`](#coresrcreglyph_coreworkersocrpy)
@@ -86,6 +87,52 @@ def reformat(original: str, typed: str) -> str | None
 Rewrite the input in the original style; None if either is not a number.
 
 Calls: `parse_format`, `parse_input`, `apply_format`
+
+## core/src/reglyph_core/text/pattern.py
+
+Regular-expression search and replacement templates: a pattern is matched on the normalised text (full-width brackets in the pattern are literals, not groups); `\1`, `\g<n>`, `\g<name>` in a replacement are filled from the original text.
+
+Source: [core/src/reglyph_core/text/pattern.py](../../../core/src/reglyph_core/text/pattern.py)
+
+### `class PatternError`
+
+The pattern or the replacement template is not valid.
+
+### `compile_pattern`
+
+```python
+def compile_pattern(query: str, case_sensitive: bool) -> re.Pattern
+```
+
+Compile a pattern for normalised text; characters that normalise to something else become escaped literals. Raises `PatternError`.
+
+### `check_template`
+
+```python
+def check_template(template: str, rx: re.Pattern) -> None
+```
+
+Raise `PatternError` if the template names a group the pattern does not have, or has a stray backslash.
+
+Calls: `_parts`
+
+### `_parts`
+
+```python
+def _parts(template: str, rx: re.Pattern) -> list[str | int]
+```
+
+Split a template into literal text and group numbers.
+
+### `expand`
+
+```python
+def expand(template: str, m: re.Match, original: str) -> str
+```
+
+The replacement for one match, groups sliced from the original text (an unmatched group is empty).
+
+Calls: `_parts`
 
 ## core/src/reglyph_core/text/script.py
 

@@ -41,7 +41,7 @@ def _session(path: Path, args, work: Path)
 
 建立 `EditSession`；開檔失敗或檔案不存在時印出訊息並結束程式。
 
-呼叫：`edit_session.EditSession`、`_font_index`、`_fail`
+呼叫：`_open`、`_fail`
 
 ### `_fail`
 
@@ -67,9 +67,9 @@ def _pages(args, s) -> list[int] | None
 def cmd_find(args) -> int
 ```
 
-`find` 子命令：在暫存目錄開文件、搜尋文字，以含 `[ ]` 標記的上下文或 JSON 列出結果。
+`find` 子命令：在暫存目錄開文件、搜尋文字（`--regex` 為規則運算式），以含 `[ ]` 標記的上下文或 JSON 列出結果。
 
-呼叫：`_session`、`_pages`
+呼叫：`_session`、`_find`
 
 ### `cmd_edit`
 
@@ -77,9 +77,55 @@ def cmd_find(args) -> int
 def cmd_edit(args) -> int
 ```
 
-`edit` 子命令：拒絕覆寫原檔，搜尋後呼叫 `replace_all`；非 dry-run 時另存新檔（可附 XMP 紀錄與 `.reglyph` 專案），最後輸出逐筆報告。
+`edit` 子命令。單一檔案：改好後寫到 `-o`。多個檔案或資料夾（其中的 PDF）：批次寫到資料夾 `-o`，每個輸出沿用輸入的檔名；檔名重複與 `--project` 會被拒絕，一個檔案失敗不影響其他檔案，結束碼取最差的一個。輸出逐筆報告或 JSON。
 
-呼叫：`_fail`、`_session`、`_pages`
+呼叫：`_inputs`、`_edit_one`、`_print_report`、`_fail`
+
+### `_open`
+
+```python
+def _open(path: Path, args, work: Path)
+```
+
+開啟 `EditSession`；成功回傳它與 `None`，失敗回傳 `None` 與原因。
+
+呼叫：`edit_session.EditSession`、`_font_index`
+
+### `_find`
+
+```python
+def _find(s, args, query: str, replacement: str | None=None)
+```
+
+依命令的選項搜尋（`--regex`、`--case-sensitive`、`--page`）；樣式無效時印出訊息並結束。
+
+呼叫：`_pages`、`_fail`
+
+### `_inputs`
+
+```python
+def _inputs(args) -> tuple[list[Path], bool]
+```
+
+要修改的檔案（資料夾：直接在其中的 PDF），以及是否為批次。
+
+### `_edit_one`
+
+```python
+def _edit_one(src: Path, out: Path, args, project: Path | None) -> tuple[dict, int]
+```
+
+修改一個檔案：拒絕覆寫原檔，搜尋後呼叫 `replace_all`（`--regex` 時每處各有新文字）；非 dry-run 時另存新檔（可附 XMP 紀錄與 `.reglyph` 專案）。回傳該檔的報告與結束碼。
+
+呼叫：`_open`、`_find`
+
+### `_print_report`
+
+```python
+def _print_report(r: dict, args, prefix: str='') -> None
+```
+
+印出一個檔案的逐筆結果與總結（批次時前面加檔名）。
 
 ### `cmd_info`
 

@@ -24,6 +24,7 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
   const [query, setQuery] = useState("");
   const [replacement, setReplacement] = useState("");
   const [caseSensitive, setCaseSensitive] = useState(false);
+  const [regex, setRegex] = useState(false);
   const [thisPage, setThisPage] = useState(false);
   const [matches, setMatches] = useState<FindMatch[] | null>(null);
   const [truncated, setTruncated] = useState(false);
@@ -35,15 +36,25 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
   useEffect(() => { input.current?.focus(); }, []);
   useEffect(() => () => onMatches([]), []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A regex search expands the replacement per match in the core (Python's
+  // regex syntax, groups taken from the original text), so the matches are
+  // read again with the replacement as it is now.
+  async function search(withReplacement: boolean): Promise<FindMatch[]> {
+    const r = await call("edit.find", { doc_id: info.doc_id, query, case_sensitive: caseSensitive,
+                                        pages: thisPage ? [page] : null, regex,
+                                        replacement: regex && withReplacement ? replacement : null });
+    setMatches(r.matches); setTruncated(r.truncated); onMatches(r.matches);
+    return r.matches;
+  }
+
   async function find() {
     if (!query) return;
     setBusy(true); setChecks(null); setNote("");
     try {
-      const r = await call("edit.find", { doc_id: info.doc_id, query, case_sensitive: caseSensitive,
-                                          pages: thisPage ? [page] : null });
-      setMatches(r.matches); setTruncated(r.truncated); onMatches(r.matches);
-      if (r.matches.length) onGoTo(r.matches[0].selection.page);
+      const found = await search(regex && replacement !== "");
+      if (found.length) onGoTo(found[0].selection.page);
     } catch (e) {
+      setMatches(null); onMatches([]);
       setNote(e instanceof Error ? e.message : String(e));
     } finally { setBusy(false); }
   }
@@ -52,14 +63,18 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
     if (!matches?.length) return;
     setBusy(true);
     try {
-      const r = await call("edit.replace_all", { doc_id: info.doc_id, selections: matches.map((m) => m.selection),
-                                                 text: replacement, dry_run: dry, acknowledge_signature: acknowledge,
+      const current = regex ? await search(true) : matches;
+      if (!current.length) return;
+      const r = await call("edit.replace_all", { doc_id: info.doc_id, selections: current.map((m) => m.selection),
+                                                 text: replacement,
+                                                 texts: regex ? current.map((m) => m.replacement ?? replacement) : null,
+                                                 dry_run: dry, acknowledge_signature: acknowledge,
                                                  preferred_font: selectedFont });
       setChecks(r.results);
       if (!dry && r.changes) {
         const n = r.results.filter((x) => x.edit_id).length;
         onApplied(r.changes);
-        setNote(t("replacedN", { n, total: matches.length }));
+        setNote(t("replacedN", { n, total: current.length }));
         setMatches(null); setChecks(null); onMatches([]);
       }
     } catch (e) {
@@ -99,6 +114,10 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
           {" "}{t("caseSensitive")}</label>
         <label><input type="checkbox" checked={thisPage} onChange={(e) => setThisPage(e.target.checked)} />
           {" "}{t("thisPageOnly")}</label>
+        <label><input type="checkbox" checked={regex}
+          onChange={(e) => { setRegex(e.target.checked); setMatches(null); setChecks(null); onMatches([]); }} />
+          {" "}{t("regex")}</label>
+        {regex && <p className="muted">{t("regexHint")}</p>}
         <div className="row">
           <button onClick={() => void find()} disabled={!query || busy}>{t("find")}</button>
           <button onClick={() => void replaceAll(true)} disabled={!matches?.length || busy}>{t("checkAll")}</button>
@@ -122,6 +141,7 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
                   <button className="link" onClick={() => onGoTo(s.page)}>{t("pageN", { n: s.page + 1 })}</button>
                   <span className="ctx">{m.context.slice(Math.max(0, s.start - 12), s.start)}
                     <mark>{m.context.slice(s.start, s.end)}</mark>{m.context.slice(s.end, s.end + 12)}</span>
+                  {regex && m.replacement != null && <span className="ctx">→ {m.replacement}</span>}
                   {c && <span className={`badge ${c.status === "ok" ? "ok" : "warn"}`}
                     title={c.detail}>{t(`status_${c.status}` as const)}</span>}
                 </li>

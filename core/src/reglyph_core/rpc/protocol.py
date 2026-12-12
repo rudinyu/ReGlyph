@@ -279,11 +279,14 @@ class FindParams(Model):
     query: str = Field(min_length=1)
     case_sensitive: bool = False
     pages: list[int] | None = Field(None, description="0-based pages; None = whole document")
+    regex: bool = Field(False, description="query is a regular expression (matched on normalised text)")
+    replacement: str | None = Field(None, description="with regex: a template (\\1, \\g<name>) expanded per match")
 
 
 class FindMatch(Model):
     selection: Selection
     context: str
+    replacement: str | None = Field(None, description="the replacement template expanded for this match")
 
 
 class FindResult(Model):
@@ -295,6 +298,7 @@ class ReplaceAllParams(Model):
     doc_id: str
     selections: list[Selection]
     text: str
+    texts: list[str] | None = Field(None, description="one new text per selection (regex replacement); overrides text")
     layout: LayoutName | None = None
     allow_overflow: bool = False
     dry_run: bool = True

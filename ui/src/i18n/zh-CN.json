@@ -111,6 +111,8 @@
  "replacePlaceholder": "替换为",
  "caseSensitive": "区分大小写",
  "thisPageOnly": "只找这一页",
+ "regex": "正则表达式",
+ "regexHint": "替换文字中可用 \\1 或 \\g<名称> 插入分组。",
  "find": "查找",
  "checkAll": "全部检查",
  "replaceAllN": "替换 {n} 处",

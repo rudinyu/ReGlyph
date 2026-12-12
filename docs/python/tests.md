@@ -28,6 +28,7 @@
 - [`core/tests/test_rpc.py`](#coreteststest_rpcpy)
 - [`core/tests/test_script.py`](#coreteststest_scriptpy)
 - [`core/tests/test_search_phase7.py`](#coreteststest_search_phase7py)
+- [`core/tests/test_search_regex.py`](#coreteststest_search_regexpy)
 - [`core/tests/test_session_safety.py`](#coreteststest_session_safetypy)
 - [`core/tests/test_spike_a_edit.py`](#coreteststest_spike_a_editpy)
 - [`core/tests/test_stdio_encoding.py`](#coreteststest_stdio_encodingpy)
@@ -2513,6 +2514,144 @@ def test_find_and_replace_over_rpc(testset, tmp_path)
 ```
 
 RPC 搜尋取代。
+
+呼叫：`test_rpc.Client`
+
+## core/tests/test_search_regex.py
+
+規則運算式搜尋、逐處取代、命令列批次。
+
+原始碼：[core/tests/test_search_regex.py](../../core/tests/test_search_regex.py)
+
+### `_expand`
+
+```python
+def _expand(pattern, template, original, case_sensitive=True)
+```
+
+輔助：展開第一處符合的範本。
+
+呼叫：`pattern.compile_pattern`、`normalize.for_matching`、`pattern.expand`
+
+### `test_groups_come_from_the_original_text`
+
+```python
+def test_groups_come_from_the_original_text()
+```
+
+群組取自原始文字（全形數字維持全形）。
+
+呼叫：`_expand`
+
+### `test_full_width_pattern_characters_are_literals`
+
+```python
+def test_full_width_pattern_characters_are_literals()
+```
+
+樣式中的全形括號是字面字元，不是群組。
+
+呼叫：`pattern.compile_pattern`、`normalize.for_matching`
+
+### `test_case_is_handled_by_the_flag`
+
+```python
+def test_case_is_handled_by_the_flag()
+```
+
+大小寫由 IGNORECASE 旗標處理。
+
+呼叫：`pattern.compile_pattern`
+
+### `test_bad_patterns_and_templates_are_refused`
+
+```python
+def test_bad_patterns_and_templates_are_refused(pattern, template)
+```
+
+無效的樣式與範本丟出 PatternError。
+
+呼叫：`pattern.compile_pattern`、`pattern.check_template`
+
+### `sess`
+
+```python
+def sess(request, testset, tmp_path)
+```
+
+測試夾具。
+
+呼叫：`edit_session.EditSession`
+
+### `test_regex_find_and_per_match_replace`
+
+```python
+def test_regex_find_and_per_match_replace(sess)
+```
+
+以群組範本做規則運算式搜尋，逐處取代並併成一個復原步驟。
+
+### `test_regex_without_replacement_and_empty_matches`
+
+```python
+def test_regex_without_replacement_and_empty_matches(sess)
+```
+
+沒有範本時沒有取代文字；略過長度為零的符合。
+
+### `test_invalid_regex_and_mismatched_texts_are_refused`
+
+```python
+def test_invalid_regex_and_mismatched_texts_are_refused(sess)
+```
+
+無效樣式與數量不符的 texts 會被拒絕。
+
+### `run_cli`
+
+```python
+def run_cli(*args)
+```
+
+以子行程執行命令列。
+
+### `test_cli_regex_find_and_edit`
+
+```python
+def test_cli_regex_find_and_edit(testset, tmp_path)
+```
+
+`--regex` 的 `find` 與 `edit`；無效樣式結束碼為 1。
+
+呼叫：`run_cli`
+
+### `test_cli_batch_over_a_folder`
+
+```python
+def test_cli_batch_over_a_folder(testset, tmp_path)
+```
+
+資料夾批次以原檔名寫出每個 PDF，絕不寫回原檔，並拒絕重複的檔名。
+
+呼叫：`run_cli`
+
+### `test_cli_batch_reports_files_without_a_match`
+
+```python
+def test_cli_batch_reports_files_without_a_match(testset, tmp_path)
+```
+
+找不到的檔案使結束碼為 2。
+
+呼叫：`run_cli`
+
+### `test_regex_over_rpc`
+
+```python
+def test_regex_over_rpc(testset, tmp_path)
+```
+
+經 JSON-RPC 做規則運算式搜尋與逐處取代；無效樣式回傳錯誤。
 
 呼叫：`test_rpc.Client`
 

@@ -111,6 +111,8 @@
  "replacePlaceholder": "Replace with",
  "caseSensitive": "Match case",
  "thisPageOnly": "This page only",
+ "regex": "Regular expression",
+ "regexHint": "In the replacement, \\1 or \\g<name> inserts a group.",
  "find": "Find",
  "checkAll": "Check all",
  "replaceAllN": "Replace {n}",
