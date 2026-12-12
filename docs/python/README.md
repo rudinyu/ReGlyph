@@ -41,6 +41,7 @@
 | 檔案 | 用途 |
 | --- | --- |
 | [`core/src/reglyph_core/session/__init__.py`](session.md#coresrcreglyph_coresession__init__py) | 空的套件標記。 |
+| [`core/src/reglyph_core/session/verify.py`](session.md#coresrcreglyph_coresessionverifypy) | 比對另存的檔案與原檔：修改的行以外的改變，以及沒有照修改改變的文字。 |
 | [`core/src/reglyph_core/session/edit_session.py`](session.md#coresrcreglyph_coresessionedit_sessionpy) | `EditSession` 是介面做編輯的唯一入口。狀態是「原始文件＋有序的編輯紀錄」：任何變動都先把受影響頁面還原成原始內容，再依序重放已啟用的編輯，所以結果與操作路徑無關。原始檔永不寫入；渲染行程讀工作副本，頁面版本號告訴介面哪些圖磚要重抓。 |
 | [`core/src/reglyph_core/session/xmp.py`](session.md#coresrcreglyph_coresessionxmppy) | 匯出檔的 XMP 編輯紀錄：只記版本、編輯次數與時間，不含文件內容；使用自有命名空間。 |
 

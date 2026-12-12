@@ -4,6 +4,7 @@
 
 - [`core/src/reglyph_core/session/__init__.py`](#coresrcreglyph_coresession__init__py)
 - [`core/src/reglyph_core/session/edit_session.py`](#coresrcreglyph_coresessionedit_sessionpy)
+- [`core/src/reglyph_core/session/verify.py`](#coresrcreglyph_coresessionverifypy)
 - [`core/src/reglyph_core/session/xmp.py`](#coresrcreglyph_coresessionxmppy)
 
 ## core/src/reglyph_core/session/__init__.py
@@ -546,6 +547,16 @@ def save_as(self, out: Path, xmp: bool=True) -> dict
 
 呼叫：`SessionError`、`self._save_image_as`、`self._open`、`self.is_signed`、`editor.PdfEditor`、`self._fallbacks`、`self._apply_records`、`xmp.add_edit_record`、`_now`、`self.discard_recovery`
 
+#### `EditSession.verify_saved`
+
+```python
+def verify_saved(self, saved: Path, cancelled=None) -> dict
+```
+
+比對 `save_as` 寫出的檔案與原檔：各個已套用修改的運算子（或影像那一行的四邊形）決定所在行，PDF 文字修改另做文字檢查；回傳的矩形為使用者空間座標。
+
+呼叫：`verify.Band`、`verify.TextCheck`、`verify.compare`、`self._open`、`self.page_image`、`self._rect_to_user`
+
 #### `EditSession._save_image_as`
 
 ```python
@@ -593,6 +604,68 @@ def load_records(self, records: list[EditRecord], acknowledged: bool=False) -> A
 以專案紀錄取代目前狀態並重放。
 
 呼叫：`self._open`、`self._replay`、`ApplyReport`
+
+## core/src/reglyph_core/session/verify.py
+
+比對另存的檔案與原檔：渲染兩個檔案的每一頁，回報已套用修改所在的行以外的改變；PDF 文字的修改則檢查舊文字可擷取的次數變少、新文字可擷取的次數符合寫入的數量。
+
+原始碼：[core/src/reglyph_core/session/verify.py](../../core/src/reglyph_core/session/verify.py)
+
+### `class Band`
+
+一處修改所在的行（未旋轉 MuPDF 頁面座標的 y 範圍）。
+
+#### `Band.covers`
+
+```python
+def covers(self, r: tuple[float, float, float, float]) -> bool
+```
+
+改變的區塊是否落在這幾行上（上下各容許四分之一行高）。
+
+### `class TextCheck`
+
+一處要檢查的 PDF 文字修改：頁碼、舊文字與新文字。
+
+### `class Report`
+
+結果：頁數、有改變的頁、修改以外的改變、文字問題、沒有比對像素的原因、是否取消；沒有可回報的事時 `ok`。
+
+### `_render`
+
+```python
+def _render(page: pymupdf.Page, zoom: float) -> np.ndarray
+```
+
+以指定倍率把一頁渲染成灰階。
+
+### `changed_boxes`
+
+```python
+def changed_boxes(a: pymupdf.Page, b: pymupdf.Page) -> list[tuple[float, float, float, float]]
+```
+
+兩次渲染不同的區塊（第一頁的未旋轉 MuPDF 頁面座標）；第二頁渲染成相同的像素大小。
+
+呼叫：`_render`
+
+### `_count`
+
+```python
+def _count(page: pymupdf.Page, s: str) -> int
+```
+
+一段文字在頁面擷取文字中出現的次數。
+
+### `compare`
+
+```python
+def compare(original: Path, saved: Path, bands: list[Band]=(), texts: list[TextCheck]=(), cancelled=None) -> Report
+```
+
+逐頁比對兩個檔案：頁數與形狀、給定行以外的改變區塊，以及文字檢查。讀不回來的另存檔會被回報，不會猜測。
+
+呼叫：`Report`、`changed_boxes`、`_count`
 
 ## core/src/reglyph_core/session/xmp.py
 

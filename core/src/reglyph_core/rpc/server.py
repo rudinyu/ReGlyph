@@ -571,6 +571,15 @@ class Server:
         except SessionError as e:
             raise _failure(e) from e
 
+    def rpc_session_verify(self, p: P.VerifyParams, ctx: RequestContext):
+        d, s = self._session(p.doc_id)
+        target = Path(p.path).expanduser()
+        if not target.is_file():
+            raise RpcFailure(ErrorCode.NOT_FOUND, f"no saved copy at {target.name}")
+        r = s.verify_saved(target, cancelled=ctx.cancelled)
+        ctx.check()
+        return P.VerifyResult(**r)
+
     def rpc_project_save(self, p: P.ProjectSaveParams, ctx: RequestContext):
         d, s = self._session(p.doc_id)
         return P.PathResult(path=s.save_project(Path(p.path)))

@@ -32,6 +32,21 @@ type Opening = { name: string; pct: number | null; abort: AbortController } | nu
 
 const baseName = (p: string) => p.split(/[\\/]/).pop() || p;
 
+/** Compare a saved copy with the original; a short verdict for the save banner. */
+async function verifySaved(docId: string, path: string): Promise<{ ok: boolean; text: string }> {
+  const pages = (ns: number[]) => [...new Set(ns)].sort((x, y) => x - y).map((n) => n + 1).join(", ");
+  try {
+    const v = await call("session.verify", { doc_id: docId, path });
+    if (v.mismatch) return { ok: false, text: t("verifyMismatch", { why: v.mismatch }) };
+    const parts: string[] = [];
+    if (v.outside.length) parts.push(t("verifyOutside", { pages: pages(v.outside.map((o) => o.page)) }));
+    if (v.text.length) parts.push(t("verifyText", { pages: pages(v.text.map((x) => x.page)) }));
+    return v.ok ? { ok: true, text: t("verifyOk") } : { ok: false, text: parts.join(" ") || t("verifyFailed") };
+  } catch {
+    return { ok: false, text: t("verifyFailed") };
+  }
+}
+
 function describe(e: unknown, name: string): string {
   if (e instanceof RpcError) {
     if (e.code === ErrorCode.NOT_FOUND) return t("errNotFound", { name });
@@ -253,6 +268,9 @@ export function App() {
       const msg = t("savedTo", { n: r.edits, path: baseName(r.path) }) +
         (r.conflicts.length ? " " + t("savedConflicts", { n: r.conflicts.length }) : "");
       setBanner({ kind: r.conflicts.length ? "error" : "info", text: msg });
+      // Read the written file back and compare it with the original.
+      const check = await verifySaved(d.doc_id, r.path);
+      setBanner({ kind: r.conflicts.length || !check.ok ? "error" : "info", text: `${msg} ${check.text}` });
     } catch (e) {
       setBanner({ kind: "error", text: describe(e, d.name) });
     }
