@@ -219,6 +219,12 @@ class EditSession:
         self.editor = PdfEditor(self.doc, self._fallbacks(self.doc))
         self.records: list[EditRecord] = []
         self.statuses: dict[str, str] = {}
+        # PDF text edits: the area each one changed when last applied (old and new
+        # glyphs, MuPDF page space), for checking a saved copy
+        self.areas: dict[str, tuple[float, float, float, float]] = {}
+        # what a saved copy should show, taken when it was written (path -> plan),
+        # so an edit or undo after the save does not change the check
+        self._save_plans: dict[str, tuple[list, list, int]] = {}
         self._undo: list[_Cmd] = []
         self._redo: list[_Cmd] = []
         self.page_rev: dict[int, int] = {}
@@ -615,57 +621,74 @@ class EditSession:
         matches of no characters are skipped. A ``replacement`` template is then
         expanded for each match (``Match.replacement``), its groups taken from
         the original text. An invalid pattern or template raises SessionError
-        ``invalid_params``."""
+        ``invalid_params``, and so does a pattern that runs longer than
+        ``regex_worker.TIMEOUT_S`` (the search runs in a child process)."""
         from ..document.pdf.editor import SUBSET_TAG
+        from ..text import regex_worker
         from ..text.normalize import for_matching
-        from ..text.pattern import PatternError, check_template, compile_pattern, expand
+        from ..text.pattern import PatternError, check_template, compile_pattern, expand_spans
 
-        if self.is_image or not query:
+        if not query:
             return [], False
-        if regex:
+        if regex:  # checked first, so an image document reports a bad pattern too
             try:
                 rx = compile_pattern(query, case_sensitive)
                 if replacement is not None:
                     check_template(replacement, rx)
             except PatternError as e:
                 raise SessionError("invalid_params", str(e)) from None
-        else:
-            q = for_matching(query, case_sensitive)
-
-        def spans(text: str):
-            if regex:
-                for mt in rx.finditer(for_matching(text, True)):
-                    if mt.end() > mt.start():
-                        yield mt.start(), mt.end(), expand(replacement, mt, text) if replacement is not None else None
-                return
-            norm = for_matching(text, case_sensitive)
-            i = norm.find(q)
-            while i >= 0:
-                yield i, i + len(q), None
-                i = norm.find(q, i + max(1, len(q)))
+        if self.is_image:
+            return [], False
+        q = None if regex else for_matching(query, case_sensitive)
 
         out: list[Match] = []
         with self._open():
+            # the operators to search, in page order: (page, model, op, its text)
+            todo = []
             for pno in (pages if pages is not None else range(self.doc.page_count)):
                 if cancelled and cancelled():
                     break
                 m = self.editor.page_model(pno)
                 if m.problem:
                     continue
-                for op in m.ops:
-                    text = self.editor.op_text(pno, op.ordinal)
-                    for a, b, new in spans(text):
-                        glyphs = m.by_op[op.ordinal][a:b]
-                        rect = (min(g.bbox[0] for g in glyphs), min(g.bbox[1] for g in glyphs),
-                                max(g.bbox[2] for g in glyphs), max(g.bbox[3] for g in glyphs))
-                        codec = self.editor.codec_for(pno, op)
-                        sel = Selection(pno, op.ordinal, a, b, text[a:b], "text",
-                                        self._rect_to_user(pno, rect), SUBSET_TAG.sub("", codec.base_font),
-                                        op.state.size, codec.program_kind != "", True)
-                        out.append(Match(sel, text, new))
-                        if len(out) >= limit:
-                            return out, True
-        return out, False
+                todo += [(pno, m, op, self.editor.op_text(pno, op.ordinal)) for op in m.ops]
+            if regex:
+                # in a child process with a time limit: a pattern that backtracks
+                # without end must not freeze the core
+                try:
+                    found, truncated = regex_worker.search(
+                        rx.pattern, rx.flags, [for_matching(t, True) for *_, t in todo], limit, cancelled=cancelled)
+                except regex_worker.RegexTimeout:
+                    raise SessionError("invalid_params", "the regular expression takes too long on this document; "
+                                       "make it more specific") from None
+                except regex_worker.RegexCancelled:
+                    return [], False
+                except ValueError as e:
+                    raise SessionError("invalid_params", f"invalid regular expression: {e}") from None
+                hits = [(i, spans[0][0], spans[0][1],
+                         expand_spans(replacement, rx, spans, todo[i][3]) if replacement is not None else None)
+                        for i, spans in found]
+            else:
+                hits, truncated = [], False
+                for i, (*_, text) in enumerate(todo):
+                    norm = for_matching(text, case_sensitive)
+                    k = norm.find(q)
+                    while k >= 0:
+                        hits.append((i, k, k + len(q), None))
+                        k = norm.find(q, k + max(1, len(q)))
+            for i, a, b, new in hits:
+                pno, m, op, text = todo[i]
+                glyphs = m.by_op[op.ordinal][a:b]
+                rect = (min(g.bbox[0] for g in glyphs), min(g.bbox[1] for g in glyphs),
+                        max(g.bbox[2] for g in glyphs), max(g.bbox[3] for g in glyphs))
+                codec = self.editor.codec_for(pno, op)
+                sel = Selection(pno, op.ordinal, a, b, text[a:b], "text",
+                                self._rect_to_user(pno, rect), SUBSET_TAG.sub("", codec.base_font),
+                                op.state.size, codec.program_kind != "", True)
+                out.append(Match(sel, text, new))
+                if len(out) >= limit:
+                    return out, True
+        return out, truncated
 
     def replace_all(self, selections: list[Selection], new_text: str, layout: str | None = None,
                     allow_overflow: bool = False, dry_run: bool = False,
@@ -763,6 +786,11 @@ class EditSession:
                     o = editor.replace(r.anchor, r.new_text, Layout(r.layout), allow_overflow=True,
                                        preferred_font=r.preferred_font)
                     statuses[r.id] = o.status.value
+                    if editor is self.editor:
+                        if o.status == EditStatus.OK and o.rect_mu:
+                            self.areas[r.id] = tuple(o.rect_mu)
+                        else:
+                            self.areas.pop(r.id, None)
             if im is not None and has_raster and not self.is_image:
                 raster.write_back(editor.doc, pno, im)
         return statuses
@@ -898,6 +926,8 @@ class EditSession:
                 plain.unlink(missing_ok=True)
                 incremental = False
         os.replace(tmp, out)
+        with self._open():
+            self._save_plans[str(out)] = self._verify_plan()
         self.discard_recovery()  # the edits are safe in the exported file now
         conflicts = [r.id for r in enabled if statuses.get(r.id) not in (None, "ok")]
         return {"path": str(out), "edits": len(enabled) - len(conflicts), "conflicts": conflicts,
@@ -905,30 +935,48 @@ class EditSession:
                 "incremental": incremental, "xmp": xmp, "is_signed": self.is_signed,
                 "ms": round((time.perf_counter() - t0) * 1000, 1)}
 
-    def verify_saved(self, saved: Path, cancelled=None) -> dict:
-        """Compare a file written by ``save_as`` with the original (``session.verify``):
-        changes outside the rows of the applied edits, and edited PDF text whose
-        old form is still extractable or whose new form is not. Rectangles are
-        in user space."""
-        from .verify import Band, TextCheck, compare
+    def _verify_plan(self) -> tuple[list, list, int]:
+        """What a copy written now should show (call with the document lock held):
+        the areas of the applied edits, the text checks of PDF text edits, and
+        how many edits were applied."""
+        from .verify import Band, TextCheck
 
         applied = [r for r in self.records if r.enabled and self.statuses.get(r.id, "ok") == "ok"]
         bands, texts = [], []
+        for r in applied:
+            if r.engine == "raster" and r.raster:
+                to_page = self.page_image(r.page).to_page
+                pts = [pymupdf.Point(*pt) * to_page for pt in r.raster["quad"]]
+                bands.append(Band(r.page, min(p.x for p in pts), min(p.y for p in pts),
+                                  max(p.x for p in pts), max(p.y for p in pts)))
+            elif not self.is_image:
+                area = self.areas.get(r.id)
+                if area:
+                    bands.append(Band(r.page, *area))
+                texts.append(TextCheck(r.page, r.old_text, r.new_text))
+        return bands, texts, len(applied)
+
+    def verify_saved(self, saved: Path, cancelled=None) -> dict:
+        """Compare a file written by ``save_as`` with the original (``session.verify``):
+        changes outside the areas of the applied edits, and edited PDF text whose
+        old form is still extractable or whose new form is not. The edits are
+        those applied when the copy was written. Rectangles are in user space.
+
+        The document lock is held only to read the edits and convert the
+        result: rendering both files can take a while, and the document stays
+        usable meanwhile."""
+        from .verify import compare
+
+        target = Path(saved).expanduser().resolve()
         with self._open():
-            for r in applied:
-                if r.engine == "raster" and r.raster:
-                    to_page = self.page_image(r.page).to_page
-                    ys = [(pymupdf.Point(*pt) * to_page).y for pt in r.raster["quad"]]
-                    bands.append(Band(r.page, min(ys), max(ys)))
-                elif not self.is_image:
-                    glyphs = self.editor.page_model(r.page).by_op.get(r.op, [])
-                    if glyphs:
-                        bands.append(Band(r.page, min(g.bbox[1] for g in glyphs), max(g.bbox[3] for g in glyphs)))
-                    texts.append(TextCheck(r.page, r.old_text, r.new_text))
-            rep = compare(self.source, Path(saved).expanduser().resolve(), bands, texts, cancelled)
+            plan = self._save_plans.get(str(target)) or self._verify_plan()
+        bands, texts, n = plan
+        rep = compare(self.source, target, bands, texts, cancelled)
+        with self._open():
             outside = [{"page": o["page"], "rect": self._rect_to_user(o["page"], o["rect"])} for o in rep.outside]
         return {"ok": rep.ok, "pages": rep.pages, "changed_pages": rep.changed_pages, "outside": outside,
-                "text": rep.text, "mismatch": rep.mismatch, "cancelled": rep.cancelled}
+                "text": rep.text, "mismatch": rep.mismatch, "unchecked": rep.unchecked,
+                "cancelled": rep.cancelled, "edits": n}
 
     def _save_image_as(self, out: Path, tmp: Path, enabled, xmp: bool, t0: float) -> dict:
         """Image documents: PNG / JPEG (with the original dpi), TIFF / WebP / BMP, or PDF."""
@@ -957,6 +1005,8 @@ class EditSession:
             else:
                 raise SessionError("unsupported", f"cannot save images as {ext or 'a file without extension'}")
         os.replace(tmp, out)
+        with self._open():
+            self._save_plans[str(out)] = self._verify_plan()
         self.discard_recovery()
         conflicts = [r.id for r in enabled if self.statuses.get(r.id) not in (None, "ok")]
         return {"path": str(out), "edits": len(enabled) - len(conflicts), "conflicts": conflicts,

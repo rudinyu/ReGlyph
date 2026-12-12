@@ -119,9 +119,11 @@ def cmd_find(args) -> int:
     return 0
 
 
-def _inputs(args) -> tuple[list[Path], bool]:
-    """The files to edit, and whether this is a batch (several files, or a
-    folder: its PDFs, not its subfolders). A batch writes into the folder -o."""
+def _inputs(args) -> tuple[list[tuple[Path, str]], bool]:
+    """The files to edit, each with the name its output takes, and whether this
+    is a batch (several files, or a folder: its PDFs, not its subfolders). A
+    batch writes into the folder -o. The output keeps the name the file was
+    given (a symbolic link's own name, not its target's)."""
     files, batch = [], len(args.input) > 1
     for name in args.input:
         p = Path(name)
@@ -130,7 +132,22 @@ def _inputs(args) -> tuple[list[Path], bool]:
             files += sorted(f for f in p.iterdir() if f.is_file() and f.suffix.lower() == ".pdf")
         else:
             files.append(p)
-    return [f.resolve() for f in files], batch
+    return [(f.resolve(), f.name) for f in files], batch
+
+
+def _check_pattern(args) -> str | None:
+    """Why the --regex pattern or its replacement cannot be used, checked once
+    before any file is opened."""
+    from .text.pattern import PatternError, check_template, compile_pattern
+
+    if not args.regex:
+        return None
+    try:
+        rx = compile_pattern(args.find, args.case_sensitive)
+        check_template(args.replace, rx)
+    except PatternError as e:
+        return str(e)
+    return None
 
 
 def _edit_one(src: Path, out: Path, args, project: Path | None) -> tuple[dict, int]:
@@ -147,7 +164,13 @@ def _edit_one(src: Path, out: Path, args, project: Path | None) -> tuple[dict, i
         if s is None:
             report["error"] = err
             return report, 1
-        matches, truncated = _find(s, args, args.find, args.replace)
+        try:
+            matches, truncated = s.find(args.find, args.case_sensitive, _pages(args, s), regex=args.regex,
+                                        replacement=args.replace if args.regex else None)
+        except SessionError as e:  # e.g. a pattern that runs too long on this file
+            s.close()
+            report["error"] = str(e)
+            return report, 1
         report["truncated"] = truncated
         if not matches:
             s.close()
@@ -177,16 +200,20 @@ def _edit_one(src: Path, out: Path, args, project: Path | None) -> tuple[dict, i
                 report["verify"] = s.verify_saved(Path(saved["path"]))
         s.close()
     if report.get("verify") and not report["verify"]["ok"]:
-        report["error"] = "the saved copy did not pass the check: " + _verify_summary(report["verify"])
+        # the copy stays where it was written, for a look at what went wrong
+        report["error"] = (f"{Path(report['output']).name} was written but did not pass the check: "
+                           + _verify_summary(report["verify"]))
         return report, 1
     return report, 0 if len(ok) == len(sels) else 2
 
 
 def _verify_summary(v: dict) -> str:
+    if v.get("unchecked"):
+        return v["unchecked"]
     if v["mismatch"]:
         return v["mismatch"]
     if v["ok"]:
-        return "only the edited lines changed"
+        return "only the edited lines changed" if v.get("edits", 1) else "nothing changed"
     parts = []
     if v["outside"]:
         parts.append("changes outside the edited lines on page "
@@ -194,7 +221,7 @@ def _verify_summary(v: dict) -> str:
     for t in v["text"]:
         what = "still readable" if t["issue"] == "old_remains" else "not readable"
         parts.append(f"{t['text']!r} {what} on page {t['page'] + 1}")
-    return "; ".join(parts) or "check cancelled"
+    return "; ".join(parts) or ("check cancelled" if v.get("cancelled") else "check failed")
 
 
 def _print_report(r: dict, args, prefix: str = "") -> None:
@@ -214,9 +241,15 @@ def _print_report(r: dict, args, prefix: str = "") -> None:
 
 def cmd_edit(args) -> int:
     files, batch = _inputs(args)
+    bad = _check_pattern(args)
+    if bad:
+        return _fail(bad)
     if not batch:
-        report, code = _edit_one(files[0], Path(args.output).resolve(), args,
-                                 Path(args.project) if args.project else None)
+        src, name = files[0]
+        out = Path(args.output).resolve()
+        if out.is_dir():  # -o names a folder: the copy goes into it, under the input's name
+            out = out / name
+        report, code = _edit_one(src, out, args, Path(args.project) if args.project else None)
         if code == 1 and report["error"] and not report["rows"]:
             if args.json:
                 print(json.dumps(report, ensure_ascii=False, indent=1))
@@ -231,8 +264,10 @@ def cmd_edit(args) -> int:
         return _fail("--project needs a single input file")
     if not files:
         return _fail("no PDF files found")
-    names = [f.name for f in files]
-    dup = next((n for n in names if names.count(n) > 1), None)
+    # outputs share one folder; names differing only in case are the same file
+    # on the usual macOS and Windows file systems
+    keys = [name.casefold() for _, name in files]
+    dup = next((name for (_, name), k in zip(files, keys) if keys.count(k) > 1), None)
     if dup:
         return _fail(f"two inputs are named {dup}; their outputs would collide in one folder")
     outdir = Path(args.output).resolve()
@@ -241,19 +276,25 @@ def cmd_edit(args) -> int:
     if not args.dry_run:
         outdir.mkdir(parents=True, exist_ok=True)
     reports, codes = [], []
-    for src in files:
-        report, code = _edit_one(src, outdir / src.name, args, None)
+    for src, name in files:
+        report, code = _edit_one(src, outdir / name, args, None)
         reports.append(report)
         codes.append(code)
         if not args.json:
-            _print_report(report, args, prefix=f"{src.name}: ")
+            _print_report(report, args, prefix=f"{name}: ")
+    unverified = sum(1 for r in reports if r.get("verify") and not r["verify"]["ok"])
     summary = {"files": len(files), "written": sum(1 for r in reports if r["output"]),
-               "errors": sum(1 for c in codes if c == 1), "reports": reports}
+               "unverified": unverified, "errors": sum(1 for c in codes if c == 1), "reports": reports}
     if args.json:
         print(json.dumps(summary, ensure_ascii=False, indent=1))
     else:
+        notes = []
+        if unverified:
+            notes.append(f"{unverified} of them did not pass the check")
+        if summary["errors"] - unverified:
+            notes.append(f"{summary['errors'] - unverified} failed")
         print(f"{summary['written']} of {len(files)} files written to {outdir}"
-              + (f"; {summary['errors']} failed" if summary["errors"] else ""), file=sys.stderr)
+              + "".join(f"; {n}" for n in notes), file=sys.stderr)
     return 1 if 1 in codes else (2 if 2 in codes else 0)
 
 
@@ -261,31 +302,34 @@ def cmd_compare(args) -> int:
     """List where two files render differently, page by page."""
     import pymupdf
 
-    from .session.verify import compare
+    from .session.verify import _open, compare
 
     a, b = Path(args.original).resolve(), Path(args.other).resolve()
     for f in (a, b):
         if not f.is_file():
             return _fail(f"file not found: {f}")
     rep = compare(a, b)
-    with pymupdf.open(str(a)) as doc:
-        def user(pno, r):
-            inv = ~doc[pno].transformation_matrix
-            rr = pymupdf.Rect(r) * inv
-            return [round(rr.x0, 2), round(rr.y0, 2), round(rr.x1, 2), round(rr.y1, 2)]
-        changes = [{"page": o["page"] + 1, "rect": user(o["page"], o["rect"])} for o in rep.outside]
+    why = rep.mismatch or rep.unchecked
+    changes = []
+    if rep.outside:
+        with _open(a) as doc:
+            def user(pno, r):
+                inv = ~doc[pno].transformation_matrix
+                rr = pymupdf.Rect(r) * inv
+                return [round(rr.x0, 2), round(rr.y0, 2), round(rr.x1, 2), round(rr.y1, 2)]
+            changes = [{"page": o["page"] + 1, "rect": user(o["page"], o["rect"])} for o in rep.outside]
     out = {"pages": rep.pages, "changed_pages": [p + 1 for p in rep.changed_pages], "changes": changes,
-           "mismatch": rep.mismatch}
+           "mismatch": why}
     if args.json:
         print(json.dumps(out, ensure_ascii=False, indent=1))
     else:
         for c in changes:
             print(f"p.{c['page']}\t{c['rect']}")
-        if rep.mismatch:
-            print(f"not compared: {rep.mismatch}", file=sys.stderr)
+        if why:
+            print(f"not compared: {why}", file=sys.stderr)
         else:
             print(f"{len(rep.changed_pages)} of {rep.pages} pages differ", file=sys.stderr)
-    return 1 if rep.mismatch else (2 if changes else 0)
+    return 1 if why else (2 if changes else 0)
 
 
 def cmd_info(args) -> int:

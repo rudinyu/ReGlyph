@@ -2646,6 +2646,66 @@ Files without a match give exit status 2.
 
 Calls: `run_cli`
 
+### `test_cli_batch_refuses_names_differing_only_in_case`
+
+```python
+def test_cli_batch_refuses_names_differing_only_in_case(testset, tmp_path)
+```
+
+Inputs whose names differ only in case are refused as colliding, before anything is written.
+
+Calls: `run_cli`
+
+### `test_cli_batch_names_outputs_after_links_not_targets`
+
+```python
+def test_cli_batch_names_outputs_after_links_not_targets(testset, tmp_path)
+```
+
+A symbolic link's output takes the link's name, not its target's.
+
+Calls: `run_cli`
+
+### `test_cli_output_into_an_existing_folder`
+
+```python
+def test_cli_output_into_an_existing_folder(testset, tmp_path)
+```
+
+With one file, `-o` naming an existing folder puts the copy in it under the input's name.
+
+Calls: `run_cli`
+
+### `test_cli_checks_the_pattern_before_any_file`
+
+```python
+def test_cli_checks_the_pattern_before_any_file(testset, tmp_path)
+```
+
+An invalid pattern is reported once, before any file (an image included) is opened, and nothing is written.
+
+Calls: `run_cli`
+
+### `test_escaped_full_width_characters_are_literals`
+
+```python
+def test_escaped_full_width_characters_are_literals()
+```
+
+Escaped full-width brackets are literals too; an escaped backslash stays a backslash.
+
+Calls: `pattern.compile_pattern`
+
+### `test_a_runaway_pattern_times_out_instead_of_freezing`
+
+```python
+def test_a_runaway_pattern_times_out_instead_of_freezing(testset, tmp_path)
+```
+
+A catastrophically backtracking pattern times out, the next search gets a fresh worker, and a cancelled search stops.
+
+Calls: `regex_worker.search`
+
 ### `test_regex_over_rpc`
 
 ```python
@@ -2696,15 +2756,61 @@ def test_text_that_did_not_change_is_found(edited)
 
 An unedited copy: old text remains, new text missing.
 
-### `test_a_band_covers_its_own_rows_only`
+### `test_a_band_is_its_area_with_a_margin`
 
 ```python
-def test_a_band_covers_its_own_rows_only()
+def test_a_band_is_its_area_with_a_margin()
 ```
 
-A band covers its own rows only.
+A band's padded area: a quarter of the line height up and down, half of it sideways, at least 2 pt.
 
 Calls: `verify.Band`
+
+### `_price_rect`
+
+```python
+def _price_rect(path)
+```
+
+Helper: where "Price" is on the first page.
+
+### `test_changes_near_an_edit_are_still_found`
+
+```python
+def test_changes_near_an_edit_are_still_found(edited, tmp_path, where)
+```
+
+Only the edit's own area is expected to change: a column through its row, a mark further along the same row and a pale box are all found.
+
+Calls: `_price_rect`
+
+### `test_the_check_uses_the_edits_of_the_save`
+
+```python
+def test_the_check_uses_the_edits_of_the_save(edited)
+```
+
+An undo after Save As does not make the saved copy look wrong.
+
+### `test_no_edits_is_reported_as_such`
+
+```python
+def test_no_edits_is_reported_as_such(testset, tmp_path)
+```
+
+A copy saved without edits passes with zero edits checked.
+
+Calls: `edit_session.EditSession`
+
+### `test_an_unreadable_copy_is_unchecked_not_mismatched`
+
+```python
+def test_an_unreadable_copy_is_unchecked_not_mismatched(testset, tmp_path)
+```
+
+A copy that cannot be read is reported as unchecked, not as a mismatch.
+
+Calls: `verify.compare`
 
 ### `test_compare_refuses_another_page_count`
 
@@ -2740,7 +2846,7 @@ Calls: `run_cli`
 def test_verify_an_edited_image_over_rpc(tmp_path)
 ```
 
-An image edit saved as PNG, JPEG and PDF passes the check over JSON-RPC.
+An image edit saved as PNG, JPEG, PDF and WebP passes the check over JSON-RPC.
 
 Calls: `test_rpc.Client`
 

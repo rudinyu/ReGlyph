@@ -152,6 +152,63 @@ def test_cli_batch_reports_files_without_a_match(testset, tmp_path):
     assert r.returncode == 2 and r.stderr.count("no match") == 2
 
 
+def test_cli_batch_refuses_names_differing_only_in_case(testset, tmp_path):
+    a, b = tmp_path / "x", tmp_path / "y"
+    a.mkdir()
+    b.mkdir()
+    shutil.copy(testset["truetype_simple"][0], a / "a.pdf")
+    shutil.copy(testset["truetype_simple"][0], b / "A.PDF")
+    r = run_cli("edit", str(a / "a.pdf"), str(b / "A.PDF"), "--find", "Price", "--replace", "Cost",
+                "-o", str(tmp_path / "out"))
+    assert r.returncode == 1 and "collide" in r.stderr
+    assert not (tmp_path / "out").exists()
+
+
+def test_cli_batch_names_outputs_after_links_not_targets(testset, tmp_path):
+    src = tmp_path / "in"
+    src.mkdir()
+    shutil.copy(testset["truetype_simple"][0], tmp_path / "target.pdf")
+    (src / "link.pdf").symlink_to(tmp_path / "target.pdf")
+    r = run_cli("edit", str(src), "--find", "Price", "--replace", "Cost", "-o", str(tmp_path / "out"))
+    assert r.returncode == 0, r.stderr
+    assert [f.name for f in (tmp_path / "out").iterdir()] == ["link.pdf"]
+
+
+def test_cli_output_into_an_existing_folder(testset, tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    path = testset["truetype_simple"][0]
+    r = run_cli("edit", str(path), "--find", "Price", "--replace", "Cost", "-o", str(out))
+    assert r.returncode == 0, r.stderr
+    assert [f.name for f in out.iterdir()] == [path.name]
+
+
+def test_cli_checks_the_pattern_before_any_file(testset, tmp_path):
+    png = tmp_path / "img.png"
+    pymupdf.open(str(testset["truetype_simple"][0]))[0].get_pixmap().save(str(png))
+    r = run_cli("edit", str(png), str(testset["truetype_simple"][0]), "--find", "(", "--regex",
+                "--replace", "x", "-o", str(tmp_path / "out"))
+    assert r.returncode == 1 and "invalid regular expression" in r.stderr and "no match" not in r.stderr
+    assert not (tmp_path / "out").exists()
+
+
+def test_escaped_full_width_characters_are_literals():
+    assert compile_pattern("\\（\\d+\\）", True).fullmatch("(12)")
+    assert compile_pattern("\\\\（", True).fullmatch("\\(")  # an escaped backslash, then the bracket
+
+
+def test_a_runaway_pattern_times_out_instead_of_freezing(testset, tmp_path):
+    from reglyph_core.text import regex_worker
+
+    with pytest.raises(regex_worker.RegexTimeout):
+        regex_worker.search(r"(a+)+$", 0, ["a" * 40 + "b"], 10, timeout=0.5)
+    # the next search gets a fresh worker
+    assert regex_worker.search(r"\d+", 0, ["ab 12 cd 3"], 10) == ([(0, [(3, 5)]), (0, [(9, 10)])], False)
+    cancelled = iter([False, False, True])
+    with pytest.raises(regex_worker.RegexCancelled):
+        regex_worker.search(r"(a+)+$", 0, ["a" * 40 + "b"], 10, timeout=30, cancelled=lambda: next(cancelled))
+
+
 # ---------------------------------------------------------------- RPC
 
 

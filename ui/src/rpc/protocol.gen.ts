@@ -629,12 +629,16 @@ export interface VerifyResult {
   pages: number;
   /** 0-based pages whose rendering differs from the original */
   changed_pages: number[];
-  /** changes outside the rows of the applied edits */
+  /** changes outside the areas of the applied edits */
   outside: ChangedArea[];
   text: TextIssue[];
-  /** why the pixels were not compared (page count, shape, unreadable format) */
+  /** why the pixels were not compared (another page count or page shape) */
   mismatch: string;
+  /** why nothing was compared: a file could not be read back */
+  unchecked: string;
   cancelled: boolean;
+  /** applied edits the saved copy was checked against */
+  edits: number;
 }
 
 export interface VisibleParams {

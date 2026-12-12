@@ -20,6 +20,9 @@ interface Props {
  * every match is checked first and only those that pass are replaced, together,
  * as one undo step.
  */
+type SearchArgs = { query: string; case_sensitive: boolean; pages: number[] | null; regex: boolean;
+                    replacement: string | null };
+
 export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose }: Props) {
   const [query, setQuery] = useState("");
   const [replacement, setReplacement] = useState("");
@@ -32,6 +35,9 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const preferredFont = usePreferredFallbackFont();
+  // The search behind the last "Check all", so "Replace" acts on exactly the
+  // matches that were checked, whatever the inputs or the page are now.
+  const checkedSearch = useRef<SearchArgs | null>(null);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { input.current?.focus(); }, []);
   useEffect(() => () => onMatches([]), []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -39,13 +45,20 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
   // A regex search expands the replacement per match in the core (Python's
   // regex syntax, groups taken from the original text), so the matches are
   // read again with the replacement as it is now.
-  async function search(withReplacement: boolean): Promise<FindMatch[]> {
-    const r = await call("edit.find", { doc_id: info.doc_id, query, case_sensitive: caseSensitive,
-                                        pages: thisPage ? [page] : null, regex,
-                                        replacement: regex && withReplacement ? replacement : null });
+  function searchArgs(withReplacement: boolean): SearchArgs {
+    return { query, case_sensitive: caseSensitive, pages: thisPage ? [page] : null, regex,
+             replacement: regex && withReplacement ? replacement : null };
+  }
+
+  async function search(withReplacement: boolean, args = searchArgs(withReplacement)): Promise<FindMatch[]> {
+    const r = await call("edit.find", { doc_id: info.doc_id, ...args });
     setMatches(r.matches); setTruncated(r.truncated); onMatches(r.matches);
     return r.matches;
   }
+
+  // Anything that changes what a search would find makes the last check stale.
+  useEffect(() => { setChecks(null); }, [caseSensitive, thisPage]);
+  useEffect(() => { if (thisPage) setChecks(null); }, [page]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function find() {
     if (!query) return;
@@ -63,7 +76,20 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
     if (!matches?.length) return;
     setBusy(true);
     try {
-      const current = regex ? await search(true) : matches;
+      let current = matches;
+      if (regex) {
+        // checking reads the matches as the inputs are now; replacing re-reads
+        // the ones that were checked (their replacements are expanded again)
+        const args = dry ? searchArgs(true) : checkedSearch.current;
+        if (!args) return;
+        current = await search(true, args);
+        if (dry) checkedSearch.current = args;
+        else if (current.length !== checks?.length) {
+          setChecks(null);
+          setNote(t("searchChanged"));
+          return;
+        }
+      }
       if (!current.length) return;
       const r = await call("edit.replace_all", { doc_id: info.doc_id, selections: current.map((m) => m.selection),
                                                  text: replacement,

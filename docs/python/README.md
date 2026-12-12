@@ -41,7 +41,7 @@
 | 檔案 | 用途 |
 | --- | --- |
 | [`core/src/reglyph_core/session/__init__.py`](session.md#coresrcreglyph_coresession__init__py) | 空的套件標記。 |
-| [`core/src/reglyph_core/session/verify.py`](session.md#coresrcreglyph_coresessionverifypy) | 比對另存的檔案與原檔：修改的行以外的改變，以及沒有照修改改變的文字。 |
+| [`core/src/reglyph_core/session/verify.py`](session.md#coresrcreglyph_coresessionverifypy) | 比對另存的檔案與原檔：修改所改變的區域以外的改變，以及沒有照修改改變的文字。 |
 | [`core/src/reglyph_core/session/edit_session.py`](session.md#coresrcreglyph_coresessionedit_sessionpy) | `EditSession` 是介面做編輯的唯一入口。狀態是「原始文件＋有序的編輯紀錄」：任何變動都先把受影響頁面還原成原始內容，再依序重放已啟用的編輯，所以結果與操作路徑無關。原始檔永不寫入；渲染行程讀工作副本，頁面版本號告訴介面哪些圖磚要重抓。 |
 | [`core/src/reglyph_core/session/xmp.py`](session.md#coresrcreglyph_coresessionxmppy) | 匯出檔的 XMP 編輯紀錄：只記版本、編輯次數與時間，不含文件內容；使用自有命名空間。 |
 
@@ -100,6 +100,7 @@
 | [`core/src/reglyph_core/text/__init__.py`](workers-text.md#coresrcreglyph_coretext__init__py) | 空的套件標記。 |
 | [`core/src/reglyph_core/text/normalize.py`](workers-text.md#coresrcreglyph_coretextnormalizepy) | 搜尋用正規化：一對一字元對映（不間斷空白、各式連字號、全形），位置不變；只用於比對，不改儲存內容。 |
 | [`core/src/reglyph_core/text/pattern.py`](workers-text.md#coresrcreglyph_coretextpatternpy) | 在正規化文字上做規則運算式搜尋；取代範本以原始文字填入。 |
+| [`core/src/reglyph_core/text/regex_worker.py`](workers-text.md#coresrcreglyph_coretextregex_workerpy) | 在有時間限制的子行程中做規則運算式搜尋，無止盡回溯的樣式不會讓核心卡住。 |
 | [`core/src/reglyph_core/text/numbers.py`](workers-text.md#coresrcreglyph_coretextnumberspy) | 數字編輯模式：沿用原數字的寫法（千分位、小數位、貨幣符號、百分比、負號樣式、全形）；不默默四捨五入。 |
 | [`core/src/reglyph_core/text/script.py`](workers-text.md#coresrcreglyph_coretextscriptpy) | 判斷文字是繁體或簡體，並把另一字體的字標為低信心（附對應字）；不做任何轉換。 |
 | [`core/src/reglyph_core/workers/__init__.py`](workers-text.md#coresrcreglyph_coreworkers__init__py) | 空的套件標記。 |

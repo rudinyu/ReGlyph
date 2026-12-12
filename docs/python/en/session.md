@@ -427,9 +427,9 @@ Pages a command affects.
 def find(self, query: str, case_sensitive: bool=False, pages: list[int] | None=None, limit: int=2000, cancelled=None, regex: bool=False, replacement: str | None=None) -> tuple[list[Match], bool]
 ```
 
-Search native text page by page (normalised, within one text operator), at most 2000 hits, cancellable. With `regex`, the query is a regular expression (empty matches skipped) and a `replacement` template is expanded per match into `Match.replacement`; an invalid pattern or template raises `invalid_params`.
+Search native text page by page (normalised, within one text operator), at most 2000 hits, cancellable. With `regex`, the query is a regular expression (empty matches skipped), checked before an image document returns no hits, and run in a child process with a time limit (`regex_worker.search`); a `replacement` template is expanded per match into `Match.replacement`. An invalid pattern or template, or one that runs too long, raises `invalid_params`.
 
-Calls: `normalize.for_matching`, `pattern.compile_pattern`, `pattern.check_template`, `pattern.expand`, `self._open`, `Selection`, `self._rect_to_user`, `Match`
+Calls: `normalize.for_matching`, `pattern.compile_pattern`, `pattern.check_template`, `SessionError`, `self._open`, `regex_worker.search`, `pattern.expand_spans`, `Selection`, `self._rect_to_user`, `Match`
 
 #### `EditSession.replace_all`
 
@@ -465,7 +465,7 @@ Records, statuses and whether undo / redo are possible.
 def _apply_records(self, editor: PdfEditor, pages: set[int], images: dict | None=None) -> dict[str, str]
 ```
 
-Restore the given pages, apply image and text edits in order, return each status.
+Restore the given pages, apply image and text edits in order, return each status. With the session's own editor, records the area each PDF text edit changed (`self.areas`, MuPDF page space) for checking a saved copy.
 
 Calls: `self.page_image`, `raster.restore`, `self._replay_raster`, `editor.Layout`, `raster.write_back`
 
@@ -543,9 +543,19 @@ Calls: `self.page_image`
 def save_as(self, out: Path, xmp: bool=True) -> dict
 ```
 
-Save as a new file: refuses to overwrite the original; signed PDFs use an incremental update to keep the signed revision, others write a copy and compact it; optional XMP record.
+Save as a new file: refuses to overwrite the original; signed PDFs use an incremental update to keep the signed revision, others write a copy and compact it; optional XMP record. Keeps what the copy should show (`_verify_plan`) for `verify_saved`.
 
-Calls: `SessionError`, `self._save_image_as`, `self._open`, `self.is_signed`, `editor.PdfEditor`, `self._fallbacks`, `self._apply_records`, `xmp.add_edit_record`, `_now`, `self.discard_recovery`
+Calls: `SessionError`, `self._save_image_as`, `self._open`, `self.is_signed`, `editor.PdfEditor`, `self._fallbacks`, `self._apply_records`, `xmp.add_edit_record`, `_now`, `self._verify_plan`, `self.discard_recovery`
+
+#### `EditSession._verify_plan`
+
+```python
+def _verify_plan(self) -> tuple[list, list, int]
+```
+
+What a copy written now should show (call with the document lock held): the area of each applied edit (a PDF text edit's recorded area, or the raster line's quad), text checks for PDF text edits, and how many edits were applied.
+
+Calls: `verify.Band`, `verify.TextCheck`, `self.page_image`
 
 #### `EditSession.verify_saved`
 
@@ -553,9 +563,9 @@ Calls: `SessionError`, `self._save_image_as`, `self._open`, `self.is_signed`, `e
 def verify_saved(self, saved: Path, cancelled=None) -> dict
 ```
 
-Compare a file written by `save_as` with the original: bands from each applied edit's operator (or the raster line's quad), text checks for PDF text edits; rectangles returned in user space.
+Compare a file written by `save_as` with the original, against the plan taken when that copy was written (an edit or undo since does not change the check; another file gets the current plan); rectangles returned in user space. The document lock is held only to read the plan and convert the result, so the document stays usable while both files render. The result also gives `unchecked` and the number of `edits` checked against.
 
-Calls: `verify.Band`, `verify.TextCheck`, `verify.compare`, `self._open`, `self.page_image`, `self._rect_to_user`
+Calls: `self._open`, `self._verify_plan`, `verify.compare`, `self._rect_to_user`
 
 #### `EditSession._save_image_as`
 
@@ -565,7 +575,7 @@ def _save_image_as(self, out: Path, tmp: Path, enabled, xmp: bool, t0: float) ->
 
 Save an image document as PNG / JPEG / TIFF / WebP / BMP or PDF.
 
-Calls: `self._open`, `self._image_pixmap`, `self.page_image`, `SessionError`, `xmp.add_edit_record`, `_now`, `self.discard_recovery`
+Calls: `self._open`, `self._image_pixmap`, `self.page_image`, `SessionError`, `xmp.add_edit_record`, `_now`, `self._verify_plan`, `self.discard_recovery`
 
 #### `EditSession.save_project`
 
@@ -607,21 +617,21 @@ Calls: `self._open`, `self._replay`, `ApplyReport`
 
 ## core/src/reglyph_core/session/verify.py
 
-Check a saved copy against its original: renders every page of both files and reports changes outside the rows of the applied edits; for PDF text edits, checks that the old text is extractable fewer times and the new text as often as written.
+Check a saved copy against its original: renders every page of both files in colour and reports changes outside the areas the applied edits changed (give or take a little for anti-aliasing); for PDF text edits, checks that the old text is extractable fewer times and the new text as often as written, spacing compared loosely. A copy MuPDF cannot open (WebP) is read with OpenCV; only when neither can read it is it reported as not checked.
 
 Source: [core/src/reglyph_core/session/verify.py](../../../core/src/reglyph_core/session/verify.py)
 
 ### `class Band`
 
-The rows of one edit (y range in unrotated MuPDF page space).
+The area one edit changed (x0, y0, x1, y1 in unrotated MuPDF page space).
 
-#### `Band.covers`
+#### `Band.padded`
 
 ```python
-def covers(self, r: tuple[float, float, float, float]) -> bool
+def padded(self) -> pymupdf.Rect
 ```
 
-Whether a changed box lies on these rows, give or take a quarter of their height.
+The area with room for anti-aliasing and glyphs drawn a little past their boxes: a quarter of the line height up and down, half of it sideways, at least 2 pt.
 
 ### `class TextCheck`
 
@@ -629,7 +639,7 @@ One edit of PDF text to check: page, old and new text.
 
 ### `class Report`
 
-The result: pages, changed pages, changes outside the edits, text issues, why pixels were not compared, cancelled; `ok` when there is nothing to report.
+The result: pages, changed pages, changes outside the edits, text issues, why pixels were not compared (`mismatch`), why nothing was compared (`unchecked`: a file could not be read back), cancelled; `ok` when there is nothing to report.
 
 ### `_render`
 
@@ -637,25 +647,43 @@ The result: pages, changed pages, changes outside the edits, text issues, why pi
 def _render(page: pymupdf.Page, zoom: float) -> np.ndarray
 ```
 
-Render a page in grey at the given zoom.
+Render a page in colour (RGB) at the given zoom.
 
 ### `changed_boxes`
 
 ```python
-def changed_boxes(a: pymupdf.Page, b: pymupdf.Page) -> list[tuple[float, float, float, float]]
+def changed_boxes(a: pymupdf.Page, b: pymupdf.Page, expected: list[pymupdf.Rect]=(), threshold: int=THRESHOLD) -> tuple[bool, list[tuple[float, float, float, float]]]
 ```
 
-Boxes (unrotated MuPDF page space of the first page) where two renderings differ; the second page is rendered to the same pixel size.
+Whether two renderings differ at all (any colour channel by more than `threshold`), and the boxes (unrotated MuPDF page space of the first page) where they differ outside the `expected` areas, which are turned with the page and masked; the second page is rendered to the same pixel size.
 
 Calls: `_render`
+
+### `_open`
+
+```python
+def _open(path: Path) -> pymupdf.Document
+```
+
+Open a file with MuPDF, or, for an image format MuPDF does not read (WebP), decode it with OpenCV into a one-page image document.
+
+### `_squash`
+
+```python
+def _squash(s: str) -> str
+```
+
+Collapse runs of white space into one space.
 
 ### `_count`
 
 ```python
-def _count(page: pymupdf.Page, s: str) -> int
+def _count(page_text: str, s: str) -> int
 ```
 
-How often a text occurs in a page's extracted text.
+How often a text occurs in a page's extracted text, spacing squashed.
+
+Calls: `_squash`
 
 ### `compare`
 
@@ -663,9 +691,19 @@ How often a text occurs in a page's extracted text.
 def compare(original: Path, saved: Path, bands: list[Band]=(), texts: list[TextCheck]=(), cancelled=None) -> Report
 ```
 
-Compare two files page by page: page count and shape, changed boxes outside the given bands, and the text checks. An unreadable saved copy is reported, not guessed.
+Compare two files page by page: page count and shape, changed boxes outside the padded areas of the given bands (a looser threshold for a copy saved as JPEG), and the text checks. A file that cannot be read back is reported as `unchecked`, not guessed.
 
-Calls: `Report`, `changed_boxes`, `_count`
+Calls: `Report`, `_open`, `changed_boxes`, `_squash`, `text_of`, `_count`
+
+#### `compare.text_of`
+
+```python
+def text_of(doc, cache, pno)
+```
+
+A page's extracted text, spacing squashed, read once per file.
+
+Calls: `_squash`
 
 ## core/src/reglyph_core/session/xmp.py
 

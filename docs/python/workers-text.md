@@ -6,6 +6,7 @@
 - [`core/src/reglyph_core/text/normalize.py`](#coresrcreglyph_coretextnormalizepy)
 - [`core/src/reglyph_core/text/numbers.py`](#coresrcreglyph_coretextnumberspy)
 - [`core/src/reglyph_core/text/pattern.py`](#coresrcreglyph_coretextpatternpy)
+- [`core/src/reglyph_core/text/regex_worker.py`](#coresrcreglyph_coretextregex_workerpy)
 - [`core/src/reglyph_core/text/script.py`](#coresrcreglyph_coretextscriptpy)
 - [`core/src/reglyph_core/workers/__init__.py`](#coresrcreglyph_coreworkers__init__py)
 - [`core/src/reglyph_core/workers/ocr.py`](#coresrcreglyph_coreworkersocrpy)
@@ -90,13 +91,21 @@ def reformat(original: str, typed: str) -> str | None
 
 ## core/src/reglyph_core/text/pattern.py
 
-規則運算式搜尋與取代範本：在正規化後的文字上比對（樣式中的全形括號是字面字元，不是群組）；取代文字中的 `\1`、`\g<n>`、`\g<name>` 以原始文字填入。
+規則運算式搜尋與取代範本：在正規化後的文字上比對（樣式中的全形括號不論是否跳脫都是字面字元，不是群組；`^` 與 `$` 錨定在單一文字顯示運算子的文字）；取代文字中的 `\1`、`\g<n>`、`\g<name>` 以原始文字填入。
 
 原始碼：[core/src/reglyph_core/text/pattern.py](../../core/src/reglyph_core/text/pattern.py)
 
 ### `class PatternError`
 
 樣式或取代範本無效。
+
+### `_translate`
+
+```python
+def _translate(query: str) -> str
+```
+
+把樣式中會被正規化成別的字元的字，改成跳脫後的該字元；跳脫序列（反斜線與下一個字元）視為一體，所以 `\（` 是字面的 `(`。
 
 ### `compile_pattern`
 
@@ -105,6 +114,8 @@ def compile_pattern(query: str, case_sensitive: bool) -> re.Pattern
 ```
 
 編譯用於正規化文字的樣式；會被正規化成別的字元的字，改成跳脫後的字面字元。無效時丟出 `PatternError`。
+
+呼叫：`_translate`、`PatternError`
 
 ### `check_template`
 
@@ -132,7 +143,87 @@ def expand(template: str, m: re.Match, original: str) -> str
 
 一處符合的取代文字，群組從原始文字切出（沒有參與比對的群組為空字串）。
 
+呼叫：`expand_spans`
+
+### `expand_spans`
+
+```python
+def expand_spans(template: str, rx: re.Pattern, spans: list[tuple[int, int]], original: str) -> str
+```
+
+以各群組範圍（群組 0 在前）表示一處符合的 `expand`，即另一個行程中的搜尋傳回的形式。
+
 呼叫：`_parts`
+
+## core/src/reglyph_core/text/regex_worker.py
+
+在有時間限制的子行程中做規則運算式搜尋：Python 的 `re` 無法中斷，比對時又持有直譯器鎖，一個無止盡回溯的樣式會讓整個核心卡住。由一個長駐的子行程處理搜尋；逾時或取消時把它結束，下一次搜尋再啟動新的。子行程只做比對；取代文字由持有原始文字的呼叫端展開。
+
+原始碼：[core/src/reglyph_core/text/regex_worker.py](../../core/src/reglyph_core/text/regex_worker.py)
+
+### `class RegexTimeout(Exception)`
+
+搜尋超過時間限制（或子行程已結束）。
+
+### `class RegexCancelled(Exception)`
+
+搜尋進行中請求被取消。
+
+### `_serve`
+
+```python
+def _serve(conn) -> None
+```
+
+子行程的迴圈：每則訊息（樣式原文、旗標、正規化文字、上限、時間預算）做一次搜尋，直到父行程離開；回傳每處符合的文字索引與各群組範圍，略過長度為零的符合，出錯時回報而不結束。POSIX 上以 alarm 結束超過預算的子行程，即使父行程已不在。
+
+### `class _Worker`
+
+子行程與通往它的管道；一次只做一個搜尋。
+
+#### `_Worker.__init__`
+
+```python
+def __init__(self) -> None
+```
+
+還沒有子行程：第一次搜尋時才啟動。
+
+#### `_Worker._start`
+
+```python
+def _start(self) -> None
+```
+
+啟動子行程（spawn），保留管道的父行程端。
+
+呼叫：`_serve`
+
+#### `_Worker._kill`
+
+```python
+def _kill(self) -> None
+```
+
+結束子行程並關閉管道。
+
+#### `_Worker.search`
+
+```python
+def search(self, src: str, flags: int, texts: list[str], limit: int, timeout: float=TIMEOUT_S, cancelled=None)
+```
+
+`src` 在 `texts` 中的符合：`([(文字索引, 群組範圍)], truncated)`。沒有存活的子行程時先啟動，再輪詢結果；取消時結束子行程並丟出 `RegexCancelled`，超過時間限制或子行程結束時丟出 `RegexTimeout`，子行程無法編譯樣式時丟出 `ValueError`。
+
+呼叫：`self._kill`、`self._start`、`RegexCancelled`、`RegexTimeout`
+
+### `search`
+
+```python
+def search(src: str, flags: int, texts: list[str], limit: int, timeout: float=TIMEOUT_S, cancelled=None)
+```
+
+用模組唯一的 worker 搜尋（`_Worker.search`）。
 
 ## core/src/reglyph_core/text/script.py
 

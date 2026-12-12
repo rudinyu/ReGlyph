@@ -77,9 +77,9 @@ def cmd_find(args) -> int
 def cmd_edit(args) -> int
 ```
 
-`edit` 子命令。單一檔案：改好後寫到 `-o`。多個檔案或資料夾（其中的 PDF）：批次寫到資料夾 `-o`，每個輸出沿用輸入的檔名；檔名重複與 `--project` 會被拒絕，一個檔案失敗不影響其他檔案，結束碼取最差的一個。輸出逐筆報告或 JSON。
+`edit` 子命令。`--regex` 的樣式與取代文字在開啟任何檔案之前檢查一次。單一檔案：改好後寫到 `-o`（`-o` 是已存在的資料夾時，以輸入的檔名寫進其中）。多個檔案或資料夾（其中的 PDF）：批次寫到資料夾 `-o`，每個輸出沿用輸入的檔名；檔名重複（只差大小寫也算）與 `--project` 會被拒絕，一個檔案失敗不影響其他檔案，結束碼取最差的一個；總結把沒通過檢查的檔案與失敗的檔案分開計數。輸出逐筆報告或 JSON。
 
-呼叫：`_inputs`、`_edit_one`、`_print_report`、`_fail`
+呼叫：`_inputs`、`_check_pattern`、`_edit_one`、`_print_report`、`_fail`
 
 ### `_open`
 
@@ -104,10 +104,20 @@ def _find(s, args, query: str, replacement: str | None=None)
 ### `_inputs`
 
 ```python
-def _inputs(args) -> tuple[list[Path], bool]
+def _inputs(args) -> tuple[list[tuple[Path, str]], bool]
 ```
 
-要修改的檔案（資料夾：直接在其中的 PDF），以及是否為批次。
+要修改的檔案（資料夾：直接在其中的 PDF），各附輸出要用的檔名（符號連結用連結本身的名稱，不是目標的），以及是否為批次。
+
+### `_check_pattern`
+
+```python
+def _check_pattern(args) -> str | None
+```
+
+`--regex` 的樣式或取代文字無法使用的原因，可用時為 `None`。
+
+呼叫：`pattern.compile_pattern`、`pattern.check_template`
 
 ### `_edit_one`
 
@@ -115,9 +125,9 @@ def _inputs(args) -> tuple[list[Path], bool]
 def _edit_one(src: Path, out: Path, args, project: Path | None) -> tuple[dict, int]
 ```
 
-修改一個檔案：拒絕覆寫原檔，搜尋後呼叫 `replace_all`（`--regex` 時每處各有新文字）；非 dry-run 時另存新檔（可附 XMP 紀錄與 `.reglyph` 專案）。回傳該檔的報告與結束碼。
+修改一個檔案：拒絕覆寫原檔，搜尋（樣式在這個檔案上執行太久算這個檔案的錯誤）後呼叫 `replace_all`（`--regex` 時每處各有新文字）；非 dry-run 時另存新檔（可附 XMP 紀錄與 `.reglyph` 專案），有 `--verify` 時加以檢查；沒通過檢查的副本留在寫出的位置，錯誤訊息會指名它。回傳該檔的報告與結束碼。
 
-呼叫：`_open`、`_find`
+呼叫：`_open`、`_pages`、`_verify_summary`
 
 ### `_print_report`
 
@@ -133,7 +143,7 @@ def _print_report(r: dict, args, prefix: str='') -> None
 def _verify_summary(v: dict) -> str
 ```
 
-以一行文字說明檢查結果。
+以一行文字說明檢查結果：什麼都沒檢查的原因、沒有比對像素的原因、沒有檢查任何修改時的「nothing changed」，或找到的問題。
 
 ### `cmd_compare`
 
@@ -141,9 +151,17 @@ def _verify_summary(v: dict) -> str
 def cmd_compare(args) -> int
 ```
 
-`compare` 子命令：逐頁列出兩個檔案渲染不同的地方（使用者空間座標）；結束碼 0 = 相同，2 = 不同，1 = 無法比對。
+`compare` 子命令：逐頁列出兩個檔案渲染不同的地方（使用者空間座標）；結束碼 0 = 相同，2 = 不同，1 = 無法比對（頁數或形狀不同，或有檔案讀不回來）。
 
-呼叫：`verify.compare`、`_fail`
+呼叫：`_fail`、`verify.compare`、`verify._open`、`user`
+
+#### `cmd_compare.user`
+
+```python
+def user(pno, r)
+```
+
+把改變的區塊換成使用者空間座標，取到 0.01 pt。
 
 ### `cmd_info`
 
@@ -488,6 +506,30 @@ def __init__(self, code: ErrorCode, message: str, data: dict | None=None)
 匯出報告（衝突、溢出、是否增量儲存等）。
 
 欄位：`path`、`edits`、`conflicts`、`overflow`、`incremental`、`xmp`、`is_signed`、`ms`
+
+### `class VerifyParams(Model)`
+
+檢查參數：`session.save_as` 寫出的檔案。
+
+欄位：`doc_id`、`path`
+
+### `class ChangedArea(Model)`
+
+修改以外的一處改變：頁碼與使用者空間的矩形。
+
+欄位：`page`、`rect`
+
+### `class TextIssue(Model)`
+
+舊文字仍可擷取（`old_remains`）或新文字擷取不到（`new_missing`）的修改。
+
+欄位：`page`、`text`、`issue`
+
+### `class VerifyResult(Model)`
+
+檢查結果：已套用修改的區域以外的改變、文字問題、沒有比對像素的原因（`mismatch`）或什麼都沒比對的原因（`unchecked`：有檔案讀不回來），以及副本據以檢查的已套用修改數。
+
+欄位：`ok`、`pages`、`changed_pages`、`outside`、`text`、`mismatch`、`unchecked`、`cancelled`、`edits`
 
 ### `class ProjectSaveParams(Model)`
 

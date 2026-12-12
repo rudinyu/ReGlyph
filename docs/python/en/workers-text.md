@@ -6,6 +6,7 @@
 - [`core/src/reglyph_core/text/normalize.py`](#coresrcreglyph_coretextnormalizepy)
 - [`core/src/reglyph_core/text/numbers.py`](#coresrcreglyph_coretextnumberspy)
 - [`core/src/reglyph_core/text/pattern.py`](#coresrcreglyph_coretextpatternpy)
+- [`core/src/reglyph_core/text/regex_worker.py`](#coresrcreglyph_coretextregex_workerpy)
 - [`core/src/reglyph_core/text/script.py`](#coresrcreglyph_coretextscriptpy)
 - [`core/src/reglyph_core/workers/__init__.py`](#coresrcreglyph_coreworkers__init__py)
 - [`core/src/reglyph_core/workers/ocr.py`](#coresrcreglyph_coreworkersocrpy)
@@ -90,13 +91,21 @@ Calls: `parse_format`, `parse_input`, `apply_format`
 
 ## core/src/reglyph_core/text/pattern.py
 
-Regular-expression search and replacement templates: a pattern is matched on the normalised text (full-width brackets in the pattern are literals, not groups); `\1`, `\g<n>`, `\g<name>` in a replacement are filled from the original text.
+Regular-expression search and replacement templates: a pattern is matched on the normalised text (full-width brackets in the pattern are literals, not groups, escaped or not; `^` and `$` anchor to the text of one text-show operator); `\1`, `\g<n>`, `\g<name>` in a replacement are filled from the original text.
 
 Source: [core/src/reglyph_core/text/pattern.py](../../../core/src/reglyph_core/text/pattern.py)
 
 ### `class PatternError`
 
 The pattern or the replacement template is not valid.
+
+### `_translate`
+
+```python
+def _translate(query: str) -> str
+```
+
+The pattern with every character that normalises to another turned into that character, escaped; an escape (backslash and the next character) is kept as one piece, so `\（` is the literal `(`.
 
 ### `compile_pattern`
 
@@ -105,6 +114,8 @@ def compile_pattern(query: str, case_sensitive: bool) -> re.Pattern
 ```
 
 Compile a pattern for normalised text; characters that normalise to something else become escaped literals. Raises `PatternError`.
+
+Calls: `_translate`, `PatternError`
 
 ### `check_template`
 
@@ -132,7 +143,87 @@ def expand(template: str, m: re.Match, original: str) -> str
 
 The replacement for one match, groups sliced from the original text (an unmatched group is empty).
 
+Calls: `expand_spans`
+
+### `expand_spans`
+
+```python
+def expand_spans(template: str, rx: re.Pattern, spans: list[tuple[int, int]], original: str) -> str
+```
+
+`expand` for a match given as the spans of its groups (group 0 first), as a search in another process returns it.
+
 Calls: `_parts`
+
+## core/src/reglyph_core/text/regex_worker.py
+
+Regular-expression searches in a child process with a time limit: Python's `re` cannot be interrupted and holds the interpreter lock while it matches, so a pattern that backtracks without end would freeze the whole core. One long-lived child serves the searches; on timeout or cancellation it is killed and a new one starts for the next search. The child only matches; replacements are expanded by the caller, which has the original texts.
+
+Source: [core/src/reglyph_core/text/regex_worker.py](../../../core/src/reglyph_core/text/regex_worker.py)
+
+### `class RegexTimeout(Exception)`
+
+The search took longer than the limit (or the child died).
+
+### `class RegexCancelled(Exception)`
+
+The request was cancelled while the search ran.
+
+### `_serve`
+
+```python
+def _serve(conn) -> None
+```
+
+The child's loop: one search per message (pattern source, flags, normalised texts, limit, time budget) until the parent goes away; returns each match's text index and group spans, skipping empty matches, and reports an error instead of dying. On POSIX an alarm ends a child stuck past its budget even if the parent is gone.
+
+### `class _Worker`
+
+The child process and the pipe to it; one search at a time.
+
+#### `_Worker.__init__`
+
+```python
+def __init__(self) -> None
+```
+
+No child yet: it starts with the first search.
+
+#### `_Worker._start`
+
+```python
+def _start(self) -> None
+```
+
+Start the child (spawn) and keep the parent's end of the pipe.
+
+Calls: `_serve`
+
+#### `_Worker._kill`
+
+```python
+def _kill(self) -> None
+```
+
+Kill the child and close the pipe.
+
+#### `_Worker.search`
+
+```python
+def search(self, src: str, flags: int, texts: list[str], limit: int, timeout: float=TIMEOUT_S, cancelled=None)
+```
+
+Matches of `src` in `texts`: `([(text index, group spans)], truncated)`. Starts a child when none is alive and polls for the answer; kills the child and raises `RegexCancelled` when cancelled, `RegexTimeout` past the time limit or when the child dies, and `ValueError` for a pattern the child cannot compile.
+
+Calls: `self._kill`, `self._start`, `RegexCancelled`, `RegexTimeout`
+
+### `search`
+
+```python
+def search(src: str, flags: int, texts: list[str], limit: int, timeout: float=TIMEOUT_S, cancelled=None)
+```
+
+Search with the module's one worker (`_Worker.search`).
 
 ## core/src/reglyph_core/text/script.py
 
