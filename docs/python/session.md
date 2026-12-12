@@ -427,9 +427,9 @@ def _cmd_pages(cmd: _Cmd) -> set[int]
 def find(self, query: str, case_sensitive: bool=False, pages: list[int] | None=None, limit: int=2000, cancelled=None, regex: bool=False, replacement: str | None=None) -> tuple[list[Match], bool]
 ```
 
-逐頁搜尋原生文字（正規化比對，限單一文字運算子內），最多 2000 筆、可取消。`regex` 時查詢字串是規則運算式（略過長度為零的符合），`replacement` 範本逐處展開到 `Match.replacement`；樣式或範本無效時丟出 `invalid_params`。
+逐頁搜尋原生文字（正規化比對，限單一文字運算子內），最多 2000 筆、可取消。`regex` 時查詢字串是規則運算式（略過長度為零的符合），在影像文件回傳無結果之前就先檢查，並在有時間限制的子行程中執行（`regex_worker.search`）；`replacement` 範本逐處展開到 `Match.replacement`。樣式或範本無效、或執行太久時丟出 `invalid_params`。
 
-呼叫：`normalize.for_matching`、`pattern.compile_pattern`、`pattern.check_template`、`pattern.expand`、`self._open`、`Selection`、`self._rect_to_user`、`Match`
+呼叫：`normalize.for_matching`、`pattern.compile_pattern`、`pattern.check_template`、`SessionError`、`self._open`、`regex_worker.search`、`pattern.expand_spans`、`Selection`、`self._rect_to_user`、`Match`
 
 #### `EditSession.replace_all`
 
@@ -465,7 +465,7 @@ def history(self) -> dict
 def _apply_records(self, editor: PdfEditor, pages: set[int], images: dict | None=None) -> dict[str, str]
 ```
 
-還原指定頁面後依序套用影像與文字編輯，回各筆狀態。
+還原指定頁面後依序套用影像與文字編輯，回各筆狀態。用工作階段自己的編輯器時，記下每筆 PDF 文字修改改變的區域（`self.areas`，MuPDF 頁面座標），供檢查另存的檔案。
 
 呼叫：`self.page_image`、`raster.restore`、`self._replay_raster`、`editor.Layout`、`raster.write_back`
 
@@ -543,9 +543,19 @@ def _image_pixmap(self) -> pymupdf.Pixmap
 def save_as(self, out: Path, xmp: bool=True) -> dict
 ```
 
-另存新檔：拒絕覆寫原檔；簽章 PDF 用增量更新保留原簽章版本，其他寫副本後整理壓縮；可寫 XMP 紀錄。
+另存新檔：拒絕覆寫原檔；簽章 PDF 用增量更新保留原簽章版本，其他寫副本後整理壓縮；可寫 XMP 紀錄。記下這份副本應有的樣子（`_verify_plan`）供 `verify_saved` 使用。
 
-呼叫：`SessionError`、`self._save_image_as`、`self._open`、`self.is_signed`、`editor.PdfEditor`、`self._fallbacks`、`self._apply_records`、`xmp.add_edit_record`、`_now`、`self.discard_recovery`
+呼叫：`SessionError`、`self._save_image_as`、`self._open`、`self.is_signed`、`editor.PdfEditor`、`self._fallbacks`、`self._apply_records`、`xmp.add_edit_record`、`_now`、`self._verify_plan`、`self.discard_recovery`
+
+#### `EditSession._verify_plan`
+
+```python
+def _verify_plan(self) -> tuple[list, list, int]
+```
+
+現在寫出的副本應有的樣子（呼叫時須持有文件鎖）：各個已套用修改的區域（PDF 文字修改記下的區域，或影像那一行的四邊形）、PDF 文字修改的文字檢查，以及已套用的修改數。
+
+呼叫：`verify.Band`、`verify.TextCheck`、`self.page_image`
 
 #### `EditSession.verify_saved`
 
@@ -553,9 +563,9 @@ def save_as(self, out: Path, xmp: bool=True) -> dict
 def verify_saved(self, saved: Path, cancelled=None) -> dict
 ```
 
-比對 `save_as` 寫出的檔案與原檔：各個已套用修改的運算子（或影像那一行的四邊形）決定所在行，PDF 文字修改另做文字檢查；回傳的矩形為使用者空間座標。
+比對 `save_as` 寫出的檔案與原檔，依據的是寫出那份副本時記下的計畫（之後再修改或復原不影響檢查；其他檔案用目前的計畫）；回傳的矩形為使用者空間座標。只有讀取計畫與轉換結果時持有文件鎖，渲染兩個檔案期間文件仍可使用。結果另有 `unchecked` 與據以檢查的修改數 `edits`。
 
-呼叫：`verify.Band`、`verify.TextCheck`、`verify.compare`、`self._open`、`self.page_image`、`self._rect_to_user`
+呼叫：`self._open`、`self._verify_plan`、`verify.compare`、`self._rect_to_user`
 
 #### `EditSession._save_image_as`
 
@@ -565,7 +575,7 @@ def _save_image_as(self, out: Path, tmp: Path, enabled, xmp: bool, t0: float) ->
 
 影像文件存成 PNG／JPEG／TIFF／WebP／BMP 或 PDF。
 
-呼叫：`self._open`、`self._image_pixmap`、`self.page_image`、`SessionError`、`xmp.add_edit_record`、`_now`、`self.discard_recovery`
+呼叫：`self._open`、`self._image_pixmap`、`self.page_image`、`SessionError`、`xmp.add_edit_record`、`_now`、`self._verify_plan`、`self.discard_recovery`
 
 #### `EditSession.save_project`
 
@@ -607,21 +617,21 @@ def load_records(self, records: list[EditRecord], acknowledged: bool=False) -> A
 
 ## core/src/reglyph_core/session/verify.py
 
-比對另存的檔案與原檔：渲染兩個檔案的每一頁，回報已套用修改所在的行以外的改變；PDF 文字的修改則檢查舊文字可擷取的次數變少、新文字可擷取的次數符合寫入的數量。
+比對另存的檔案與原檔：以彩色渲染兩個檔案的每一頁，回報已套用修改所改變的區域以外的改變（容許些許反鋸齒）；PDF 文字的修改則檢查舊文字可擷取的次數變少、新文字可擷取的次數符合寫入的數量，空白寬鬆比對。MuPDF 開不了的副本（WebP）改用 OpenCV 讀取；兩者都讀不了才回報為未檢查。
 
 原始碼：[core/src/reglyph_core/session/verify.py](../../core/src/reglyph_core/session/verify.py)
 
 ### `class Band`
 
-一處修改所在的行（未旋轉 MuPDF 頁面座標的 y 範圍）。
+一處修改改變的區域（未旋轉 MuPDF 頁面座標的 x0、y0、x1、y1）。
 
-#### `Band.covers`
+#### `Band.padded`
 
 ```python
-def covers(self, r: tuple[float, float, float, float]) -> bool
+def padded(self) -> pymupdf.Rect
 ```
 
-改變的區塊是否落在這幾行上（上下各容許四分之一行高）。
+留出反鋸齒與字形略超出字框空間的區域：上下各四分之一行高、左右各半個行高，至少 2 pt。
 
 ### `class TextCheck`
 
@@ -629,7 +639,7 @@ def covers(self, r: tuple[float, float, float, float]) -> bool
 
 ### `class Report`
 
-結果：頁數、有改變的頁、修改以外的改變、文字問題、沒有比對像素的原因、是否取消；沒有可回報的事時 `ok`。
+結果：頁數、有改變的頁、修改以外的改變、文字問題、沒有比對像素的原因（`mismatch`）、什麼都沒比對的原因（`unchecked`：有檔案讀不回來）、是否取消；沒有可回報的事時 `ok`。
 
 ### `_render`
 
@@ -637,25 +647,43 @@ def covers(self, r: tuple[float, float, float, float]) -> bool
 def _render(page: pymupdf.Page, zoom: float) -> np.ndarray
 ```
 
-以指定倍率把一頁渲染成灰階。
+以指定倍率把一頁渲染成彩色（RGB）。
 
 ### `changed_boxes`
 
 ```python
-def changed_boxes(a: pymupdf.Page, b: pymupdf.Page) -> list[tuple[float, float, float, float]]
+def changed_boxes(a: pymupdf.Page, b: pymupdf.Page, expected: list[pymupdf.Rect]=(), threshold: int=THRESHOLD) -> tuple[bool, list[tuple[float, float, float, float]]]
 ```
 
-兩次渲染不同的區塊（第一頁的未旋轉 MuPDF 頁面座標）；第二頁渲染成相同的像素大小。
+兩次渲染是否有任何不同（任一色版差距超過 `threshold`），以及在 `expected` 區域以外不同的區塊（第一頁的未旋轉 MuPDF 頁面座標）；`expected` 隨頁面旋轉後遮去。第二頁渲染成相同的像素大小。
 
 呼叫：`_render`
+
+### `_open`
+
+```python
+def _open(path: Path) -> pymupdf.Document
+```
+
+以 MuPDF 開啟檔案；MuPDF 不讀的影像格式（WebP）改由 OpenCV 解碼，成為單頁的影像文件。
+
+### `_squash`
+
+```python
+def _squash(s: str) -> str
+```
+
+把連續的空白合併成一個空格。
 
 ### `_count`
 
 ```python
-def _count(page: pymupdf.Page, s: str) -> int
+def _count(page_text: str, s: str) -> int
 ```
 
-一段文字在頁面擷取文字中出現的次數。
+一段文字在頁面擷取文字中出現的次數，空白先合併。
+
+呼叫：`_squash`
 
 ### `compare`
 
@@ -663,9 +691,19 @@ def _count(page: pymupdf.Page, s: str) -> int
 def compare(original: Path, saved: Path, bands: list[Band]=(), texts: list[TextCheck]=(), cancelled=None) -> Report
 ```
 
-逐頁比對兩個檔案：頁數與形狀、給定行以外的改變區塊，以及文字檢查。讀不回來的另存檔會被回報，不會猜測。
+逐頁比對兩個檔案：頁數與形狀、給定區域（加上邊距）以外的改變區塊（存成 JPEG 的副本用較寬的門檻），以及文字檢查。讀不回來的檔案回報為 `unchecked`，不會猜測。
 
-呼叫：`Report`、`changed_boxes`、`_count`
+呼叫：`Report`、`_open`、`changed_boxes`、`_squash`、`text_of`、`_count`
+
+#### `compare.text_of`
+
+```python
+def text_of(doc, cache, pno)
+```
+
+一頁的擷取文字，空白已合併，每個檔案只讀一次。
+
+呼叫：`_squash`
 
 ## core/src/reglyph_core/session/xmp.py
 

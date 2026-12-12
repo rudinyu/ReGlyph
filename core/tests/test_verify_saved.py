@@ -53,10 +53,64 @@ def test_text_that_did_not_change_is_found(edited):
     assert v["outside"] == [] and not v["ok"]
 
 
-def test_a_band_covers_its_own_rows_only():
-    b = Band(0, 100, 112)
-    assert b.covers((10, 98, 50, 105)) and b.covers((10, 110, 50, 114))
-    assert not b.covers((10, 120, 50, 130)) and not b.covers((10, 80, 50, 95))
+def test_a_band_is_its_area_with_a_margin():
+    r = Band(0, 50, 100, 90, 112).padded()  # 12 pt line: 3 pt up and down, 6 pt sideways
+    assert (r.x0, r.y0, r.x1, r.y1) == (44, 97, 96, 115)
+    r = Band(0, 50, 100, 90, 104).padded()  # at least 2 pt
+    assert (r.x0, r.y0, r.x1, r.y1) == (48, 98, 92, 106)
+
+
+def _price_rect(path):
+    with pymupdf.open(str(path)) as d:
+        return d[0].search_for("Price")[0]
+
+
+@pytest.mark.parametrize("where", ["column through the row", "same row, far right", "pale box"])
+def test_changes_near_an_edit_are_still_found(edited, tmp_path, where):
+    """Only the edit's own area is expected to change, not its whole row or
+    anything that merely touches it; faint changes count too."""
+    s, original, out = edited
+    p = _price_rect(original)
+    rect, colour = {
+        "column through the row": (pymupdf.Rect(p.x1 + 30, 0, p.x1 + 40, 842), (0, 0, 0)),
+        "same row, far right": (pymupdf.Rect(p.x1 + 40, p.y0, p.x1 + 90, p.y1), (0, 0, 0)),
+        "pale box": (pymupdf.Rect(100, 600, 400, 700), (0.9, 0.9, 0.9)),
+    }[where]
+    d = pymupdf.open(str(out))
+    d[0].draw_rect(rect, color=colour, fill=colour)
+    bad = tmp_path / "tampered.pdf"
+    d.save(str(bad))
+    d.close()
+    v = s.verify_saved(bad)
+    assert not v["ok"] and v["outside"], v
+
+
+def test_the_check_uses_the_edits_of_the_save(edited):
+    """An undo after Save As does not make the saved copy look wrong."""
+    s, _, out = edited
+    s.undo()
+    v = s.verify_saved(out)
+    assert v["ok"] and v["edits"] > 0, v
+
+
+def test_no_edits_is_reported_as_such(testset, tmp_path):
+    path, _ = testset["truetype_simple"]
+    s = EditSession(path, tmp_path / "work")
+    try:
+        out = tmp_path / "same.pdf"
+        s.save_as(out)
+        v = s.verify_saved(out)
+        assert v["ok"] and v["edits"] == 0 and v["outside"] == [], v
+    finally:
+        s.close()
+
+
+def test_an_unreadable_copy_is_unchecked_not_mismatched(testset, tmp_path):
+    path, _ = testset["truetype_simple"]
+    junk = tmp_path / "junk.webp"
+    junk.write_bytes(b"not an image")
+    rep = compare(path, junk)
+    assert rep.unchecked and not rep.mismatch and not rep.ok
 
 
 def test_compare_refuses_another_page_count(testset, tmp_path):
@@ -110,7 +164,7 @@ def test_verify_an_edited_image_over_rpc(tmp_path):
         r = c.call("raster.commit", doc_id=doc, page=0, line=line, text=OLD.replace("12,345.67", "45,678.90"),
                     fonts=["SourceHanSansTC-Regular"], timeout=180)
         assert "result" in r, r
-        for name in ("edited.png", "edited.jpg", "edited.pdf"):
+        for name in ("edited.png", "edited.jpg", "edited.pdf", "edited.webp"):
             out = tmp_path / name
             assert "result" in c.call("session.save_as", doc_id=doc, path=str(out))
             v = c.call("session.verify", doc_id=doc, path=str(out), timeout=60)["result"]

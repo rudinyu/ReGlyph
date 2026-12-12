@@ -364,10 +364,12 @@ class VerifyResult(Model):
     ok: bool
     pages: int
     changed_pages: list[int] = Field(description="0-based pages whose rendering differs from the original")
-    outside: list[ChangedArea] = Field(description="changes outside the rows of the applied edits")
+    outside: list[ChangedArea] = Field(description="changes outside the areas of the applied edits")
     text: list[TextIssue]
-    mismatch: str = Field(description="why the pixels were not compared (page count, shape, unreadable format)")
+    mismatch: str = Field(description="why the pixels were not compared (another page count or page shape)")
+    unchecked: str = Field("", description="why nothing was compared: a file could not be read back")
     cancelled: bool
+    edits: int = Field(0, description="applied edits the saved copy was checked against")
 
 
 class ProjectSaveParams(Model):

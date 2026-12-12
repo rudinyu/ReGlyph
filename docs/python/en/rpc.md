@@ -77,9 +77,9 @@ Calls: `_session`, `_find`
 def cmd_edit(args) -> int
 ```
 
-`edit` subcommand. One file: edit it into `-o`. Several files or a folder (its PDFs): a batch into the folder `-o`, each output under its input's name; duplicate names and a `--project` are refused, a failed file does not stop the others, and the exit status is the worst one. Prints a per-match report or JSON.
+`edit` subcommand. A `--regex` pattern and its replacement are checked once, before any file is opened. One file: edit it into `-o` (into it, under the input's name, when `-o` is an existing folder). Several files or a folder (its PDFs): a batch into the folder `-o`, each output under its input's name; duplicate names (also those differing only in case) and a `--project` are refused, a failed file does not stop the others, and the exit status is the worst one; the summary counts files that did not pass the check apart from those that failed. Prints a per-match report or JSON.
 
-Calls: `_inputs`, `_edit_one`, `_print_report`, `_fail`
+Calls: `_inputs`, `_check_pattern`, `_edit_one`, `_print_report`, `_fail`
 
 ### `_open`
 
@@ -104,10 +104,20 @@ Calls: `_pages`, `_fail`
 ### `_inputs`
 
 ```python
-def _inputs(args) -> tuple[list[Path], bool]
+def _inputs(args) -> tuple[list[tuple[Path, str]], bool]
 ```
 
-The files to edit (a folder: the PDFs directly in it) and whether this is a batch.
+The files to edit (a folder: the PDFs directly in it), each with the name its output takes (a symbolic link's own name, not its target's), and whether this is a batch.
+
+### `_check_pattern`
+
+```python
+def _check_pattern(args) -> str | None
+```
+
+Why the `--regex` pattern or its replacement cannot be used, or `None`.
+
+Calls: `pattern.compile_pattern`, `pattern.check_template`
 
 ### `_edit_one`
 
@@ -115,9 +125,9 @@ The files to edit (a folder: the PDFs directly in it) and whether this is a batc
 def _edit_one(src: Path, out: Path, args, project: Path | None) -> tuple[dict, int]
 ```
 
-Edit one file: refuse to overwrite the input, search, call `replace_all` (per-match texts with `--regex`); unless dry-run, save as a new file (optionally with an XMP record and a `.reglyph` project). Returns its report and exit status.
+Edit one file: refuse to overwrite the input, search (a pattern that runs too long on this file is an error of this file), call `replace_all` (per-match texts with `--regex`); unless dry-run, save as a new file (optionally with an XMP record and a `.reglyph` project) and, with `--verify`, check it; a copy that fails the check stays where it was written and the error names it. Returns its report and exit status.
 
-Calls: `_open`, `_find`
+Calls: `_open`, `_pages`, `_verify_summary`
 
 ### `_print_report`
 
@@ -133,7 +143,7 @@ Print one file's per-match lines and summary (prefixed with the file name in a b
 def _verify_summary(v: dict) -> str
 ```
 
-One line describing a check result.
+One line describing a check result: why nothing was checked, why the pixels were not compared, "nothing changed" when no edit was checked, or the problems found.
 
 ### `cmd_compare`
 
@@ -141,9 +151,17 @@ One line describing a check result.
 def cmd_compare(args) -> int
 ```
 
-`compare` subcommand: list where two files render differently, per page, in user space; exit 0 = the same, 2 = differ, 1 = not comparable.
+`compare` subcommand: list where two files render differently, per page, in user space; exit 0 = the same, 2 = differ, 1 = not comparable (another page count or shape, or a file that cannot be read back).
 
-Calls: `verify.compare`, `_fail`
+Calls: `_fail`, `verify.compare`, `verify._open`, `user`
+
+#### `cmd_compare.user`
+
+```python
+def user(pno, r)
+```
+
+A changed box in user space, rounded to 0.01 pt.
 
 ### `cmd_info`
 
@@ -488,6 +506,30 @@ Fields: `doc_id`, `path`, `xmp`
 Export report (conflicts, overflow, incremental save, …).
 
 Fields: `path`, `edits`, `conflicts`, `overflow`, `incremental`, `xmp`, `is_signed`, `ms`
+
+### `class VerifyParams(Model)`
+
+Check parameters: a file written by `session.save_as`.
+
+Fields: `doc_id`, `path`
+
+### `class ChangedArea(Model)`
+
+A change outside the edits: page and rectangle in user space.
+
+Fields: `page`, `rect`
+
+### `class TextIssue(Model)`
+
+Edited text whose old form is still extractable (`old_remains`) or whose new form is not (`new_missing`).
+
+Fields: `page`, `text`, `issue`
+
+### `class VerifyResult(Model)`
+
+Check result: changes outside the areas of the applied edits, text issues, why the pixels were not compared (`mismatch`) or why nothing was (`unchecked`: a file could not be read back), and how many applied edits the copy was checked against.
+
+Fields: `ok`, `pages`, `changed_pages`, `outside`, `text`, `mismatch`, `unchecked`, `cancelled`, `edits`
 
 ### `class ProjectSaveParams(Model)`
 

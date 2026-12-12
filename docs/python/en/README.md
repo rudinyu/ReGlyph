@@ -41,7 +41,7 @@ Covers all 100 Python files in the repository: 959 functions and methods and 157
 | File | Purpose |
 | --- | --- |
 | [`core/src/reglyph_core/session/__init__.py`](session.md#coresrcreglyph_coresession__init__py) | Empty package marker. |
-| [`core/src/reglyph_core/session/verify.py`](session.md#coresrcreglyph_coresessionverifypy) | Checks a saved copy against its original: changes outside the edited rows, and edited text that did not change. |
+| [`core/src/reglyph_core/session/verify.py`](session.md#coresrcreglyph_coresessionverifypy) | Checks a saved copy against its original: changes outside the areas the edits changed, and edited text that did not change. |
 | [`core/src/reglyph_core/session/edit_session.py`](session.md#coresrcreglyph_coresessionedit_sessionpy) | `EditSession` is the only way the UI edits. State is "original document + ordered edit records": any change first restores the affected pages and then replays the enabled edits in order, so the result does not depend on the path taken. The original file is never written; render processes read a working copy and page revision numbers tell the UI which tiles to fetch again. |
 | [`core/src/reglyph_core/session/xmp.py`](session.md#coresrcreglyph_coresessionxmppy) | XMP edit record of exported files: only version, number of edits and time, no document content; own namespace. |
 
@@ -100,6 +100,7 @@ Covers all 100 Python files in the repository: 959 functions and methods and 157
 | [`core/src/reglyph_core/text/__init__.py`](workers-text.md#coresrcreglyph_coretext__init__py) | Empty package marker. |
 | [`core/src/reglyph_core/text/normalize.py`](workers-text.md#coresrcreglyph_coretextnormalizepy) | Search normalisation: one-to-one character mapping (non-breaking space, hyphen variants, full-width), positions unchanged; used for matching only, never changes stored content. |
 | [`core/src/reglyph_core/text/pattern.py`](workers-text.md#coresrcreglyph_coretextpatternpy) | Regular-expression search on normalised text; replacement templates filled from the original text. |
+| [`core/src/reglyph_core/text/regex_worker.py`](workers-text.md#coresrcreglyph_coretextregex_workerpy) | Runs regular-expression searches in a child process with a time limit, so a pattern that backtracks without end cannot freeze the core. |
 | [`core/src/reglyph_core/text/numbers.py`](workers-text.md#coresrcreglyph_coretextnumberspy) | Number edit mode: keeps how the original number is written (thousands separators, decimals, currency, percent, negative style, full-width); never rounds silently. |
 | [`core/src/reglyph_core/text/script.py`](workers-text.md#coresrcreglyph_coretextscriptpy) | Tells whether text is Traditional or Simplified and flags characters of the other script as low confidence (with counterparts); never converts. |
 | [`core/src/reglyph_core/workers/__init__.py`](workers-text.md#coresrcreglyph_coreworkers__init__py) | Empty package marker. |

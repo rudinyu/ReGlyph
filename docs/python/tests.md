@@ -2646,6 +2646,66 @@ def test_cli_batch_reports_files_without_a_match(testset, tmp_path)
 
 呼叫：`run_cli`
 
+### `test_cli_batch_refuses_names_differing_only_in_case`
+
+```python
+def test_cli_batch_refuses_names_differing_only_in_case(testset, tmp_path)
+```
+
+只差大小寫的輸入檔名視為衝突而拒絕，什麼都不寫。
+
+呼叫：`run_cli`
+
+### `test_cli_batch_names_outputs_after_links_not_targets`
+
+```python
+def test_cli_batch_names_outputs_after_links_not_targets(testset, tmp_path)
+```
+
+符號連結的輸出用連結本身的名稱，不是目標的。
+
+呼叫：`run_cli`
+
+### `test_cli_output_into_an_existing_folder`
+
+```python
+def test_cli_output_into_an_existing_folder(testset, tmp_path)
+```
+
+單一檔案時，`-o` 指向已存在的資料夾，副本以輸入的檔名寫進其中。
+
+呼叫：`run_cli`
+
+### `test_cli_checks_the_pattern_before_any_file`
+
+```python
+def test_cli_checks_the_pattern_before_any_file(testset, tmp_path)
+```
+
+無效的樣式在開啟任何檔案（包括影像）之前回報一次，什麼都不寫。
+
+呼叫：`run_cli`
+
+### `test_escaped_full_width_characters_are_literals`
+
+```python
+def test_escaped_full_width_characters_are_literals()
+```
+
+跳脫的全形括號也是字面字元；跳脫的反斜線仍是反斜線。
+
+呼叫：`pattern.compile_pattern`
+
+### `test_a_runaway_pattern_times_out_instead_of_freezing`
+
+```python
+def test_a_runaway_pattern_times_out_instead_of_freezing(testset, tmp_path)
+```
+
+災難性回溯的樣式會逾時，下一次搜尋換新的 worker，取消的搜尋會停止。
+
+呼叫：`regex_worker.search`
+
 ### `test_regex_over_rpc`
 
 ```python
@@ -2696,15 +2756,61 @@ def test_text_that_did_not_change_is_found(edited)
 
 未修改的副本：舊文字仍在、新文字找不到。
 
-### `test_a_band_covers_its_own_rows_only`
+### `test_a_band_is_its_area_with_a_margin`
 
 ```python
-def test_a_band_covers_its_own_rows_only()
+def test_a_band_is_its_area_with_a_margin()
 ```
 
-一個行範圍只涵蓋自己的行。
+修改區域加上邊距後的範圍：上下各四分之一行高、左右各半個行高，至少 2 pt。
 
 呼叫：`verify.Band`
+
+### `_price_rect`
+
+```python
+def _price_rect(path)
+```
+
+輔助：第一頁「Price」所在的位置。
+
+### `test_changes_near_an_edit_are_still_found`
+
+```python
+def test_changes_near_an_edit_are_still_found(edited, tmp_path, where)
+```
+
+只有修改本身的區域預期會改變：穿過該行的直條、同一行更右邊的記號與淺色方塊都會被找到。
+
+呼叫：`_price_rect`
+
+### `test_the_check_uses_the_edits_of_the_save`
+
+```python
+def test_the_check_uses_the_edits_of_the_save(edited)
+```
+
+另存之後再復原，不會讓另存的副本看起來有錯。
+
+### `test_no_edits_is_reported_as_such`
+
+```python
+def test_no_edits_is_reported_as_such(testset, tmp_path)
+```
+
+沒有修改就另存的副本通過檢查，據以檢查的修改數為 0。
+
+呼叫：`edit_session.EditSession`
+
+### `test_an_unreadable_copy_is_unchecked_not_mismatched`
+
+```python
+def test_an_unreadable_copy_is_unchecked_not_mismatched(testset, tmp_path)
+```
+
+讀不了的副本回報為未檢查，而不是不相符。
+
+呼叫：`verify.compare`
 
 ### `test_compare_refuses_another_page_count`
 
@@ -2740,7 +2846,7 @@ def test_cli_edit_verify_and_compare(testset, tmp_path)
 def test_verify_an_edited_image_over_rpc(tmp_path)
 ```
 
-影像修改另存為 PNG、JPEG 與 PDF 後，經 JSON-RPC 檢查通過。
+影像修改另存為 PNG、JPEG、PDF 與 WebP 後，經 JSON-RPC 檢查通過。
 
 呼叫：`test_rpc.Client`
 
