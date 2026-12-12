@@ -7,7 +7,13 @@
     reglyph edit  IN1.pdf IN2.pdf FOLDER ... --find "old" --replace "new" -o OUTFOLDER
                   (a batch: each output keeps its input's name in OUTFOLDER; a
                   folder means the PDFs directly in it)
+    reglyph compare ORIGINAL OTHER [--json]
+                  (where the two render differently; exit 0 = the same, 2 = differ, 1 = not comparable)
     reglyph info  IN.pdf     (kind, pages, signed, scanned = every page is a scan, scanned_pages)
+
+``edit --verify`` reads each written file back and fails (status 1) if
+anything changed outside the edited lines, or an edited PDF text is still
+there (or the new one is not readable).
 
 ``--regex`` (find and edit) reads the text as a regular expression in
 Python's syntax, matched on the same normalised text as a plain search; in
@@ -167,8 +173,28 @@ def _edit_one(src: Path, out: Path, args, project: Path | None) -> tuple[dict, i
             report["output"] = saved["path"]
             if project:
                 report["project"] = s.save_project(project)
+            if args.verify:
+                report["verify"] = s.verify_saved(Path(saved["path"]))
         s.close()
+    if report.get("verify") and not report["verify"]["ok"]:
+        report["error"] = "the saved copy did not pass the check: " + _verify_summary(report["verify"])
+        return report, 1
     return report, 0 if len(ok) == len(sels) else 2
+
+
+def _verify_summary(v: dict) -> str:
+    if v["mismatch"]:
+        return v["mismatch"]
+    if v["ok"]:
+        return "only the edited lines changed"
+    parts = []
+    if v["outside"]:
+        parts.append("changes outside the edited lines on page "
+                     + ", ".join(str(n + 1) for n in sorted({o["page"] for o in v["outside"]})))
+    for t in v["text"]:
+        what = "still readable" if t["issue"] == "old_remains" else "not readable"
+        parts.append(f"{t['text']!r} {what} on page {t['page'] + 1}")
+    return "; ".join(parts) or "check cancelled"
 
 
 def _print_report(r: dict, args, prefix: str = "") -> None:
@@ -176,9 +202,11 @@ def _print_report(r: dict, args, prefix: str = "") -> None:
         extra = f"  ({row['detail']})" if row["detail"] else ""
         font = f"  [font: {row['fallback_font']}]" if row["fallback_font"] else ""
         print(f"{prefix}p.{row['page']}\t{row['status']}\t{row['old']} -> {row['new']}{font}{extra}")
+    if r.get("verify") and r["verify"]["ok"]:
+        print(f"{prefix}checked: {_verify_summary(r['verify'])}", file=sys.stderr)
     if r["error"]:
         print(f"{prefix}{r['error']}", file=sys.stderr)
-    elif r["matches"]:
+    if r["matches"]:
         verb = "would replace" if args.dry_run else "replaced"
         print(f"{prefix}{verb} {r['ok']} of {r['matches']}" + (f"; wrote {r['output']}" if r["output"] else ""),
               file=sys.stderr)
@@ -227,6 +255,37 @@ def cmd_edit(args) -> int:
         print(f"{summary['written']} of {len(files)} files written to {outdir}"
               + (f"; {summary['errors']} failed" if summary["errors"] else ""), file=sys.stderr)
     return 1 if 1 in codes else (2 if 2 in codes else 0)
+
+
+def cmd_compare(args) -> int:
+    """List where two files render differently, page by page."""
+    import pymupdf
+
+    from .session.verify import compare
+
+    a, b = Path(args.original).resolve(), Path(args.other).resolve()
+    for f in (a, b):
+        if not f.is_file():
+            return _fail(f"file not found: {f}")
+    rep = compare(a, b)
+    with pymupdf.open(str(a)) as doc:
+        def user(pno, r):
+            inv = ~doc[pno].transformation_matrix
+            rr = pymupdf.Rect(r) * inv
+            return [round(rr.x0, 2), round(rr.y0, 2), round(rr.x1, 2), round(rr.y1, 2)]
+        changes = [{"page": o["page"] + 1, "rect": user(o["page"], o["rect"])} for o in rep.outside]
+    out = {"pages": rep.pages, "changed_pages": [p + 1 for p in rep.changed_pages], "changes": changes,
+           "mismatch": rep.mismatch}
+    if args.json:
+        print(json.dumps(out, ensure_ascii=False, indent=1))
+    else:
+        for c in changes:
+            print(f"p.{c['page']}\t{c['rect']}")
+        if rep.mismatch:
+            print(f"not compared: {rep.mismatch}", file=sys.stderr)
+        else:
+            print(f"{len(rep.changed_pages)} of {rep.pages} pages differ", file=sys.stderr)
+    return 1 if rep.mismatch else (2 if changes else 0)
 
 
 def cmd_info(args) -> int:
@@ -281,7 +340,16 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--dry-run", action="store_true", help="check every match, write nothing")
     e.add_argument("--no-xmp", action="store_true", help="do not record the edit in the output's XMP metadata")
     e.add_argument("--project", help="also save the edits as a .reglyph project")
+    e.add_argument("--verify", action="store_true",
+                   help="read each written file back: fail if anything changed outside the edited lines "
+                        "or the edited text did not change")
     e.set_defaults(func=cmd_edit)
+
+    c = sub.add_parser("compare", help="where two files render differently (e.g. an original and its edit)")
+    c.add_argument("original")
+    c.add_argument("other")
+    c.add_argument("--json", action="store_true", help="machine-readable output")
+    c.set_defaults(func=cmd_compare)
 
     i = sub.add_parser("info", help="what kind of document this is")
     i.add_argument("input")

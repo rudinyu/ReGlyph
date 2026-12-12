@@ -29,6 +29,7 @@
 - [`core/tests/test_script.py`](#coreteststest_scriptpy)
 - [`core/tests/test_search_phase7.py`](#coreteststest_search_phase7py)
 - [`core/tests/test_search_regex.py`](#coreteststest_search_regexpy)
+- [`core/tests/test_verify_saved.py`](#coreteststest_verify_savedpy)
 - [`core/tests/test_session_safety.py`](#coreteststest_session_safetypy)
 - [`core/tests/test_spike_a_edit.py`](#coreteststest_spike_a_editpy)
 - [`core/tests/test_stdio_encoding.py`](#coreteststest_stdio_encodingpy)
@@ -2652,6 +2653,94 @@ def test_regex_over_rpc(testset, tmp_path)
 ```
 
 經 JSON-RPC 做規則運算式搜尋與逐處取代；無效樣式回傳錯誤。
+
+呼叫：`test_rpc.Client`
+
+## core/tests/test_verify_saved.py
+
+檢查另存的檔案（session.verify、edit --verify、compare）。
+
+原始碼：[core/tests/test_verify_saved.py](../../core/tests/test_verify_saved.py)
+
+### `edited`
+
+```python
+def edited(request, testset, tmp_path)
+```
+
+測試夾具：把每個「Price」取代後另存。
+
+呼叫：`edit_session.EditSession`
+
+### `test_a_clean_save_passes`
+
+```python
+def test_a_clean_save_passes(edited)
+```
+
+正常另存通過檢查。
+
+### `test_a_change_outside_the_edits_is_found`
+
+```python
+def test_a_change_outside_the_edits_is_found(edited, tmp_path)
+```
+
+修改以外畫上的記號會被找到，位置以使用者空間座標回報。
+
+### `test_text_that_did_not_change_is_found`
+
+```python
+def test_text_that_did_not_change_is_found(edited)
+```
+
+未修改的副本：舊文字仍在、新文字找不到。
+
+### `test_a_band_covers_its_own_rows_only`
+
+```python
+def test_a_band_covers_its_own_rows_only()
+```
+
+一個行範圍只涵蓋自己的行。
+
+呼叫：`verify.Band`
+
+### `test_compare_refuses_another_page_count`
+
+```python
+def test_compare_refuses_another_page_count(testset, tmp_path)
+```
+
+頁數不同時不比對。
+
+呼叫：`verify.compare`
+
+### `run_cli`
+
+```python
+def run_cli(*args)
+```
+
+以子行程執行命令列。
+
+### `test_cli_edit_verify_and_compare`
+
+```python
+def test_cli_edit_verify_and_compare(testset, tmp_path)
+```
+
+命令列的 `edit --verify` 與 `compare`。
+
+呼叫：`run_cli`
+
+### `test_verify_an_edited_image_over_rpc`
+
+```python
+def test_verify_an_edited_image_over_rpc(tmp_path)
+```
+
+影像修改另存為 PNG、JPEG 與 PDF 後，經 JSON-RPC 檢查通過。
 
 呼叫：`test_rpc.Client`
 

@@ -4,6 +4,7 @@
 
 - [`core/src/reglyph_core/session/__init__.py`](#coresrcreglyph_coresession__init__py)
 - [`core/src/reglyph_core/session/edit_session.py`](#coresrcreglyph_coresessionedit_sessionpy)
+- [`core/src/reglyph_core/session/verify.py`](#coresrcreglyph_coresessionverifypy)
 - [`core/src/reglyph_core/session/xmp.py`](#coresrcreglyph_coresessionxmppy)
 
 ## core/src/reglyph_core/session/__init__.py
@@ -546,6 +547,16 @@ Save as a new file: refuses to overwrite the original; signed PDFs use an increm
 
 Calls: `SessionError`, `self._save_image_as`, `self._open`, `self.is_signed`, `editor.PdfEditor`, `self._fallbacks`, `self._apply_records`, `xmp.add_edit_record`, `_now`, `self.discard_recovery`
 
+#### `EditSession.verify_saved`
+
+```python
+def verify_saved(self, saved: Path, cancelled=None) -> dict
+```
+
+Compare a file written by `save_as` with the original: bands from each applied edit's operator (or the raster line's quad), text checks for PDF text edits; rectangles returned in user space.
+
+Calls: `verify.Band`, `verify.TextCheck`, `verify.compare`, `self._open`, `self.page_image`, `self._rect_to_user`
+
 #### `EditSession._save_image_as`
 
 ```python
@@ -593,6 +604,68 @@ def load_records(self, records: list[EditRecord], acknowledged: bool=False) -> A
 Replace the current state with a project's records and replay.
 
 Calls: `self._open`, `self._replay`, `ApplyReport`
+
+## core/src/reglyph_core/session/verify.py
+
+Check a saved copy against its original: renders every page of both files and reports changes outside the rows of the applied edits; for PDF text edits, checks that the old text is extractable fewer times and the new text as often as written.
+
+Source: [core/src/reglyph_core/session/verify.py](../../../core/src/reglyph_core/session/verify.py)
+
+### `class Band`
+
+The rows of one edit (y range in unrotated MuPDF page space).
+
+#### `Band.covers`
+
+```python
+def covers(self, r: tuple[float, float, float, float]) -> bool
+```
+
+Whether a changed box lies on these rows, give or take a quarter of their height.
+
+### `class TextCheck`
+
+One edit of PDF text to check: page, old and new text.
+
+### `class Report`
+
+The result: pages, changed pages, changes outside the edits, text issues, why pixels were not compared, cancelled; `ok` when there is nothing to report.
+
+### `_render`
+
+```python
+def _render(page: pymupdf.Page, zoom: float) -> np.ndarray
+```
+
+Render a page in grey at the given zoom.
+
+### `changed_boxes`
+
+```python
+def changed_boxes(a: pymupdf.Page, b: pymupdf.Page) -> list[tuple[float, float, float, float]]
+```
+
+Boxes (unrotated MuPDF page space of the first page) where two renderings differ; the second page is rendered to the same pixel size.
+
+Calls: `_render`
+
+### `_count`
+
+```python
+def _count(page: pymupdf.Page, s: str) -> int
+```
+
+How often a text occurs in a page's extracted text.
+
+### `compare`
+
+```python
+def compare(original: Path, saved: Path, bands: list[Band]=(), texts: list[TextCheck]=(), cancelled=None) -> Report
+```
+
+Compare two files page by page: page count and shape, changed boxes outside the given bands, and the text checks. An unreadable saved copy is reported, not guessed.
+
+Calls: `Report`, `changed_boxes`, `_count`
 
 ## core/src/reglyph_core/session/xmp.py
 

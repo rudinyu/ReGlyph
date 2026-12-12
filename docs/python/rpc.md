@@ -127,6 +127,24 @@ def _print_report(r: dict, args, prefix: str='') -> None
 
 印出一個檔案的逐筆結果與總結（批次時前面加檔名）。
 
+### `_verify_summary`
+
+```python
+def _verify_summary(v: dict) -> str
+```
+
+以一行文字說明檢查結果。
+
+### `cmd_compare`
+
+```python
+def cmd_compare(args) -> int
+```
+
+`compare` 子命令：逐頁列出兩個檔案渲染不同的地方（使用者空間座標）；結束碼 0 = 相同，2 = 不同，1 = 無法比對。
+
+呼叫：`verify.compare`、`_fail`
+
 ### `cmd_info`
 
 ```python

@@ -52,10 +52,11 @@ reglyph find  quote.pdf "NT$"
 reglyph edit  quote.pdf --find "12,345.67" --replace "12,500.00" -o quote-edited.pdf --dry-run
 reglyph edit  quote.pdf --find "12,345.67" --replace "12,500.00" -o quote-edited.pdf
 reglyph edit  quote.pdf --regex --find "A-(\d{4})(\d{4})" --replace "A-\2\1" -o quote-edited.pdf
-reglyph edit  quotes/ --find "2025" --replace "2026" -o edited/
+reglyph edit  quotes/ --find "2025" --replace "2026" -o edited/ --verify
+reglyph compare quote.pdf quote-edited.pdf
 ```
 
-`edit` does not overwrite the original; it checks every occurrence first and replaces only the safe ones. Exit code 0 = all replaced, 2 = some skipped or nothing found, 1 = error. `--regex` searches with a Python regular expression; `\1` or `\g<name>` in the replacement inserts a group. Several files or a folder (the PDFs directly in it) make a batch: each output keeps its name in the `-o` folder, and a failed file does not stop the others. Only the PDF's own text is handled for now.
+`edit` does not overwrite the original; it checks every occurrence first and replaces only the safe ones. Exit code 0 = all replaced, 2 = some skipped or nothing found, 1 = error. `--regex` searches with a Python regular expression; `\1` or `\g<name>` in the replacement inserts a group. Several files or a folder (the PDFs directly in it) make a batch: each output keeps its name in the `-o` folder, and a failed file does not stop the others. Only the PDF's own text is handled for now. `--verify` reads each written file back and compares it with the original: if anything changed outside the edited lines, or the edited text did not change, the exit code is 1. `compare` lists, page by page, where two files render differently. The app runs the same check after every Save As and shows the result with the save message.
 
 ## Building from source
 

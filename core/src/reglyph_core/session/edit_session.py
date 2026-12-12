@@ -905,6 +905,31 @@ class EditSession:
                 "incremental": incremental, "xmp": xmp, "is_signed": self.is_signed,
                 "ms": round((time.perf_counter() - t0) * 1000, 1)}
 
+    def verify_saved(self, saved: Path, cancelled=None) -> dict:
+        """Compare a file written by ``save_as`` with the original (``session.verify``):
+        changes outside the rows of the applied edits, and edited PDF text whose
+        old form is still extractable or whose new form is not. Rectangles are
+        in user space."""
+        from .verify import Band, TextCheck, compare
+
+        applied = [r for r in self.records if r.enabled and self.statuses.get(r.id, "ok") == "ok"]
+        bands, texts = [], []
+        with self._open():
+            for r in applied:
+                if r.engine == "raster" and r.raster:
+                    to_page = self.page_image(r.page).to_page
+                    ys = [(pymupdf.Point(*pt) * to_page).y for pt in r.raster["quad"]]
+                    bands.append(Band(r.page, min(ys), max(ys)))
+                elif not self.is_image:
+                    glyphs = self.editor.page_model(r.page).by_op.get(r.op, [])
+                    if glyphs:
+                        bands.append(Band(r.page, min(g.bbox[1] for g in glyphs), max(g.bbox[3] for g in glyphs)))
+                    texts.append(TextCheck(r.page, r.old_text, r.new_text))
+            rep = compare(self.source, Path(saved).expanduser().resolve(), bands, texts, cancelled)
+            outside = [{"page": o["page"], "rect": self._rect_to_user(o["page"], o["rect"])} for o in rep.outside]
+        return {"ok": rep.ok, "pages": rep.pages, "changed_pages": rep.changed_pages, "outside": outside,
+                "text": rep.text, "mismatch": rep.mismatch, "cancelled": rep.cancelled}
+
     def _save_image_as(self, out: Path, tmp: Path, enabled, xmp: bool, t0: float) -> dict:
         """Image documents: PNG / JPEG (with the original dpi), TIFF / WebP / BMP, or PDF."""
         import cv2

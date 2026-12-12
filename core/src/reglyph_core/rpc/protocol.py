@@ -344,6 +344,32 @@ class ExportReport(Model):
     ms: float
 
 
+class VerifyParams(Model):
+    doc_id: str
+    path: str = Field(description="a file written by session.save_as")
+
+
+class ChangedArea(Model):
+    page: int
+    rect: list[float] = Field(description="PDF user space [x0, y0, x1, y1]")
+
+
+class TextIssue(Model):
+    page: int
+    text: str
+    issue: Literal["old_remains", "new_missing"]
+
+
+class VerifyResult(Model):
+    ok: bool
+    pages: int
+    changed_pages: list[int] = Field(description="0-based pages whose rendering differs from the original")
+    outside: list[ChangedArea] = Field(description="changes outside the rows of the applied edits")
+    text: list[TextIssue]
+    mismatch: str = Field(description="why the pixels were not compared (page count, shape, unreadable format)")
+    cancelled: bool
+
+
 class ProjectSaveParams(Model):
     doc_id: str
     path: str
@@ -627,6 +653,8 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("edit.find", FindParams, FindResult, "thread", "find native text (normalised matching)"),
     Method("edit.replace_all", ReplaceAllParams, ReplaceAllResult, "thread", "check or apply a batch replace"),
     Method("session.save_as", SaveAsParams, ExportReport, "thread", "export to a new file"),
+    Method("session.verify", VerifyParams, VerifyResult, "thread",
+           "compare a saved copy with the original: changes outside the edits, text that did not change"),
     Method("project.save", ProjectSaveParams, PathResult, "thread", "save edits as a .reglyph project"),
     Method("project.open", ProjectOpenParams, ProjectOpened, "thread", "open a .reglyph project"),
     Method("project.recover", DocParams, Changes, "thread", "restore unsaved edits from an earlier session"),

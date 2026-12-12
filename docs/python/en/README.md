@@ -41,6 +41,7 @@ Covers all 100 Python files in the repository: 959 functions and methods and 157
 | File | Purpose |
 | --- | --- |
 | [`core/src/reglyph_core/session/__init__.py`](session.md#coresrcreglyph_coresession__init__py) | Empty package marker. |
+| [`core/src/reglyph_core/session/verify.py`](session.md#coresrcreglyph_coresessionverifypy) | Checks a saved copy against its original: changes outside the edited rows, and edited text that did not change. |
 | [`core/src/reglyph_core/session/edit_session.py`](session.md#coresrcreglyph_coresessionedit_sessionpy) | `EditSession` is the only way the UI edits. State is "original document + ordered edit records": any change first restores the affected pages and then replays the enabled edits in order, so the result does not depend on the path taken. The original file is never written; render processes read a working copy and page revision numbers tell the UI which tiles to fetch again. |
 | [`core/src/reglyph_core/session/xmp.py`](session.md#coresrcreglyph_coresessionxmppy) | XMP edit record of exported files: only version, number of edits and time, no document content; own namespace. |
 

@@ -127,6 +127,24 @@ def _print_report(r: dict, args, prefix: str='') -> None
 
 Print one file's per-match lines and summary (prefixed with the file name in a batch).
 
+### `_verify_summary`
+
+```python
+def _verify_summary(v: dict) -> str
+```
+
+One line describing a check result.
+
+### `cmd_compare`
+
+```python
+def cmd_compare(args) -> int
+```
+
+`compare` subcommand: list where two files render differently, per page, in user space; exit 0 = the same, 2 = differ, 1 = not comparable.
+
+Calls: `verify.compare`, `_fail`
+
 ### `cmd_info`
 
 ```python

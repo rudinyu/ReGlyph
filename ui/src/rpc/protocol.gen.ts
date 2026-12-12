@@ -32,6 +32,12 @@ export interface Cancelled {
   cancelled: boolean;
 }
 
+export interface ChangedArea {
+  page: number;
+  /** PDF user space [x0, y0, x1, y1] */
+  rect: number[];
+}
+
 export interface Changes {
   /** page index (as string) -> new revision */
   page_revs: Record<string, number>;
@@ -580,6 +586,12 @@ export interface SelectionOutput {
 
 export type Selection = SelectionOutput;
 
+export interface TextIssue {
+  page: number;
+  text: string;
+  issue: "old_remains" | "new_missing";
+}
+
 export interface TileParams {
   doc_id: string;
   page: number;
@@ -604,6 +616,25 @@ export interface ToggleParams {
   doc_id: string;
   edit_id: string;
   enabled: boolean;
+}
+
+export interface VerifyParams {
+  doc_id: string;
+  /** a file written by session.save_as */
+  path: string;
+}
+
+export interface VerifyResult {
+  ok: boolean;
+  pages: number;
+  /** 0-based pages whose rendering differs from the original */
+  changed_pages: number[];
+  /** changes outside the rows of the applied edits */
+  outside: ChangedArea[];
+  text: TextIssue[];
+  /** why the pixels were not compared (page count, shape, unreadable format) */
+  mismatch: string;
+  cancelled: boolean;
 }
 
 export interface VisibleParams {
@@ -656,6 +687,8 @@ export interface Methods {
   "edit.replace_all": { params: ReplaceAllParams; result: ReplaceAllResult };
   /** export to a new file */
   "session.save_as": { params: SaveAsParams; result: ExportReport };
+  /** compare a saved copy with the original: changes outside the edits, text that did not change */
+  "session.verify": { params: VerifyParams; result: VerifyResult };
   /** save edits as a .reglyph project */
   "project.save": { params: ProjectSaveParams; result: PathResult };
   /** open a .reglyph project */

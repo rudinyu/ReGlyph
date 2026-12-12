@@ -29,6 +29,7 @@
 - [`core/tests/test_script.py`](#coreteststest_scriptpy)
 - [`core/tests/test_search_phase7.py`](#coreteststest_search_phase7py)
 - [`core/tests/test_search_regex.py`](#coreteststest_search_regexpy)
+- [`core/tests/test_verify_saved.py`](#coreteststest_verify_savedpy)
 - [`core/tests/test_session_safety.py`](#coreteststest_session_safetypy)
 - [`core/tests/test_spike_a_edit.py`](#coreteststest_spike_a_editpy)
 - [`core/tests/test_stdio_encoding.py`](#coreteststest_stdio_encodingpy)
@@ -2652,6 +2653,94 @@ def test_regex_over_rpc(testset, tmp_path)
 ```
 
 Regex find and per-match replace over JSON-RPC; an invalid pattern is an error.
+
+Calls: `test_rpc.Client`
+
+## core/tests/test_verify_saved.py
+
+Checking a saved copy (session.verify, edit --verify, compare).
+
+Source: [core/tests/test_verify_saved.py](../../../core/tests/test_verify_saved.py)
+
+### `edited`
+
+```python
+def edited(request, testset, tmp_path)
+```
+
+Fixture: every "Price" replaced and saved.
+
+Calls: `edit_session.EditSession`
+
+### `test_a_clean_save_passes`
+
+```python
+def test_a_clean_save_passes(edited)
+```
+
+A clean save passes.
+
+### `test_a_change_outside_the_edits_is_found`
+
+```python
+def test_a_change_outside_the_edits_is_found(edited, tmp_path)
+```
+
+A mark drawn outside the edits is found, at its place in user space.
+
+### `test_text_that_did_not_change_is_found`
+
+```python
+def test_text_that_did_not_change_is_found(edited)
+```
+
+An unedited copy: old text remains, new text missing.
+
+### `test_a_band_covers_its_own_rows_only`
+
+```python
+def test_a_band_covers_its_own_rows_only()
+```
+
+A band covers its own rows only.
+
+Calls: `verify.Band`
+
+### `test_compare_refuses_another_page_count`
+
+```python
+def test_compare_refuses_another_page_count(testset, tmp_path)
+```
+
+Another page count is a mismatch.
+
+Calls: `verify.compare`
+
+### `run_cli`
+
+```python
+def run_cli(*args)
+```
+
+Run the CLI in a subprocess.
+
+### `test_cli_edit_verify_and_compare`
+
+```python
+def test_cli_edit_verify_and_compare(testset, tmp_path)
+```
+
+`edit --verify` and `compare` on the command line.
+
+Calls: `run_cli`
+
+### `test_verify_an_edited_image_over_rpc`
+
+```python
+def test_verify_an_edited_image_over_rpc(tmp_path)
+```
+
+An image edit saved as PNG, JPEG and PDF passes the check over JSON-RPC.
 
 Calls: `test_rpc.Client`
 
