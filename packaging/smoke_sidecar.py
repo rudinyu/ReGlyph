@@ -195,6 +195,11 @@ def main() -> None:
         found = core.call("edit.find", doc_id=doc, query="2026")["matches"]
         if len(found) != 1:
             core.fail(f"edit.find 2026: {len(found)} matches")
+        # a regular expression runs in its own child process (spawned from the frozen core);
+        # that process must also leave with the core, checked with the other workers below
+        rx = core.call("edit.find", doc_id=doc, query=r"total (\d+)", regex=True, replacement=r"total \1!")
+        if [m["replacement"] for m in rx["matches"]] != ["total 2026!"]:
+            core.fail(f"regex edit.find: {rx}")
         done = core.call("edit.commit", doc_id=doc, selection=found[0]["selection"], text="2027")
         if done["status"] != "ok":
             core.fail(f"edit.commit: {done['status']} {done['detail']}")
@@ -254,7 +259,7 @@ def main() -> None:
 
         print(f"smoke ok: core {ready['params']['version']}, startup {startup * 1000:.0f} ms, "
               f"tile {tile['w']}x{tile['h']}, OCR {status['models']} on {status['providers'][0]}, "
-              f"{fonts['faces']} font faces; PDF edit, image edit, OCR, Save As and CLI under {work.name}")
+              f"{fonts['faces']} font faces; PDF edit, regex search, image edit, OCR, Save As and CLI under {work.name}")
     finally:
         if core is not None and core.p.poll() is None:
             core.p.kill()
