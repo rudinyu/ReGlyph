@@ -11,12 +11,21 @@ The child only matches. It gets the pattern source, the flags and the
 normalised texts, and returns for each match the text's index and the spans
 of every group; expanding replacements stays with the caller, which has the
 original texts.
+
+The child must not outlive the core, even in the middle of a search. While
+``re`` matches it holds the interpreter lock, so a watcher thread in the
+child (what the render and OCR workers use) never gets to run. On POSIX an
+alarm a few seconds after the search's limit ends the child; on Windows the
+child is put in a job object that kills it when the core's handle to the job
+closes, which happens however the core ends.
 """
 
 from __future__ import annotations
 
 import multiprocessing as mp
+import os
 import re
+import sys
 import threading
 import time
 
@@ -64,6 +73,60 @@ def _serve(conn) -> None:
                 alarm(0)
 
 
+_job = None  # Windows: the job object that ends every regex child with the core
+
+
+def _kill_with_core(pid: int) -> None:
+    """Windows: put the child in a job object that is killed when the core goes."""
+    global _job
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    def fail(what: str):
+        return OSError(ctypes.get_last_error(), f"{what} failed")
+
+    if _job is None:
+        class Basic(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class Extended(ctypes.Structure):
+            _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", ctypes.c_uint64 * 6),
+                        ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                        ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        job = k32.CreateJobObjectW(None, None)
+        if not job:
+            raise fail("CreateJobObject")
+        info = Extended()
+        info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):  # extended limits
+            err = fail("SetInformationJobObject")
+            k32.CloseHandle(job)
+            raise err
+        _job = job  # never closed: it closes when the core ends, and takes the child with it
+    h = k32.OpenProcess(0x0101, False, pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+    if not h:
+        raise fail("OpenProcess")
+    try:
+        if not k32.AssignProcessToJobObject(_job, h):
+            raise fail("AssignProcessToJobObject")
+    finally:
+        k32.CloseHandle(h)
+
+
 class _Worker:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -77,6 +140,11 @@ class _Worker:
         proc.start()
         child.close()
         self._proc, self._conn = proc, parent
+        if os.name == "nt":
+            try:
+                _kill_with_core(proc.pid)
+            except OSError as e:  # the search still works; only a core killed mid-search could leave it
+                print(f"regex worker: cannot tie the search process to the core: {e}", file=sys.stderr)
 
     def _kill(self) -> None:
         if self._proc is not None:
