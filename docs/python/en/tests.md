@@ -3470,6 +3470,14 @@ def test_worker_exits_when_its_core_leaves_with_os_exit(tmp_path, pool)
 
 The parent leaves with `os._exit` while its pool runs; the worker must end within 15 s.
 
+### `test_regex_worker_exits_when_its_core_leaves_mid_search`
+
+```python
+def test_regex_worker_exits_when_its_core_leaves_mid_search(tmp_path)
+```
+
+The parent leaves with `os._exit` while the regex child is stuck in a backtracking match; the child must end within 5 s on Windows (the job object) and 15 s on POSIX (the alarm).
+
 ## core/tests/test_word_pdf.py
 
 PDFs exported by Word (no ToUnicode, width 0).

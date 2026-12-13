@@ -157,7 +157,7 @@ Calls: `_parts`
 
 ## core/src/reglyph_core/text/regex_worker.py
 
-Regular-expression searches in a child process with a time limit: Python's `re` cannot be interrupted and holds the interpreter lock while it matches, so a pattern that backtracks without end would freeze the whole core. One long-lived child serves the searches; on timeout or cancellation it is killed and a new one starts for the next search. The child only matches; replacements are expanded by the caller, which has the original texts.
+Regular-expression searches in a child process with a time limit: Python's `re` cannot be interrupted and holds the interpreter lock while it matches, so a pattern that backtracks without end would freeze the whole core. One long-lived child serves the searches; on timeout or cancellation it is killed and a new one starts for the next search. The child only matches; replacements are expanded by the caller, which has the original texts. The child must not outlive the core, even mid-search: a watcher thread in it cannot run while `re` holds the lock, so on POSIX an alarm ends it and on Windows a job object kills it with the core.
 
 Source: [core/src/reglyph_core/text/regex_worker.py](../../../core/src/reglyph_core/text/regex_worker.py)
 
@@ -177,6 +177,14 @@ def _serve(conn) -> None
 
 The child's loop: one search per message (pattern source, flags, normalised texts, limit, time budget) until the parent goes away; returns each match's text index and group spans, skipping empty matches, and reports an error instead of dying. On POSIX an alarm ends a child stuck past its budget even if the parent is gone.
 
+### `_kill_with_core`
+
+```python
+def _kill_with_core(pid: int) -> None
+```
+
+Windows: put the child in a job object (created once, with kill-on-close) whose only handle the core holds, so Windows kills the child when the core ends, however it ends. Raises `OSError` if a call fails.
+
 ### `class _Worker`
 
 The child process and the pipe to it; one search at a time.
@@ -195,9 +203,9 @@ No child yet: it starts with the first search.
 def _start(self) -> None
 ```
 
-Start the child (spawn) and keep the parent's end of the pipe.
+Start the child (spawn) and keep the parent's end of the pipe; on Windows tie it to the core with `_kill_with_core` (a failure is logged, and the search still works).
 
-Calls: `_serve`
+Calls: `_serve`, `_kill_with_core`
 
 #### `_Worker._kill`
 

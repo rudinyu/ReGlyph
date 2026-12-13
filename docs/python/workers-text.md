@@ -157,7 +157,7 @@ def expand_spans(template: str, rx: re.Pattern, spans: list[tuple[int, int]], or
 
 ## core/src/reglyph_core/text/regex_worker.py
 
-在有時間限制的子行程中做規則運算式搜尋：Python 的 `re` 無法中斷，比對時又持有直譯器鎖，一個無止盡回溯的樣式會讓整個核心卡住。由一個長駐的子行程處理搜尋；逾時或取消時把它結束，下一次搜尋再啟動新的。子行程只做比對；取代文字由持有原始文字的呼叫端展開。
+在有時間限制的子行程中做規則運算式搜尋：Python 的 `re` 無法中斷，比對時又持有直譯器鎖，一個無止盡回溯的樣式會讓整個核心卡住。由一個長駐的子行程處理搜尋；逾時或取消時把它結束，下一次搜尋再啟動新的。子行程只做比對；取代文字由持有原始文字的呼叫端展開。子行程即使在搜尋中也不能比核心活得久：`re` 持有直譯器鎖時，子行程裡的監看執行緒無法執行，所以 POSIX 上由 alarm 結束它，Windows 上由 job object 隨核心一起結束它。
 
 原始碼：[core/src/reglyph_core/text/regex_worker.py](../../core/src/reglyph_core/text/regex_worker.py)
 
@@ -177,6 +177,14 @@ def _serve(conn) -> None
 
 子行程的迴圈：每則訊息（樣式原文、旗標、正規化文字、上限、時間預算）做一次搜尋，直到父行程離開；回傳每處符合的文字索引與各群組範圍，略過長度為零的符合，出錯時回報而不結束。POSIX 上以 alarm 結束超過預算的子行程，即使父行程已不在。
 
+### `_kill_with_core`
+
+```python
+def _kill_with_core(pid: int) -> None
+```
+
+Windows：把子行程放進 job object（只建立一次，設定關閉即結束），它唯一的 handle 由核心持有，所以核心不論怎麼結束，Windows 都會一起結束子行程。呼叫失敗時拋出 `OSError`。
+
 ### `class _Worker`
 
 子行程與通往它的管道；一次只做一個搜尋。
@@ -195,9 +203,9 @@ def __init__(self) -> None
 def _start(self) -> None
 ```
 
-啟動子行程（spawn），保留管道的父行程端。
+啟動子行程（spawn），保留管道的父行程端；Windows 上以 `_kill_with_core` 把它綁在核心上（失敗只記錄，搜尋照常）。
 
-呼叫：`_serve`
+呼叫：`_serve`、`_kill_with_core`
 
 #### `_Worker._kill`
 
