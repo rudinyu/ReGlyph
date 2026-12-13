@@ -6,6 +6,9 @@
 # its core, and the core tests of the tagged source pass on Windows.
 #
 #   gh workflow run windows-release-check.yml -f tag=vX.Y.Z
+#
+# The core tests come from the tag; `-f source=<branch or commit>` takes them
+# from there instead, to run newer tests against a release already published.
 name: windows-release-check
 
 on:
@@ -14,6 +17,10 @@ on:
       tag:
         description: Tag of the draft release holding the portable zip
         required: true
+      source:
+        description: Branch or commit whose core tests to run (default the tag)
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -85,7 +92,7 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag }}  # the source of the release, not this workflow's branch
+          ref: ${{ inputs.source || inputs.tag }}  # the source of the release, not this workflow's branch
       - uses: actions/download-artifact@v4
         with:
           name: release-zip

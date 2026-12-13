@@ -2699,12 +2699,32 @@ Calls: `pattern.compile_pattern`
 ### `test_a_runaway_pattern_times_out_instead_of_freezing`
 
 ```python
-def test_a_runaway_pattern_times_out_instead_of_freezing(testset, tmp_path)
+def test_a_runaway_pattern_times_out_instead_of_freezing()
 ```
 
-A catastrophically backtracking pattern times out, the next search gets a fresh worker, and a cancelled search stops.
+A catastrophically backtracking pattern times out, the next search gets a fresh worker, and a cancelled search stops. Needs no test fonts, so it also runs on the Windows runner.
 
 Calls: `regex_worker.search`
+
+### `helv_sess`
+
+```python
+def helv_sess(tmp_path)
+```
+
+A session on a one-page PDF in a built-in font.
+
+Calls: `EditSession`
+
+### `test_a_session_regex_search_runs_in_the_worker`
+
+```python
+def test_a_session_regex_search_runs_in_the_worker(helv_sess, monkeypatch)
+```
+
+A session's regex search, with per-match replacements, runs through the worker; a runaway pattern is refused with a message, and the session still searches afterwards. Needs no test fonts.
+
+Calls: `EditSession.find`
 
 ### `test_regex_over_rpc`
 

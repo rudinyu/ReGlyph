@@ -197,7 +197,11 @@ def test_escaped_full_width_characters_are_literals():
     assert compile_pattern("\\\\（", True).fullmatch("\\(")  # an escaped backslash, then the bracket
 
 
-def test_a_runaway_pattern_times_out_instead_of_freezing(testset, tmp_path):
+# The tests below need no test fonts, so they also run on the Windows release
+# check, where the search's child process is started differently.
+
+
+def test_a_runaway_pattern_times_out_instead_of_freezing():
     from reglyph_core.text import regex_worker
 
     with pytest.raises(regex_worker.RegexTimeout):
@@ -207,6 +211,36 @@ def test_a_runaway_pattern_times_out_instead_of_freezing(testset, tmp_path):
     cancelled = iter([False, False, True])
     with pytest.raises(regex_worker.RegexCancelled):
         regex_worker.search(r"(a+)+$", 0, ["a" * 40 + "b"], 10, timeout=30, cancelled=lambda: next(cancelled))
+
+
+@pytest.fixture
+def helv_sess(tmp_path):
+    """A session on a one-page PDF in a built-in font."""
+    path = tmp_path / "prices.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "Total 12.50 and tax 3.50 paid", fontname="helv", fontsize=12)
+    page.insert_text((72, 100), "a" * 40 + "b", fontname="helv", fontsize=12)
+    doc.save(path)
+    doc.close()
+    s = EditSession(path, tmp_path / "work")
+    yield s
+    s.close()
+
+
+def test_a_session_regex_search_runs_in_the_worker(helv_sess, monkeypatch):
+    from reglyph_core.text import regex_worker
+
+    matches, truncated = helv_sess.find(r"(\d+)\.50", regex=True, replacement=r"\1.75")
+    assert not truncated
+    assert [(m.selection.text, m.replacement) for m in matches] == [("12.50", "12.75"), ("3.50", "3.75")]
+    # a runaway pattern is refused with a message, and the session still searches afterwards
+    search = regex_worker.search
+    monkeypatch.setattr(regex_worker, "search", lambda *a, **k: search(*a, **{**k, "timeout": 0.5}))
+    with pytest.raises(SessionError) as e:
+        helv_sess.find(r"(a+)+$", regex=True)
+    assert e.value.code == "invalid_params" and "too long" in str(e.value)
+    assert [m.selection.text for m in helv_sess.find(r"tax \d", regex=True)[0]] == ["tax 3"]
 
 
 # ---------------------------------------------------------------- RPC

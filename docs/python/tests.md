@@ -2699,12 +2699,32 @@ def test_escaped_full_width_characters_are_literals()
 ### `test_a_runaway_pattern_times_out_instead_of_freezing`
 
 ```python
-def test_a_runaway_pattern_times_out_instead_of_freezing(testset, tmp_path)
+def test_a_runaway_pattern_times_out_instead_of_freezing()
 ```
 
-災難性回溯的樣式會逾時，下一次搜尋換新的 worker，取消的搜尋會停止。
+災難性回溯的樣式會逾時，下一次搜尋換新的 worker，取消的搜尋會停止。不需要測試字型，所以在 Windows 執行器上也會跑。
 
 呼叫：`regex_worker.search`
+
+### `helv_sess`
+
+```python
+def helv_sess(tmp_path)
+```
+
+用內建字型做成單頁 PDF 的工作階段。
+
+呼叫：`EditSession`
+
+### `test_a_session_regex_search_runs_in_the_worker`
+
+```python
+def test_a_session_regex_search_runs_in_the_worker(helv_sess, monkeypatch)
+```
+
+工作階段的規則運算式搜尋（含逐處取代）經由 worker 執行；失控的樣式會以訊息拒絕，之後仍能繼續搜尋。不需要測試字型。
+
+呼叫：`EditSession.find`
 
 ### `test_regex_over_rpc`
 
