@@ -3470,6 +3470,14 @@ def test_worker_exits_when_its_core_leaves_with_os_exit(tmp_path, pool)
 
 父行程在工作池運作中以 `os._exit` 結束，工作程序須在 15 秒內結束。
 
+### `test_regex_worker_exits_when_its_core_leaves_mid_search`
+
+```python
+def test_regex_worker_exits_when_its_core_leaves_mid_search(tmp_path)
+```
+
+規則運算式子行程卡在回溯的比對中時，父行程以 `os._exit` 結束；子行程須在 Windows 上 5 秒內（job object）、POSIX 上 15 秒內（alarm）結束。
+
 ## core/tests/test_word_pdf.py
 
 Word 匯出的 PDF（無 ToUnicode、寬度 0）。
