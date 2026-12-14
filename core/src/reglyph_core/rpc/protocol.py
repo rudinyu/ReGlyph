@@ -203,8 +203,23 @@ class SelectParams(Model):
     mode: Literal["char", "word", "line"] = "word"
 
 
+class Cover(Model):
+    target: str = Field(description="names the drawing for edit.send_behind (opaque)")
+    kind: Literal["image", "shape"]
+    colour: list[float] | None = Field(None, description="a shape's fill colour, RGB 0..1")
+    rect: list[float] = Field(description="PDF user space: what the drawing covers")
+    text_rect: list[float] = Field(description="PDF user space: the text it hides")
+    text: str = Field(description="the hidden characters, in drawing order")
+    movable: bool
+    reason: str = Field("", description="why it cannot be moved")
+    notes: list[str] = Field(default_factory=list,
+                             description="what else moves: form, form_text, outline, tag, shared_form")
+
+
 class SelectResult(Model):
     selection: Selection | None
+    covers: list[Cover] = Field(default_factory=list,
+                                description="drawings hiding the text under the point (also without a selection)")
 
 
 class EditParams(Model):
@@ -250,8 +265,10 @@ class EditInfo(Model):
     layout: LayoutName
     allow_overflow: bool
     enabled: bool
-    kind: Literal["text", "number"]
+    kind: Literal["text", "number", "image", "shape"]
     status: str
+    engine: Literal["pdf_text", "raster", "send_behind"] = "pdf_text"
+    colour: list[float] | None = Field(None, description="send_behind of a shape: its fill colour, RGB 0..1")
 
 
 class History(Model):
@@ -270,6 +287,36 @@ class CommitParams(EditParams):
 
 
 class CommitResult(EditCheck):
+    edit_id: str | None
+    changes: Changes
+
+
+class SendBehindParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+    target: str = Field(description="a Cover's target")
+
+
+class SendBehindPreviewParams(SendBehindParams):
+    scale: float = Field(2.0, gt=0, le=16)
+
+
+class SendBehindPreview(Model):
+    status: EditStatusName
+    detail: str
+    file: str | None = None
+    rect: list[float] | None = Field(None, description="PDF user space area the image covers")
+    w: int | None = None
+    h: int | None = None
+
+
+class SendBehindCommitParams(SendBehindParams):
+    acknowledge_signature: bool = False
+
+
+class SendBehindResult(Model):
+    status: EditStatusName
+    detail: str
     edit_id: str | None
     changes: Changes
 
@@ -648,6 +695,10 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("edit.select", SelectParams, SelectResult, "thread", "selection under a point"),
     Method("edit.preview", PreviewParams, PreviewResult, "thread", "render an edit without keeping it"),
     Method("edit.commit", CommitParams, CommitResult, "thread", "apply an edit"),
+    Method("edit.send_behind_preview", SendBehindPreviewParams, SendBehindPreview, "thread",
+           "render a drawing moved behind the text it hides, without keeping it"),
+    Method("edit.send_behind", SendBehindCommitParams, SendBehindResult, "thread",
+           "move a drawing behind the text it hides"),
     Method("edit.undo", DocParams, Changes, "thread", "undo the last change"),
     Method("edit.redo", DocParams, Changes, "thread", "redo"),
     Method("edit.set_enabled", ToggleParams, Changes, "thread", "turn one edit on or off"),

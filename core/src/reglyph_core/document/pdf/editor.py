@@ -138,6 +138,7 @@ class PdfEditor:
         self._codecs: dict[tuple[int, str], FontCodec] = {}
         self._pages: OrderedDict[int, PageModel] = OrderedDict()  # least recently used first
         self._original: dict[int, bytes] = {}  # stream xref -> bytes before any edit
+        self._extra: dict[int, set[int]] = {}  # page -> other streams (forms) its edits changed
 
     # ------------------------------------------------------------ model
 
@@ -291,15 +292,24 @@ class PdfEditor:
         if xref not in self._original:
             self._original[xref] = self.doc.xref_stream(xref) or b""
 
+    def keep_stream(self, pno: int, xref: int) -> None:
+        """Remember a stream's bytes before an edit of page ``pno`` first changes
+        it: one of the page's content streams, or a form the page draws, which
+        ``restore_page`` then puts back too."""
+        self._save_original(xref)
+        if xref not in self.doc[pno].get_contents():
+            self._extra.setdefault(pno, set()).add(xref)
+
     def restore_page(self, pno: int) -> None:
-        """Put the page's content streams back to their bytes before any edit."""
-        for xref in self.doc[pno].get_contents():
+        """Put the page's content streams, and the forms its edits changed, back
+        to their bytes before any edit."""
+        for xref in [*self.doc[pno].get_contents(), *sorted(self._extra.get(pno, ()))]:
             if xref in self._original:
                 self.doc.update_stream(xref, self._original[xref])
         self.invalidate(pno)
 
     def touched_pages(self) -> set[int]:
-        out = set()
+        out = set(self._extra)
         for pno in range(self.doc.page_count):
             if any(x in self._original for x in self.doc[pno].get_contents()):
                 out.add(pno)
