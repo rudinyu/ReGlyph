@@ -227,15 +227,25 @@ def cmd_info(args) -> int
 
 Calls: `opener.probe`, `opener.page_is_scan`, `_fail`
 
+### `parser`
+
+```python
+def parser() -> argparse.ArgumentParser
+```
+
+The command-line arguments: one subcommand for each of `COMMANDS` (the packaged core also goes by `COMMANDS` to run the command line or the sidecar).
+
+Calls: `cmd_find`, `cmd_edit`, `cmd_covers`, `cmd_send_behind`, `cmd_compare`, `cmd_info`
+
 ### `main`
 
 ```python
 def main(argv: list[str] | None=None) -> int
 ```
 
-Define the command-line arguments and dispatch to the subcommand.
+Parse the command line and run the subcommand.
 
-Calls: `cmd_find`, `cmd_edit`, `cmd_covers`, `cmd_send_behind`, `cmd_compare`, `cmd_info`
+Calls: `parser`
 
 ## core/src/reglyph_core/model.py
 

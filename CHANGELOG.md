@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- The packaged core ran the command line only for `find`, `edit` and `info`: `reglyph-core compare`, `covers` and `send-behind` started the app's JSON-RPC sidecar instead and exited without doing anything (from the development environment, `uv run reglyph …`, they worked). Both packaged entry points (macOS and Windows) now take the list of commands from the command line itself, a test runs every command through the macOS entry, and the build's smoke test runs `compare`, `covers` and `send-behind --verify` with the packaged core.
+
 ## 0.1.16
 
 - Text hidden under an image or an opaque shape drawn after it (a white box laid over an amount, a picture "in front of text" in Word) can be shown again: clicking it lists what hides it, with a preview, and "Send behind text" moves that drawing to just before the text, like Word's command of that name. Only the order of drawing changes: the text, the drawing and everything else stay as they were, a shape's outline moves with it, and the move is an edit like any other (undo, turn off, project files, the check after Save As). Drawings inside forms are handled too; what cannot be moved exactly (a clip that is not a rectangle, a form other pages also draw) is refused with the reason.

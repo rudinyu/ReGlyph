@@ -5,6 +5,7 @@
 - [`core/tests/__init__.py`](#coretests__init__py)
 - [`core/tests/conftest.py`](#coretestsconftestpy)
 - [`core/tests/dotmatrix.py`](#coretestsdotmatrixpy)
+- [`core/tests/test_cli_entry.py`](#coreteststest_cli_entrypy)
 - [`core/tests/test_content_stream.py`](#coreteststest_content_streampy)
 - [`core/tests/test_dot_matrix.py`](#coreteststest_dot_matrixpy)
 - [`core/tests/test_edit_rpc.py`](#coreteststest_edit_rpcpy)
@@ -112,6 +113,58 @@ def tight_page(lines, spacing: float=44.0, tilt_deg: float=0.0, size: float=34.0
 行距緊、可略歪的版本。
 
 呼叫：`dot_text`
+
+## core/tests/test_cli_entry.py
+
+打包版 core 對 `reglyph_core.cli` 的每個子命令都執行命令列，否則是 app 的 JSON-RPC sidecar（macOS 的 packaging/reglyph_core_main.py；Windows 的 sitecustomize.py 由 test_windows_startup 透過 smoke_sidecar 測）。
+
+原始碼：[core/tests/test_cli_entry.py](../../core/tests/test_cli_entry.py)
+
+### `test_the_command_list_is_the_parsers`
+
+```python
+def test_the_command_list_is_the_parsers()
+```
+
+`COMMANDS` 正是命令列解析器的子命令。
+
+呼叫：`cli.parser`
+
+### `boxed`
+
+```python
+def boxed(tmp_path)
+```
+
+金額被白色色塊蓋住的 PDF。
+
+### `run_main`
+
+```python
+def run_main(*args)
+```
+
+以子行程執行 macOS 的打包進入點（不給輸入）。
+
+### `test_the_packaged_entry_runs_every_command`
+
+```python
+def test_the_packaged_entry_runs_every_command(cmd, boxed, tmp_path)
+```
+
+每個子命令都由進入點交給命令列，不會啟動 sidecar。
+
+呼叫：`run_main`
+
+### `test_without_a_command_the_entry_is_the_sidecar`
+
+```python
+def test_without_a_command_the_entry_is_the_sidecar()
+```
+
+沒有參數時進入點是 sidecar（宣告 core.ready）。
+
+呼叫：`run_main`
 
 ## core/tests/test_content_stream.py
 

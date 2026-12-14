@@ -23,7 +23,7 @@
 
 ## packaging/reglyph_core_main.py
 
-Entry point of the packaged macOS core (started with the bundled CPython by `packaging/macos/reglyph-core.sh`): JSON-RPC sidecar without arguments, command line with find / edit / info.
+Entry point of the packaged macOS core (started with the bundled CPython by `packaging/macos/reglyph-core.sh`): JSON-RPC sidecar without arguments, command line with a subcommand of `cli.COMMANDS` (find / edit / compare / info / covers / send-behind).
 
 Source: [packaging/reglyph_core_main.py](../../../packaging/reglyph_core_main.py)
 
@@ -36,10 +36,10 @@ Source: [packaging/smoke_sidecar.py](../../../packaging/smoke_sidecar.py)
 ### `tiny_pdf`
 
 ```python
-def tiny_pdf(path: Path) -> None
+def tiny_pdf(path: Path, content: bytes=b'BT /F1 24 Tf 72 720 Td (Invoice total 2026) Tj ET') -> None
 ```
 
-Hand-write a minimal PDF.
+Hand-write a minimal PDF (its content stream can be given).
 
 ### `class Core`
 
@@ -131,7 +131,7 @@ End a leftover process.
 def cli(exe: Path, env: dict, *args: str) -> str
 ```
 
-Run the packaged command line; fail on a non-zero exit code. Its output is read back as UTF-8.
+Run the packaged command line (with no input); fail on a non-zero exit code, or if it started the sidecar instead of the command. Its output is read back as UTF-8.
 
 ## packaging/windows_cross/entry.py
 
@@ -159,9 +159,9 @@ Tell from the command line whether this is a worker process.
 def run(args: list[str]) -> int
 ```
 
-Run the core or the CLI; print any error and return a code (suggest the VC++ runtime download if missing).
+Run the CLI when the first argument is a subcommand of `cli.COMMANDS`, else the core; print any error and return a code (suggest the VC++ runtime download if missing).
 
-Calls: `server.main`
+Calls: `cli.main`, `server.main`
 
 ## tools/bench.py
 

@@ -227,15 +227,25 @@ def cmd_info(args) -> int
 
 呼叫：`opener.probe`、`opener.page_is_scan`、`_fail`
 
+### `parser`
+
+```python
+def parser() -> argparse.ArgumentParser
+```
+
+命令列參數：`COMMANDS` 中每個子命令各一個（打包版 core 也依 `COMMANDS` 判斷要執行命令列還是 sidecar）。
+
+呼叫：`cmd_find`、`cmd_edit`、`cmd_covers`、`cmd_send_behind`、`cmd_compare`、`cmd_info`
+
 ### `main`
 
 ```python
 def main(argv: list[str] | None=None) -> int
 ```
 
-定義命令列參數並分派到對應子命令。
+解析命令列並執行對應的子命令。
 
-呼叫：`cmd_find`、`cmd_edit`、`cmd_covers`、`cmd_send_behind`、`cmd_compare`、`cmd_info`
+呼叫：`parser`
 
 ## core/src/reglyph_core/model.py
 

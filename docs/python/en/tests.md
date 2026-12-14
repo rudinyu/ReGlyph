@@ -5,6 +5,7 @@
 - [`core/tests/__init__.py`](#coretests__init__py)
 - [`core/tests/conftest.py`](#coretestsconftestpy)
 - [`core/tests/dotmatrix.py`](#coretestsdotmatrixpy)
+- [`core/tests/test_cli_entry.py`](#coreteststest_cli_entrypy)
 - [`core/tests/test_content_stream.py`](#coreteststest_content_streampy)
 - [`core/tests/test_dot_matrix.py`](#coreteststest_dot_matrixpy)
 - [`core/tests/test_edit_rpc.py`](#coreteststest_edit_rpcpy)
@@ -112,6 +113,58 @@ def tight_page(lines, spacing: float=44.0, tilt_deg: float=0.0, size: float=34.0
 Version with close lines, optionally askew.
 
 Calls: `dot_text`
+
+## core/tests/test_cli_entry.py
+
+The packaged core runs the command line for every subcommand of `reglyph_core.cli`, and is the app's JSON-RPC sidecar otherwise (packaging/reglyph_core_main.py on macOS; Windows' sitecustomize.py is run by test_windows_startup through smoke_sidecar).
+
+Source: [core/tests/test_cli_entry.py](../../../core/tests/test_cli_entry.py)
+
+### `test_the_command_list_is_the_parsers`
+
+```python
+def test_the_command_list_is_the_parsers()
+```
+
+`COMMANDS` are exactly the parser's subcommands.
+
+Calls: `cli.parser`
+
+### `boxed`
+
+```python
+def boxed(tmp_path)
+```
+
+A PDF whose amount is under a white box.
+
+### `run_main`
+
+```python
+def run_main(*args)
+```
+
+Run the macOS packaged entry point in a child process (with no input).
+
+### `test_the_packaged_entry_runs_every_command`
+
+```python
+def test_the_packaged_entry_runs_every_command(cmd, boxed, tmp_path)
+```
+
+The entry point hands every subcommand to the command line and starts no sidecar.
+
+Calls: `run_main`
+
+### `test_without_a_command_the_entry_is_the_sidecar`
+
+```python
+def test_without_a_command_the_entry_is_the_sidecar()
+```
+
+Without arguments the entry point is the sidecar (it announces core.ready).
+
+Calls: `run_main`
 
 ## core/tests/test_content_stream.py
 

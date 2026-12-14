@@ -9,9 +9,6 @@ must get an ordinary Python, not a second core.
 import os
 import sys
 
-CLI = ("find", "edit", "info")
-
-
 def is_worker(args: list[str]) -> bool:
     """``args``: the interpreter's own command line, without the program name."""
     return "-c" in args or "--multiprocessing-fork" in args
@@ -25,7 +22,12 @@ def run(args: list[str]) -> int:
     # would be printed and forgotten, and the interpreter would then sit reading
     # the shell's requests as a script, so that every one of them timed out.
     try:
-        if args and args[0] in CLI:
+        cli = False
+        if args:  # the subcommands are cli.COMMANDS; without arguments nothing more is imported
+            from reglyph_core.cli import COMMANDS, HELP
+
+            cli = args[0] in COMMANDS + HELP
+        if cli:
             from reglyph_core.cli import main
 
             sys.argv = ["reglyph", *args]

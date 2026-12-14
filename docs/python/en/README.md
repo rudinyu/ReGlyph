@@ -112,7 +112,7 @@ Covers all 100 Python files in the repository: 959 functions and methods and 157
 
 | File | Purpose |
 | --- | --- |
-| [`packaging/reglyph_core_main.py`](tools.md#packagingreglyph_core_mainpy) | Entry point of the packaged macOS core (started with the bundled CPython by `packaging/macos/reglyph-core.sh`): JSON-RPC sidecar without arguments, command line with find / edit / info. |
+| [`packaging/reglyph_core_main.py`](tools.md#packagingreglyph_core_mainpy) | Entry point of the packaged macOS core (started with the bundled CPython by `packaging/macos/reglyph-core.sh`): JSON-RPC sidecar without arguments, command line with a subcommand of `cli.COMMANDS`. |
 | [`packaging/smoke_sidecar.py`](tools.md#packagingsmoke_sidecarpy) | Smoke test of a built sidecar: in a folder with a Chinese name, edit a PDF and an image, OCR, save and read back, check that no worker outlives the core, run the command line. Standard library only. |
 | [`packaging/windows_cross/entry.py`](tools.md#packagingwindows_crossentrypy) | Empty file for py2bin to analyse; real startup is in sitecustomize.py. |
 | [`packaging/windows_cross/sitecustomize.py`](tools.md#packagingwindows_crosssitecustomizepy) | Starts the core in the Windows folder assembled on macOS (ADR 0005): the embedded Python imports this at startup; worker processes stay ordinary Python. |
@@ -146,6 +146,7 @@ Covers all 100 Python files in the repository: 959 functions and methods and 157
 | [`core/tests/__init__.py`](tests.md#coretests__init__py) | Empty package marker. |
 | [`core/tests/conftest.py`](tests.md#coretestsconftestpy) | Shared pytest fixture: generates the Spike A test PDFs. |
 | [`core/tests/dotmatrix.py`](tests.md#coretestsdotmatrixpy) | Test helper: synthetic photographs of dot-matrix printouts. |
+| [`core/tests/test_cli_entry.py`](tests.md#coreteststest_cli_entrypy) | The packaged core runs the command line for every subcommand. |
 | [`core/tests/test_content_stream.py`](tests.md#coreteststest_content_streampy) | Content stream tokenizer and font encoding parsing. |
 | [`core/tests/test_dot_matrix.py`](tests.md#coreteststest_dot_matrixpy) | Thin / dot-matrix print: borrowing glyphs from the page and matching stroke weight and density. |
 | [`core/tests/test_edit_rpc.py`](tests.md#coreteststest_edit_rpcpy) | Native PDF editing over JSON-RPC. |

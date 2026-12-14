@@ -52,6 +52,11 @@ import tempfile
 from pathlib import Path
 
 LAYOUTS = ["align_left", "align_right", "align_center", "align_decimal", "fit_box"]
+# The subcommands. The packaged core (packaging/reglyph_core_main.py, and
+# packaging/windows_cross/sitecustomize.py on Windows) runs this module only
+# for these, and is the app's JSON-RPC sidecar otherwise.
+COMMANDS = ("find", "edit", "compare", "info", "covers", "send-behind")
+HELP = ("-h", "--help")
 
 
 def _font_index(args):
@@ -484,7 +489,8 @@ def cmd_info(args) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def parser() -> argparse.ArgumentParser:
+    """The command line: one subcommand for each of ``COMMANDS``."""
     ap = argparse.ArgumentParser(prog="reglyph", description="Edit text in PDFs without changing anything else.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     common = argparse.ArgumentParser(add_help=False)
@@ -554,8 +560,11 @@ def main(argv: list[str] | None = None) -> int:
     i = sub.add_parser("info", help="what kind of document this is")
     i.add_argument("input")
     i.set_defaults(func=cmd_info)
+    return ap
 
-    args = ap.parse_args(argv)
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
     return args.func(args)
 
 
