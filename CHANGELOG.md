@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.15
 
 - On Windows, closing ReGlyph during a regular-expression search that was still running (one that backtracks without end, before its five-second limit) left the search's process running at full speed: while `re` matches, a watcher thread in that process cannot run, and Windows has no alarm to end it. The process is now put in a job object that Windows kills with the core, however the core ends.
 - The Windows release check covers regular-expression search. The smoke test of the built core runs a regex search, so the search's own child process is started from the frozen core and must exit with it; the time-limit tests no longer need the maintainer's test fonts, so they run on the Windows runner too. `windows-release-check` takes `-f source=<branch or commit>` to run newer core tests against a released zip.
