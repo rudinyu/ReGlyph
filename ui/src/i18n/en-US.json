@@ -168,6 +168,8 @@
  "coverImage": "an image",
  "coverShape": "a shape",
  "coverWhiteShape": "a white shape",
+ "coverLine": "a line",
+ "coverAnnotation": "an annotation",
  "coverPreview": "Preview",
  "sendBehind": "Send behind text",
  "coverCannot": "Cannot send it behind the text: {reason}",
@@ -177,6 +179,9 @@
  "coverNoteOutline": "Its outline moves with it.",
  "coverNoteTag": "Its accessibility tag does not move with it.",
  "coverNoteSharedForm": "This object is drawn more than once on the page; every copy changes.",
+ "coverNoteAnnotation": "The annotation becomes part of the page: it stays in the file but is hidden, so it can no longer be selected or changed as an annotation.",
  "sentBehindImage": "Image sent behind text",
- "sentBehindShape": "Shape sent behind text"
+ "sentBehindShape": "Shape sent behind text",
+ "sentBehindLine": "Line sent behind text",
+ "sentBehindAnnotation": "Annotation sent behind text"
 }

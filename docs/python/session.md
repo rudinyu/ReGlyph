@@ -473,13 +473,23 @@ def _target(target) -> dict
 
 呼叫：`SessionError`
 
+#### `EditSession.covers_on`
+
+```python
+def covers_on(self, pno: int) -> list[dict]
+```
+
+頁面上每個蓋住文字的繪圖（影像、色塊、線條依繪製順序，接著是註解），格式同 `covers_at`。
+
+呼叫：`self._open`、`SessionError`、`self._cover_dict`、`self._covers`
+
 #### `EditSession.covers_at`
 
 ```python
 def covers_at(self, pno: int, x: float, y: float) -> list[dict]
 ```
 
-使用者空間 (x, y) 下的文字被哪些繪圖蓋住（之後畫的影像或不透明色塊），附 `send_behind` 需要的目標與不能搬的原因。
+使用者空間 (x, y) 下的文字被哪些繪圖蓋住（之後畫的影像、不透明色塊或線條，或註解），附 `send_behind` 需要的目標與不能搬的原因。
 
 呼叫：`self._open`、`SessionError`、`self._to_mu`、`self._covers`、`self._cover_dict`
 
@@ -489,7 +499,7 @@ def covers_at(self, pno: int, x: float, y: float) -> list[dict]
 def send_behind_preview(self, pno: int, target, scale: float, out_dir: Path) -> dict
 ```
 
-渲染移到文字後面會改變的區域，不保留這次修改。
+渲染移到文字後面會改變的區域，不保留這次修改（改過的串流與鍵都還原）。
 
 呼叫：`self._target`、`self._open`、`zorder.send_behind`、`self.editor.invalidate`、`self._rect_to_user`
 
@@ -539,7 +549,7 @@ def _apply_send_behind(self, editor: PdfEditor, pno: int) -> dict[str, str]
 
 依序搬動頁面上移到文字後面的編輯，在文字編輯之後（搬動不新增文字運算子，文字錨點不受影響）；記下各筆改變的區域。
 
-呼叫：`zorder.send_behind`、`editor.keep_stream`、`editor.invalidate`
+呼叫：`zorder.send_behind`、`editor.keep_stream`、`editor.keep_key`、`editor.invalidate`
 
 #### `EditSession._chain`
 

@@ -2779,6 +2779,16 @@ Add a half-transparent ExtGState.
 
 Calls: `res`
 
+### `add_multiply`
+
+```python
+def add_multiply(d, p)
+```
+
+Add an ExtGState with the Multiply blend mode.
+
+Calls: `res`
+
 ### `add_oc`
 
 ```python
@@ -2960,6 +2970,118 @@ def test_send_behind_over_rpc(tmp_path)
 The flow the UI uses: a click on hidden text lists what hides it, a preview, the move, the history.
 
 Calls: `Client`
+
+### `annotated`
+
+```python
+def annotated(kind='square', *, rotate=0, clip=False)
+```
+
+A page whose amount is under an annotation: a square, a text box, a highlight, a half-transparent, locked or hidden one; the page can be turned, or its content put in a Word-like page clip.
+
+### `_changed_outside`
+
+```python
+def _changed_outside(before, after, rects, dpi=96) -> int
+```
+
+Pixels that changed outside the given boxes (MuPDF page space); something must have changed.
+
+### `test_an_annotation_hiding_text_is_drawn_into_the_page_behind_it`
+
+```python
+def test_an_annotation_hiding_text_is_drawn_into_the_page_behind_it(kind)
+```
+
+A square and a text-box annotation hiding text: listed with kind, colour and note; after the move the annotation is still there but hidden (`keep_key` told first), the page read back is the same except for the text that now shows, and nothing hides it any more.
+
+Calls: `annotated`, `render`, `zorder.find_covers`, `zorder.send_behind`, `_changed_outside`
+
+### `test_an_annotation_moves_on_a_turned_or_clipped_page`
+
+```python
+def test_an_annotation_moves_on_a_turned_or_clipped_page(setup)
+```
+
+On a turned page, and on one whose content is in a page clip, the annotation moves too and the text shows.
+
+Calls: `annotated`, `zorder.find_covers`, `zorder.send_behind`, `text_pixels`
+
+#### `test_an_annotation_moves_on_a_turned_or_clipped_page.text_pixels`
+
+```python
+def text_pixels()
+```
+
+Black or grey pixels (neither the yellow fill nor the blue border).
+
+Calls: `render`
+
+### `test_an_annotation_that_lets_the_text_show_hides_nothing`
+
+```python
+def test_an_annotation_that_lets_the_text_show_hides_nothing(kind)
+```
+
+A highlight (Multiply), a half-transparent and a hidden annotation hide nothing.
+
+Calls: `zorder.find_covers`, `annotated`
+
+### `test_a_locked_annotation_is_listed_but_not_moved`
+
+```python
+def test_a_locked_annotation_is_listed_but_not_moved()
+```
+
+A locked annotation is listed with its reason and not moved.
+
+Calls: `annotated`, `zorder.find_covers`, `zorder.send_behind`
+
+### `test_a_page_with_an_annotation_drawn_into_it_can_still_be_edited`
+
+```python
+def test_a_page_with_an_annotation_drawn_into_it_can_still_be_edited(tmp_path)
+```
+
+In a session: a text-box annotation goes behind the text (a preview keeps nothing), the page's text can still be edited afterwards (the annotation's own text is not page text), the saved copy passes the check, undo puts the annotation's flags back, and a project replays to the same result.
+
+Calls: `EditSession`, `_visible_text`, `_user`, `EditSession.read_project`
+
+### `run_cli`
+
+```python
+def run_cli(*args)
+```
+
+Run the command line in a child process.
+
+### `three_covers`
+
+```python
+def three_covers(tmp_path)
+```
+
+A PDF with a white box, a thick black line and an annotation, each over a line of text.
+
+### `test_cli_lists_what_hides_text`
+
+```python
+def test_cli_lists_what_hides_text(three_covers)
+```
+
+`covers` lists the shape, the line and the annotation with the text each hides; a page out of range is an error.
+
+Calls: `run_cli`
+
+### `test_cli_sends_the_chosen_drawings_behind_their_text`
+
+```python
+def test_cli_sends_the_chosen_drawings_behind_their_text(three_covers, tmp_path)
+```
+
+`send-behind`: by text (spaces ignored) moves one and passes the check; `--all --kind` moves only those kinds; `--dry-run` writes nothing; nothing found exits 2; the original is never overwritten; one of `--text` and `--all` is required.
+
+Calls: `run_cli`, `EditSession`
 
 ## core/tests/test_verify_saved.py
 

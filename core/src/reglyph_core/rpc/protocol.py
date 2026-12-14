@@ -205,15 +205,15 @@ class SelectParams(Model):
 
 class Cover(Model):
     target: str = Field(description="names the drawing for edit.send_behind (opaque)")
-    kind: Literal["image", "shape"]
-    colour: list[float] | None = Field(None, description="a shape's fill colour, RGB 0..1")
+    kind: Literal["image", "shape", "line", "annotation"]
+    colour: list[float] | None = Field(None, description="a shape's fill or a line's colour, RGB 0..1")
     rect: list[float] = Field(description="PDF user space: what the drawing covers")
     text_rect: list[float] = Field(description="PDF user space: the text it hides")
     text: str = Field(description="the hidden characters, in drawing order")
     movable: bool
     reason: str = Field("", description="why it cannot be moved")
     notes: list[str] = Field(default_factory=list,
-                             description="what else moves: form, form_text, outline, tag, shared_form")
+                             description="what else moves: form, form_text, outline, tag, shared_form, annotation")
 
 
 class SelectResult(Model):
@@ -265,10 +265,10 @@ class EditInfo(Model):
     layout: LayoutName
     allow_overflow: bool
     enabled: bool
-    kind: Literal["text", "number", "image", "shape"]
+    kind: Literal["text", "number", "image", "shape", "line", "annotation"]
     status: str
     engine: Literal["pdf_text", "raster", "send_behind"] = "pdf_text"
-    colour: list[float] | None = Field(None, description="send_behind of a shape: its fill colour, RGB 0..1")
+    colour: list[float] | None = Field(None, description="send_behind of a shape or line: its colour, RGB 0..1")
 
 
 class History(Model):

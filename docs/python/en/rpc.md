@@ -19,7 +19,7 @@ Source: [core/src/reglyph_core/__init__.py](../../../core/src/reglyph_core/__ini
 
 ## core/src/reglyph_core/cli.py
 
-Command-line interface `reglyph find / edit / info`. Same core as the desktop app, without a window; `edit` never writes to the input file, checks every match first and writes output only if at least one can be replaced. Exit codes: 0 all done, 2 some skipped, 1 error.
+Command-line interface `reglyph find / edit / compare / info / covers / send-behind`. Same core as the desktop app, without a window; `edit` never writes to the input file, checks every match first and writes output only if at least one can be replaced. Exit codes: 0 all done, 2 some skipped, 1 error.
 
 Source: [core/src/reglyph_core/cli.py](../../../core/src/reglyph_core/cli.py)
 
@@ -145,6 +145,60 @@ def _verify_summary(v: dict) -> str
 
 One line describing a check result: why nothing was checked, why the pixels were not compared, "nothing changed" when no edit was checked, or the problems found.
 
+### `_cover_row`
+
+```python
+def _cover_row(pno: int, c: dict) -> dict
+```
+
+One drawing that hides text as a row of output (pages from 1).
+
+### `_what`
+
+```python
+def _what(row: dict) -> str
+```
+
+The kind of drawing in words; a shape or line with its colour.
+
+### `_covers`
+
+```python
+def _covers(s, args) -> list[tuple[int, dict]]
+```
+
+Every drawing that hides text on the chosen pages (all by default).
+
+Calls: `_pages`
+
+### `cmd_covers`
+
+```python
+def cmd_covers(args) -> int
+```
+
+`covers` subcommand: list, page by page, the images, shapes, lines and annotations that hide text, and whether each can be sent behind it.
+
+Calls: `_session`, `_fail`, `_cover_row`, `_covers`, `_what`
+
+### `_hides`
+
+```python
+def _hides(row_text: str, wanted: str, case_sensitive: bool) -> bool
+```
+
+Does the hidden text contain the wanted text (spaces ignored, and case unless asked).
+
+### `cmd_send_behind`
+
+```python
+def cmd_send_behind(args) -> int
+```
+
+`send-behind` subcommand: move what hides `--text` (or everything with `--all`, narrowed by `--kind` and `--page`) behind the text and write a new file; `--dry-run`, `--verify` and `--project` as for `edit`. Exit 0 = every chosen drawing moved, 2 = some could not be moved or none was found, 1 = an error or a failed check.
+
+Calls: `_fail`, `_session`, `_covers`, `_hides`, `_cover_row`, `_verify_summary`, `_what`
+
 ### `cmd_compare`
 
 ```python
@@ -181,7 +235,7 @@ def main(argv: list[str] | None=None) -> int
 
 Define the command-line arguments and dispatch to the subcommand.
 
-Calls: `cmd_find`, `cmd_edit`, `cmd_info`
+Calls: `cmd_find`, `cmd_edit`, `cmd_covers`, `cmd_send_behind`, `cmd_compare`, `cmd_info`
 
 ## core/src/reglyph_core/model.py
 

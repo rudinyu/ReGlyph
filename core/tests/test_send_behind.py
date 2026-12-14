@@ -67,6 +67,13 @@ def add_gs(d, p):
     return {"GSA": "GSA"}
 
 
+def add_multiply(d, p):
+    g = d.get_new_xref()
+    d.update_object(g, "<< /Type /ExtGState /BM /Multiply >>")
+    d.xref_set_key(res(d, p), "ExtGState", f"<< /GSM {g} 0 R >>")
+    return {"GSM": "GSM"}
+
+
 def add_oc(d, p):
     oc = d.add_ocg("Stamp", on=True)
     d.xref_set_key(res(d, p), "Properties", f"<< /OCN {oc} 0 R >>")
@@ -108,8 +115,8 @@ CASES = [
     ("flipped page, background first", FLIP_BG + FT1 + FIM + b"Q\n", FLIP_BG + FIM + FT1 + b"Q\n", {}, "moved"),
     ("clipped image", T1 + b"q 70 690 120 40 re W n " + IM + b"Q\n",
      b"q 70 690 120 40 re W n " + IM + b"Q\n" + T1, {}, "moved"),
-    ("ExtGState alpha", T1 + b"q /GSA gs " + IM + b"Q\n", b"q /GSA gs " + IM + b"Q\n" + T1,
-     {"extra": add_gs}, "moved"),
+    ("ExtGState alpha: the text shows through (not covered)", T1 + b"q /GSA gs " + IM + b"Q\n",
+     T1 + b"q /GSA gs " + IM + b"Q\n", {"extra": add_gs}, None),
     ("inline image", T1 + INL, INL + T1, {}, "moved"),
     ("rotated page", T1 + IM, IM + T1, {"rotate": 90}, "moved"),
     ("optional content layer", T1 + b"/OC /OCN BDC " + IM + b"EMC\n", b"/OC /OCN BDC " + IM + b"EMC\n" + T1,
@@ -164,7 +171,31 @@ CASES = [
      b"q 1 1 1 rg 70 690 260 40 re W f 0 0 1 rg 0 0 595 842 re f Q\n" + T1, {}, "moved"),
     ("box that is also a clip, bare", T1 + b"1 1 1 rg 70 690 260 40 re W f 0 0 1 rg 300 300 20 20 re f\n",
      None, {}, "refused"),
-    ("thick white stroke (not handled)", T1 + b"1 1 1 RG 30 w 70 708 m 330 708 l S\n", None, {}, None),
+    ("thick white line", T1 + b"1 1 1 RG 30 w 70 708 m 330 708 l S\n",
+     b"q 1 1 1 RG 30 w 70 708 m 330 708 l S Q\n" + T1, {}, "moved"),
+    ("thin underline (not covered)", T1 + b"0 G 1 w 80 696 m 250 696 l S\n", None, {}, None),
+    ("dashed thick line (not covered)", T1 + b"0 G 30 w [4 4] 0 d 70 708 m 330 708 l S\n", None, {}, None),
+    ("half-transparent thick line (not covered)", T1 + b"q /GSA gs 0 G 30 w 70 708 m 330 708 l S Q\n", None,
+     {"extra": add_gs}, None),
+    ("thick outline of a box", T1 + b"0 0 1 RG 40 w 100 690 200 40 re S\n",
+     b"q 0 0 1 RG 40 w 100 690 200 40 re S Q\n" + T1, {}, "moved"),
+    ("round-capped line scaled by cm", T1 + b"q 4 0 0 4 0 0 cm 1 0 0 RG 8 w 1 J 20 177 m 80 177 l S Q\n",
+     b"q 4 0 0 4 0 0 cm 1 0 0 RG 8 w 1 J 20 177 m 80 177 l S Q\n" + T1, {}, "moved"),
+    ("box and its thick outline drawn separately",
+     T1 + b"1 1 1 rg 70 690 260 40 re f 0 G 20 w 70 690 260 40 re S\n",
+     b"q 1 1 1 rg 70 690 260 40 re f Q q 0 G 20 w 70 690 260 40 re S Q\n" + T1, {}, "moved"),
+    ("line style set before the text is put back", b"8 w 1 0 0 RG " + T1 + b"0 G 30 w 70 708 m 330 708 l S\n",
+     b"8 w 1 0 0 RG q 0 G 30 w 70 708 m 330 708 l S Q\n" + T1, {}, "moved"),
+    ("multiply blend box (not covered)", T1 + b"q /GSM gs 1 1 0 rg 70 690 260 40 re f Q\n", None,
+     {"extra": add_multiply}, None),
+    ("page clip around the text only", b"q 0 0 595 842 re W n " + T1 + b"Q q 1 1 1 rg 70 690 260 40 re f Q\n",
+     b"q 0 0 595 842 re W n q 1 1 1 rg 70 690 260 40 re f Q " + T1 + b"Q\n", {}, "moved"),
+    ("a clip around the text would cut the box", b"q 0 0 595 712 re W n " + T1 + b"Q 1 1 1 rg 70 690 260 40 re f\n",
+     None, {}, "refused"),
+    ("text state set only around the text is reset for a form", b"q 5 Tc " + T1 + b"Q q /FB Do Q\n",
+     b"q /FB Do Q q 5 Tc " + T1 + b"Q\n",
+     {"forms": {"FB": (b"1 1 1 rg 70 690 260 40 re f 0 g BT /helv 10 Tf 1 0 0 1 80 735 Tm (note) Tj ET\n",
+                       None)}}, "moved"),
     ("background box drawn first", b"1 1 0.8 rg 70 690 260 40 re f 0 g\n" + T1, None, {}, None),
     ("white box in a form", T1 + b"q /FA Do Q\n", b"q /FA Do Q\n" + T1,
      {"forms": {"FA": (b"1 1 1 rg 70 690 260 40 re f\n", None)}}, "moved"),
@@ -402,3 +433,207 @@ def test_send_behind_over_rpc(tmp_path):
         assert "error" in bad
     finally:
         c.close()
+
+
+# ---------------------------------------------------------------- annotations
+
+
+def annotated(kind="square", *, rotate=0, clip=False):
+    """A page whose amount is under an annotation (drawn after the whole page)."""
+    d = pymupdf.open()
+    p = d.new_page(width=595, height=842)
+    p.insert_text((80, 142), "SECRET 12,500", fontname="helv", fontsize=24)
+    if clip:  # Word-like: the whole content in a page clip
+        x = p.get_contents()[0]
+        d.update_stream(x, b"q 0 0 595 842 re W n 0.5 g\n" + d.xref_stream(x) + b"\nQ")
+    r = pymupdf.Rect(70, 115, 330, 150)
+    if kind == "square":
+        a = p.add_rect_annot(r)
+        a.set_colors(stroke=(0, 0, 1), fill=(1, 1, 0))
+        a.set_border(width=2)
+    elif kind == "freetext":
+        a = p.add_freetext_annot(r, "VOID", fontsize=12, fill_color=(1, 1, 1))
+    elif kind == "highlight":
+        a = p.add_highlight_annot(r)
+    elif kind == "faded":
+        a = p.add_rect_annot(r)
+        a.set_colors(fill=(1, 1, 0))
+        a.set_opacity(0.5)
+    elif kind in ("locked", "hidden"):
+        a = p.add_rect_annot(r)
+        a.set_colors(fill=(1, 1, 0))
+        a.set_flags(pymupdf.PDF_ANNOT_IS_PRINT
+                    | (pymupdf.PDF_ANNOT_IS_LOCKED if kind == "locked" else pymupdf.PDF_ANNOT_IS_HIDDEN))
+    a.update()
+    if rotate:
+        p.set_rotation(rotate)
+    return d
+
+
+def _changed_outside(before, after, rects, dpi=96) -> int:
+    """Pixels that changed outside the given boxes (MuPDF page space)."""
+    changed = np.abs(after - before).max(-1) > 2
+    s = dpi / 72
+    inside = np.zeros_like(changed)
+    for r in rects:
+        inside[max(0, int(r.y0 * s) - 1):int(r.y1 * s) + 2, max(0, int(r.x0 * s) - 1):int(r.x1 * s) + 2] = True
+    assert changed.any()
+    return int((changed & ~inside).sum())
+
+
+@pytest.mark.parametrize("kind", ["square", "freetext"])
+def test_an_annotation_hiding_text_is_drawn_into_the_page_behind_it(kind):
+    doc = annotated(kind)
+    before = render(doc)
+    (c,) = zorder.find_covers(doc, 0)
+    assert (c.kind, c.text, c.reason, c.notes) == ("annotation", "SECRET 12,500", "", ["annotation"])
+    assert c.colour == ((1.0, 1.0, 0.0) if kind == "square" else (1.0, 1.0, 1.0))
+    keys = {}
+    o = zorder.send_behind(doc, 0, c.target, keep_key=lambda x, k: keys.setdefault((x, k), doc.xref_get_key(x, k)))
+    assert o.status == "ok"
+    ((ax, _, _),) = doc[0].annot_xrefs()  # still there, hidden: its comment and author stay in the file
+    assert keys == {(ax, "F"): ("int", "4")} and doc.xref_get_key(ax, "F") == ("int", "6")
+    saved = pymupdf.open("pdf", doc.tobytes())
+    assert zorder.find_covers(saved, 0) == []
+    # everything looks the same except the text that now shows
+    assert _changed_outside(before, render(saved), c.char_rects) == 0
+    assert "SECRET 12,500" in saved[0].get_text()
+    assert zorder.send_behind(doc, 0, c.target).status == "conflict"
+
+
+@pytest.mark.parametrize("setup", [{"rotate": 90}, {"clip": True}], ids=["rotated page", "page clip"])
+def test_an_annotation_moves_on_a_turned_or_clipped_page(setup):
+    doc = annotated(**setup)
+
+    def text_pixels():  # black or grey: neither the yellow fill nor the blue border
+        return int((render(doc).max(-1) < 140).sum())
+
+    dark = text_pixels()
+    (c,) = zorder.find_covers(doc, 0)
+    assert c.reason == "" and zorder.send_behind(doc, 0, c.target).status == "ok"
+    assert zorder.find_covers(doc, 0) == [] and text_pixels() > dark + 500
+
+
+@pytest.mark.parametrize("kind", ["highlight", "faded", "hidden"])
+def test_an_annotation_that_lets_the_text_show_hides_nothing(kind):
+    assert zorder.find_covers(annotated(kind), 0) == []
+
+
+def test_a_locked_annotation_is_listed_but_not_moved():
+    doc = annotated("locked")
+    (c,) = zorder.find_covers(doc, 0)
+    assert c.kind == "annotation" and c.reason == "the annotation is locked"
+    assert zorder.send_behind(doc, 0, c.target).status == "unsupported"
+
+
+def test_a_page_with_an_annotation_drawn_into_it_can_still_be_edited(tmp_path):
+    path = tmp_path / "void.pdf"
+    d = pymupdf.open()
+    p = d.new_page()
+    p.insert_font(fontname="NS", fontbuffer=pymupdf.Font("helv").buffer)
+    p.insert_text((80, 120), AMOUNT, fontname="NS", fontsize=20)
+    p.add_freetext_annot(pymupdf.Rect(70, 100, 300, 128), "VOID", fontsize=14, fill_color=(1, 1, 1)).update()
+    d.save(path)
+    d.close()
+    s = EditSession(path, tmp_path / "work")
+    try:
+        hidden = _visible_text(s.doc)  # only the annotation's own "VOID"
+        (c,) = s.covers_at(0, *_user(s, 150, 113))
+        assert (c["kind"], c["text"], c["movable"], c["notes"]) == ("annotation", AMOUNT, True, ["annotation"])
+        ax = s.doc[0].annot_xrefs()[0][0]
+        pv = s.send_behind_preview(0, c["target"], 2.0, tmp_path / "previews")
+        assert pv["status"] == "ok" and s.doc.xref_get_key(ax, "F") == ("int", "4")  # a preview keeps nothing
+        assert s.send_behind(0, c["target"])[0]["status"] == "ok"
+        assert s.doc.xref_get_key(ax, "F") == ("int", "6") and _visible_text(s.doc) > hidden
+        # the annotation's own text ("VOID") is now drawn by the page, but is not page text to edit
+        sel = s.select(0, *_user(s, 160, 113))
+        assert sel.text == "12,500" and sel.editable
+        assert s.commit(sel, "13,500")[0]["status"] == "ok"
+        assert [e["status"] for e in s.history()["edits"]] == ["ok", "ok"]
+        assert "Amount 13,500 due" in s.doc[0].get_text()
+        out = tmp_path / "shown.pdf"
+        assert s.save_as(out)["edits"] == 2
+        v = s.verify_saved(out)
+        assert v["ok"] and v["outside"] == [] and v["text"] == []
+        proj = tmp_path / "void.reglyph"
+        s.save_project(proj)
+        s.undo()
+        s.undo()
+        assert s.doc.xref_get_key(ax, "F") == ("int", "4") and _visible_text(s.doc) == hidden
+        s.redo()
+        assert s.doc.xref_get_key(ax, "F") == ("int", "6") and _visible_text(s.doc) > hidden
+    finally:
+        s.close()
+    _, records = EditSession.read_project(proj)
+    fresh = EditSession(path, tmp_path / "work2")
+    try:
+        rep = fresh.load_records(records)
+        assert set(rep.statuses.values()) == {"ok"} and "Amount 13,500 due" in fresh.doc[0].get_text()
+    finally:
+        fresh.close()
+
+
+# ---------------------------------------------------------------- the command line
+
+
+def run_cli(*args):
+    import subprocess
+    import sys
+
+    return subprocess.run([sys.executable, "-m", "reglyph_core.cli", *args], capture_output=True, text=True)
+
+
+@pytest.fixture
+def three_covers(tmp_path):
+    """A white box, a thick black line and an annotation, each over a line of text."""
+    path = tmp_path / "covered.pdf"
+    d = pymupdf.open()
+    p = d.new_page()
+    p.insert_text((80, 120), AMOUNT, fontname="helv", fontsize=20)
+    p.draw_rect(pymupdf.Rect(70, 100, 300, 128), color=None, fill=(1, 1, 1))
+    p.insert_text((80, 220), "Second note", fontname="helv", fontsize=20)
+    p.draw_line((70, 214), (300, 214), color=(0, 0, 0), width=24)
+    p.insert_text((80, 320), "Third remark", fontname="helv", fontsize=20)
+    a = p.add_rect_annot(pymupdf.Rect(70, 300, 300, 330))
+    a.set_colors(fill=(1, 1, 0))
+    a.update()
+    d.save(path)
+    return path
+
+
+def test_cli_lists_what_hides_text(three_covers):
+    r = run_cli("covers", str(three_covers), "--json")
+    assert r.returncode == 0, r.stderr
+    rows = json.loads(r.stdout)
+    assert [(x["page"], x["kind"], x["text"], x["movable"]) for x in rows] == [
+        (1, "shape", AMOUNT, True), (1, "line", "Second note", True), (1, "annotation", "Third remark", True)]
+    r = run_cli("covers", str(three_covers), "--page", "2")
+    assert r.returncode == 1 and "page out of range" in r.stderr
+
+
+def test_cli_sends_the_chosen_drawings_behind_their_text(three_covers, tmp_path):
+    out = tmp_path / "shown.pdf"
+    r = run_cli("send-behind", str(three_covers), "--text", "12, 500", "-o", str(out), "--verify")
+    assert r.returncode == 0, r.stderr
+    assert "moved\tshape" in r.stdout and "checked: " in r.stderr
+    s = EditSession(out, tmp_path / "w")
+    try:
+        assert [c["kind"] for c in s.covers_on(0)] == ["line", "annotation"]
+    finally:
+        s.close()
+
+    r = run_cli("send-behind", str(three_covers), "--all", "--kind", "line", "--kind", "annotation",
+                "-o", str(tmp_path / "two.pdf"), "--json")
+    rep = json.loads(r.stdout)
+    assert r.returncode == 0 and (rep["found"], rep["moved"]) == (2, 2)
+    assert [x["kind"] for x in rep["rows"]] == ["line", "annotation"]
+
+    r = run_cli("send-behind", str(three_covers), "--all", "--dry-run", "-o", str(tmp_path / "none.pdf"))
+    assert r.returncode == 0 and r.stdout.count("would move") == 3 and not (tmp_path / "none.pdf").exists()
+
+    r = run_cli("send-behind", str(three_covers), "--text", "nowhere", "-o", str(tmp_path / "x.pdf"))
+    assert r.returncode == 2 and "nothing hides" in r.stderr
+    r = run_cli("send-behind", str(three_covers), "--all", "-o", str(three_covers))
+    assert r.returncode == 1 and "overwrite" in r.stderr
+    r = run_cli("send-behind", str(three_covers), "-o", str(tmp_path / "x.pdf"))
+    assert r.returncode == 2 and "--text" in r.stderr  # one of --text and --all is required

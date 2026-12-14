@@ -192,6 +192,14 @@ Replacement result: status, width difference, overflow, missing characters, fall
 
 Fields: `status`, `detail`, `width_delta_pt`, `overflow_pt`, `missing`, `fallback_font`, `substituted`, `anchor`, `rect_mu`
 
+### `_drawn_spans`
+
+```python
+def _drawn_spans(trace: list[dict]) -> list[tuple[int, dict]]
+```
+
+The trace's spans, each piece of text once: text drawn with render mode 2 (fill and stroke, the usual fake bold) is reported twice by MuPDF, a fill span and then a stroke span with the same glyphs; the stroke half is dropped, a stroke span not preceded by its fill (render mode 1, outline text) is kept.
+
 ### `_fmt_num`
 
 ```python
@@ -250,7 +258,37 @@ def page_model(self, pno: int) -> PageModel
 
 Parse a page: pair content stream codes with texttrace glyphs; at most 32 pages cached.
 
-Calls: `content_stream.text_ops`, `self.op_codes`, `GlyphInfo`, `PageModel`
+Calls: `content_stream.text_ops`, `_drawn_spans`, `self.op_codes`, `self._drop_flattened`, `self._annotation_glyphs_follow`, `GlyphInfo`, `PageModel`
+
+#### `PdfEditor._annotation_glyphs_follow`
+
+```python
+def _annotation_glyphs_follow(self, pno: int, page: pymupdf.Page, per_op, flat) -> bool
+```
+
+Are the trace's surplus glyphs annotation text: MuPDF draws a page's content first and its annotations and form fields after it, so they follow. Believed only when the page has annotations and every leading glyph is the character its code maps to (at least one checked); anything else stays refused.
+
+Calls: `self.codec_for`
+
+#### `PdfEditor._drop_flattened`
+
+```python
+def _drop_flattened(self, pno: int, streams: list[bytes], per_op, flat) -> list
+```
+
+The trace without the glyphs of annotations a send-behind edit drew into the page (zorder's RGA… forms), which are not page text: each form's glyphs follow those of the text operators before it; how many it draws comes from `_form_glyphs`.
+
+Calls: `self._form_glyphs`
+
+#### `PdfEditor._form_glyphs`
+
+```python
+def _form_glyphs(self, pno: int, names: list[str]) -> dict[str, int]
+```
+
+Draw each form alone in a scratch copy of the page and count the glyphs it draws.
+
+Calls: `_drawn_spans`
 
 #### `PdfEditor.invalidate`
 
@@ -318,13 +356,21 @@ Remember a stream's bytes before an edit of the page first changes it: one of th
 
 Calls: `self._save_original`
 
+#### `PdfEditor.keep_key`
+
+```python
+def keep_key(self, pno: int, xref: int, key: str) -> None
+```
+
+Remember an object's key before an edit of the page first changes it (an annotation's flags), which `restore_page` then puts back.
+
 #### `PdfEditor.restore_page`
 
 ```python
 def restore_page(self, pno: int) -> None
 ```
 
-Restore a page's content streams, and the forms its edits changed, to the unedited state.
+Restore a page's content streams, the forms its edits changed and the keys they set to the unedited state.
 
 Calls: `self.invalidate`
 
@@ -818,15 +864,31 @@ Close the document.
 
 ## core/src/reglyph_core/document/pdf/zorder.py
 
-Send a drawing behind the text it covers (Word's "send behind text"). A PDF draws in content-stream order; text covered by an image or opaque shape drawn after it is still there (selectable, extractable) but cannot be seen. Moving that drawing to just before the text shows the text again and leaves everything else as it was. The move happens in the stream both the hidden text and the drawing come from (the page, or a form both sit in); what moves is the outermost `q … Q` / `BDC … EMC` around the drawing that holds nothing else that paints (with its tag, clip, colour and ExtGState), else the bare `Do`, inline image or path; the original is blanked (same length) and the copy gets a `cm` restoring its transformation plus the clips, ExtGStates, colours, line style and optional-content marking the new place lacks. Anything that cannot be reproduced is refused with a reason; nothing is guessed.
+Send a drawing behind the text it covers (Word's "send behind text"). A PDF draws in content-stream order; text covered by an image, an opaque shape or a thick line drawn after it is still there (selectable, extractable) but cannot be seen. Moving that drawing to just before the text shows the text again and leaves everything else as it was. Annotations (comments, stamps, text boxes, shapes drawn on a page) are drawn after the whole page, so nothing in the page can move above them; one that hides text is drawn into the page before that text and its Hidden flag is set: the annotation stays in the file (its comment, author and so on) but is now part of the page. A character counts as hidden when at least 60% of its box lies under what the drawing paints (an image's box, a filled path's inside, a stroked path's band, within the clips); drawings that let what is below show through (opacity under 0.99, or an ExtGState with another blend mode or a soft mask) do not count, nor do dashed lines. The move happens in the stream both the hidden text and the drawing come from (the page, or a form both sit in); what moves is the outermost `q … Q` / `BDC … EMC` around the drawing that holds nothing else that paints (with its tag, clip, colour and ExtGState), else the bare `Do`, inline image or path; the original is blanked (same length) and the copy gets a `cm` restoring its transformation plus the clips, ExtGStates, colours, line style, text state and optional-content marking the new place lacks, and what the new place set and the old did not is set back to its default. A clip only the new place has is accepted when it is a rectangle that does not cut into the drawing, an ExtGState when transparency stays the same. Annotations are looked at in a scratch copy of the page: every annotation is hidden and each one that overlaps text is drawn after the content as `/Artifact BMC q <matrix> cm /Name Do Q EMC` (the content wrapped in `q … Q` so each starts from the initial graphics state, as annotations do). Redaction marks, annotations that hold a file or play media, locked ones, ones that keep their size or angle when zoomed or turned, and ones shown only with some layers are listed with a reason and not moved. Anything that cannot be reproduced is refused with a reason; nothing is guessed.
 
 Source: [core/src/reglyph_core/document/pdf/zorder.py](../../../core/src/reglyph_core/document/pdf/zorder.py)
 
 ### `class GState`
 
-The parts of the graphics state a moved drawing must keep: CTM, clips, ExtGStates, fill and stroke colour, line style.
+The parts of the graphics state a moved drawing must keep: CTM, clips, ExtGStates (their names, and the blend mode, soft mask, fill and stroke alpha they set), fill and stroke colour, line style, text state.
 
-Fields: `ctm`, `clips`, `gs`, `fill`, `stroke`, `line`
+Fields: `ctm`, `clips`, `gs`, `fill`, `stroke`, `line`, `text`, `ext`
+
+#### `GState.see_fill`
+
+```python
+def see_fill(self) -> bool
+```
+
+Would a fill or image drawn now let what is below show through (blend mode other than Normal, a soft mask, or fill alpha under 0.99).
+
+#### `GState.see_stroke`
+
+```python
+def see_stroke(self) -> bool
+```
+
+The same for strokes, with the stroke alpha.
 
 ### `_snap`
 
@@ -852,9 +914,9 @@ Fields: `offset`, `st`, `marked`
 
 ### `class _Draw`
 
-An image, a painted path or a form drawn from one stream: its own bytes, the unit that moves, and the state.
+An image, a painted path or a form drawn from one stream: its own bytes, the unit that moves, and the state; for a path also its points, their box, and what MuPDF logged it paints (fill and stroke).
 
-Fields: `kind`, `name`, `xref`, `stream`, `chain`, `own`, `unit`, `at`, `in_text`, `draw_st`, `wrapped`, `sets_clip`, `groups`, `pts`, `mu_any`, `mu_rect`
+Fields: `kind`, `name`, `xref`, `stream`, `chain`, `own`, `unit`, `at`, `in_text`, `draw_st`, `wrapped`, `sets_clip`, `groups`, `pts`, `mu_any`, `mu_rect`, `mu_ink`
 
 ### `class _Show`
 
@@ -868,6 +930,18 @@ An open `q` or `BDC` while walking: what it drew, and whether it holds only harm
 
 Fields: `kind`, `place`, `draws`, `pure`
 
+### `class _Cand`
+
+A drawing that may hide text: its entry in MuPDF's drawing log (only text logged before it can be hidden), its kind (image, shape, line), colour, and what it paints: a fill's subpaths and fill rule, a stroke's subpaths (closed or not), half its width and its line cap.
+
+Fields: `d`, `li`, `kind`, `colour`, `subs`, `even_odd`, `lines`, `half`, `cap`
+
+### `class _Annot`
+
+An annotation that may hide text: its xref, subtype, normal appearance stream, /Rect (PDF user space), the matrix that maps the appearance onto /Rect, and why it cannot become part of the page.
+
+Fields: `xref`, `subtype`, `ap`, `rect`, `matrix`, `reason`
+
 ### `_nums`
 
 ```python
@@ -876,6 +950,22 @@ def _nums(ops) -> list[float] | None
 
 Operands as numbers; None if one is not a number.
 
+### `_array`
+
+```python
+def _array(v: tuple) -> list[float] | None
+```
+
+The numbers of an array value from `xref_get_key`; None if it is not an array of numbers.
+
+### `_number`
+
+```python
+def _number(v: tuple) -> float | None
+```
+
+A number value from `xref_get_key`; None if it is not one.
+
 ### `_matrix`
 
 ```python
@@ -883,6 +973,16 @@ def _matrix(doc, xref: int) -> pymupdf.Matrix
 ```
 
 A form's /Matrix (identity when missing or damaged).
+
+Calls: `_array`
+
+### `_res`
+
+```python
+def _res(doc, xref: int, page: bool=False) -> tuple[int, str] | None
+```
+
+Where an object's Resources dictionary is: (xref, key prefix); a page's is looked up the page tree; None if there is none.
 
 ### `_xobjects`
 
@@ -912,6 +1012,32 @@ The page's own XObjects, with resources inherited from the page tree.
 
 Calls: `_kind`
 
+### `_gs_info`
+
+```python
+def _gs_info(doc, res, name: str) -> dict[str, str]
+```
+
+The transparency entries of an ExtGState: BM, SMask, ca, CA (those it has).
+
+### `_normal_blend`
+
+```python
+def _normal_blend(v: str) -> bool
+```
+
+Is a blend mode (a name, or an array's first) Normal or Compatible.
+
+### `_apply_ext`
+
+```python
+def _apply_ext(ext: tuple, info: dict) -> tuple
+```
+
+Apply an ExtGState's transparency entries to the current (blend mode Normal, no soft mask, fill alpha, stroke alpha).
+
+Calls: `_normal_blend`
+
 ### `class _Walker`
 
 Walks a page and its forms in drawing order.
@@ -922,9 +1048,19 @@ Walks a page and its forms in drawing order.
 def __init__(self, doc, page)
 ```
 
-Join the page's content streams and walk them.
+Join the page's content streams and walk them; note where the page's resources are.
 
-Calls: `self._walk`, `_page_xobjects`, `GState`
+Calls: `_res`, `self._walk`, `_page_xobjects`, `GState`
+
+#### `_Walker.gs_info`
+
+```python
+def gs_info(self, sid, name: str) -> dict[str, str]
+```
+
+The transparency entries of an ExtGState name in a stream (cached).
+
+Calls: `_gs_info`
 
 #### `_Walker._walk`
 
@@ -932,9 +1068,9 @@ Calls: `self._walk`, `_page_xobjects`, `GState`
 def _walk(self, data: bytes, sid, xobjects: dict, st0: GState, chain: tuple, depth: int) -> None
 ```
 
-Walk one stream: follow the CTM, clips, ExtGStates, colours, line style, marking and text matrix; record each drawing (with its unit) and each text operator; enter forms.
+Walk one stream: track the CTM, clips, ExtGStates (with their transparency), colours, line and text state, marked content and the text matrix; record each drawing (with its unit) and each text-show operator; enter forms.
 
-Calls: `tokenize`, `_snap`, `_nums`, `_Container`, `_Mark`, `_Draw`, `_Show`, `self._enter_form`
+Calls: `tokenize`, `_Draw`, `_snap`, `_Container`, `_nums`, `_apply_ext`, `self.gs_info`, `_Mark`, `_Show`, `self._enter_form`
 
 #### `_Walker._walk.here`
 
@@ -965,24 +1101,24 @@ Close a `Q` or `EMC`: a pure container that drew one thing becomes its unit; a p
 #### `_Walker._enter_form`
 
 ```python
-def _enter_form(self, x: int, index: int, st: GState, xobjects: dict, chain: tuple, depth: int) -> None
+def _enter_form(self, x: int, index: int, st: GState, xobjects: dict, sid, chain: tuple, depth: int) -> None
 ```
 
-Enter a form: apply its /Matrix, take its /BBox as a clip; depth is limited.
+Enter a form: apply its /Matrix, treat its /BBox as a clip, note its resources (those of the stream drawing it if it has none); the depth is bounded.
 
-Calls: `_snap`, `_matrix`, `self._walk`, `_xobjects`
+Calls: `_snap`, `_matrix`, `_array`, `_res`, `self._walk`, `_xobjects`
 
 ### `class Cover`
 
-A drawing that hides text drawn before it: target, kind, fill colour, area, hidden characters, and why it cannot move or what else changes when it does.
+A drawing that hides text drawn before it: its target, kind (image, shape, line, annotation), colour, area, the hidden characters, why it cannot be moved and what else changes when it moves.
 
-Fields: `target`, `kind`, `colour`, `area`, `text`, `char_rects`, `reason`, `notes`, `_seqnos`, `_plan`
+Fields: `target`, `kind`, `colour`, `area`, `text`, `char_rects`, `reason`, `notes`, `_seqnos`, `_hit`, `_plan`
 
 ### `class _Plan`
 
-One move: which stream, what to blank, where to insert what, and what changes on the page.
+One move: which stream, what to blank, where to insert what, and the area of the page that changes; for an annotation also the annotation and its name among the page's resources (nothing is blanked).
 
-Fields: `stream`, `blank`, `insert_at`, `insert`, `area`
+Fields: `stream`, `blank`, `insert_at`, `insert`, `area`, `annot`
 
 ### `class MoveOutcome`
 
@@ -998,15 +1134,59 @@ def _chars(page) -> list[tuple[int, str, pymupdf.Rect]]
 
 The page's visible characters (invisible text left out) with drawing sequence numbers and boxes.
 
+### `_drawings_may_cover`
+
+```python
+def _drawings_may_cover(page, chars) -> bool
+```
+
+From MuPDF's drawing log alone: is any text overlapped by an image or a painted path (fill or stroke) drawn after it.
+
 ### `may_cover`
 
 ```python
 def may_cover(page) -> bool
 ```
 
-A cheap test from MuPDF's drawing log alone: is any text overlapped by an image or filled path drawn after it? False means `find_covers` would find nothing.
+Cheap test from MuPDF's log alone: is any text overlapped by an image, a painted path or an annotation drawn after it; False means `find_covers` finds nothing.
 
-Calls: `_chars`
+Calls: `_chars`, `_drawings_may_cover`, `_annotations`
+
+### `_annotations`
+
+```python
+def _annotations(doc, page, chars) -> list[_Annot]
+```
+
+The page's annotations that are shown, opaque and overlap text (links, form fields, pop-ups, hidden ones, ones with an opacity under 0.99 or another blend mode are left out), each with why it cannot become part of the page.
+
+Calls: `_number`, `_normal_blend`, `_appearance`, `_array`, `_ap_matrix`, `_Annot`
+
+### `_appearance`
+
+```python
+def _appearance(doc, x: int) -> int
+```
+
+The xref of an annotation's normal appearance in its current state, or 0.
+
+### `_ap_matrix`
+
+```python
+def _ap_matrix(doc, ap: int, rect: pymupdf.Rect) -> pymupdf.Matrix | None
+```
+
+The matrix that maps an appearance's box, transformed by its /Matrix, onto the annotation's rectangle (PDF 32000-1, 12.5.5).
+
+Calls: `_array`, `_matrix`
+
+### `_subpaths`
+
+```python
+def _subpaths(drawing) -> list[tuple[list[pymupdf.Point], bool]]
+```
+
+Subpaths of a `get_drawings` path as point lists (curves flattened), each with whether it is closed.
 
 ### `_shape`
 
@@ -1016,6 +1196,8 @@ def _shape(drawing) -> list[list[pymupdf.Point]]
 
 Subpaths of a `get_drawings` path as point lists (curves flattened).
 
+Calls: `_subpaths`
+
 ### `_inside`
 
 ```python
@@ -1024,15 +1206,31 @@ def _inside(pt: pymupdf.Point, subs, even_odd: bool) -> bool
 
 Whether a point lies inside the shape (even-odd or nonzero rule).
 
+### `_on_line`
+
+```python
+def _on_line(pt: pymupdf.Point, lines, half: float, cap: int) -> bool
+```
+
+Is a point inside the band a stroke paints (by its width and line cap; joins are taken as round, so a miter's tip is not counted and a bevel's corner is counted a little).
+
 ### `_covered_share`
 
 ```python
-def _covered_share(r: pymupdf.Rect, subs, even_odd: bool, clip: pymupdf.Rect) -> float
+def _covered_share(r: pymupdf.Rect, c: _Cand, clip: pymupdf.Rect) -> float
 ```
 
-The share of a character box the shape covers within its clip, from 15 sample points.
+Sample 5 × 3 points in a character's box and give the share that lies under what the drawing paints (a fill's inside or a stroke's band, within the clip).
 
-Calls: `_inside`
+#### `_covered_share.painted`
+
+```python
+def painted(p)
+```
+
+Is a point painted by the fill or the stroke.
+
+Calls: `_inside`, `_on_line`
 
 ### `_clip_rect`
 
@@ -1066,37 +1264,63 @@ def _common(a: tuple, b: tuple) -> tuple
 
 The common start of two form chains.
 
+### `_same_box`
+
+```python
+def _same_box(a, b) -> bool
+```
+
+Two boxes whose sides are each within 1 pt.
+
+### `_solid`
+
+```python
+def _solid(drawing) -> bool
+```
+
+Is a path's stroke solid (no dashes).
+
 ### `class _Analysis`
 
-One look at a page: its drawings, the text each hides, and how to move it.
+One look at a page: its drawings, the text each hides, and how to move it; with `limit`, a scratch page with annotations drawn into it, where only text logged before `limit` is page text and only drawings from it on are annotations, and no move is planned.
 
 #### `_Analysis.__init__`
 
 ```python
-def __init__(self, doc, pno: int)
+def __init__(self, doc, pno: int, limit: int | None=None)
 ```
 
-Match images and filled paths with MuPDF's log, find for each drawing the characters it hides that are not drawn again later, then plan each move.
+When the page has text: its drawings (if the cheap test allows), then the annotations that hide text.
 
-Calls: `may_cover`, `_Walker`, `_chars`, `self._match_paths`, `self._visible`, `_covered_share`, `self._fingerprint`, `Cover`, `self._plan`
+Calls: `_chars`, `self._look`, `_drawings_may_cover`, `_annotations`, `_annot_covers`
 
-#### `_Analysis.__init__.hidden`
+#### `_Analysis._look`
+
+```python
+def _look(self, chars) -> None
+```
+
+Walk the page, match its images and paths with MuPDF's log, find each drawing that hides text drawn before it (and not drawn again there later), and plan the moves.
+
+Calls: `_Walker`, `_Cand`, `self._match_paths`, `self._visible`, `_covered_share`, `self._fingerprint`, `Cover`, `self._plan`
+
+#### `_Analysis._look.hidden`
 
 ```python
 def hidden(sq, ch, r, li)
 ```
 
-Whether the character is drawn again at the same place later.
+Is this character not drawn again at the same place after this drawing.
 
 #### `_Analysis._match_paths`
 
 ```python
-def _match_paths(self, log, cands) -> None
+def _match_paths(self, log, cands: list) -> None
 ```
 
-Pair filled paths with MuPDF's fill entries of the same box, in order; keep the opaque ones.
+Pair each painted path, in order, with MuPDF's path of the same box (MuPDF reports a fill and the stroke of the same path that follows it as one "fs": the fill logged at seqno, the stroke at seqno + 1), note what it paints, and list an opaque fill (shape) or solid opaque stroke (line) as a candidate.
 
-Calls: `_shape`
+Calls: `_same_box`, `_solid`, `_subpaths`, `_Cand`
 
 #### `_Analysis._visible`
 
@@ -1142,9 +1366,9 @@ Calls: `match`
 def _plan(self, cover: Cover, d: _Draw)
 ```
 
-Plan moving a drawing before the text it hides: the stream both sides share, the unit to move (a whole form, or a path group with its outline, when needed), the insertion point; check clips, transparency and marking; build the bytes to insert. Returns a reason when it cannot be reproduced.
+Plan moving a drawing just before the text it hides, or say why it cannot be: find the common stream and the object that moves (a form, a group of paths), check for text objects, clips (a rectangle only the new place has must not cut into the drawing), transparency, the transformation and forms other pages draw, and build what is inserted (clips, ExtGStates, colours, line and text state; what the new place set more is set back to its default).
 
-Calls: `_common`, `_Place`, `_Draw`, `_prefix`, `_poly`, `self._visible`, `_Plan`
+Calls: `_common`, `_Place`, `_Draw`, `self._visible`, `_inside`, `_apply_ext`, `_poly`, `_Plan`
 
 #### `_Analysis._plan.along`
 
@@ -1154,13 +1378,61 @@ def along(s, o=o)
 
 A point's distance along the text direction and from the baseline.
 
+#### `_Analysis._by_annotation`
+
+```python
+def _by_annotation(self, annots: list[_Annot], base_len: int) -> list[tuple[_Annot, Cover, object]]
+```
+
+In a scratch page with annotations drawn after its content: one cover per annotation for all its appearance hides, with the plan to draw it before that text (or why it cannot be).
+
+Calls: `Cover`, `self._plan`
+
 #### `_Analysis.apply`
 
 ```python
-def apply(self, cover: Cover, keep) -> pymupdf.Rect
+def apply(self, cover: Cover, keep, keep_key) -> pymupdf.Rect
 ```
 
-Carry out the plan: insert the copy and blank the original; the page's streams are written back joined into the first, a form in place; `keep` is called before writing.
+Carry out a planned move: blank the original, insert the copy and write the stream back (the page's streams joined into the first); an annotation goes to `_flatten`. `keep` is called before writing.
+
+Calls: `_flatten`
+
+### `_xobject_name`
+
+```python
+def _xobject_name(doc, res, ap: int) -> str
+```
+
+A name for an appearance among the page's XObjects: free, or already naming it.
+
+### `_add_xobject`
+
+```python
+def _add_xobject(doc, res, name: str, ap: int) -> None
+```
+
+Add an appearance to the XObject resources under that name (creating the XObject dictionary if there is none).
+
+### `_annot_covers`
+
+```python
+def _annot_covers(doc, pno: int, annots: list[_Annot]) -> list[Cover]
+```
+
+What each annotation hides, looked at in a scratch copy of the page (every annotation hidden, those overlapping text drawn after its content), with the plan converted back to the real page.
+
+Calls: `_res`, `_xobject_name`, `_appearance`, `_add_xobject`, `_Analysis`, `_Plan`
+
+### `_flatten`
+
+```python
+def _flatten(doc, page, plan: _Plan, keep, keep_key) -> pymupdf.Rect
+```
+
+Draw an annotation into the page before the text it hides, add it to the XObject resources and set the annotation's Hidden flag (after telling `keep` / `keep_key`).
+
+Calls: `_add_xobject`, `_res`
 
 ### `match`
 
@@ -1176,19 +1448,19 @@ The cover a target names among covers; None if the drawing is gone or hides no t
 def find_covers(doc, pno: int) -> list[Cover]
 ```
 
-Every image and opaque shape on a page that hides text drawn before it, in drawing order, with its target and, if it cannot be moved, the reason.
+Every drawing on the page that hides text drawn before it: images, shapes and lines in drawing order, then annotations; each with a `target` and, if it cannot be moved, the `reason`.
 
 Calls: `_Analysis`
 
 ### `send_behind`
 
 ```python
-def send_behind(doc, pno: int, target: dict, keep=lambda xref: None) -> MoveOutcome
+def send_behind(doc, pno: int, target: dict, keep=lambda xref: None, keep_key=lambda xref, key: None) -> MoveOutcome
 ```
 
-Move the drawing a target names behind the text it hides.
+Move the drawing `target` names behind the text it hides; `keep(xref)` is called before a stream is first written, `keep_key(xref, key)` before an object's key is changed.
 
-Calls: `_Analysis`, `MoveOutcome`, `self.apply`
+Calls: `_Analysis`, `MoveOutcome`
 
 ## core/src/reglyph_core/document/raster.py
 

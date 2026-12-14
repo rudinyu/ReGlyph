@@ -100,6 +100,10 @@ class EditOutcome:
     rect_mu: tuple[float, float, float, float] | None = None  # area that changed
 
 
+# Annotations a send-behind edit drew into the page (document/pdf/zorder.py).
+FLATTENED_FORM = re.compile(rb"/(RGA\d+(?:_\d+)?)\s+Do\b")
+
+
 def _drawn_spans(trace: list[dict]) -> list[tuple[int, dict]]:
     """The trace's spans, each piece of text once.
 
@@ -139,6 +143,7 @@ class PdfEditor:
         self._pages: OrderedDict[int, PageModel] = OrderedDict()  # least recently used first
         self._original: dict[int, bytes] = {}  # stream xref -> bytes before any edit
         self._extra: dict[int, set[int]] = {}  # page -> other streams (forms) its edits changed
+        self._keys: dict[int, dict] = {}  # page -> {(xref, key): value before any edit}
 
     # ------------------------------------------------------------ model
 
@@ -186,6 +191,8 @@ class PdfEditor:
         try:
             per_op = [(op, self.op_codes(pno, op)) for op in ops]
             total = sum(len(c) for _, c in per_op)
+            if len(flat) > total:
+                flat = self._drop_flattened(pno, streams, per_op, flat)
             if len(flat) > total and self._annotation_glyphs_follow(pno, page, per_op, flat):
                 flat = flat[:total]  # the rest is the text of annotations and form fields: not editable here
             if total != len(flat):
@@ -236,6 +243,43 @@ class PdfEditor:
                     checked += 1
                 k += 1
         return checked > 0
+
+    def _drop_flattened(self, pno: int, streams: list[bytes], per_op, flat) -> list:
+        """The trace without the glyphs of annotations that a send-behind edit
+        drew into the page (zorder: the forms named RGA...), which are not page
+        text. Each form's glyphs follow those of the text operators before it;
+        how many it draws is counted by drawing it alone in a scratch copy of
+        the page."""
+        dos = sorted((si, mt.start(), mt.group(1).decode("latin-1"))
+                     for si, data in enumerate(streams) for mt in FLATTENED_FORM.finditer(data))
+        if not dos:
+            return flat
+        counts = self._form_glyphs(pno, sorted({name for _, _, name in dos}))
+        pos = [(op.stream_index, op.operator_span[0], len(codes)) for op, codes in per_op]
+        cuts: list[tuple[int, int]] = []
+        for si, off, name in dos:
+            before = sum(n for s, o, n in pos if (s, o) < (si, off)) + sum(n for _, n in cuts)
+            cuts.append((before, counts.get(name, 0)))
+        out = list(flat)
+        for start, n in reversed(cuts):
+            del out[start:start + n]
+        return out
+
+    def _form_glyphs(self, pno: int, names: list[str]) -> dict[str, int]:
+        tmp = pymupdf.open()
+        try:
+            tmp.insert_pdf(self.doc, from_page=pno, to_page=pno, links=False, annots=False, widgets=False)
+            page = tmp[0]
+            xs = page.get_contents()
+            out = {}
+            for name in names:
+                tmp.update_stream(xs[0], f"q /{name} Do Q".encode("latin-1"))
+                for x in xs[1:]:
+                    tmp.update_stream(x, b"")
+                out[name] = sum(len(span["chars"]) for _, span in _drawn_spans(page.get_texttrace()))
+            return out
+        finally:
+            tmp.close()
 
     def invalidate(self, pno: int) -> None:
         self._pages.pop(pno, None)
@@ -300,16 +344,25 @@ class PdfEditor:
         if xref not in self.doc[pno].get_contents():
             self._extra.setdefault(pno, set()).add(xref)
 
+    def keep_key(self, pno: int, xref: int, key: str) -> None:
+        """Remember an object's key before an edit of page ``pno`` first changes
+        it (an annotation's flags), which ``restore_page`` then puts back."""
+        keys = self._keys.setdefault(pno, {})
+        if (xref, key) not in keys:
+            keys[(xref, key)] = self.doc.xref_get_key(xref, key)
+
     def restore_page(self, pno: int) -> None:
-        """Put the page's content streams, and the forms its edits changed, back
-        to their bytes before any edit."""
+        """Put the page's content streams, the forms its edits changed and the
+        keys they set back to what they were before any edit."""
         for xref in [*self.doc[pno].get_contents(), *sorted(self._extra.get(pno, ()))]:
             if xref in self._original:
                 self.doc.update_stream(xref, self._original[xref])
+        for (xref, key), (t, v) in self._keys.get(pno, {}).items():
+            self.doc.xref_set_key(xref, key, "null" if t == "null" else v)
         self.invalidate(pno)
 
     def touched_pages(self) -> set[int]:
-        out = set(self._extra)
+        out = set(self._extra) | set(self._keys)
         for pno in range(self.doc.page_count):
             if any(x in self._original for x in self.doc[pno].get_contents()):
                 out.add(pno)

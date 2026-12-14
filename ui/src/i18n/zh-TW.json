@@ -168,6 +168,8 @@
  "coverImage": "一張圖片",
  "coverShape": "一個色塊",
  "coverWhiteShape": "一個白色色塊",
+ "coverLine": "一條線",
+ "coverAnnotation": "一個註解",
  "coverPreview": "預覽",
  "sendBehind": "移到文字後面",
  "coverCannot": "無法移到文字後面：{reason}",
@@ -177,6 +179,9 @@
  "coverNoteOutline": "它的外框會一起移動。",
  "coverNoteTag": "它的無障礙標記不會跟著移動。",
  "coverNoteSharedForm": "這個物件在本頁畫了不只一次，每一處都會改變。",
+ "coverNoteAnnotation": "註解會變成頁面的一部分：它仍留在檔案裡但會被隱藏，之後無法再當成註解選取或修改。",
  "sentBehindImage": "圖片移到文字後面",
- "sentBehindShape": "色塊移到文字後面"
+ "sentBehindShape": "色塊移到文字後面",
+ "sentBehindLine": "線條移到文字後面",
+ "sentBehindAnnotation": "註解移到文字後面"
 }

@@ -19,7 +19,7 @@
 
 ## core/src/reglyph_core/cli.py
 
-命令列介面 `reglyph find / edit / info`。與桌面版用同一核心但沒有視窗；`edit` 絕不寫入輸入檔，先檢查每一筆符合結果，至少一筆可取代才輸出。結束碼：0 全部成功、2 有略過、1 錯誤。
+命令列介面 `reglyph find / edit / compare / info / covers / send-behind`。與桌面版用同一核心但沒有視窗；`edit` 絕不寫入輸入檔，先檢查每一筆符合結果，至少一筆可取代才輸出。結束碼：0 全部成功、2 有略過、1 錯誤。
 
 原始碼：[core/src/reglyph_core/cli.py](../../core/src/reglyph_core/cli.py)
 
@@ -145,6 +145,60 @@ def _verify_summary(v: dict) -> str
 
 以一行文字說明檢查結果：什麼都沒檢查的原因、沒有比對像素的原因、沒有檢查任何修改時的「nothing changed」，或找到的問題。
 
+### `_cover_row`
+
+```python
+def _cover_row(pno: int, c: dict) -> dict
+```
+
+一個蓋住文字的繪圖整理成輸出的一列（頁碼從 1 起算）。
+
+### `_what`
+
+```python
+def _what(row: dict) -> str
+```
+
+繪圖種類的文字；色塊與線條附上顏色。
+
+### `_covers`
+
+```python
+def _covers(s, args) -> list[tuple[int, dict]]
+```
+
+所選頁面（預設全部）上每個蓋住文字的繪圖。
+
+呼叫：`_pages`
+
+### `cmd_covers`
+
+```python
+def cmd_covers(args) -> int
+```
+
+`covers` 子命令：逐頁列出蓋住文字的影像、色塊、線條與註解，以及能不能移到文字後面。
+
+呼叫：`_session`、`_fail`、`_cover_row`、`_covers`、`_what`
+
+### `_hides`
+
+```python
+def _hides(row_text: str, wanted: str, case_sensitive: bool) -> bool
+```
+
+被蓋住的字是否包含要找的文字（忽略空白，預設也不分大小寫）。
+
+### `cmd_send_behind`
+
+```python
+def cmd_send_behind(args) -> int
+```
+
+`send-behind` 子命令：把蓋住 `--text` 的繪圖（或 `--all` 全部，可再以 `--kind`、`--page` 縮小）移到文字後面，寫成新檔；可 `--dry-run`、`--verify`、`--project`。結束碼 0 = 選中的都移了，2 = 有移不了的或沒找到，1 = 錯誤或檢查不過。
+
+呼叫：`_fail`、`_session`、`_covers`、`_hides`、`_cover_row`、`_verify_summary`、`_what`
+
 ### `cmd_compare`
 
 ```python
@@ -181,7 +235,7 @@ def main(argv: list[str] | None=None) -> int
 
 定義命令列參數並分派到對應子命令。
 
-呼叫：`cmd_find`、`cmd_edit`、`cmd_info`
+呼叫：`cmd_find`、`cmd_edit`、`cmd_covers`、`cmd_send_behind`、`cmd_compare`、`cmd_info`
 
 ## core/src/reglyph_core/model.py
 

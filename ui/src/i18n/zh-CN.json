@@ -168,6 +168,8 @@
  "coverImage": "一张图片",
  "coverShape": "一个色块",
  "coverWhiteShape": "一个白色色块",
+ "coverLine": "一条线",
+ "coverAnnotation": "一个注释",
  "coverPreview": "预览",
  "sendBehind": "移到文字后面",
  "coverCannot": "无法移到文字后面：{reason}",
@@ -177,6 +179,9 @@
  "coverNoteOutline": "它的边框会一起移动。",
  "coverNoteTag": "它的无障碍标记不会跟着移动。",
  "coverNoteSharedForm": "这个对象在本页画了不止一次，每一处都会改变。",
+ "coverNoteAnnotation": "注释会变成页面的一部分：它仍留在文件里但会被隐藏，之后无法再作为注释选择或修改。",
  "sentBehindImage": "图片移到文字后面",
- "sentBehindShape": "色块移到文字后面"
+ "sentBehindShape": "色块移到文字后面",
+ "sentBehindLine": "线条移到文字后面",
+ "sentBehindAnnotation": "注释移到文字后面"
 }
