@@ -94,6 +94,25 @@ export interface CoreStats {
   tile_cache_limit_bytes: number;
 }
 
+export interface Cover {
+  /** names the drawing for edit.send_behind (opaque) */
+  target: string;
+  kind: "image" | "shape";
+  /** a shape's fill colour, RGB 0..1 */
+  colour: number[] | null;
+  /** PDF user space: what the drawing covers */
+  rect: number[];
+  /** PDF user space: the text it hides */
+  text_rect: number[];
+  /** the hidden characters, in drawing order */
+  text: string;
+  movable: boolean;
+  /** why it cannot be moved */
+  reason: string;
+  /** what else moves: form, form_text, outline, tag, shared_form */
+  notes: string[];
+}
+
 export interface DocFont {
   name: string;
   kind: string;
@@ -138,8 +157,11 @@ export interface EditInfo {
   layout: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box";
   allow_overflow: boolean;
   enabled: boolean;
-  kind: "text" | "number";
+  kind: "text" | "number" | "image" | "shape";
   status: string;
+  engine: "pdf_text" | "raster" | "send_behind";
+  /** send_behind of a shape: its fill colour, RGB 0..1 */
+  colour: number[] | null;
 }
 
 export type Empty = Record<string, never>;
@@ -548,6 +570,8 @@ export interface SelectParams {
 
 export interface SelectResult {
   selection: SelectionOutput | null;
+  /** drawings hiding the text under the point (also without a selection) */
+  covers: Cover[];
 }
 
 export interface SelectionInput {
@@ -585,6 +609,39 @@ export interface SelectionOutput {
 }
 
 export type Selection = SelectionOutput;
+
+export interface SendBehindCommitParams {
+  doc_id: string;
+  page: number;
+  /** a Cover's target */
+  target: string;
+  acknowledge_signature?: boolean;
+}
+
+export interface SendBehindPreview {
+  status: "ok" | "missing_glyph" | "overflow" | "unsupported" | "conflict";
+  detail: string;
+  file: string | null;
+  /** PDF user space area the image covers */
+  rect: number[] | null;
+  w: number | null;
+  h: number | null;
+}
+
+export interface SendBehindPreviewParams {
+  doc_id: string;
+  page: number;
+  /** a Cover's target */
+  target: string;
+  scale?: number;
+}
+
+export interface SendBehindResult {
+  status: "ok" | "missing_glyph" | "overflow" | "unsupported" | "conflict";
+  detail: string;
+  edit_id: string | null;
+  changes: Changes;
+}
 
 export interface TextIssue {
   page: number;
@@ -677,6 +734,10 @@ export interface Methods {
   "edit.preview": { params: PreviewParams; result: PreviewResult };
   /** apply an edit */
   "edit.commit": { params: CommitParams; result: CommitResult };
+  /** render a drawing moved behind the text it hides, without keeping it */
+  "edit.send_behind_preview": { params: SendBehindPreviewParams; result: SendBehindPreview };
+  /** move a drawing behind the text it hides */
+  "edit.send_behind": { params: SendBehindCommitParams; result: SendBehindResult };
   /** undo the last change */
   "edit.undo": { params: DocParams; result: Changes };
   /** redo */

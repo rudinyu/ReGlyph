@@ -91,10 +91,13 @@ class EditRecord:
     layout: str
     allow_overflow: bool = False
     enabled: bool = True
-    kind: str = "text"  # "text" | "number"
-    engine: str = "pdf_text"  # "pdf_text" | "raster"
+    kind: str = "text"  # "text" | "number"; "image" | "shape" for send_behind
+    engine: str = "pdf_text"  # "pdf_text" | "raster" | "send_behind"
     raster: dict | None = None  # raster edits: line geometry, fitted parameters, origin (image pixels)
     preferred_font: str | None = None  # installed PostScript name selected for PDF text fallback
+    # send_behind: the drawing to move (zorder target) and, for showing it, its fill colour;
+    # old_text and new_text both hold the text it hid
+    target: dict | None = None
 
     @property
     def anchor(self) -> Anchor:
@@ -237,6 +240,7 @@ class EditSession:
         self.work_path: Path = self.source  # workers read the original until the first edit
         self.signature_warning_acknowledged = False
         self.closed = False
+        self._cover_cache: dict[int, tuple[int, list]] = {}  # page -> (revision, zorder covers)
         # Unsaved edits are mirrored to a recovery project after every change, so a
         # quit that bypasses the app (AppleScript, logout, a crash) loses nothing.
         self.recovery_path = Path(recovery_path) if recovery_path else None
@@ -609,6 +613,104 @@ class EditSession:
             return {r.page for r in cmd.batch}
         return {(cmd.after or cmd.before).page}
 
+    # ------------------------------------------------------------ send behind text
+
+    def _covers(self, pno: int) -> list:
+        """The page's drawings that hide text (zorder covers), kept per page revision."""
+        from ..document.pdf import zorder
+
+        rev = self.page_rev.get(pno, 0)
+        hit = self._cover_cache.get(pno)
+        if hit is None or hit[0] != rev:
+            hit = (rev, zorder.find_covers(self.doc, pno))
+            self._cover_cache[pno] = hit
+        return hit[1]
+
+    def _cover_dict(self, pno: int, c) -> dict:
+        text = pymupdf.Rect(c.char_rects[0])
+        for r in c.char_rects[1:]:
+            text |= r
+        return {"target": json.dumps(c.target, separators=(",", ":")), "kind": c.kind,
+                "colour": list(c.colour) if c.colour else None, "rect": self._rect_to_user(pno, c.area),
+                "text_rect": self._rect_to_user(pno, text), "text": c.text, "movable": not c.reason,
+                "reason": c.reason, "notes": list(dict.fromkeys(c.notes))}
+
+    @staticmethod
+    def _target(target) -> dict:
+        if isinstance(target, dict):
+            return target
+        try:
+            t = json.loads(target)
+        except (TypeError, ValueError, RecursionError) as e:
+            raise SessionError("invalid_params", "target is not one that covers_at gave") from e
+        if not isinstance(t, dict):
+            raise SessionError("invalid_params", "target is not one that covers_at gave")
+        return t
+
+    def covers_at(self, pno: int, x: float, y: float) -> list[dict]:
+        """Drawings (an image, or an opaque shape) drawn after the text under
+        user-space point (x, y) and hiding it, each with what ``send_behind``
+        needs and, if it cannot be moved, why."""
+        if self.is_image:
+            return []
+        with self._open():
+            if not 0 <= pno < self.doc.page_count:
+                raise SessionError("invalid_params", f"page {pno} out of range")
+            pt = pymupdf.Point(*self._to_mu(pno, x, y))
+            return [self._cover_dict(pno, c) for c in self._covers(pno)
+                    if any(pt in pymupdf.Rect(r) + (-1, -1, 1, 1) for r in c.char_rects)]
+
+    def send_behind_preview(self, pno: int, target, scale: float, out_dir: Path) -> dict:
+        """Render the area a send_behind edit would change, without keeping it."""
+        from ..document.pdf import zorder
+
+        t = self._target(target)
+        with self._open():
+            if not 0 <= pno < self.doc.page_count:
+                raise SessionError("invalid_params", f"page {pno} out of range")
+            saved: dict[int, bytes] = {}
+            try:
+                o = zorder.send_behind(self.doc, pno, t, keep=lambda x: saved.setdefault(x, self.doc.xref_stream(x)))
+                if o.status != "ok":
+                    return {"status": o.status, "detail": o.detail}
+                area = (pymupdf.Rect(o.area) + (-2, -2, 2, 2)) & self.doc[pno].rect
+                pix = self.doc[pno].get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=area, alpha=False)
+            finally:
+                for x, data in saved.items():
+                    self.doc.update_stream(x, data)
+                self.editor.invalidate(pno)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
+            f.write_bytes(pix.tobytes("png"))
+            return {"status": "ok", "detail": "", "file": str(f), "rect": self._rect_to_user(pno, area),
+                    "w": pix.width, "h": pix.height}
+
+    def send_behind(self, pno: int, target) -> tuple[dict, ApplyReport]:
+        """Move a drawing that hides text behind that text, as an edit of its own."""
+        from ..document.pdf import zorder
+
+        t = self._target(target)
+        with self._open():
+            if not 0 <= pno < self.doc.page_count:
+                raise SessionError("invalid_params", f"page {pno} out of range")
+            c = zorder.match(self._covers(pno), t)
+            if c is None:
+                return {"status": "conflict", "detail": "the drawing is not on the page, or hides no text now",
+                        "edit_id": None}, ApplyReport()
+            if c.reason:
+                return {"status": "unsupported", "detail": c.reason, "edit_id": None}, ApplyReport()
+            rec = EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, c.text, c.text,
+                             Layout.ALIGN_LEFT.value, False, True, c.kind, engine="send_behind",
+                             target=dict(c.target, colour=list(c.colour) if c.colour else None))
+            cmd = _Cmd("add", None, rec)
+            self._do(cmd)
+            self._undo.append(cmd)
+            self._redo.clear()
+            report = self._replay({pno})
+            status = report.statuses.get(rec.id, "ok")
+            return {"status": status, "detail": "" if status == "ok" else "the move could not be replayed",
+                    "edit_id": rec.id}, report
+
     # ------------------------------------------------------------ search and replace (phase 7)
 
     def find(self, query: str, case_sensitive: bool = False, pages: list[int] | None = None,
@@ -752,8 +854,8 @@ class EditSession:
             return self._replay({rec.page})
 
     def history(self) -> dict:
-        return {"edits": [dict(asdict(r), status=self.statuses.get(r.id, "ok" if r.enabled else "disabled"))
-                          for r in self.records],
+        return {"edits": [dict(asdict(r), status=self.statuses.get(r.id, "ok" if r.enabled else "disabled"),
+                               colour=(r.target or {}).get("colour")) for r in self.records],
                 "can_undo": bool(self._undo), "can_redo": bool(self._redo)}
 
     # ------------------------------------------------------------ replay
@@ -780,8 +882,8 @@ class EditSession:
                 if not r.enabled:
                     statuses[r.id] = "disabled"
                     continue
-                if r.engine == "raster":
-                    continue  # done above
+                if r.engine in ("raster", "send_behind"):
+                    continue  # done above, or below
                 else:
                     o = editor.replace(r.anchor, r.new_text, Layout(r.layout), allow_overflow=True,
                                        preferred_font=r.preferred_font)
@@ -793,6 +895,26 @@ class EditSession:
                             self.areas.pop(r.id, None)
             if im is not None and has_raster and not self.is_image:
                 raster.write_back(editor.doc, pno, im)
+            statuses.update(self._apply_send_behind(editor, pno))
+        return statuses
+
+    def _apply_send_behind(self, editor: PdfEditor, pno: int) -> dict[str, str]:
+        """Move the drawings of the page's send_behind edits, in order, after its
+        text edits (a move adds no text operator, so text anchors stay valid)."""
+        from ..document.pdf import zorder
+
+        statuses = {}
+        for r in self.records:
+            if r.page != pno or not r.enabled or r.engine != "send_behind":
+                continue
+            o = zorder.send_behind(editor.doc, pno, r.target or {}, keep=lambda x: editor.keep_stream(pno, x))
+            editor.invalidate(pno)
+            statuses[r.id] = o.status
+            if editor is self.editor:
+                if o.status == "ok" and o.area is not None:
+                    self.areas[r.id] = tuple(o.area)
+                else:
+                    self.areas.pop(r.id, None)
         return statuses
 
     def _chain(self, pno: int, recs) -> list[str]:
@@ -953,7 +1075,8 @@ class EditSession:
                 area = self.areas.get(r.id)
                 if area:
                     bands.append(Band(r.page, *area))
-                texts.append(TextCheck(r.page, r.old_text, r.new_text))
+                if r.engine != "send_behind":  # moving a drawing changes no text
+                    texts.append(TextCheck(r.page, r.old_text, r.new_text))
         return bands, texts, len(applied)
 
     def verify_saved(self, saved: Path, cancelled=None) -> dict:

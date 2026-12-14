@@ -162,5 +162,21 @@
  "fontStandIn": "Until you have it, new text uses {font}. That is only a similar font, not guaranteed to be the original.",
  "fontCopyName": "Copy font name",
  "fontCopied": "Copied",
- "fontNotEmbeddable": "The license of the installed copy does not allow embedding it in a PDF."
+ "fontNotEmbeddable": "The license of the installed copy does not allow embedding it in a PDF.",
+ "coverTitle": "Hidden text",
+ "coveredBy": "This text is hidden by",
+ "coverImage": "an image",
+ "coverShape": "a shape",
+ "coverWhiteShape": "a white shape",
+ "coverPreview": "Preview",
+ "sendBehind": "Send behind text",
+ "coverCannot": "Cannot send it behind the text: {reason}",
+ "coverFailed": "Not moved: {detail}",
+ "coverNoteForm": "It is part of a larger object; the whole object goes behind the text.",
+ "coverNoteFormText": "That object's own text moves with it, so copied text comes out in another order.",
+ "coverNoteOutline": "Its outline moves with it.",
+ "coverNoteTag": "Its accessibility tag does not move with it.",
+ "coverNoteSharedForm": "This object is drawn more than once on the page; every copy changes.",
+ "sentBehindImage": "Image sent behind text",
+ "sentBehindShape": "Shape sent behind text"
 }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
-import type { Changes, PreviewResult, Selection } from "../rpc/protocol.gen";
+import type { Changes, Cover, PreviewResult, Selection } from "../rpc/protocol.gen";
 
 type LayoutName = Selection["default_layout"];
 import { previewUrl } from "../canvas/tiles";
@@ -9,10 +9,12 @@ import { t } from "../i18n";
 import { useInView, userRectToCss } from "./geometry";
 import { FallbackFontSelect } from "./FallbackFontSelect";
 import { setPreferredFallbackFont, usePreferredFallbackFont } from "./fallbackFontPreference";
+import { CoverPreviewImage, CoverRows } from "./CoverRows";
 
 interface Props {
   info: DocumentInfo;
   selection: Selection;
+  covers?: Cover[]; // drawings hiding this text (an image or an opaque shape drawn after it)
   zoom: number;
   scale: number; // device px per pt, for a sharp preview
   onCommitted: (changes: Changes) => void;
@@ -28,12 +30,13 @@ const PREVIEW_DELAY_MS = 120;
  * (the OS handles IME composition); what the page will look like is always
  * the core's rendered preview, never browser-rendered text (plan section 2).
  */
-export function EditPopover({ info, selection, zoom, scale, onCommitted, onClose, onError }: Props) {
+export function EditPopover({ info, selection, covers = [], zoom, scale, onCommitted, onClose, onError }: Props) {
   const [text, setText] = useState(selection.text);
   const [layout, setLayout] = useState<LayoutName>(selection.default_layout);
   const [allowOverflow, setAllowOverflow] = useState(false);
   const [check, setCheck] = useState<PreviewResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const [coverPreview, setCoverPreview] = useState<Parameters<typeof CoverRows>[0]["preview"]>(null);
   const preferredFont = usePreferredFallbackFont();
   const composing = useRef(false);
   const input = useRef<HTMLInputElement>(null);
@@ -96,6 +99,7 @@ export function EditPopover({ info, selection, zoom, scale, onCommitted, onClose
         <img className="edit-preview" src={previewUrl(check.file)} alt="" draggable={false}
           style={{ left: prev.left, top: prev.top, width: prev.width, height: prev.height }} />
       )}
+      <CoverPreviewImage info={info} page={selection.page} preview={coverPreview} zoom={zoom} />
       <div className="edit-highlight" style={box} />
       <div className="edit-popover" ref={pop.ref} style={pop.style}
         onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t("editTitle")}>
@@ -135,6 +139,10 @@ export function EditPopover({ info, selection, zoom, scale, onCommitted, onClose
             <input type="checkbox" checked={allowOverflow} onChange={(e) => setAllowOverflow(e.target.checked)} />
             {t("allowOverflow")}
           </label>
+        )}
+        {covers.length > 0 && (
+          <CoverRows info={info} page={selection.page} covers={covers} scale={scale} preview={coverPreview}
+            onPreview={setCoverPreview} onCommitted={onCommitted} onError={onError} />
         )}
       </div>
     </>

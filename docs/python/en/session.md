@@ -35,7 +35,9 @@ Store code and message.
 
 One edit record (PDF text or image engine), storable in a project file.
 
-Fields: `id`, `timestamp`, `page`, `op`, `start`, `end`, `old_text`, `new_text`, `layout`, `allow_overflow`, `enabled`, `kind`, `engine`, `raster`, `preferred_font`
+Fields: `id`, `timestamp`, `page`, `op`, `start`, `end`, `old_text`, `new_text`, `layout`, `allow_overflow`, `enabled`, `kind`, `engine`, `raster`, `preferred_font`, `target`
+
+Send-behind edits (engine `send_behind`): `kind` is `image` or `shape`, `target` names the drawing to move (and its fill colour, for showing), and `old_text` and `new_text` both hold the text it hid.
 
 #### `EditRecord.anchor`
 
@@ -441,6 +443,66 @@ Batch replace: dry-run each first; when applying, those that pass form one undo 
 
 Calls: `self._open`, `editor.Layout`, `editor.Anchor`, `self._outcome_dict`, `ApplyReport`, `EditRecord`, `_now`, `_Cmd`, `self._do`, `self._replay`
 
+#### `EditSession._covers`
+
+```python
+def _covers(self, pno: int) -> list
+```
+
+The page's drawings that hide text (zorder covers), kept per page revision.
+
+Calls: `zorder.find_covers`
+
+#### `EditSession._cover_dict`
+
+```python
+def _cover_dict(self, pno: int, c) -> dict
+```
+
+A cover as the RPC gives it (the target as a string, areas in user space).
+
+Calls: `self._rect_to_user`
+
+#### `EditSession._target`
+
+```python
+def _target(target) -> dict
+```
+
+Read a target back (a string or a dict); anything `covers_at` did not give is refused.
+
+Calls: `SessionError`
+
+#### `EditSession.covers_at`
+
+```python
+def covers_at(self, pno: int, x: float, y: float) -> list[dict]
+```
+
+The drawings (an image, or an opaque shape) drawn after the text under user-space point (x, y) and hiding it, each with what `send_behind` needs and, if it cannot be moved, why.
+
+Calls: `self._open`, `SessionError`, `self._to_mu`, `self._covers`, `self._cover_dict`
+
+#### `EditSession.send_behind_preview`
+
+```python
+def send_behind_preview(self, pno: int, target, scale: float, out_dir: Path) -> dict
+```
+
+Render the area a send_behind edit would change, without keeping it.
+
+Calls: `self._target`, `self._open`, `zorder.send_behind`, `self.editor.invalidate`, `self._rect_to_user`
+
+#### `EditSession.send_behind`
+
+```python
+def send_behind(self, pno: int, target) -> tuple[dict, ApplyReport]
+```
+
+Move a drawing that hides text behind that text, as an edit of its own (it can be undone or turned off).
+
+Calls: `self._target`, `self._open`, `zorder.match`, `self._covers`, `EditRecord`, `_Cmd`, `self._do`, `self._replay`
+
 #### `EditSession.set_enabled`
 
 ```python
@@ -465,9 +527,19 @@ Records, statuses and whether undo / redo are possible.
 def _apply_records(self, editor: PdfEditor, pages: set[int], images: dict | None=None) -> dict[str, str]
 ```
 
-Restore the given pages, apply image and text edits in order, return each status. With the session's own editor, records the area each PDF text edit changed (`self.areas`, MuPDF page space) for checking a saved copy.
+Restore the given pages, apply image and text edits in order and then the send-behind edits, return each status. With the session's own editor, records the area each PDF text edit changed (`self.areas`, MuPDF page space) for checking a saved copy.
 
-Calls: `self.page_image`, `raster.restore`, `self._replay_raster`, `editor.Layout`, `raster.write_back`
+Calls: `self.page_image`, `raster.restore`, `self._replay_raster`, `editor.Layout`, `raster.write_back`, `self._apply_send_behind`
+
+#### `EditSession._apply_send_behind`
+
+```python
+def _apply_send_behind(self, editor: PdfEditor, pno: int) -> dict[str, str]
+```
+
+Move the drawings of the page's send-behind edits, in order, after its text edits (a move adds no text operator, so text anchors stay valid); record the area each changed.
+
+Calls: `zorder.send_behind`, `editor.keep_stream`, `editor.invalidate`
 
 #### `EditSession._chain`
 

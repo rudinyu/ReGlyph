@@ -11,7 +11,8 @@ import {
   call, core, ErrorCode, exitApp, launchConfig, onCoreFailed, onCoreRestarted, RpcError, setMenuLocale, setUnsaved,
   takeOpenRequests, updates, type DocumentInfo,
 } from "./rpc/client";
-import type { Changes, FindMatch, History, OcrLine, Selection } from "./rpc/protocol.gen";
+import type { Changes, Cover, FindMatch, History, OcrLine, Selection } from "./rpc/protocol.gen";
+import { CoverPopover } from "./edit/CoverRows";
 import { EditPopover } from "./edit/EditPopover";
 import { FontsPanel } from "./edit/FontsPanel";
 import { HistoryPanel } from "./edit/HistoryPanel";
@@ -77,6 +78,8 @@ export function App() {
   const [dragging, setDragging] = useState(false);
   const [benchOut, setBenchOut] = useState<string | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
+  // drawings hiding the clicked text: shown with the selection, or alone when it has none
+  const [covers, setCovers] = useState<{ page: number; list: Cover[] } | null>(null);
   const [history, setHistory] = useState<History>(EMPTY_HISTORY);
   const [revs, setRevs] = useState<Record<number, number>>({});
   const [showHistory, setShowHistory] = useState(true);
@@ -112,7 +115,7 @@ export function App() {
       setPath(p);
       if (!quiet) {
         setBanner(null); setPage(0); setPageInput("1"); setMode({ kind: "fit-width" });
-        setSelection(null); setHistory(EMPTY_HISTORY); setRevs({}); setDirty(false);
+        setSelection(null); setCovers(null); setHistory(EMPTY_HISTORY); setRevs({}); setDirty(false);
         setOcr(null); setOcrPages({});
         // Unsaved edits from a session that ended without saving (AppleScript quit, logout, crash)
         if (d.recovery_edits > 0) {
@@ -153,7 +156,7 @@ export function App() {
   const openProject = useCallback(async (p: string) => {
     try {
       const r = await call("project.open", { path: p });
-      setInfo(r.info); setPath(null); setBanner(null); setSelection(null); setRevs({});
+      setInfo(r.info); setPath(null); setBanner(null); setSelection(null); setCovers(null); setRevs({});
       setPage(0); setPageInput("1"); setMode({ kind: "fit-width" });
       applyChanges(r.changes);
       setDirty(false);
@@ -189,7 +192,7 @@ export function App() {
     if (current.current.info?.doc_id !== d.doc_id) return;  // another file was opened meanwhile
     recognizing?.abort.abort();
     setInfo(null); setPath(null); setBanner(null); setDirty(false);
-    setSelection(null); setHistory(EMPTY_HISTORY); setRevs({});
+    setSelection(null); setCovers(null); setHistory(EMPTY_HISTORY); setRevs({});
     setOcr(null); setOcrPages({}); setSearching(false); setHits([]);
     setPage(0); setPageInput("1"); setMode({ kind: "fit-width" });
     void core.close(d.doc_id).catch(() => undefined);
@@ -197,7 +200,7 @@ export function App() {
 
   const ocrAt = useCallback(async (d: DocumentInfo, pg: number, x: number, y: number) => {
     const r = await call("ocr.at", { doc_id: d.doc_id, page: pg, x, y });
-    if (r.reason === "ok" && r.line) { setSelection(null); setOcr({ page: pg, line: r.line, script: r.script }); }
+    if (r.reason === "ok" && r.line) { setSelection(null); setCovers(null); setOcr({ page: pg, line: r.line, script: r.script }); }
     else {
       setOcr(null);
       if (r.reason === "models_missing") setBanner({ kind: "error", text: t("ocrModelsMissing") });
@@ -214,9 +217,11 @@ export function App() {
       if (d.kind !== "pdf") { await ocrAt(d, pg, x, y); return; }
       const r = await call("edit.select", { doc_id: d.doc_id, page: pg, x, y, mode });
       const sel = r.selection;
-      if (sel && !sel.editable) { setBanner({ kind: "info", text: t("notEditable", { reason: sel.reason }) }); return; }
-      if (sel) { setOcr(null); setSelection(sel); return; }
-      setSelection(null);
+      const hidden = r.covers.length ? { page: pg, list: r.covers } : null;
+      if (sel?.editable) { setOcr(null); setCovers(hidden); setSelection(sel); return; }
+      if (hidden) { setOcr(null); setSelection(null); setCovers(hidden); return; }  // text that is hidden, not editable
+      if (sel) { setBanner({ kind: "info", text: t("notEditable", { reason: sel.reason }) }); return; }
+      setSelection(null); setCovers(null);
       await ocrAt(d, pg, x, y);  // no native text here: maybe a scanned image (the core decides)
     } catch (e) {
       setBanner({ kind: "error", text: describe(e, d.name) });
@@ -242,7 +247,7 @@ export function App() {
   }, [page]);
 
   const historyCall = useCallback(async (fn: () => Promise<Changes>) => {
-    try { applyChanges(await fn()); setSelection(null); }
+    try { applyChanges(await fn()); setSelection(null); setCovers(null); }
     catch (e) { setBanner({ kind: "error", text: describe(e, current.current.info?.name ?? "") }); }
   }, [applyChanges]);
 
@@ -516,9 +521,17 @@ export function App() {
               overlayFor={(pg) => selection && selection.page === pg ? (
                 <EditPopover key={`${selection.page}_${selection.op}_${selection.start}_${revs[pg] ?? 0}`}
                   info={info} selection={selection} zoom={zoom}
+                  covers={covers && covers.page === pg ? covers.list : []}
                   scale={quantiseScale(zoom * (window.devicePixelRatio || 1))}
-                  onCommitted={(c) => { applyChanges(c); setSelection(null); }}
-                  onClose={() => setSelection(null)}
+                  onCommitted={(c) => { applyChanges(c); setSelection(null); setCovers(null); }}
+                  onClose={() => { setSelection(null); setCovers(null); }}
+                  onError={(m) => setBanner({ kind: "error", text: t("error", { msg: m }) })} />
+              ) : covers && covers.page === pg ? (
+                <CoverPopover key={`${pg}_${covers.list.map((c) => c.target).join("|")}_${revs[pg] ?? 0}`}
+                  info={info} page={pg} covers={covers.list} zoom={zoom}
+                  scale={quantiseScale(zoom * (window.devicePixelRatio || 1))}
+                  onCommitted={(c) => { applyChanges(c); setCovers(null); }}
+                  onClose={() => setCovers(null)}
                   onError={(m) => setBanner({ kind: "error", text: t("error", { msg: m }) })} />
               ) : hits.some((h) => h.selection.page === pg) && !(ocr && ocr.page === pg) ? (
                 <>{hits.filter((h) => h.selection.page === pg).map((h) => (

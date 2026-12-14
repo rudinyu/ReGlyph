@@ -479,9 +479,36 @@ class Server:
         d, s = self._session(p.doc_id)
         try:
             sel = s.select(p.page, p.x, p.y, p.mode)
+            covers = s.covers_at(p.page, p.x, p.y)
         except SessionError as e:
             raise _failure(e) from e
-        return P.SelectResult(selection=P.Selection(**_sel_dict(sel)) if sel else None)
+        return P.SelectResult(selection=P.Selection(**_sel_dict(sel)) if sel else None,
+                              covers=[P.Cover(**c) for c in covers])
+
+    def rpc_edit_send_behind_preview(self, p: P.SendBehindPreviewParams, ctx: RequestContext):
+        d, s = self._session(p.doc_id)
+        ctx.check()
+        try:
+            r = s.send_behind_preview(p.page, p.target, p.scale, self.preview_dir)
+        except SessionError as e:
+            raise _failure(e) from e
+        ctx.check()
+        self._prune_previews()
+        rect = r.pop("rect", None)
+        return P.SendBehindPreview(**r, rect=list(rect) if rect else None)
+
+    def rpc_edit_send_behind(self, p: P.SendBehindCommitParams, ctx: RequestContext):
+        d, s = self._session(p.doc_id)
+        if s.is_signed and not (p.acknowledge_signature or s.signature_warning_acknowledged):
+            raise RpcFailure(ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED,
+                             "this document is digitally signed; editing invalidates the signature")
+        if s.is_signed:
+            s.signature_warning_acknowledged = True
+        try:
+            res, rep = s.send_behind(p.page, p.target)
+        except SessionError as e:
+            raise _failure(e) from e
+        return P.SendBehindResult(**res, changes=self._changes(d, s, rep.page_revs))
 
     def rpc_edit_preview(self, p: P.PreviewParams, ctx: RequestContext):
         d, s = self._session(p.doc_id)
