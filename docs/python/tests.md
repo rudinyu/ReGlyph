@@ -29,6 +29,7 @@
 - [`core/tests/test_script.py`](#coreteststest_scriptpy)
 - [`core/tests/test_search_phase7.py`](#coreteststest_search_phase7py)
 - [`core/tests/test_search_regex.py`](#coreteststest_search_regexpy)
+- [`core/tests/test_send_behind.py`](#coreteststest_send_behindpy)
 - [`core/tests/test_verify_saved.py`](#coreteststest_verify_savedpy)
 - [`core/tests/test_session_safety.py`](#coreteststest_session_safetypy)
 - [`core/tests/test_spike_a_edit.py`](#coreteststest_spike_a_editpy)
@@ -2735,6 +2736,230 @@ def test_regex_over_rpc(testset, tmp_path)
 經 JSON-RPC 做規則運算式搜尋與逐處取代；無效樣式回傳錯誤。
 
 呼叫：`test_rpc.Client`
+
+## core/tests/test_send_behind.py
+
+把蓋住文字的繪圖移到文字後面：zorder 模組的各種情況（以手寫內容串流與內建字型建頁，不需測試字型）、工作階段的編輯流程與 RPC。
+
+原始碼：[core/tests/test_send_behind.py](../../core/tests/test_send_behind.py)
+
+### `photo`
+
+```python
+def photo(w=60, h=20)
+```
+
+產生一張不透明的彩色測試影像。
+
+### `page_with`
+
+```python
+def page_with(stream: bytes, *, rotate=0, extra=None, forms=None)
+```
+
+用手寫的內容串流建一頁（內建字型、一張影像、可加表單與其他資源）。
+
+呼叫：`photo`
+
+### `res`
+
+```python
+def res(d, p)
+```
+
+頁面資源字典的 xref。
+
+### `add_gs`
+
+```python
+def add_gs(d, p)
+```
+
+加一個半透明的 ExtGState。
+
+呼叫：`res`
+
+### `add_oc`
+
+```python
+def add_oc(d, p)
+```
+
+加一個選用內容群組（圖層）。
+
+呼叫：`res`
+
+### `add_mask`
+
+```python
+def add_mask(d, p)
+```
+
+加一張遮罩影像（以填色繪製）。
+
+呼叫：`res`
+
+### `add_form`
+
+```python
+def add_form(d, p)
+```
+
+用 show_pdf_page 加一個包著影像的表單。
+
+呼叫：`photo`
+
+### `render`
+
+```python
+def render(d, pno=0, dpi=96)
+```
+
+渲染一頁成像素陣列。
+
+### `move_all`
+
+```python
+def move_all(doc, pno=0, limit=20)
+```
+
+一次一個，搬動所有可搬的 cover（每次重新分析頁面）。
+
+呼叫：`zorder.find_covers`、`zorder.send_behind`
+
+### `test_send_behind_case`
+
+```python
+def test_send_behind_case(case)
+```
+
+每個情況：搬動後讀回的頁面與手寫的預期結果逐像素相同、字相同、不再有 cover；不該搬的沒有 cover，該拒絕的有原因。
+
+呼叫：`page_with`、`zorder.find_covers`、`move_all`、`render`
+
+### `test_a_cover_names_the_text_it_hides_and_its_colour`
+
+```python
+def test_a_cover_names_the_text_it_hides_and_its_colour()
+```
+
+cover 說出被蓋住的字、種類與填色。
+
+呼叫：`zorder.find_covers`、`page_with`
+
+### `test_a_target_still_names_its_drawing_after_another_move`
+
+```python
+def test_a_target_still_names_its_drawing_after_another_move()
+```
+
+另一次搬動之後，目標仍指得到原本的繪圖；已搬過或改過的目標回 conflict。
+
+呼叫：`zorder.find_covers`、`zorder.send_behind`
+
+### `test_a_form_other_pages_draw_is_not_changed`
+
+```python
+def test_a_form_other_pages_draw_is_not_changed()
+```
+
+其他頁也畫的表單不會被改（拒絕並說明）。
+
+呼叫：`page_with`、`zorder.find_covers`、`zorder.send_behind`
+
+### `test_keep_is_told_each_stream_before_it_changes`
+
+```python
+def test_keep_is_told_each_stream_before_it_changes()
+```
+
+寫入前會用原本的位元組呼叫 keep。
+
+呼叫：`page_with`、`zorder.find_covers`、`zorder.send_behind`
+
+### `boxed`
+
+```python
+def boxed(tmp_path)
+```
+
+工作階段：一頁的金額被之後畫的白色方塊蓋住（字型已嵌入，可編輯）。
+
+呼叫：`EditSession`
+
+### `_user`
+
+```python
+def _user(s, x, y)
+```
+
+MuPDF 頁面座標轉成使用者空間。
+
+### `_visible_text`
+
+```python
+def _visible_text(path_or_doc, clip=pymupdf.Rect(70, 100, 300, 128)) -> int
+```
+
+方塊範圍內的深色像素數；方塊蓋住字時為零。
+
+### `test_session_lists_moves_previews_and_undoes`
+
+```python
+def test_session_lists_moves_previews_and_undoes(boxed, tmp_path)
+```
+
+工作階段列出 cover、預覽不保留、搬動成為一筆編輯，可復原、重做、關閉。
+
+呼叫：`_user`、`_visible_text`
+
+### `test_a_text_edit_and_a_move_on_one_page_replay_together`
+
+```python
+def test_a_text_edit_and_a_move_on_one_page_replay_together(boxed, tmp_path)
+```
+
+同一頁的文字編輯與搬動一起重播；復原文字編輯時搬動保留。
+
+呼叫：`_user`、`_visible_text`
+
+### `test_a_saved_copy_shows_the_text_and_passes_the_check`
+
+```python
+def test_a_saved_copy_shows_the_text_and_passes_the_check(boxed, tmp_path)
+```
+
+另存的檔案看得到字，並通過存檔後的檢查。
+
+呼叫：`_user`、`_visible_text`
+
+### `test_a_project_keeps_the_move`
+
+```python
+def test_a_project_keeps_the_move(boxed, tmp_path)
+```
+
+專案檔保留搬動，重新開啟後重播成功。
+
+呼叫：`_user`、`_visible_text`、`EditSession.read_project`
+
+### `test_a_bad_target_is_refused`
+
+```python
+def test_a_bad_target_is_refused(boxed)
+```
+
+壞掉的目標被拒絕或回 conflict。
+
+### `test_send_behind_over_rpc`
+
+```python
+def test_send_behind_over_rpc(tmp_path)
+```
+
+介面走的流程：點選被蓋住的字列出 cover、預覽、搬動、歷史紀錄。
+
+呼叫：`Client`
 
 ## core/tests/test_verify_saved.py
 

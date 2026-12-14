@@ -393,11 +393,17 @@ def __init__(self, code: ErrorCode, message: str, data: dict | None=None)
 
 欄位：`doc_id`、`page`、`x`、`y`、`mode`
 
+### `class Cover(Model)`
+
+蓋住點選文字的一個繪圖：目標、種類、填色、範圍、被蓋住的字、能否搬動與原因、搬動時一併改變的事。
+
+欄位：`target`、`kind`、`colour`、`rect`、`text_rect`、`text`、`movable`、`reason`、`notes`
+
 ### `class SelectResult(Model)`
 
 點選結果。
 
-欄位：`selection`
+欄位：`selection`、`covers`
 
 ### `class EditParams(Model)`
 
@@ -427,7 +433,7 @@ def __init__(self, code: ErrorCode, message: str, data: dict | None=None)
 
 歷史清單中的一筆編輯。
 
-欄位：`id`、`timestamp`、`page`、`old_text`、`new_text`、`layout`、`allow_overflow`、`enabled`、`kind`、`status`
+欄位：`id`、`timestamp`、`page`、`old_text`、`new_text`、`layout`、`allow_overflow`、`enabled`、`kind`、`status`、`engine`、`colour`
 
 ### `class History(Model)`
 
@@ -452,6 +458,36 @@ def __init__(self, code: ErrorCode, message: str, data: dict | None=None)
 提交結果。
 
 欄位：`edit_id`、`changes`
+
+### `class SendBehindParams(Model)`
+
+要搬動的繪圖。
+
+欄位：`doc_id`、`page`、`target`
+
+### `class SendBehindPreviewParams(SendBehindParams)`
+
+預覽的縮放。
+
+欄位：`scale`
+
+### `class SendBehindPreview(Model)`
+
+預覽結果：狀態與圖檔、範圍、尺寸。
+
+欄位：`status`、`detail`、`file`、`rect`、`w`、`h`
+
+### `class SendBehindCommitParams(SendBehindParams)`
+
+加上簽章確認。
+
+欄位：`acknowledge_signature`
+
+### `class SendBehindResult(Model)`
+
+搬動結果與變更。
+
+欄位：`status`、`detail`、`edit_id`、`changes`
 
 ### `class FindParams(Model)`
 
@@ -1135,9 +1171,29 @@ def _changes(self, d: _Doc, s: EditSession, page_revs: dict[int, int]) -> P.Chan
 def rpc_edit_select(self, p: P.SelectParams, ctx: RequestContext)
 ```
 
-`edit.select`：回傳座標下的文字選取。
+`edit.select`：回傳座標下的文字選取，以及蓋住那段文字的繪圖。
 
-呼叫：`self._session`、`_failure`、`protocol.SelectResult`、`protocol.Selection`、`_sel_dict`
+呼叫：`self._session`、`s.covers_at`、`_failure`、`protocol.SelectResult`、`protocol.Selection`、`_sel_dict`、`protocol.Cover`
+
+#### `Server.rpc_edit_send_behind_preview`
+
+```python
+def rpc_edit_send_behind_preview(self, p: P.SendBehindPreviewParams, ctx: RequestContext)
+```
+
+`edit.send_behind_preview`：渲染移到文字後面的效果但不保留。
+
+呼叫：`self._session`、`_failure`、`self._prune_previews`、`protocol.SendBehindPreview`
+
+#### `Server.rpc_edit_send_behind`
+
+```python
+def rpc_edit_send_behind(self, p: P.SendBehindCommitParams, ctx: RequestContext)
+```
+
+`edit.send_behind`：把蓋住文字的繪圖移到文字後面（已簽章的文件需先確認）。
+
+呼叫：`self._session`、`RpcFailure`、`_failure`、`protocol.SendBehindResult`、`self._changes`
 
 #### `Server.rpc_edit_preview`
 

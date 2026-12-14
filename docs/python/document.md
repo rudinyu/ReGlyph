@@ -9,6 +9,7 @@
 - [`core/src/reglyph_core/document/pdf/editor.py`](#coresrcreglyph_coredocumentpdfeditorpy)
 - [`core/src/reglyph_core/document/pdf/font_codec.py`](#coresrcreglyph_coredocumentpdffont_codecpy)
 - [`core/src/reglyph_core/document/pdf/mupdf_backend.py`](#coresrcreglyph_coredocumentpdfmupdf_backendpy)
+- [`core/src/reglyph_core/document/pdf/zorder.py`](#coresrcreglyph_coredocumentpdfzorderpy)
 - [`core/src/reglyph_core/document/raster.py`](#coresrcreglyph_coredocumentrasterpy)
 
 ## core/src/reglyph_core/document/__init__.py
@@ -307,13 +308,23 @@ def _save_original(self, xref: int) -> None
 
 第一次修改前備份串流。
 
+#### `PdfEditor.keep_stream`
+
+```python
+def keep_stream(self, pno: int, xref: int) -> None
+```
+
+page 的編輯第一次改動某個串流前記下它的位元組：頁面自己的內容串流，或頁面畫的表單（之後 `restore_page` 也會還原它）。
+
+呼叫：`self._save_original`
+
 #### `PdfEditor.restore_page`
 
 ```python
 def restore_page(self, pno: int) -> None
 ```
 
-把頁面內容串流還原成未編輯狀態。
+把頁面內容串流，以及它的編輯改過的表單，還原成未編輯狀態。
 
 呼叫：`self.invalidate`
 
@@ -804,6 +815,380 @@ def close(self) -> None
 ```
 
 關閉文件。
+
+## core/src/reglyph_core/document/pdf/zorder.py
+
+把蓋住文字的繪圖移到文字後面（Word 的「移到文字後面」）。PDF 依內容串流的順序繪製，後畫的蓋住先畫的；被之後畫的影像或不透明色塊蓋住的字仍在（可選取、可抽出），只是看不見。把該繪圖搬到它蓋住的字之前，字就露出來，其他一切照舊。搬動發生在被蓋住的字與繪圖共同所在的串流（頁面或兩者同在的表單）；搬的是包住它、不含其他繪製的最外層 `q…Q`／`BDC…EMC`（連同標記、裁切、顏色與 ExtGState），否則是單獨的 `Do`、行內影像或路徑；原處填成空白（長度不變），複本以 `cm` 還原原本的轉換，並補上新位置缺少的裁切、ExtGState、顏色、線條設定與選用內容標記。不能重現的一律拒絕並說明原因，不猜。
+
+原始碼：[core/src/reglyph_core/document/pdf/zorder.py](../../core/src/reglyph_core/document/pdf/zorder.py)
+
+### `class GState`
+
+搬動的繪圖必須保留的繪圖狀態：CTM、裁切、ExtGState、填色與描邊色、線條設定。
+
+欄位：`ctm`、`clips`、`gs`、`fill`、`stroke`、`line`
+
+### `_snap`
+
+```python
+def _snap(st: GState) -> GState
+```
+
+複製一份狀態（之後的修改不影響它）。
+
+呼叫：`GState`
+
+### `class _Mark`
+
+一段標記內容（BDC/BMC）：標籤、屬性、起點與當時狀態。
+
+欄位：`tag`、`props`、`offset`、`st`、`outer`、`in_text`
+
+### `class _Place`
+
+串流中兩個運算子之間的一點，及該處的狀態與標記。
+
+欄位：`offset`、`st`、`marked`
+
+### `class _Draw`
+
+某個串流畫的一張影像、一條填色或描邊路徑，或一個表單；記下自身位元組、要搬的單位與狀態。
+
+欄位：`kind`、`name`、`xref`、`stream`、`chain`、`own`、`unit`、`at`、`in_text`、`draw_st`、`wrapped`、`sets_clip`、`groups`、`pts`、`mu_any`、`mu_rect`
+
+### `class _Show`
+
+一個文字繪製運算子：所屬文字物件的位置、第一個字的原點與文字方向。
+
+欄位：`bt`、`origin`、`axis`、`chain`
+
+### `class _Container`
+
+走訪時開著的 `q`／`BDC`：畫了哪些東西、是否只有無害運算子。
+
+欄位：`kind`、`place`、`draws`、`pure`
+
+### `_nums`
+
+```python
+def _nums(ops) -> list[float] | None
+```
+
+運算元轉成數字；有非數字則回 None。
+
+### `_matrix`
+
+```python
+def _matrix(doc, xref: int) -> pymupdf.Matrix
+```
+
+表單的 /Matrix（沒有或壞掉則為單位矩陣）。
+
+### `_xobjects`
+
+```python
+def _xobjects(doc, owner: int, inherited: dict) -> dict[str, tuple[str, int]]
+```
+
+表單的 XObject 資源名稱 → （種類, xref）；沒有自己的資源就沿用上層。
+
+呼叫：`_kind`
+
+### `_kind`
+
+```python
+def _kind(doc, x: int) -> tuple[str, int]
+```
+
+XObject 的種類：form、image、imagemask 或 unknown。
+
+### `_page_xobjects`
+
+```python
+def _page_xobjects(doc, page) -> dict[str, tuple[str, int]]
+```
+
+頁面自己的 XObject（含從頁面樹繼承的資源）。
+
+呼叫：`_kind`
+
+### `class _Walker`
+
+依繪製順序走訪頁面與其中的表單。
+
+#### `_Walker.__init__`
+
+```python
+def __init__(self, doc, page)
+```
+
+把頁面的內容串流接起來走訪。
+
+呼叫：`self._walk`、`_page_xobjects`、`GState`
+
+#### `_Walker._walk`
+
+```python
+def _walk(self, data: bytes, sid, xobjects: dict, st0: GState, chain: tuple, depth: int) -> None
+```
+
+走訪一個串流：追蹤 CTM、裁切、ExtGState、顏色、線條、標記與文字矩陣，記下每個繪圖（含單位）與每個文字運算子；遇到表單就進去。
+
+呼叫：`tokenize`、`_snap`、`_nums`、`_Container`、`_Mark`、`_Draw`、`_Show`、`self._enter_form`
+
+#### `_Walker._walk.here`
+
+```python
+def here(off: int) -> _Place
+```
+
+目前位置與狀態。
+
+呼叫：`_Place`、`_snap`
+
+#### `_Walker._walk.add`
+
+```python
+def add(d: _Draw) -> None
+```
+
+記下一個繪圖，並告知所有開著的容器。
+
+#### `_Walker._walk.close`
+
+```python
+def close(kind: str, end: int) -> None
+```
+
+關閉 `Q`／`EMC`：只畫了一個東西的純容器成為它的單位；只有路徑的純 `q…Q` 記為路徑群組；巢狀錯亂則外層都不純。
+
+#### `_Walker._enter_form`
+
+```python
+def _enter_form(self, x: int, index: int, st: GState, xobjects: dict, chain: tuple, depth: int) -> None
+```
+
+進入表單：套上 /Matrix，把 /BBox 當作裁切，深度有上限。
+
+呼叫：`_snap`、`_matrix`、`self._walk`、`_xobjects`
+
+### `class Cover`
+
+蓋住先畫的文字的一個繪圖：目標、種類、填色、範圍、被蓋住的字，以及不能搬的原因和搬動時一併改變的事。
+
+欄位：`target`、`kind`、`colour`、`area`、`text`、`char_rects`、`reason`、`notes`、`_seqnos`、`_plan`
+
+### `class _Plan`
+
+一次搬動：在哪個串流、清空哪段、插入哪裡與插入什麼、頁面改變的範圍。
+
+欄位：`stream`、`blank`、`insert_at`、`insert`、`area`
+
+### `class MoveOutcome`
+
+搬動結果：ok、conflict（目標不在或不再蓋住文字）或 unsupported，及改變的範圍。
+
+欄位：`status`、`detail`、`area`
+
+### `_chars`
+
+```python
+def _chars(page) -> list[tuple[int, str, pymupdf.Rect]]
+```
+
+頁面上看得見的字（略過不可見文字），附繪製序號與字框。
+
+### `may_cover`
+
+```python
+def may_cover(page) -> bool
+```
+
+只看 MuPDF 繪製紀錄的快速檢查：有沒有文字被之後畫的影像或填色路徑疊住；False 表示 `find_covers` 不會找到東西。
+
+呼叫：`_chars`
+
+### `_shape`
+
+```python
+def _shape(drawing) -> list[list[pymupdf.Point]]
+```
+
+`get_drawings` 路徑的子路徑（曲線折成線段）。
+
+### `_inside`
+
+```python
+def _inside(pt: pymupdf.Point, subs, even_odd: bool) -> bool
+```
+
+點是否在形狀內（奇偶或非零規則）。
+
+### `_covered_share`
+
+```python
+def _covered_share(r: pymupdf.Rect, subs, even_odd: bool, clip: pymupdf.Rect) -> float
+```
+
+字框中被形狀（在裁切內）蓋住的比例，以 15 個取樣點估計。
+
+呼叫：`_inside`
+
+### `_clip_rect`
+
+```python
+def _clip_rect(st: GState) -> pymupdf.Rect
+```
+
+所有裁切的外框交集。
+
+### `_poly`
+
+```python
+def _poly(pts, inv: pymupdf.Matrix) -> bytes
+```
+
+把使用者空間的裁切多邊形寫成新位置座標下的 `W n` 路徑。
+
+### `_prefix`
+
+```python
+def _prefix(a: tuple, b: tuple) -> bool
+```
+
+a 是否為 b 的開頭。
+
+### `_common`
+
+```python
+def _common(a: tuple, b: tuple) -> tuple
+```
+
+兩條表單鏈的共同開頭。
+
+### `class _Analysis`
+
+對一頁的一次分析：繪圖、各自蓋住的字，以及怎麼搬。
+
+#### `_Analysis.__init__`
+
+```python
+def __init__(self, doc, pno: int)
+```
+
+配對影像與 MuPDF 紀錄、配對填色路徑，找出每個繪圖蓋住、而且之後沒有重畫的字，再為每個規劃搬法。
+
+呼叫：`may_cover`、`_Walker`、`_chars`、`self._match_paths`、`self._visible`、`_covered_share`、`self._fingerprint`、`Cover`、`self._plan`
+
+#### `_Analysis.__init__.hidden`
+
+```python
+def hidden(sq, ch, r, li)
+```
+
+這個字之後有沒有在同一處重畫。
+
+#### `_Analysis._match_paths`
+
+```python
+def _match_paths(self, log, cands) -> None
+```
+
+依外框把填色路徑與 MuPDF 的填色紀錄依序配對；只收不透明的。
+
+呼叫：`_shape`
+
+#### `_Analysis._visible`
+
+```python
+def _visible(self, d: _Draw) -> pymupdf.Rect
+```
+
+繪圖能蓋住的範圍：外框與裁切的交集（MuPDF 頁面座標）。
+
+呼叫：`_matrix`、`_clip_rect`
+
+#### `_Analysis._user_box`
+
+```python
+def _user_box(self, d: _Draw) -> list[float]
+```
+
+繪圖在使用者空間的外框（目標指紋用）。
+
+#### `_Analysis._fingerprint`
+
+```python
+def _fingerprint(self, d: _Draw, kind: str, seen: dict) -> dict
+```
+
+目標：所在串流、種類、自身位元組的 SHA-1、外框與同樣者中的序號。
+
+呼叫：`self._user_box`
+
+#### `_Analysis.find`
+
+```python
+def find(self, target: dict) -> Cover | None
+```
+
+目標所指的 cover。
+
+呼叫：`match`
+
+#### `_Analysis._plan`
+
+```python
+def _plan(self, cover: Cover, d: _Draw)
+```
+
+規劃把繪圖搬到它蓋住的字之前：找出兩邊共同的串流、要搬的單位（必要時整個表單或含外框的路徑群組）、插入點，檢查裁切、透明設定與標記，組出插入的位元組；不能重現就回傳原因。
+
+呼叫：`_common`、`_Place`、`_Draw`、`_prefix`、`_poly`、`self._visible`、`_Plan`
+
+#### `_Analysis._plan.along`
+
+```python
+def along(s, o=o)
+```
+
+點沿著文字方向的距離與到基線的距離。
+
+#### `_Analysis.apply`
+
+```python
+def apply(self, cover: Cover, keep) -> pymupdf.Rect
+```
+
+執行規劃：插入複本、把原處填成空白；頁面串流接起來寫回第一個，表單原地寫回；寫入前呼叫 `keep`。
+
+### `match`
+
+```python
+def match(covers: list[Cover], target: dict) -> Cover | None
+```
+
+在 covers 中找目標所指的那個；不在或不再蓋住文字則回 None。
+
+### `find_covers`
+
+```python
+def find_covers(doc, pno: int) -> list[Cover]
+```
+
+一頁上所有蓋住先畫文字的影像與不透明色塊，依繪製順序，附目標與不能搬的原因。
+
+呼叫：`_Analysis`
+
+### `send_behind`
+
+```python
+def send_behind(doc, pno: int, target: dict, keep=lambda xref: None) -> MoveOutcome
+```
+
+把目標所指的繪圖搬到它蓋住的字後面。
+
+呼叫：`_Analysis`、`MoveOutcome`、`self.apply`
 
 ## core/src/reglyph_core/document/raster.py
 

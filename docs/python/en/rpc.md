@@ -393,11 +393,17 @@ Pick text at a point (character / word / line).
 
 Fields: `doc_id`, `page`, `x`, `y`, `mode`
 
+### `class Cover(Model)`
+
+A drawing hiding the clicked text: target, kind, fill colour, areas, hidden characters, whether it can be moved and why not, and what else changes when it moves.
+
+Fields: `target`, `kind`, `colour`, `rect`, `text_rect`, `text`, `movable`, `reason`, `notes`
+
 ### `class SelectResult(Model)`
 
 Result of the pick.
 
-Fields: `selection`
+Fields: `selection`, `covers`
 
 ### `class EditParams(Model)`
 
@@ -427,7 +433,7 @@ Fields: `file`, `rect`, `w`, `h`
 
 One edit in the history list.
 
-Fields: `id`, `timestamp`, `page`, `old_text`, `new_text`, `layout`, `allow_overflow`, `enabled`, `kind`, `status`
+Fields: `id`, `timestamp`, `page`, `old_text`, `new_text`, `layout`, `allow_overflow`, `enabled`, `kind`, `status`, `engine`, `colour`
 
 ### `class History(Model)`
 
@@ -452,6 +458,36 @@ Fields: `acknowledge_signature`
 Commit result.
 
 Fields: `edit_id`, `changes`
+
+### `class SendBehindParams(Model)`
+
+The drawing to move.
+
+Fields: `doc_id`, `page`, `target`
+
+### `class SendBehindPreviewParams(SendBehindParams)`
+
+Preview scale.
+
+Fields: `scale`
+
+### `class SendBehindPreview(Model)`
+
+Preview result: status, image file, area, size.
+
+Fields: `status`, `detail`, `file`, `rect`, `w`, `h`
+
+### `class SendBehindCommitParams(SendBehindParams)`
+
+Adds the signature acknowledgement.
+
+Fields: `acknowledge_signature`
+
+### `class SendBehindResult(Model)`
+
+Result of the move and the changes.
+
+Fields: `status`, `detail`, `edit_id`, `changes`
 
 ### `class FindParams(Model)`
 
@@ -1135,9 +1171,29 @@ Calls: `tiles.warm`, `protocol.Changes`, `_history`
 def rpc_edit_select(self, p: P.SelectParams, ctx: RequestContext)
 ```
 
-`edit.select`: return the text selection at a point.
+`edit.select`: the text selection under a point, and the drawings hiding that text.
 
-Calls: `self._session`, `_failure`, `protocol.SelectResult`, `protocol.Selection`, `_sel_dict`
+Calls: `self._session`, `s.covers_at`, `_failure`, `protocol.SelectResult`, `protocol.Selection`, `_sel_dict`, `protocol.Cover`
+
+#### `Server.rpc_edit_send_behind_preview`
+
+```python
+def rpc_edit_send_behind_preview(self, p: P.SendBehindPreviewParams, ctx: RequestContext)
+```
+
+`edit.send_behind_preview`: render a drawing moved behind the text it hides, without keeping it.
+
+Calls: `self._session`, `_failure`, `self._prune_previews`, `protocol.SendBehindPreview`
+
+#### `Server.rpc_edit_send_behind`
+
+```python
+def rpc_edit_send_behind(self, p: P.SendBehindCommitParams, ctx: RequestContext)
+```
+
+`edit.send_behind`: move a drawing behind the text it hides (a signed document needs the acknowledgement first).
+
+Calls: `self._session`, `RpcFailure`, `_failure`, `protocol.SendBehindResult`, `self._changes`
 
 #### `Server.rpc_edit_preview`
 

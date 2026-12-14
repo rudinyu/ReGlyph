@@ -35,7 +35,9 @@ def __init__(self, code: str, message: str)
 
 一筆編輯紀錄（PDF 文字或影像兩種引擎），可存進專案檔。
 
-欄位：`id`、`timestamp`、`page`、`op`、`start`、`end`、`old_text`、`new_text`、`layout`、`allow_overflow`、`enabled`、`kind`、`engine`、`raster`、`preferred_font`
+欄位：`id`、`timestamp`、`page`、`op`、`start`、`end`、`old_text`、`new_text`、`layout`、`allow_overflow`、`enabled`、`kind`、`engine`、`raster`、`preferred_font`、`target`
+
+移到文字後面的編輯（engine `send_behind`）：`kind` 是 `image` 或 `shape`，`target` 指出要搬的繪圖（及顯示用的填色），`old_text` 與 `new_text` 都是被蓋住的字。
 
 #### `EditRecord.anchor`
 
@@ -441,6 +443,66 @@ def replace_all(self, selections: list[Selection], new_text: str, layout: str | 
 
 呼叫：`self._open`、`editor.Layout`、`editor.Anchor`、`self._outcome_dict`、`ApplyReport`、`EditRecord`、`_now`、`_Cmd`、`self._do`、`self._replay`
 
+#### `EditSession._covers`
+
+```python
+def _covers(self, pno: int) -> list
+```
+
+頁面上蓋住文字的繪圖（zorder covers），依頁面版本快取。
+
+呼叫：`zorder.find_covers`
+
+#### `EditSession._cover_dict`
+
+```python
+def _cover_dict(self, pno: int, c) -> dict
+```
+
+一個 cover 轉成 RPC 用的內容（目標序列化成字串、範圍轉成使用者空間）。
+
+呼叫：`self._rect_to_user`
+
+#### `EditSession._target`
+
+```python
+def _target(target) -> dict
+```
+
+讀回目標（字串或 dict）；不是 `covers_at` 給的就拒絕。
+
+呼叫：`SessionError`
+
+#### `EditSession.covers_at`
+
+```python
+def covers_at(self, pno: int, x: float, y: float) -> list[dict]
+```
+
+使用者空間 (x, y) 下的文字被哪些繪圖蓋住（之後畫的影像或不透明色塊），附 `send_behind` 需要的目標與不能搬的原因。
+
+呼叫：`self._open`、`SessionError`、`self._to_mu`、`self._covers`、`self._cover_dict`
+
+#### `EditSession.send_behind_preview`
+
+```python
+def send_behind_preview(self, pno: int, target, scale: float, out_dir: Path) -> dict
+```
+
+渲染移到文字後面會改變的區域，不保留這次修改。
+
+呼叫：`self._target`、`self._open`、`zorder.send_behind`、`self.editor.invalidate`、`self._rect_to_user`
+
+#### `EditSession.send_behind`
+
+```python
+def send_behind(self, pno: int, target) -> tuple[dict, ApplyReport]
+```
+
+把蓋住文字的繪圖移到那段文字後面，作為一筆獨立的編輯（可復原、可關閉）。
+
+呼叫：`self._target`、`self._open`、`zorder.match`、`self._covers`、`EditRecord`、`_Cmd`、`self._do`、`self._replay`
+
 #### `EditSession.set_enabled`
 
 ```python
@@ -465,9 +527,19 @@ def history(self) -> dict
 def _apply_records(self, editor: PdfEditor, pages: set[int], images: dict | None=None) -> dict[str, str]
 ```
 
-還原指定頁面後依序套用影像與文字編輯，回各筆狀態。用工作階段自己的編輯器時，記下每筆 PDF 文字修改改變的區域（`self.areas`，MuPDF 頁面座標），供檢查另存的檔案。
+還原指定頁面後依序套用影像與文字編輯，最後套用移到文字後面的編輯，回各筆狀態。用工作階段自己的編輯器時，記下每筆 PDF 文字修改改變的區域（`self.areas`，MuPDF 頁面座標），供檢查另存的檔案。
 
-呼叫：`self.page_image`、`raster.restore`、`self._replay_raster`、`editor.Layout`、`raster.write_back`
+呼叫：`self.page_image`、`raster.restore`、`self._replay_raster`、`editor.Layout`、`raster.write_back`、`self._apply_send_behind`
+
+#### `EditSession._apply_send_behind`
+
+```python
+def _apply_send_behind(self, editor: PdfEditor, pno: int) -> dict[str, str]
+```
+
+依序搬動頁面上移到文字後面的編輯，在文字編輯之後（搬動不新增文字運算子，文字錨點不受影響）；記下各筆改變的區域。
+
+呼叫：`zorder.send_behind`、`editor.keep_stream`、`editor.invalidate`
 
 #### `EditSession._chain`
 

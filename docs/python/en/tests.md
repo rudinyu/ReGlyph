@@ -29,6 +29,7 @@
 - [`core/tests/test_script.py`](#coreteststest_scriptpy)
 - [`core/tests/test_search_phase7.py`](#coreteststest_search_phase7py)
 - [`core/tests/test_search_regex.py`](#coreteststest_search_regexpy)
+- [`core/tests/test_send_behind.py`](#coreteststest_send_behindpy)
 - [`core/tests/test_verify_saved.py`](#coreteststest_verify_savedpy)
 - [`core/tests/test_session_safety.py`](#coreteststest_session_safetypy)
 - [`core/tests/test_spike_a_edit.py`](#coreteststest_spike_a_editpy)
@@ -2735,6 +2736,230 @@ def test_regex_over_rpc(testset, tmp_path)
 Regex find and per-match replace over JSON-RPC; an invalid pattern is an error.
 
 Calls: `test_rpc.Client`
+
+## core/tests/test_send_behind.py
+
+Sending a drawing behind the text it covers: the zorder module's cases (pages built from hand-written content streams in a built-in font, so no test fonts are needed), the session's edits, and the RPC.
+
+Source: [core/tests/test_send_behind.py](../../../core/tests/test_send_behind.py)
+
+### `photo`
+
+```python
+def photo(w=60, h=20)
+```
+
+Make an opaque colourful test image.
+
+### `page_with`
+
+```python
+def page_with(stream: bytes, *, rotate=0, extra=None, forms=None)
+```
+
+Build a page from a hand-written content stream (built-in font, one image, optional forms and other resources).
+
+Calls: `photo`
+
+### `res`
+
+```python
+def res(d, p)
+```
+
+The xref of the page's resource dictionary.
+
+### `add_gs`
+
+```python
+def add_gs(d, p)
+```
+
+Add a half-transparent ExtGState.
+
+Calls: `res`
+
+### `add_oc`
+
+```python
+def add_oc(d, p)
+```
+
+Add an optional-content group (a layer).
+
+Calls: `res`
+
+### `add_mask`
+
+```python
+def add_mask(d, p)
+```
+
+Add a stencil mask image (painted in the fill colour).
+
+Calls: `res`
+
+### `add_form`
+
+```python
+def add_form(d, p)
+```
+
+Add a form holding an image, through show_pdf_page.
+
+Calls: `photo`
+
+### `render`
+
+```python
+def render(d, pno=0, dpi=96)
+```
+
+Render a page to a pixel array.
+
+### `move_all`
+
+```python
+def move_all(doc, pno=0, limit=20)
+```
+
+Move every movable cover, one at a time (each move looks at the page again).
+
+Calls: `zorder.find_covers`, `zorder.send_behind`
+
+### `test_send_behind_case`
+
+```python
+def test_send_behind_case(case)
+```
+
+Each case: the page read back after the moves matches the hand-written result pixel for pixel, with the same words and no cover left; a case with nothing hidden has no cover, a refused one gives a reason.
+
+Calls: `page_with`, `zorder.find_covers`, `move_all`, `render`
+
+### `test_a_cover_names_the_text_it_hides_and_its_colour`
+
+```python
+def test_a_cover_names_the_text_it_hides_and_its_colour()
+```
+
+A cover names the text it hides, its kind and its colour.
+
+Calls: `zorder.find_covers`, `page_with`
+
+### `test_a_target_still_names_its_drawing_after_another_move`
+
+```python
+def test_a_target_still_names_its_drawing_after_another_move()
+```
+
+A target still names its drawing after another move; a moved or altered target gives conflict.
+
+Calls: `zorder.find_covers`, `zorder.send_behind`
+
+### `test_a_form_other_pages_draw_is_not_changed`
+
+```python
+def test_a_form_other_pages_draw_is_not_changed()
+```
+
+A form that other pages draw is not changed (refused with a reason).
+
+Calls: `page_with`, `zorder.find_covers`, `zorder.send_behind`
+
+### `test_keep_is_told_each_stream_before_it_changes`
+
+```python
+def test_keep_is_told_each_stream_before_it_changes()
+```
+
+keep is called with each stream's bytes before it changes.
+
+Calls: `page_with`, `zorder.find_covers`, `zorder.send_behind`
+
+### `boxed`
+
+```python
+def boxed(tmp_path)
+```
+
+A session on a page whose amount is hidden under a white box drawn after it (embedded font, so it can be edited).
+
+Calls: `EditSession`
+
+### `_user`
+
+```python
+def _user(s, x, y)
+```
+
+MuPDF page coordinates to user space.
+
+### `_visible_text`
+
+```python
+def _visible_text(path_or_doc, clip=pymupdf.Rect(70, 100, 300, 128)) -> int
+```
+
+Dark pixels in the box: none while the box hides the text.
+
+### `test_session_lists_moves_previews_and_undoes`
+
+```python
+def test_session_lists_moves_previews_and_undoes(boxed, tmp_path)
+```
+
+The session lists covers, previews without keeping, and the move is an edit that can be undone, redone and turned off.
+
+Calls: `_user`, `_visible_text`
+
+### `test_a_text_edit_and_a_move_on_one_page_replay_together`
+
+```python
+def test_a_text_edit_and_a_move_on_one_page_replay_together(boxed, tmp_path)
+```
+
+A text edit and a move on one page replay together; undoing the text edit keeps the move.
+
+Calls: `_user`, `_visible_text`
+
+### `test_a_saved_copy_shows_the_text_and_passes_the_check`
+
+```python
+def test_a_saved_copy_shows_the_text_and_passes_the_check(boxed, tmp_path)
+```
+
+A saved copy shows the text and passes the check after saving.
+
+Calls: `_user`, `_visible_text`
+
+### `test_a_project_keeps_the_move`
+
+```python
+def test_a_project_keeps_the_move(boxed, tmp_path)
+```
+
+A project keeps the move and replays it when opened again.
+
+Calls: `_user`, `_visible_text`, `EditSession.read_project`
+
+### `test_a_bad_target_is_refused`
+
+```python
+def test_a_bad_target_is_refused(boxed)
+```
+
+A bad target is refused or gives conflict.
+
+### `test_send_behind_over_rpc`
+
+```python
+def test_send_behind_over_rpc(tmp_path)
+```
+
+The flow the UI uses: a click on hidden text lists what hides it, a preview, the move, the history.
+
+Calls: `Client`
 
 ## core/tests/test_verify_saved.py
 
