@@ -1,21 +1,36 @@
 """Send a drawing behind the text it covers (Word's "send behind text").
 
 A PDF draws in the order of its content stream: what comes later covers what
-came earlier. Text covered by an image or an opaque filled shape drawn after it
-is still there (it can be selected and extracted) but cannot be seen. Moving
-that drawing to just before the text it covers shows the text again and
-leaves everything else as it was.
+came earlier. Text covered by an image, an opaque filled shape or a thick line
+drawn after it is still there (it can be selected and extracted) but cannot be
+seen. Moving that drawing to just before the text it covers shows the text
+again and leaves everything else as it was.
 
-``find_covers`` lists, for one page, every image and opaque shape that hides
-text drawn before it, and whether it can be moved. ``send_behind`` moves one
-of them, named by the ``target`` that ``find_covers`` gave it.
+Annotations (comments, stamps, text boxes, shapes drawn on a page) are drawn
+after the whole page, so nothing in the page can be moved above them. One that
+hides text is sent behind it by drawing its appearance into the page just
+before that text and setting the annotation's Hidden flag: the annotation stays
+in the file (its comment, author and so on), but it is now part of the page.
+
+``find_covers`` lists, for one page, every drawing that hides text drawn
+before it, and whether it can be moved: an "image", a "shape" (a filled path),
+a "line" (a stroked path) or an "annotation". ``send_behind`` moves one of
+them, named by the ``target`` that ``find_covers`` gave it.
+
+What hides text. A character is hidden when at least ``COVERED_SHARE`` of its
+box lies under what the drawing paints: an image's box, a filled path's inside
+(by its fill rule), a stroked path's band (its width, line ends and joins), all
+within the drawing's clips. A drawing that lets what is below show through is
+not counted: a fill or stroke opacity under ``OPAQUE``, or an ExtGState that
+sets another blend mode, a soft mask or an alpha under ``OPAQUE``; dashed lines
+neither. A character drawn again later at the same place is not hidden.
 
 How a move is made. The page is walked with its Form XObjects, so drawings
 and text inside forms are found too, and matched with MuPDF's own drawing log
 (``Page.get_bboxlog``), text trace and paths. The move happens in the one
 stream that both the covered text and the drawing come from: the page's
 content, or a form both sit in. On the drawing's side the thing moved is the
-image or shape, or the form (in that stream) that draws it; on the text's side
+image or path, or the form (in that stream) that draws it; on the text's side
 it goes before the text object, or before the form that draws the text.
 
 What moves is a unit: the outermost ``q ... Q`` / ``BDC ... EMC`` around the
@@ -25,13 +40,31 @@ with its painting operator. A shape's outline drawn as a path of its own in
 the same ``q ... Q`` moves with it. The unit is blanked where it was (spaces,
 same length) and a copy is inserted with a ``cm`` that gives it exactly the
 transformation it had, plus the clip rectangles, ExtGStates, colours, line
-style and optional-content (/OC) marking it was drawn under that the new place
-lacks. Anything this cannot reproduce is refused with a reason; nothing is
-guessed.
+style, text state and optional-content (/OC) marking it was drawn under that
+the new place lacks; what the new place has set and the old did not is set
+back to its default. A clip in force at the new place only is accepted when it
+is a rectangle that does not cut into what the drawing paints, an ExtGState
+when the drawing's transparency stays the same. Anything this cannot reproduce
+is refused with a reason; nothing is guessed.
+
+Annotations are looked at in a scratch copy of the page: every annotation is
+hidden there and each one that overlaps text is drawn into the page after its
+content, as ``/Artifact BMC q <matrix> cm /Name Do Q EMC`` (the content wrapped
+in ``q ... Q`` so that each starts from the initial graphics state, as
+annotations do); the copy is then looked at like any page, and what each
+annotation's appearance hides gives one cover. Moving it inserts that
+``/Artifact`` unit before the text in the real page, adds its appearance to the
+page's XObject resources and sets the annotation's Hidden flag. Redaction
+marks, annotations that hold a file or play media, locked ones, ones that keep
+their size or angle when the page is zoomed or turned, and ones shown only
+with some layers (/OC) are listed with a reason and not moved.
 
 The page's content streams are written back joined into the first one (the
 others emptied); a form is written back in place. ``keep`` is called with each
-stream's xref before it is first written, so the caller can restore it.
+stream's xref before it is first written, and ``keep_key`` with an object's
+xref and key (an annotation's flags) before they are first changed, so the
+caller can restore them. An XObject name added to the page's resources is left
+there when the move is undone; it draws nothing.
 """
 
 from __future__ import annotations
@@ -52,17 +85,34 @@ SHOW = {b"Tj", b"TJ", b"'", b'"'}
 PATH_OPS = {b"m", b"l", b"c", b"v", b"y", b"h", b"re"}
 DEVICE_FILL, DEVICE_STROKE = {b"rg", b"g", b"k"}, {b"RG", b"G", b"K"}
 LINE = {b"w", b"J", b"j", b"M", b"d", b"ri", b"i"}
+TEXT_STATE = {b"Tc", b"Tw", b"Tz", b"TL", b"Tf", b"Tr", b"Ts"}
+# What a parameter the new place has set, and the old place had not, is set back to.
+DEFAULTS = {b"w": b"1 w", b"J": b"0 J", b"j": b"0 j", b"M": b"10 M", b"d": b"[] 0 d",
+            b"ri": b"/RelativeColorimetric ri", b"i": b"0 i", b"Tc": b"0 Tc", b"Tw": b"0 Tw",
+            b"Tz": b"100 Tz", b"TL": b"0 TL", b"Tr": b"0 Tr", b"Ts": b"0 Ts"}
 # Operators a unit may hold besides its one drawing: nothing else that paints.
 HARMLESS = ({b"q", b"Q", b"cm", b"gs", b"W", b"W*", b"n", b"BDC", b"BMC", b"EMC", b"BX", b"EX", b"MP", b"DP",
              b"BI", b"ID", b"EI", b"Do", b"cs", b"sc", b"scn", b"CS", b"SC", b"SCN"}
-            | PATH_OPS | PAINT | DEVICE_FILL | DEVICE_STROKE | LINE)
+            | PATH_OPS | PAINT | DEVICE_FILL | DEVICE_STROKE | LINE | TEXT_STATE)
 PAGE = "page"
+ANNOT = "annot"
 MAX_FORM_DEPTH = 12
 IMAGE_KINDS = ("image", "imagemask", "inline")
 IMAGE_LOG = ("fill-image", "fill-imgmask")
+PATH_LOG = ("fill-path", "stroke-path")
 COVERED_SHARE = 0.6  # share of a character's box a drawing must hide
-OPAQUE = 0.99  # fill opacity from which a shape hides what is under it
+OPAQUE = 0.99  # opacity from which a drawing hides what is under it
 BBOX_TOLERANCE = 0.05  # pt, when a target's box is compared on replay
+PATH_TOLERANCE = 1.0  # pt, when a path is matched with MuPDF's
+NORMAL_BLEND = ("/Normal", "/Compatible")
+DEFAULT_EXT = (True, True, 1.0, 1.0)  # blend mode Normal, no soft mask, fill alpha, stroke alpha
+F_HIDDEN, F_NOZOOM, F_NOROTATE, F_NOVIEW, F_LOCKED = 2, 8, 16, 32, 128
+# Annotations that cannot become part of the page, and why.
+ANNOT_REFUSED = {"Redact": "it is a redaction mark that has not been applied",
+                 "FileAttachment": "it holds an attached file", "Sound": "it plays a sound",
+                 "Movie": "it plays a movie", "Screen": "it plays media", "3D": "it shows a 3D model",
+                 "RichMedia": "it plays media"}
+_NOT_ANNOTS = (pymupdf.PDF_ANNOT_LINK, pymupdf.PDF_ANNOT_WIDGET, pymupdf.PDF_ANNOT_POPUP)
 
 
 @dataclass
@@ -74,10 +124,21 @@ class GState:
     fill: tuple = (b"",)  # operators setting the fill colour (space, then colour)
     stroke: tuple = (b"",)
     line: tuple = ()  # (operator, bytes): the last setting of each line parameter
+    text: tuple = ()  # (operator, bytes): the last setting of each text state parameter
+    ext: tuple = DEFAULT_EXT  # what the ExtGStates set: see DEFAULT_EXT
+
+    def see_fill(self) -> bool:
+        """A fill or image drawn now lets what is below show through."""
+        bm, sm, ca, _ = self.ext
+        return not bm or not sm or ca < OPAQUE
+
+    def see_stroke(self) -> bool:
+        bm, sm, _, ca = self.ext
+        return not bm or not sm or ca < OPAQUE
 
 
 def _snap(st: GState) -> GState:
-    return GState(pymupdf.Matrix(st.ctm), st.clips, st.gs, st.fill, st.stroke, st.line)
+    return GState(pymupdf.Matrix(st.ctm), st.clips, st.gs, st.fill, st.stroke, st.line, st.text, st.ext)
 
 
 @dataclass(frozen=True)
@@ -114,8 +175,9 @@ class _Draw:
     sets_clip: bool = False  # a path painted after W: it is also a clip
     groups: list = field(default_factory=list)  # (start, end, place, members): q/Q holding only paths
     pts: list = field(default_factory=list)  # a path's points, user space
-    mu_any: pymupdf.Rect | None = None  # a path's box, MuPDF page space
-    mu_rect: pymupdf.Rect | None = None  # a filled path's box as MuPDF logged it
+    mu_any: pymupdf.Rect | None = None  # a path's points' box, MuPDF page space
+    mu_rect: pymupdf.Rect | None = None  # what a path paints (fill and stroke), as MuPDF logged it
+    mu_ink: pymupdf.Rect | None = None  # the same, kept when mu_rect is widened for a group
 
 
 @dataclass
@@ -134,6 +196,31 @@ class _Container:
     pure: bool = True
 
 
+@dataclass
+class _Cand:
+    """A drawing that may hide text, with what it paints."""
+    d: _Draw
+    li: int  # its entry in MuPDF's drawing log: text logged before it can be hidden
+    kind: str  # "image" | "shape" | "line"
+    colour: tuple | None = None
+    subs: list | None = None  # a filled path's subpaths
+    even_odd: bool = False
+    lines: list | None = None  # a stroked path's subpaths, each (points, closed)
+    half: float = 0.0  # half the line width, MuPDF page space
+    cap: int = 0  # line cap: 0 butt, 1 round, 2 square
+
+
+@dataclass
+class _Annot:
+    """An annotation that may hide text."""
+    xref: int
+    subtype: str
+    ap: int  # its normal appearance stream
+    rect: pymupdf.Rect  # /Rect, PDF user space
+    matrix: pymupdf.Matrix  # maps the appearance onto /Rect
+    reason: str = ""  # why it cannot become part of the page
+
+
 def _nums(ops) -> list[float] | None:
     out = []
     for t in ops:
@@ -144,13 +231,48 @@ def _nums(ops) -> list[float] | None:
     return out
 
 
-def _matrix(doc, xref: int) -> pymupdf.Matrix:
-    m = doc.xref_get_key(xref, "Matrix")[1]
+def _array(v: tuple) -> list[float] | None:
+    """The numbers of an array value from ``xref_get_key``."""
+    t, s = v
+    if t != "array":
+        return None
     try:
-        return pymupdf.Matrix(*[float(v) for v in m.strip("[]").split()]) if m.startswith("[") \
-            else pymupdf.Matrix(_I)
-    except (TypeError, ValueError):
-        return pymupdf.Matrix(_I)
+        return [float(x) for x in s.strip("[]").split()]
+    except ValueError:
+        return None
+
+
+def _number(v: tuple) -> float | None:
+    t, s = v
+    if t not in ("int", "float"):
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _matrix(doc, xref: int) -> pymupdf.Matrix:
+    m = _array(doc.xref_get_key(xref, "Matrix"))
+    return pymupdf.Matrix(*m) if m and len(m) == 6 else pymupdf.Matrix(_I)
+
+
+def _res(doc, xref: int, page: bool = False) -> tuple[int, str] | None:
+    """Where an object's Resources dictionary is: (xref, key prefix). A page's
+    is looked up the page tree; None if there is none."""
+    for _ in range(64):
+        t, v = doc.xref_get_key(xref, "Resources")
+        if t == "xref":
+            return int(v.split()[0]), ""
+        if t == "dict":
+            return xref, "Resources/"
+        if not page:
+            return None
+        t, v = doc.xref_get_key(xref, "Parent")
+        if t != "xref":
+            return None
+        xref = int(v.split()[0])
+    return None
 
 
 def _xobjects(doc, owner: int, inherited: dict) -> dict[str, tuple[str, int]]:
@@ -189,6 +311,43 @@ def _page_xobjects(doc, page) -> dict[str, tuple[str, int]]:
     return out
 
 
+def _gs_info(doc, res, name: str) -> dict[str, str]:
+    """The transparency entries of an ExtGState: BM, SMask, ca, CA (those it has)."""
+    if res is None:
+        return {}
+    rx, pre = res
+    out = {}
+    for key in ("BM", "SMask", "ca", "CA"):
+        t, v = doc.xref_get_key(rx, f"{pre}ExtGState/{name}/{key}")
+        if t != "null":
+            out[key] = v
+    return out
+
+
+def _normal_blend(v: str) -> bool:
+    first = v.strip("[] ").split()
+    return bool(first) and first[0] in NORMAL_BLEND
+
+
+def _apply_ext(ext: tuple, info: dict) -> tuple:
+    bm, sm, ca, CA = ext
+    if "BM" in info:
+        bm = _normal_blend(info["BM"])
+    if "SMask" in info:
+        sm = info["SMask"] == "/None"
+    for key in ("ca", "CA"):
+        if key in info:
+            try:
+                v = float(info[key])
+            except ValueError:
+                continue
+            if key == "ca":
+                ca = v
+            else:
+                CA = v
+    return bm, sm, ca, CA
+
+
 class _Walker:
     """Walks a page and its forms in drawing order."""
 
@@ -197,12 +356,21 @@ class _Walker:
         self.draws: list[_Draw] = []
         self.shows: list[_Show] = []
         self.streams: dict = {}
+        self.res: dict = {}  # stream -> where its resources are
         self.form_box: dict[int, tuple] = {}
         self.notes: list[str] = []
+        self._gs: dict = {}
         self.page_xrefs = page.get_contents()
         data = b"\n".join(doc.xref_stream(x) or b"" for x in self.page_xrefs)
         self.streams[PAGE] = data
+        self.res[PAGE] = _res(doc, page.xref, page=True)
         self._walk(data, PAGE, _page_xobjects(doc, page), GState(), (), 0)
+
+    def gs_info(self, sid, name: str) -> dict[str, str]:
+        key = (sid, name)
+        if key not in self._gs:
+            self._gs[key] = _gs_info(self.doc, self.res.get(sid), name)
+        return self._gs[key]
 
     def _walk(self, data: bytes, sid, xobjects: dict, st0: GState, chain: tuple, depth: int) -> None:
         st = st0
@@ -273,6 +441,8 @@ class _Walker:
             if op not in HARMLESS and op != b"ET":
                 for c in cont:
                     c.pure = False
+            if op in TEXT_STATE:
+                st.text = tuple((o, b) for o, b in st.text if o != op) + ((op, raw),)
             if op == b"q":
                 cont.append(_Container("q", here(start)))
                 stack.append(st)
@@ -285,7 +455,9 @@ class _Walker:
                 if v and len(v) == 6:
                     st.ctm = pymupdf.Matrix(*v) * st.ctm
             elif op == b"gs" and args and args[-1].kind == "name":
-                st.gs = st.gs + (args[-1].value.decode("latin-1"),)
+                name = args[-1].value.decode("latin-1")
+                st.gs = st.gs + (name,)
+                st.ext = _apply_ext(st.ext, self.gs_info(sid, name))
             elif op in DEVICE_FILL or op == b"cs":
                 st.fill = (raw,)
             elif op in (b"sc", b"scn"):
@@ -371,27 +543,26 @@ class _Walker:
                 kind, x = xobjects.get(name, ("unknown", 0))
                 add(_Draw(kind, name, x, sid, chain, (start, t.end), (start, t.end), here(start), in_text, _snap(st)))
                 if kind == "form":
-                    self._enter_form(x, len(draws) - 1, st, xobjects, chain, depth)
+                    self._enter_form(x, len(draws) - 1, st, xobjects, sid, chain, depth)
             elif op == b"BI":
                 bi_start = start
 
-    def _enter_form(self, x: int, index: int, st: GState, xobjects: dict, chain: tuple, depth: int) -> None:
+    def _enter_form(self, x: int, index: int, st: GState, xobjects: dict, sid, chain: tuple, depth: int) -> None:
         if depth >= MAX_FORM_DEPTH or index in chain:
             self.notes.append(f"forms nested deeper than {MAX_FORM_DEPTH}")
             return
         fst = _snap(st)
         fst.ctm = _matrix(self.doc, x) * st.ctm
-        bb = self.doc.xref_get_key(x, "BBox")[1]
-        try:
-            x0, y0, x1, y1 = [float(v) for v in bb.strip("[]").split()]
-        except ValueError:
-            x0 = y0 = x1 = y1 = None
-        if x0 is not None:
+        bb = _array(self.doc.xref_get_key(x, "BBox"))
+        if bb and len(bb) == 4:
+            x0, y0, x1, y1 = bb
             pts = [pymupdf.Point(x0, y0), pymupdf.Point(x1, y0), pymupdf.Point(x1, y1), pymupdf.Point(x0, y1)]
             fst.clips = fst.clips + (("rect", [p * fst.ctm for p in pts]),)
             self.form_box[index] = (x0, y0, x1, y1)
         if x not in self.streams:
             self.streams[x] = self.doc.xref_stream(x) or b""
+            # a form without resources uses those of the stream drawing it (PDF 1.1)
+            self.res[x] = _res(self.doc, x) or self.res.get(sid)
         self._walk(self.streams[x], x, _xobjects(self.doc, x, xobjects), fst, chain + (index,), depth + 1)
 
 
@@ -399,24 +570,26 @@ class _Walker:
 class Cover:
     """A drawing that hides text drawn before it."""
     target: dict  # names the drawing for ``send_behind`` (also after other edits)
-    kind: str  # "image" | "shape"
-    colour: tuple | None  # a shape's fill, RGB 0..1
+    kind: str  # "image" | "shape" | "line" | "annotation"
+    colour: tuple | None  # a shape's fill or a line's colour, RGB 0..1
     area: pymupdf.Rect  # what the drawing covers, MuPDF page space
     text: str  # the hidden characters, in drawing order
     char_rects: list  # their boxes, MuPDF page space
     reason: str = ""  # why it cannot be moved; "" if it can
     notes: list = field(default_factory=list)  # what else changes when it moves
     _seqnos: list = field(default_factory=list, repr=False)
+    _hit: list = field(default_factory=list, repr=False)  # (index in the page's characters, seqno, char, box)
     _plan: object = field(default=None, repr=False)
 
 
 @dataclass
 class _Plan:
     stream: object
-    blank: tuple[int, int]
+    blank: tuple[int, int] | None
     insert_at: int
     insert: bytes
     area: pymupdf.Rect  # what changes on the page, MuPDF page space
+    annot: tuple | None = None  # (_Annot, XObject name): an annotation drawn into the page
 
 
 @dataclass
@@ -438,38 +611,109 @@ def _chars(page) -> list[tuple[int, str, pymupdf.Rect]]:
     return out
 
 
-def may_cover(page) -> bool:
-    """Cheap test from MuPDF's log alone: is any text overlapped by an image or a
-    filled path drawn after it? False means ``find_covers`` would find nothing."""
-    chars = _chars(page)
-    if not chars:
-        return False
+def _drawings_may_cover(page, chars) -> bool:
+    """Is any text overlapped by an image or a painted path drawn after it?"""
     first = min(s for s, _, _ in chars)
     for i, (kind, bb) in enumerate(page.get_bboxlog()):
-        if i > first and (kind in IMAGE_LOG or kind == "fill-path"):
+        if i > first and (kind in IMAGE_LOG or kind in PATH_LOG):
             b = pymupdf.Rect(bb)
             if any(s < i and (r & b).get_area() >= COVERED_SHARE * r.get_area() for s, _, r in chars):
                 return True
     return False
 
 
-def _shape(drawing) -> list[list[pymupdf.Point]]:
-    """Subpaths of a ``get_drawings`` path as point lists (curves flattened)."""
+def may_cover(page) -> bool:
+    """Cheap test from MuPDF's log alone: is any text overlapped by an image or a
+    painted path drawn after it, or by an annotation? False means ``find_covers``
+    would find nothing."""
+    chars = _chars(page)
+    return bool(chars) and (_drawings_may_cover(page, chars) or bool(_annotations(page.parent, page, chars)))
+
+
+def _annotations(doc, page, chars) -> list[_Annot]:
+    """The page's annotations, shown on screen and opaque, that overlap text."""
+    out = []
+    pdf2mu = page.transformation_matrix
+    for x, t, _ in page.annot_xrefs():
+        if t in _NOT_ANNOTS:
+            continue
+        ft, fv = doc.xref_get_key(x, "F")
+        flags = int(fv) if ft == "int" else 0
+        if flags & (F_HIDDEN | F_NOVIEW):
+            continue
+        ca = _number(doc.xref_get_key(x, "CA"))
+        if ca is not None and ca < OPAQUE:
+            continue  # text shows through it
+        bt, bv = doc.xref_get_key(x, "BM")
+        if bt != "null" and not _normal_blend(bv):
+            continue
+        ap = _appearance(doc, x)
+        r = _array(doc.xref_get_key(x, "Rect"))
+        if not ap or not r or len(r) != 4:
+            continue
+        rect = pymupdf.Rect(*r).normalize()
+        mu = rect * pdf2mu
+        if not any((c & mu).get_area() >= COVERED_SHARE * c.get_area() for _, _, c in chars):
+            continue
+        m = _ap_matrix(doc, ap, rect)
+        if m is None:
+            continue
+        sub = doc.xref_get_key(x, "Subtype")[1].lstrip("/")
+        reason = ""
+        if sub in ANNOT_REFUSED:
+            reason = f"this annotation cannot become part of the page: {ANNOT_REFUSED[sub]}"
+        elif flags & F_LOCKED:
+            reason = "the annotation is locked"
+        elif flags & (F_NOZOOM | F_NOROTATE):
+            reason = "the annotation keeps its size or angle when the page is zoomed or turned"
+        elif doc.xref_get_key(x, "OC")[0] != "null":
+            reason = "the annotation is shown only with some layers"
+        out.append(_Annot(x, sub, ap, rect, m, reason))
+    return out
+
+
+def _appearance(doc, x: int) -> int:
+    """The xref of an annotation's normal appearance (in its current state), or 0."""
+    t, v = doc.xref_get_key(x, "AP/N")
+    if t == "dict":
+        st, sv = doc.xref_get_key(x, "AS")
+        if st != "name":
+            return 0
+        t, v = doc.xref_get_key(x, "AP/N/" + sv.lstrip("/"))
+    return int(v.split()[0]) if t == "xref" else 0
+
+
+def _ap_matrix(doc, ap: int, rect: pymupdf.Rect) -> pymupdf.Matrix | None:
+    """The matrix that maps an appearance's box, transformed by its /Matrix,
+    onto the annotation's rectangle (PDF 32000-1, 12.5.5)."""
+    bb = _array(doc.xref_get_key(ap, "BBox"))
+    if not bb or len(bb) != 4:
+        return None
+    tb = pymupdf.Rect(*bb).normalize() * _matrix(doc, ap)
+    if tb.width <= 0 or tb.height <= 0 or rect.width <= 0 or rect.height <= 0:
+        return None
+    sx, sy = rect.width / tb.width, rect.height / tb.height
+    return pymupdf.Matrix(sx, 0, 0, sy, rect.x0 - tb.x0 * sx, rect.y0 - tb.y0 * sy)
+
+
+def _subpaths(drawing) -> list[tuple[list[pymupdf.Point], bool]]:
+    """Subpaths of a ``get_drawings`` path as point lists (curves flattened),
+    each with whether it is closed."""
     subs, cur = [], None
     for it in drawing["items"]:
         if it[0] == "re":
             r = pymupdf.Rect(it[1])
-            subs.append([r.tl, r.tr, r.br, r.bl])
+            subs.append(([r.tl, r.tr, r.br, r.bl], True))
             cur = None
         elif it[0] == "qu":
             q = it[1]
-            subs.append([q.ul, q.ur, q.lr, q.ll])
+            subs.append(([q.ul, q.ur, q.lr, q.ll], True))
             cur = None
         elif it[0] in ("l", "c"):
             p0 = pymupdf.Point(it[1])
             if cur is None or abs(cur[-1] - p0) > 1e-3:
                 cur = [p0]
-                subs.append(cur)
+                subs.append((cur, False))
             if it[0] == "l":
                 cur.append(pymupdf.Point(it[2]))
             else:
@@ -478,7 +722,13 @@ def _shape(drawing) -> list[list[pymupdf.Point]]:
                     t = k / 8
                     u = 1 - t
                     cur.append(a * (u ** 3) + b * (3 * u * u * t) + c * (3 * u * t * t) + d * (t ** 3))
-    return subs
+    closed = bool(drawing.get("closePath"))
+    return [(pts, box or closed or (len(pts) > 2 and abs(pts[0] - pts[-1]) <= 1e-3)) for pts, box in subs]
+
+
+def _shape(drawing) -> list[list[pymupdf.Point]]:
+    """Subpaths of a ``get_drawings`` path as point lists (curves flattened)."""
+    return [pts for pts, _ in _subpaths(drawing)]
 
 
 def _inside(pt: pymupdf.Point, subs, even_odd: bool) -> bool:
@@ -495,10 +745,46 @@ def _inside(pt: pymupdf.Point, subs, even_odd: bool) -> bool:
     return cross % 2 == 1 if even_odd else wind != 0
 
 
-def _covered_share(r: pymupdf.Rect, subs, even_odd: bool, clip: pymupdf.Rect) -> float:
+def _on_line(pt: pymupdf.Point, lines, half: float, cap: int) -> bool:
+    """Is ``pt`` inside the band a stroke of width 2 * ``half`` paints along
+    ``lines``? Joins are taken as round, so a miter's tip is not counted and a
+    bevel's corner is counted a little."""
+    for pts, closed in lines:
+        n = len(pts)
+        if n == 1:
+            if cap and abs(pt - pts[0]) <= half:
+                return True
+            continue
+        segs = list(zip(pts, pts[1:])) + ([(pts[-1], pts[0])] if closed else [])
+        for k, (a, b) in enumerate(segs):
+            v = b - a
+            length = abs(v)
+            if length < 1e-9:
+                continue
+            t = ((pt.x - a.x) * v.x + (pt.y - a.y) * v.y) / (length * length)
+            perp = abs((pt.x - a.x) * v.y - (pt.y - a.y) * v.x) / length
+            ext = half / length if cap == 2 else 0.0
+            lo = -ext if k == 0 and not closed else 0.0
+            hi = 1 + ext if k == len(segs) - 1 and not closed else 1.0
+            if lo <= t <= hi and perp <= half:
+                return True
+        joins = pts if closed else pts[1:-1]
+        if any(abs(pt - q) <= half for q in joins):
+            return True
+        if cap == 1 and not closed and (abs(pt - pts[0]) <= half or abs(pt - pts[-1]) <= half):
+            return True
+    return False
+
+
+def _covered_share(r: pymupdf.Rect, c: _Cand, clip: pymupdf.Rect) -> float:
     pts = [pymupdf.Point(r.x0 + r.width * (i + 0.5) / 5, r.y0 + r.height * (j + 0.5) / 3)
            for i in range(5) for j in range(3)]
-    return sum(1 for p in pts if p in clip and _inside(p, subs, even_odd)) / len(pts)
+
+    def painted(p):
+        return ((c.subs is not None and _inside(p, c.subs, c.even_odd))
+                or (c.lines is not None and _on_line(p, c.lines, c.half, c.cap)))
+
+    return sum(1 for p in pts if p in clip and painted(p)) / len(pts)
 
 
 def _clip_rect(st: GState) -> pymupdf.Rect:
@@ -527,28 +813,55 @@ def _common(a: tuple, b: tuple) -> tuple:
     return a[:n]
 
 
-class _Analysis:
-    """One look at a page: its drawings, the text each hides, and how to move it."""
+def _same_box(a, b) -> bool:
+    return all(abs(u - v) <= PATH_TOLERANCE for u, v in zip(a, b))
 
-    def __init__(self, doc, pno: int):
+
+def _solid(drawing) -> bool:
+    d = (drawing.get("dashes") or "[] 0").strip()
+    return d.startswith("[]") or d.startswith("[ ]")
+
+
+class _Analysis:
+    """One look at a page: its drawings, the text each hides, and how to move it.
+
+    With ``limit`` (annotations drawn into a scratch copy of the page) only
+    text logged before ``limit`` is page text, and only drawings logged from
+    ``limit`` on are annotations; the moves are not planned here."""
+
+    def __init__(self, doc, pno: int, limit: int | None = None):
         self.doc = doc
         self.page = page = doc[pno]
         self.covers: list[Cover] = []
         self._draw_of: list[_Draw] = []
         self.w = None
-        if not may_cover(page):
+        self.limit = limit
+        chars = _chars(page)
+        if not chars:
             return
+        if limit is not None:
+            self._look([c for c in chars if c[0] < limit])
+            return
+        if _drawings_may_cover(page, chars):
+            self._look(chars)
+        annots = _annotations(doc, page, chars)
+        if annots:
+            self.covers += _annot_covers(doc, pno, annots)
+
+    def _look(self, chars) -> None:
+        doc, page = self.doc, self.page
         self.w = w = _Walker(doc, page)
         self.pdf2mu = page.transformation_matrix
         self.mu2pdf = ~self.pdf2mu
         log = page.get_bboxlog()
-        chars = _chars(page)
-        cands = []  # (draw, log index, kind, colour, subpaths, even_odd)
+        cands: list[_Cand] = []
         imgs = [d for d in w.draws if d.kind in IMAGE_KINDS]
         img_log = [i for i, (k, _) in enumerate(log) if k in IMAGE_LOG]
         if len(imgs) == len(img_log):  # the k-th image drawn is the k-th image logged
-            cands += [(d, i, "image", None, None, None) for d, i in zip(imgs, img_log)]
+            cands += [_Cand(d, i, "image") for d, i in zip(imgs, img_log) if not d.draw_st.see_fill()]
         self._match_paths(log, cands)
+        if self.limit is not None:
+            cands = [c for c in cands if c.li >= self.limit]
         # A character drawn again later at the same place is not hidden.
         last: dict = {}
         for sq, ch, r in chars:
@@ -559,57 +872,89 @@ class _Analysis:
             return last.get((ch, round(r.x0 * 2), round(r.y0 * 2)), -1) < li
 
         seen: dict = {}
-        for d, li, kind, colour, subs, eo in cands:
+        for c in sorted(cands, key=lambda c: c.li):
+            d, li = c.d, c.li
             area = self._visible(d)
-            if kind == "image":
-                hit = [(s, ch, r) for s, ch, r in chars if s < li and hidden(s, ch, r, li)
+            if c.kind == "image":
+                hit = [(k, s, ch, r) for k, (s, ch, r) in enumerate(chars) if s < li and hidden(s, ch, r, li)
                        and (r & area).get_area() >= COVERED_SHARE * r.get_area()]
             else:
-                hit = [(s, ch, r) for s, ch, r in chars if s < li and r.intersects(area) and hidden(s, ch, r, li)
-                       and _covered_share(r, subs, eo, area) >= COVERED_SHARE]
+                hit = [(k, s, ch, r) for k, (s, ch, r) in enumerate(chars)
+                       if s < li and r.intersects(area) and hidden(s, ch, r, li)
+                       and _covered_share(r, c, area) >= COVERED_SHARE]
             if not hit:
                 continue
-            target = self._fingerprint(d, "image" if kind == "image" else "shape", seen)
-            cover = Cover(target, "image" if kind == "image" else "shape", colour, area,
-                          "".join(ch for _, ch, _ in hit), [r for _, _, r in hit],
-                          _seqnos=sorted({s for s, _, _ in hit}))
+            target = self._fingerprint(d, c.kind, seen)
+            cover = Cover(target, c.kind, c.colour, area, "".join(ch for _, _, ch, _ in hit),
+                          [r for _, _, _, r in hit], _seqnos=sorted({s for _, s, _, _ in hit}), _hit=hit)
             self.covers.append(cover)
             self._draw_of.append(d)
-        for c, d in zip(self.covers, self._draw_of):
-            plan = self._plan(c, d)
+        if self.limit is not None:
+            return
+        for cv, d in zip(self.covers, self._draw_of):
+            plan = self._plan(cv, d)
             if isinstance(plan, str):
-                c.reason = plan
+                cv.reason = plan
             else:
-                c._plan = plan
+                cv._plan = plan
 
-    def _match_paths(self, log, cands) -> None:
-        """Pair each filled path with MuPDF's fill entry of the same box, in order;
-        a path MuPDF did not log (or the other way round) is skipped."""
+    def _match_paths(self, log, cands: list) -> None:
+        """Pair each painted path with MuPDF's path of the same box, in order; a
+        path MuPDF did not log (or the other way round) is skipped. MuPDF
+        reports a fill and the stroke of the same path that follows it as one
+        ("fs"): its fill is logged at ``seqno``, its stroke at ``seqno + 1``."""
         paths = [d for d in self.w.draws if d.kind == "path"]
         for d in paths:
             if d.pts:
                 d.mu_any = pymupdf.Rect(min(p.x for p in d.pts), min(p.y for p in d.pts),
                                         max(p.x for p in d.pts), max(p.y for p in d.pts)) * self.pdf2mu
-        mine = [d for d in paths if d.name.encode() in FILLS and d.mu_any is not None]
-        fills = [i for i, (k, _) in enumerate(log) if k == "fill-path"]
-        if not mine or not fills:
-            return
-        drawings = {dr["seqno"]: dr for dr in self.page.get_drawings()}
+        drs = sorted(self.page.get_drawings(), key=lambda dr: dr["seqno"])
         j = 0
-        for d in mine:
-            k = next((k for k in range(j, min(j + 200, len(fills)))
-                      if all(abs(u - v) <= 1.0 for u, v in zip(d.mu_any, pymupdf.Rect(log[fills[k]][1])))), None)
-            if k is None:
+        pending = None  # a fill MuPDF merged with the stroke of the next path
+        for d in paths:
+            if d.mu_any is None:
                 continue
-            i, j = fills[k], k + 1
-            dr = drawings.get(i)
-            if dr is None or dr.get("fill") is None:
+            op = d.name.encode()
+            fill, stroke = op in FILLS, op in STROKES
+            if pending is not None and stroke and not fill and _same_box(pending["rect"], d.mu_any):
+                dr, part = pending, "stroke"
+                pending = None
+            else:
+                pending = None
+                want = ("fs",) if fill and stroke else ("f", "fs") if fill else ("s",)
+                k = next((k for k in range(j, min(j + 200, len(drs)))
+                          if drs[k]["type"] in want and _same_box(drs[k]["rect"], d.mu_any)), None)
+                if k is None:
+                    continue
+                dr, j = drs[k], k + 1
+                part = "both" if fill and stroke else "fill" if fill else "stroke"
+                if part == "fill" and dr["type"] == "fs":
+                    pending = dr
+            i_fill = dr["seqno"]
+            i_stroke = i_fill + 1 if dr["type"] == "fs" else i_fill
+            ink = None
+            for i in ([i_fill] if part == "fill" else [i_stroke] if part == "stroke" else [i_fill, i_stroke]):
+                if i < len(log) and log[i][0] in PATH_LOG:
+                    b = pymupdf.Rect(log[i][1])
+                    ink = b if ink is None else ink | b
+            if ink is None:
                 continue
-            if (dr.get("fill_opacity") or 1.0) < OPAQUE:
+            d.mu_rect = d.mu_ink = ink
+            fill_op = dr.get("fill_opacity")
+            stroke_op = dr.get("stroke_opacity")
+            fills = (part != "stroke" and dr.get("fill") is not None
+                     and (1.0 if fill_op is None else fill_op) >= OPAQUE and not d.draw_st.see_fill())
+            strokes = (part != "fill" and dr.get("color") is not None and (dr.get("width") or 0) > 0
+                       and (1.0 if stroke_op is None else stroke_op) >= OPAQUE and _solid(dr)
+                       and not d.draw_st.see_stroke())
+            if not (fills or strokes):
                 continue  # text shows through it
-            d.mu_rect = pymupdf.Rect(dr["rect"])
-            cands.append((d, i, "shape", tuple(round(c, 4) for c in dr["fill"]), _shape(dr),
-                          bool(dr.get("even_odd"))))
+            subs = _subpaths(dr)
+            cap = (dr.get("lineCap") or (0,))[0]
+            cands.append(_Cand(d, i_fill if fills else i_stroke, "shape" if fills else "line",
+                               tuple(round(v, 4) for v in (dr["fill"] if fills else dr["color"])),
+                               [p for p, _ in subs] if fills else None, bool(dr.get("even_odd")),
+                               subs if strokes else None, (dr.get("width") or 0) / 2, int(cap or 0)))
 
     def _visible(self, d: _Draw) -> pymupdf.Rect:
         """What a drawing can cover, MuPDF page space: its box within its clips."""
@@ -647,7 +992,7 @@ class _Analysis:
         w = self.w
         what = cover.kind
         if d.kind == "path" and d.sets_clip and not d.groups:
-            return "the shape is also a clipping path"
+            return f"the {what} is also a clipping path"
         trace = {s["seqno"]: s for s in self.page.get_texttrace()}
         targets = []
         for sq in cover._seqnos:
@@ -686,14 +1031,18 @@ class _Analysis:
             near = pymupdf.Rect(obj.mu_any) + (-3, -3, 3, 3)
             for g0, g1, place, members in reversed(obj.groups):
                 if all(w.draws[i].mu_any is not None and w.draws[i].mu_any in near for i in members):
+                    ink = pymupdf.Rect(near)
+                    for i in members:
+                        if w.draws[i].mu_ink is not None:
+                            ink |= w.draws[i].mu_ink
                     obj = _Draw("path", obj.name, 0, obj.stream, obj.chain, obj.own, (g0, g1), place,
-                                obj.in_text, obj.draw_st, True, mu_any=near, mu_rect=near)
+                                obj.in_text, obj.draw_st, True, mu_any=near, mu_rect=ink)
                     if len(members) > 1:
                         cover.notes.append("outline")
                     break
             else:
                 if obj.sets_clip:
-                    return "the shape is also a clipping path"
+                    return f"the {what} is also a clipping path"
         if obj.in_text:
             return f"the {what} is drawn inside a text object"
         base = min((p[2] for p in places), key=lambda p: p.offset)
@@ -703,11 +1052,24 @@ class _Analysis:
         if tgt.offset > obj.unit[0]:
             return f"the hidden text is drawn after the {what}"
         a, b = obj.at.st, tgt.st
-        if not _prefix(b.clips, a.clips):
-            return f"the {what} would lose or gain a clip at the new place"
-        if any(c[0] == "complex" for c in a.clips[len(b.clips):]):
+        k = len(_common(a.clips, b.clips))
+        lost, gained = a.clips[k:], b.clips[k:]
+        if gained:
+            # a clip only the new place has must not cut into what the drawing paints
+            paint = self._visible(obj) * self.mu2pdf
+            if paint.width > 0.02 and paint.height > 0.02:
+                paint += (0.01, 0.01, -0.01, -0.01)
+            corners = [paint.tl, paint.tr, paint.br, paint.bl]
+            for kind, pts in gained:
+                if kind != "rect" or not all(_inside(p, [pts], False) for p in corners):
+                    return f"the {what} would be clipped at the new place"
+        if any(c[0] == "complex" for c in lost):
             return f"the {what} is clipped by a path that is not a rectangle"
-        if not _prefix(b.gs, a.gs):
+        kg = len(_common(a.gs, b.gs))
+        ext = b.ext
+        for g in a.gs[kg:]:
+            ext = _apply_ext(ext, w.gs_info(sid, g))
+        if ext != a.ext:
             return f"the {what} would be drawn with other transparency settings at the new place"
         if abs(b.ctm.a * b.ctm.d - b.ctm.b * b.ctm.c) < 1e-12:
             return "the new place has a degenerate transformation"
@@ -725,19 +1087,24 @@ class _Analysis:
         ins = bytearray(b"\nq\n")
         for m in oc:
             ins += b"/OC " + m.props + b" BDC\n"
-        for clip in a.clips[len(b.clips):]:
+        for clip in lost:
             ins += _poly(clip[1], inv)
-        for g in a.gs[len(b.gs):]:
+        for g in a.gs[kg:]:
             ins += f"/{g} gs\n".encode()
-        # Colours and line style differ only if set after the new place, in this
-        # same stream, so their resource names are valid there.
+        # What differs was set after the new place, in this same stream, so the
+        # resource names it uses are valid there.
         if a.fill != b.fill:
-            ins += b" ".join(a.fill) + b"\n"
+            ins += (b" ".join(a.fill) if a.fill != (b"",) else b"0 g") + b"\n"
         if a.stroke != b.stroke:
-            ins += b" ".join(a.stroke) + b"\n"
-        for op_raw in a.line:
-            if op_raw not in b.line:
-                ins += op_raw[1] + b"\n"
+            ins += (b" ".join(a.stroke) if a.stroke != (b"",) else b"0 G") + b"\n"
+        for av, bv in ((a.line, b.line), (a.text, b.text)):
+            mine = {o for o, _ in av}
+            for o, _ in bv:
+                if o not in mine and o in DEFAULTS:
+                    ins += DEFAULTS[o] + b"\n"
+            for op_raw in av:
+                if op_raw not in bv:
+                    ins += op_raw[1] + b"\n"
         m = a.ctm * inv
         if m != _I:
             ins += f"{m.a:.6f} {m.b:.6f} {m.c:.6f} {m.d:.6f} {m.e:.4f} {m.f:.4f} cm\n".encode()
@@ -747,8 +1114,38 @@ class _Analysis:
             area |= r
         return _Plan(sid, obj.unit, tgt.offset, bytes(ins), area)
 
-    def apply(self, cover: Cover, keep) -> pymupdf.Rect:
+    def _by_annotation(self, annots: list[_Annot], base_len: int) -> list[tuple[_Annot, Cover, object]]:
+        """In a scratch page with ``annots`` drawn after ``base_len`` bytes of
+        content: each annotation that hides text, with one cover for all it
+        hides and how to draw it before that text (or why it cannot be)."""
+        w = self.w
+        if w is None:
+            return []
+        wraps = [i for i, d in enumerate(w.draws)
+                 if d.kind == "form" and d.stream == PAGE and not d.chain and d.own[0] >= base_len]
+        if len(wraps) != len(annots):
+            return []
+        out = []
+        for wi, an in zip(wraps, annots):
+            els = [(c, d) for c, d in zip(self.covers, self._draw_of) if d.chain and d.chain[0] == wi]
+            if not els:
+                continue
+            hit = sorted({h[0]: h for c, _ in els for h in c._hit}.values())
+            first = max(els, key=lambda e: len(e[0]._hit))[0]
+            area = pymupdf.Rect(els[0][0].area)
+            for c, _ in els[1:]:
+                area |= c.area
+            cover = Cover({}, "annotation", first.colour, area, "".join(ch for _, _, ch, _ in hit),
+                          [r for _, _, _, r in hit], _seqnos=sorted({s for _, s, _, _ in hit}), _hit=hit)
+            plan = self._plan(cover, els[0][1])
+            cover.notes = ["annotation"] + [n for n in cover.notes if n not in ("form", "form_text", "shared_form")]
+            out.append((an, cover, plan))
+        return out
+
+    def apply(self, cover: Cover, keep, keep_key) -> pymupdf.Rect:
         plan: _Plan = cover._plan
+        if plan.annot is not None:
+            return _flatten(self.doc, self.page, plan, keep, keep_key)
         w = self.w
         data = w.streams[plan.stream]
         out = data[:plan.insert_at] + plan.insert + data[plan.insert_at:plan.blank[0]] \
@@ -763,6 +1160,116 @@ class _Analysis:
             keep(plan.stream)
             self.doc.update_stream(plan.stream, out)
         return plan.area
+
+
+def _xobject_name(doc, res, ap: int) -> str:
+    """A name for ``ap`` among the XObjects of ``res``: free, or already naming it."""
+    rx, pre = res
+    base = name = f"RGA{ap}"
+    i = 1
+    while True:
+        t, v = doc.xref_get_key(rx, f"{pre}XObject/{name}")
+        if t == "null" or (t == "xref" and int(v.split()[0]) == ap):
+            return name
+        i += 1
+        name = f"{base}_{i}"
+
+
+def _add_xobject(doc, res, name: str, ap: int) -> None:
+    rx, pre = res
+    t, v = doc.xref_get_key(rx, pre + "XObject")
+    if t == "xref":
+        doc.xref_set_key(int(v.split()[0]), name, f"{ap} 0 R")
+    elif t == "dict":
+        doc.xref_set_key(rx, f"{pre}XObject/{name}", f"{ap} 0 R")
+    else:
+        doc.xref_set_key(rx, pre + "XObject", f"<< /{name} {ap} 0 R >>")
+
+
+def _annot_covers(doc, pno: int, annots: list[_Annot]) -> list[Cover]:
+    """What each of ``annots`` hides, looked at in a scratch copy of the page
+    with every annotation hidden and these drawn into it after its content."""
+    page = doc[pno]
+    res = _res(doc, page.xref, page=True)
+    if res is None:
+        return []
+    names = [_xobject_name(doc, res, a.ap) for a in annots]
+    tmp = pymupdf.open()
+    try:
+        tmp.insert_pdf(doc, from_page=pno, to_page=pno, links=False, widgets=False)
+        tp = tmp[0]
+        mine = [x for x, t, _ in page.annot_xrefs() if t not in _NOT_ANNOTS]
+        theirs = [x for x, t, _ in tp.annot_xrefs() if t not in _NOT_ANNOTS]
+        if len(mine) != len(theirs) or any(doc.xref_get_key(a, "Subtype") != tmp.xref_get_key(b, "Subtype")
+                                           for a, b in zip(mine, theirs)):
+            return []
+        to_tmp = dict(zip(mine, theirs))
+        for x, _, _ in tp.annot_xrefs():
+            ft, fv = tmp.xref_get_key(x, "F")
+            tmp.xref_set_key(x, "F", str((int(fv) if ft == "int" else 0) | F_HIDDEN))
+        limit = len(tp.get_bboxlog())
+        tres = _res(tmp, tp.xref, page=True)
+        xs = tp.get_contents()
+        if tres is None or not xs:
+            return []
+        wrap = bytearray()
+        for a, name in zip(annots, names):
+            tap = _appearance(tmp, to_tmp[a.xref])
+            if not tap:
+                return []
+            if tmp.xref_get_key(tap, "Subtype")[0] == "null":
+                tmp.xref_set_key(tap, "Subtype", "/Form")
+            _add_xobject(tmp, tres, name, tap)
+            m = a.matrix
+            wrap += (f"\n/Artifact BMC q {m.a:.6f} 0 0 {m.d:.6f} {m.e:.4f} {m.f:.4f} cm /{name} Do Q EMC"
+                     .encode())
+        base = b"q\n" + b"\n".join(tmp.xref_stream(x) or b"" for x in xs) + b"\nQ"
+        tmp.update_stream(xs[0], base + bytes(wrap) + b"\n")
+        for x in xs[1:]:
+            tmp.update_stream(x, b"")
+        sub = _Analysis(tmp, 0, limit=limit)
+        found = sub._by_annotation(annots, len(base))
+    finally:
+        tmp.close()
+    out, seen = [], {}
+    for (a, cover, plan), name in ((f, names[annots.index(f[0])]) for f in found):
+        own = doc.xref_stream(a.ap) or b""
+        key = (a.subtype, hashlib.sha1(a.subtype.encode() + b"\0" + own).hexdigest(),
+               tuple(round(v, 2) for v in a.rect))
+        n = seen.get(key, 0)
+        seen[key] = n + 1
+        cover.target = {"stream": ANNOT, "kind": "annotation", "sha1": key[1], "bbox": list(key[2]), "n": n}
+        if a.reason:
+            cover.reason = a.reason
+        elif isinstance(plan, str):
+            cover.reason = plan
+        elif plan.stream != PAGE or plan.insert_at < 2:
+            cover.reason = "the annotation could not be placed before the text"
+        else:
+            # the scratch content starts with "q\n", which the real page does not have
+            cover._plan = _Plan(PAGE, None, plan.insert_at - 2, plan.insert, plan.area, (a, name))
+        out.append(cover)
+    return out
+
+
+def _flatten(doc, page, plan: _Plan, keep, keep_key) -> pymupdf.Rect:
+    """Draw an annotation into the page before the text it hides, and hide it."""
+    a, name = plan.annot
+    xs = page.get_contents()
+    data = b"\n".join(doc.xref_stream(x) or b"" for x in xs)
+    out = data[:plan.insert_at] + plan.insert + data[plan.insert_at:]
+    for x in xs:
+        keep(x)
+    doc.update_stream(xs[0], out)
+    for x in xs[1:]:
+        doc.update_stream(x, b"")
+    if doc.xref_get_key(a.ap, "Subtype")[0] == "null":  # an appearance needs no /Subtype; a Do does
+        doc.xref_set_key(a.ap, "Subtype", "/Form")
+    _add_xobject(doc, _res(doc, page.xref, page=True), name, a.ap)
+    keep_key(a.xref, "F")
+    ft, fv = doc.xref_get_key(a.xref, "F")
+    doc.xref_set_key(a.xref, "F", str((int(fv) if ft == "int" else 0) | F_HIDDEN))
+    return plan.area
 
 
 def match(covers: list[Cover], target: dict) -> Cover | None:
@@ -781,19 +1288,21 @@ def match(covers: list[Cover], target: dict) -> Cover | None:
 
 
 def find_covers(doc, pno: int) -> list[Cover]:
-    """Every image and opaque shape on page ``pno`` that hides text drawn before
-    it, in drawing order, each with a ``target`` and, if it cannot be moved,
-    the ``reason``."""
+    """Every drawing on page ``pno`` that hides text drawn before it: images,
+    shapes and lines in drawing order, then annotations. Each has a ``target``
+    and, if it cannot be moved, the ``reason``."""
     return _Analysis(doc, pno).covers
 
 
-def send_behind(doc, pno: int, target: dict, keep=lambda xref: None) -> MoveOutcome:
+def send_behind(doc, pno: int, target: dict, keep=lambda xref: None,
+                keep_key=lambda xref, key: None) -> MoveOutcome:
     """Move the drawing ``target`` names behind the text it hides on page ``pno``.
-    ``keep(xref)`` is called before a stream is first written."""
+    ``keep(xref)`` is called before a stream is first written, ``keep_key(xref,
+    key)`` before an object's key is changed."""
     a = _Analysis(doc, pno)
     cover = a.find(target)
     if cover is None:
         return MoveOutcome("conflict", "the drawing is not on the page, or hides no text now")
     if cover.reason:
         return MoveOutcome("unsupported", cover.reason)
-    return MoveOutcome("ok", area=a.apply(cover, keep))
+    return MoveOutcome("ok", area=a.apply(cover, keep, keep_key))

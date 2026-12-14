@@ -91,7 +91,7 @@ class EditRecord:
     layout: str
     allow_overflow: bool = False
     enabled: bool = True
-    kind: str = "text"  # "text" | "number"; "image" | "shape" for send_behind
+    kind: str = "text"  # "text" | "number"; "image" | "shape" | "line" | "annotation" for send_behind
     engine: str = "pdf_text"  # "pdf_text" | "raster" | "send_behind"
     raster: dict | None = None  # raster edits: line geometry, fitted parameters, origin (image pixels)
     preferred_font: str | None = None  # installed PostScript name selected for PDF text fallback
@@ -515,6 +515,8 @@ class EditSession:
             finally:
                 for x, data in saved.items():
                     self.doc.update_stream(x, data)
+                for (x, k), (kt, kv) in keys.items():
+                    self.doc.xref_set_key(x, k, "null" if kt == "null" else kv)
                 self.editor.invalidate(pno)
             out_dir.mkdir(parents=True, exist_ok=True)
             f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
@@ -647,6 +649,16 @@ class EditSession:
             raise SessionError("invalid_params", "target is not one that covers_at gave")
         return t
 
+    def covers_on(self, pno: int) -> list[dict]:
+        """Every drawing on the page that hides text (images, shapes and lines in
+        drawing order, then annotations), as ``covers_at`` gives them."""
+        if self.is_image:
+            return []
+        with self._open():
+            if not 0 <= pno < self.doc.page_count:
+                raise SessionError("invalid_params", f"page {pno} out of range")
+            return [self._cover_dict(pno, c) for c in self._covers(pno)]
+
     def covers_at(self, pno: int, x: float, y: float) -> list[dict]:
         """Drawings (an image, or an opaque shape) drawn after the text under
         user-space point (x, y) and hiding it, each with what ``send_behind``
@@ -669,8 +681,10 @@ class EditSession:
             if not 0 <= pno < self.doc.page_count:
                 raise SessionError("invalid_params", f"page {pno} out of range")
             saved: dict[int, bytes] = {}
+            keys: dict[tuple[int, str], tuple[str, str]] = {}
             try:
-                o = zorder.send_behind(self.doc, pno, t, keep=lambda x: saved.setdefault(x, self.doc.xref_stream(x)))
+                o = zorder.send_behind(self.doc, pno, t, keep=lambda x: saved.setdefault(x, self.doc.xref_stream(x)),
+                                       keep_key=lambda x, k: keys.setdefault((x, k), self.doc.xref_get_key(x, k)))
                 if o.status != "ok":
                     return {"status": o.status, "detail": o.detail}
                 area = (pymupdf.Rect(o.area) + (-2, -2, 2, 2)) & self.doc[pno].rect
@@ -678,6 +692,8 @@ class EditSession:
             finally:
                 for x, data in saved.items():
                     self.doc.update_stream(x, data)
+                for (x, k), (kt, kv) in keys.items():
+                    self.doc.xref_set_key(x, k, "null" if kt == "null" else kv)
                 self.editor.invalidate(pno)
             out_dir.mkdir(parents=True, exist_ok=True)
             f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
@@ -907,7 +923,8 @@ class EditSession:
         for r in self.records:
             if r.page != pno or not r.enabled or r.engine != "send_behind":
                 continue
-            o = zorder.send_behind(editor.doc, pno, r.target or {}, keep=lambda x: editor.keep_stream(pno, x))
+            o = zorder.send_behind(editor.doc, pno, r.target or {}, keep=lambda x: editor.keep_stream(pno, x),
+                                   keep_key=lambda x, k: editor.keep_key(pno, x, k))
             editor.invalidate(pno)
             statuses[r.id] = o.status
             if editor is self.editor:

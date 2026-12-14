@@ -10,6 +10,11 @@
     reglyph compare ORIGINAL OTHER [--json]
                   (where the two render differently; exit 0 = the same, 2 = differ, 1 = not comparable)
     reglyph info  IN.pdf     (kind, pages, signed, scanned = every page is a scan, scanned_pages)
+    reglyph covers IN.pdf [--page N ...] [--json]
+                  (what hides text: images, shapes, lines and annotations drawn over it)
+    reglyph send-behind IN.pdf -o OUT.pdf (--text "hidden" | --all) [--kind image|shape|line|annotation ...]
+                  [--page N ...] [--case-sensitive] [--dry-run] [--verify] [--no-xmp] [--project OUT.reglyph] [--json]
+                  (move what hides that text behind it, as the app's "Send behind text")
 
 ``edit --verify`` reads each written file back and fails (status 1) if
 anything changed outside the edited lines, or an edited PDF text is still
@@ -24,6 +29,14 @@ file, checks every match first, and writes the output only if at least one
 match can be replaced. Exit status: 0 = every match replaced, 2 = some (or
 all) matches were skipped or nothing matched, 1 = error. In a batch, a
 failed file does not stop the others; the status is the worst of them.
+
+``covers`` and ``send-behind`` look for drawings that hide text drawn before
+them. ``send-behind`` moves those whose hidden text contains ``--text`` (spaces
+ignored; case too, unless ``--case-sensitive``), or every one with ``--all``,
+narrowed by ``--kind`` and ``--page``; an annotation becomes part of the page
+and is hidden. Moving everything can also show text hidden on purpose, which
+is why one of the two must be given. Exit status as for ``edit``: 0 = every
+chosen drawing moved, 2 = some could not be moved or none was found.
 
 Glyphs missing from a subset font are filled from installed fonts when the
 app's font index exists (it is built by the app in the background); the CLI
@@ -298,6 +311,122 @@ def cmd_edit(args) -> int:
     return 1 if 1 in codes else (2 if 2 in codes else 0)
 
 
+def _cover_row(pno: int, c: dict) -> dict:
+    return {"page": pno + 1, "kind": c["kind"], "colour": c["colour"], "text": c["text"], "rect": c["rect"],
+            "movable": c["movable"], "reason": c["reason"], "notes": c["notes"]}
+
+
+def _what(row: dict) -> str:
+    colour = row.get("colour")
+    if row["kind"] in ("shape", "line") and colour:
+        return f"{row['kind']} (rgb {' '.join(f'{v:g}' for v in colour)})"
+    return row["kind"]
+
+
+def _covers(s, args) -> list[tuple[int, dict]]:
+    pages = _pages(args, s)
+    out = []
+    for pno in pages if pages is not None else range(s.doc.page_count):
+        out += [(pno, c) for c in s.covers_on(pno)]
+    return out
+
+
+def cmd_covers(args) -> int:
+    """List what hides text, page by page."""
+    with tempfile.TemporaryDirectory() as work:
+        s = _session(Path(args.input), args, Path(work))
+        if s.is_image:
+            s.close()
+            return _fail("covers works on PDF files")
+        rows = [_cover_row(pno, c) for pno, c in _covers(s, args)]
+        s.close()
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=1))
+    else:
+        for r in rows:
+            state = "movable" if r["movable"] else f"not movable: {r['reason']}"
+            print(f"p.{r['page']}\t{_what(r)}\t{state}\t{r['text']}")
+        print(f"{len(rows)} drawing{'s' if len(rows) != 1 else ''} hiding text", file=sys.stderr)
+    return 0
+
+
+def _hides(row_text: str, wanted: str, case_sensitive: bool) -> bool:
+    a, b = "".join(row_text.split()), "".join(wanted.split())
+    if not case_sensitive:
+        a, b = a.casefold(), b.casefold()
+    return bool(b) and b in a
+
+
+def cmd_send_behind(args) -> int:
+    """Move what hides the chosen text behind it, and write a new file."""
+    src = Path(args.input).resolve()
+    out = Path(args.output).resolve()
+    if out.is_dir():
+        out = out / src.name
+    if out == src:
+        return _fail("refusing to overwrite the original file; choose another output name")
+    report = {"input": str(src), "found": 0, "moved": 0, "skipped": 0, "output": None, "rows": [], "error": None}
+    with tempfile.TemporaryDirectory() as work:
+        s = _session(src, args, Path(work))
+        if s.is_image:
+            s.close()
+            return _fail("send-behind works on PDF files")
+        chosen = [(pno, c) for pno, c in _covers(s, args)
+                  if (not args.kind or c["kind"] in args.kind)
+                  and (args.all or _hides(c["text"], args.text, args.case_sensitive))]
+        for pno, c in chosen:
+            row = _cover_row(pno, c)
+            if not c["movable"]:
+                row.update(status="unsupported", detail=c["reason"])
+            elif args.dry_run:
+                row.update(status="ok", detail="")
+            else:
+                r, _ = s.send_behind(pno, c["target"])
+                row.update(status=r["status"], detail=r["detail"])
+            report["rows"].append(row)
+        ok = [r for r in report["rows"] if r["status"] == "ok"]
+        report.update(found=len(chosen), moved=0 if args.dry_run else len(ok), skipped=len(chosen) - len(ok))
+        if not chosen:
+            report["error"] = "nothing hides " + ("any text" if args.all else repr(args.text))
+        elif ok and not args.dry_run:
+            from .session.edit_session import SessionError
+
+            try:
+                report["output"] = s.save_as(out, xmp=not args.no_xmp)["path"]
+                if args.project:
+                    report["project"] = s.save_project(Path(args.project))
+                if args.verify:
+                    report["verify"] = s.verify_saved(Path(report["output"]))
+            except SessionError as e:
+                report["error"] = str(e)
+                s.close()
+                if args.json:
+                    print(json.dumps(report, ensure_ascii=False, indent=1))
+                return _fail(str(e))
+        s.close()
+    code = 0 if chosen and len(ok) == len(chosen) else 2
+    if report.get("verify") and not report["verify"]["ok"]:
+        report["error"] = (f"{Path(report['output']).name} was written but did not pass the check: "
+                           + _verify_summary(report["verify"]))
+        code = 1
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=1))
+        return code
+    for r in report["rows"]:
+        verb = ("would move" if args.dry_run else "moved") if r["status"] == "ok" else r["status"]
+        extra = f"  ({r['detail']})" if r["detail"] else ""
+        print(f"p.{r['page']}\t{verb}\t{_what(r)}\t{r['text']}{extra}")
+    if report.get("verify") and report["verify"]["ok"]:
+        print(f"checked: {_verify_summary(report['verify'])}", file=sys.stderr)
+    if report["error"]:
+        print(report["error"], file=sys.stderr)
+    if chosen:
+        verb = "would move" if args.dry_run else "moved"
+        print(f"{verb} {len(ok)} of {len(chosen)}" + (f"; wrote {report['output']}" if report["output"] else ""),
+              file=sys.stderr)
+    return code
+
+
 def cmd_compare(args) -> int:
     """List where two files render differently, page by page."""
     import pymupdf
@@ -394,6 +523,33 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("other")
     c.add_argument("--json", action="store_true", help="machine-readable output")
     c.set_defaults(func=cmd_compare)
+
+    pages = argparse.ArgumentParser(add_help=False)
+    pages.add_argument("--page", type=int, action="append", help="page number (1-based); repeatable")
+    pages.add_argument("--json", action="store_true", help="machine-readable output")
+    pages.add_argument("--no-font-index", action="store_true", help=argparse.SUPPRESS)
+    pages.add_argument("--rebuild-fonts", action="store_true", help=argparse.SUPPRESS)
+
+    cv = sub.add_parser("covers", parents=[pages], help="list the drawings that hide text")
+    cv.add_argument("input")
+    cv.set_defaults(func=cmd_covers)
+
+    sb = sub.add_parser("send-behind", parents=[pages],
+                        help="move what hides text behind it and write a new file")
+    sb.add_argument("input")
+    which = sb.add_mutually_exclusive_group(required=True)
+    which.add_argument("--text", help="move what hides this text (part of the hidden text is enough)")
+    which.add_argument("--all", action="store_true", help="move everything that hides text")
+    sb.add_argument("--kind", action="append", choices=["image", "shape", "line", "annotation"],
+                    help="only this kind of drawing; repeatable")
+    sb.add_argument("--case-sensitive", action="store_true")
+    sb.add_argument("-o", "--output", required=True, help="output file (or a folder: the input's name in it)")
+    sb.add_argument("--dry-run", action="store_true", help="list what would move, write nothing")
+    sb.add_argument("--no-xmp", action="store_true", help="do not record the edit in the output's XMP metadata")
+    sb.add_argument("--project", help="also save the moves as a .reglyph project")
+    sb.add_argument("--verify", action="store_true",
+                    help="read the written file back: fail if anything changed outside the moved drawings")
+    sb.set_defaults(func=cmd_send_behind)
 
     i = sub.add_parser("info", help="what kind of document this is")
     i.add_argument("input")
