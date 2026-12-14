@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.17
 
 - The packaged core ran the command line only for `find`, `edit` and `info`: `reglyph-core compare`, `covers` and `send-behind` started the app's JSON-RPC sidecar instead and exited without doing anything (from the development environment, `uv run reglyph …`, they worked). Both packaged entry points (macOS and Windows) now take the list of commands from the command line itself, a test runs every command through the macOS entry, and the build's smoke test runs `compare`, `covers` and `send-behind --verify` with the packaged core.
 
