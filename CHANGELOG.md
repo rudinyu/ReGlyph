@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.16
 
 - Text hidden under an image or an opaque shape drawn after it (a white box laid over an amount, a picture "in front of text" in Word) can be shown again: clicking it lists what hides it, with a preview, and "Send behind text" moves that drawing to just before the text, like Word's command of that name. Only the order of drawing changes: the text, the drawing and everything else stay as they were, a shape's outline moves with it, and the move is an edit like any other (undo, turn off, project files, the check after Save As). Drawings inside forms are handled too; what cannot be moved exactly (a clip that is not a rectangle, a form other pages also draw) is refused with the reason.
 - Thick lines drawn over text are found and moved the same way; dashed lines, and drawings that let what is below show through (transparency, a blend mode such as Multiply, a soft mask), are not taken as hiding text. A clip or transparency setting in force only where the drawing goes is accepted when it changes nothing about the drawing, and colours, line style and text spacing set there are put back to what the drawing had.
