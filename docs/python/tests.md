@@ -2779,6 +2779,16 @@ def add_gs(d, p)
 
 呼叫：`res`
 
+### `add_multiply`
+
+```python
+def add_multiply(d, p)
+```
+
+加一個混合模式為 Multiply 的 ExtGState。
+
+呼叫：`res`
+
 ### `add_oc`
 
 ```python
@@ -2960,6 +2970,118 @@ def test_send_behind_over_rpc(tmp_path)
 介面走的流程：點選被蓋住的字列出 cover、預覽、搬動、歷史紀錄。
 
 呼叫：`Client`
+
+### `annotated`
+
+```python
+def annotated(kind='square', *, rotate=0, clip=False)
+```
+
+金額被註解蓋住的頁面：方形、文字方塊、螢光筆、半透明、鎖定或隱藏的註解；可旋轉頁面，或像 Word 一樣把內容包在頁面裁切裡。
+
+### `_changed_outside`
+
+```python
+def _changed_outside(before, after, rects, dpi=96) -> int
+```
+
+在給定的框（MuPDF 頁面空間）之外改變的像素數；確定確實有改變。
+
+### `test_an_annotation_hiding_text_is_drawn_into_the_page_behind_it`
+
+```python
+def test_an_annotation_hiding_text_is_drawn_into_the_page_behind_it(kind)
+```
+
+蓋住文字的方形與文字方塊註解：列出種類、顏色與附註；搬動後註解仍在但被隱藏（先告知 `keep_key`），讀回的頁面除了露出的字以外完全相同，不再有 cover。
+
+呼叫：`annotated`、`render`、`zorder.find_covers`、`zorder.send_behind`、`_changed_outside`
+
+### `test_an_annotation_moves_on_a_turned_or_clipped_page`
+
+```python
+def test_an_annotation_moves_on_a_turned_or_clipped_page(setup)
+```
+
+旋轉的頁面與內容包在頁面裁切裡的頁面，註解也能移到文字後面，字露出來。
+
+呼叫：`annotated`、`zorder.find_covers`、`zorder.send_behind`、`text_pixels`
+
+#### `test_an_annotation_moves_on_a_turned_or_clipped_page.text_pixels`
+
+```python
+def text_pixels()
+```
+
+黑色或灰色的像素數（不算黃色填色與藍色邊框）。
+
+呼叫：`render`
+
+### `test_an_annotation_that_lets_the_text_show_hides_nothing`
+
+```python
+def test_an_annotation_that_lets_the_text_show_hides_nothing(kind)
+```
+
+螢光筆（Multiply）、半透明與隱藏的註解不算蓋住。
+
+呼叫：`zorder.find_covers`、`annotated`
+
+### `test_a_locked_annotation_is_listed_but_not_moved`
+
+```python
+def test_a_locked_annotation_is_listed_but_not_moved()
+```
+
+鎖定的註解會列出原因，不會被搬動。
+
+呼叫：`annotated`、`zorder.find_covers`、`zorder.send_behind`
+
+### `test_a_page_with_an_annotation_drawn_into_it_can_still_be_edited`
+
+```python
+def test_a_page_with_an_annotation_drawn_into_it_can_still_be_edited(tmp_path)
+```
+
+工作階段：文字方塊註解移到文字後面（預覽不留痕跡），之後頁面上的字仍能編輯（註解自己的字不算頁面文字）；存檔通過檢查，復原把註解的旗標還原，專案檔重播得到相同結果。
+
+呼叫：`EditSession`、`_visible_text`、`_user`、`EditSession.read_project`
+
+### `run_cli`
+
+```python
+def run_cli(*args)
+```
+
+以子行程執行命令列。
+
+### `three_covers`
+
+```python
+def three_covers(tmp_path)
+```
+
+白色色塊、粗黑線與註解各蓋住一行字的 PDF。
+
+### `test_cli_lists_what_hides_text`
+
+```python
+def test_cli_lists_what_hides_text(three_covers)
+```
+
+`covers` 依序列出色塊、線條與註解及被蓋住的字；頁碼超出範圍是錯誤。
+
+呼叫：`run_cli`
+
+### `test_cli_sends_the_chosen_drawings_behind_their_text`
+
+```python
+def test_cli_sends_the_chosen_drawings_behind_their_text(three_covers, tmp_path)
+```
+
+`send-behind`：依文字（忽略空白）搬一個並通過檢查；`--all --kind` 只搬指定種類；`--dry-run` 不寫檔；沒找到結束碼 2；不能覆寫原檔；`--text` 與 `--all` 必須擇一。
+
+呼叫：`run_cli`、`EditSession`
 
 ## core/tests/test_verify_saved.py
 

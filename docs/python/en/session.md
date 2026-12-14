@@ -473,13 +473,23 @@ Read a target back (a string or a dict); anything `covers_at` did not give is re
 
 Calls: `SessionError`
 
+#### `EditSession.covers_on`
+
+```python
+def covers_on(self, pno: int) -> list[dict]
+```
+
+Every drawing on the page that hides text (images, shapes and lines in drawing order, then annotations), as `covers_at` gives them.
+
+Calls: `self._open`, `SessionError`, `self._cover_dict`, `self._covers`
+
 #### `EditSession.covers_at`
 
 ```python
 def covers_at(self, pno: int, x: float, y: float) -> list[dict]
 ```
 
-The drawings (an image, or an opaque shape) drawn after the text under user-space point (x, y) and hiding it, each with what `send_behind` needs and, if it cannot be moved, why.
+The drawings (an image, an opaque shape or line, or an annotation) drawn after the text under user-space point (x, y) and hiding it, each with what `send_behind` needs and, if it cannot be moved, why.
 
 Calls: `self._open`, `SessionError`, `self._to_mu`, `self._covers`, `self._cover_dict`
 
@@ -489,7 +499,7 @@ Calls: `self._open`, `SessionError`, `self._to_mu`, `self._covers`, `self._cover
 def send_behind_preview(self, pno: int, target, scale: float, out_dir: Path) -> dict
 ```
 
-Render the area a send_behind edit would change, without keeping it.
+Render the area a send_behind edit would change, without keeping it (the streams and keys it changed are put back).
 
 Calls: `self._target`, `self._open`, `zorder.send_behind`, `self.editor.invalidate`, `self._rect_to_user`
 
@@ -539,7 +549,7 @@ def _apply_send_behind(self, editor: PdfEditor, pno: int) -> dict[str, str]
 
 Move the drawings of the page's send-behind edits, in order, after its text edits (a move adds no text operator, so text anchors stay valid); record the area each changed.
 
-Calls: `zorder.send_behind`, `editor.keep_stream`, `editor.invalidate`
+Calls: `zorder.send_behind`, `editor.keep_stream`, `editor.keep_key`, `editor.invalidate`
 
 #### `EditSession._chain`
 
