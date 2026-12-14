@@ -515,8 +515,6 @@ class EditSession:
             finally:
                 for x, data in saved.items():
                     self.doc.update_stream(x, data)
-                for (x, k), (kt, kv) in keys.items():
-                    self.doc.xref_set_key(x, k, "null" if kt == "null" else kv)
                 self.editor.invalidate(pno)
             out_dir.mkdir(parents=True, exist_ok=True)
             f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
