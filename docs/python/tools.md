@@ -23,7 +23,7 @@
 
 ## packaging/reglyph_core_main.py
 
-macOS 打包版 core 的進入點（由 `packaging/macos/reglyph-core.sh` 以內附的 CPython 啟動）：無參數是 JSON-RPC sidecar，帶 find／edit／info 是命令列工具。
+macOS 打包版 core 的進入點（由 `packaging/macos/reglyph-core.sh` 以內附的 CPython 啟動）：無參數是 JSON-RPC sidecar，帶 `cli.COMMANDS` 中的子命令（find／edit／compare／info／covers／send-behind）是命令列工具。
 
 原始碼：[packaging/reglyph_core_main.py](../../packaging/reglyph_core_main.py)
 
@@ -36,10 +36,10 @@ macOS 打包版 core 的進入點（由 `packaging/macos/reglyph-core.sh` 以內
 ### `tiny_pdf`
 
 ```python
-def tiny_pdf(path: Path) -> None
+def tiny_pdf(path: Path, content: bytes=b'BT /F1 24 Tf 72 720 Td (Invoice total 2026) Tj ET') -> None
 ```
 
-手寫一個最小 PDF。
+手寫一個最小 PDF（可指定內容串流）。
 
 ### `class Core`
 
@@ -131,7 +131,7 @@ def kill(pid: int) -> None
 def cli(exe: Path, env: dict, *args: str) -> str
 ```
 
-執行打包好的命令列，結束碼不是 0 就失敗；輸出以 UTF-8 讀回。
+執行打包好的命令列（不給輸入），結束碼不是 0，或啟動的是 sidecar 而不是命令，就失敗；輸出以 UTF-8 讀回。
 
 ## packaging/windows_cross/entry.py
 
@@ -159,9 +159,9 @@ def is_worker(args: list[str]) -> bool
 def run(args: list[str]) -> int
 ```
 
-執行 core 或 CLI；任何錯誤都印出並回傳碼（缺 VC++ 執行庫時提示下載）。
+第一個參數是 `cli.COMMANDS` 中的子命令就執行 CLI，否則執行 core；任何錯誤都印出並回傳碼（缺 VC++ 執行庫時提示下載）。
 
-呼叫：`server.main`
+呼叫：`cli.main`、`server.main`
 
 ## tools/bench.py
 

@@ -28,8 +28,7 @@ import zlib
 from pathlib import Path
 
 
-def tiny_pdf(path: Path) -> None:
-    content = b"BT /F1 24 Tf 72 720 Td (Invoice total 2026) Tj ET"
+def tiny_pdf(path: Path, content: bytes = b"BT /F1 24 Tf 72 720 Td (Invoice total 2026) Tj ET") -> None:
     objs = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -154,9 +153,13 @@ def kill(pid: int) -> None:
 
 
 def cli(exe: Path, env: dict, *args: str) -> str:
-    """The packaged command-line interface; its output must come back as UTF-8 text."""
-    r = subprocess.run([str(exe), *args], capture_output=True, env=env, timeout=TIMEOUT_S)
+    """The packaged command-line interface; its output must come back as UTF-8 text.
+    It must not start the JSON-RPC sidecar instead (which announces core.ready)."""
+    r = subprocess.run([str(exe), *args], capture_output=True, env=env, timeout=TIMEOUT_S,
+                       stdin=subprocess.DEVNULL)  # a sidecar started by mistake ends at once
     out, err = r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+    if "core.ready" in out:
+        raise SystemExit(f"smoke failed: reglyph {' '.join(args[:1])} started the sidecar, not the command")
     if r.returncode != 0:
         raise SystemExit(f"smoke failed: reglyph {' '.join(args[:1])} exited with {r.returncode}\n{err}")
     return out
@@ -256,10 +259,19 @@ def main() -> None:
         assert found_cli.startswith("p.1\t") and "2027" in found_cli, found_cli
         kind = json.loads(cli(exe, env, "info", str(edited)))
         assert kind["kind"] == "pdf" and kind["pages"] == 1, kind
+        same = json.loads(cli(exe, env, "compare", str(pdf), str(pdf), "--json"))
+        assert same["changed_pages"] == [] and not same["mismatch"], same
+        boxed = work / "遮住 smoke.pdf"  # an amount under a white box drawn after it
+        tiny_pdf(boxed, b"BT /F1 24 Tf 72 720 Td (Invoice total 2026) Tj ET 1 1 1 rg 60 710 300 40 re f")
+        covers = json.loads(cli(exe, env, "covers", str(boxed), "--json"))
+        assert [(c["kind"], c["movable"]) for c in covers] == [("shape", True)], covers
+        moved = json.loads(cli(exe, env, "send-behind", str(boxed), "--all", "-o", str(work / "露出.pdf"),
+                               "--verify", "--json"))
+        assert moved["moved"] == 1 and moved["verify"]["ok"], moved
 
         print(f"smoke ok: core {ready['params']['version']}, startup {startup * 1000:.0f} ms, "
               f"tile {tile['w']}x{tile['h']}, OCR {status['models']} on {status['providers'][0]}, "
-              f"{fonts['faces']} font faces; PDF edit, regex search, image edit, OCR, Save As and CLI under {work.name}")
+              f"{fonts['faces']} font faces; PDF edit, regex search, image edit, OCR, Save As and CLI (with send-behind) under {work.name}")
     finally:
         if core is not None and core.p.poll() is None:
             core.p.kill()
