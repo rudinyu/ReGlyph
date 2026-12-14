@@ -237,6 +237,14 @@ def parser() -> argparse.ArgumentParser
 
 呼叫：`cmd_find`、`cmd_edit`、`cmd_covers`、`cmd_send_behind`、`cmd_compare`、`cmd_info`
 
+### `_utf8_output`
+
+```python
+def _utf8_output() -> None
+```
+
+不論系統字碼頁為何都以 UTF-8 輸出：Windows 上輸出到管線或檔案時，否則會用系統字碼頁（cp1252、cp950…），報告裡的中文檔名或文字會讓命令中止。不是合法 UTF-8 的檔名（POSIX）照原本的位元組寫回。
+
 ### `main`
 
 ```python
@@ -245,7 +253,7 @@ def main(argv: list[str] | None=None) -> int
 
 解析命令列並執行對應的子命令。
 
-呼叫：`parser`
+呼叫：`_utf8_output`、`parser`
 
 ## core/src/reglyph_core/model.py
 

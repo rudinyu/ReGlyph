@@ -237,6 +237,14 @@ The command-line arguments: one subcommand for each of `COMMANDS` (the packaged 
 
 Calls: `cmd_find`, `cmd_edit`, `cmd_covers`, `cmd_send_behind`, `cmd_compare`, `cmd_info`
 
+### `_utf8_output`
+
+```python
+def _utf8_output() -> None
+```
+
+Write UTF-8, whatever the system's code page: on Windows, output to a pipe or a file is otherwise encoded in it (cp1252, cp950, …), and a Chinese file name or text in a report would stop the command. A name that is not valid UTF-8 (POSIX) is written back as the bytes it was.
+
 ### `main`
 
 ```python
@@ -245,7 +253,7 @@ def main(argv: list[str] | None=None) -> int
 
 Parse the command line and run the subcommand.
 
-Calls: `parser`
+Calls: `_utf8_output`, `parser`
 
 ## core/src/reglyph_core/model.py
 

@@ -3538,6 +3538,24 @@ def test_workers_are_not_handed_the_rpc_pipe()
 
 Workers do not get the RPC pipe.
 
+### `test_the_command_line_writes_utf8_under_a_western_code_page`
+
+```python
+def test_the_command_line_writes_utf8_under_a_western_code_page(tmp_path)
+```
+
+With a cp1252 system code page (Windows output to a pipe), the command line still writes the Chinese file names in its JSON reports and messages whole, as UTF-8: send-behind and edit.
+
+Calls: `cli`
+
+#### `test_the_command_line_writes_utf8_under_a_western_code_page.cli`
+
+```python
+def cli(*args)
+```
+
+Run the command line in a child process under cp1252; return the exit code and the output read back as UTF-8.
+
 ## core/tests/test_type1_fonts.py
 
 Type 1 editing, substitutes, font preference, size matching.
