@@ -10,6 +10,11 @@ interface Props {
 }
 
 /** Edit history: every edit can be turned off on its own (plan section 12). */
+/** History wording for a drawing sent behind text, by its kind. */
+const SENT_BEHIND = {
+  image: "sentBehindImage", shape: "sentBehindShape", line: "sentBehindLine", annotation: "sentBehindAnnotation",
+} as const;
+
 export function HistoryPanel({ history, onToggle, onUndo, onRedo, onGoTo }: Props) {
   return (
     <aside className="history" aria-label={t("history")}>
@@ -28,7 +33,7 @@ export function HistoryPanel({ history, onToggle, onUndo, onRedo, onGoTo }: Prop
             <button className="link" onClick={() => onGoTo(e.page)}>{t("pageN", { n: e.page + 1 })}</button>
             {e.engine === "send_behind" ? (
               <span className="change">
-                {t(e.kind === "image" ? "sentBehindImage" : "sentBehindShape")}
+                {t(SENT_BEHIND[e.kind as keyof typeof SENT_BEHIND] ?? "sentBehindShape")}
                 {e.colour && <span className="swatch" aria-hidden="true"
                   style={{ background: `rgb(${e.colour.map((v) => Math.round(v * 255)).join(", ")})` }} />}
                 {" · "}<q>{e.old_text}</q>

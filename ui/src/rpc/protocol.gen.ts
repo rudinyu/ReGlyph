@@ -97,8 +97,8 @@ export interface CoreStats {
 export interface Cover {
   /** names the drawing for edit.send_behind (opaque) */
   target: string;
-  kind: "image" | "shape";
-  /** a shape's fill colour, RGB 0..1 */
+  kind: "image" | "shape" | "line" | "annotation";
+  /** a shape's fill or a line's colour, RGB 0..1 */
   colour: number[] | null;
   /** PDF user space: what the drawing covers */
   rect: number[];
@@ -109,7 +109,7 @@ export interface Cover {
   movable: boolean;
   /** why it cannot be moved */
   reason: string;
-  /** what else moves: form, form_text, outline, tag, shared_form */
+  /** what else moves: form, form_text, outline, tag, shared_form, annotation */
   notes: string[];
 }
 
@@ -157,10 +157,10 @@ export interface EditInfo {
   layout: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box";
   allow_overflow: boolean;
   enabled: boolean;
-  kind: "text" | "number" | "image" | "shape";
+  kind: "text" | "number" | "image" | "shape" | "line" | "annotation";
   status: string;
   engine: "pdf_text" | "raster" | "send_behind";
-  /** send_behind of a shape: its fill colour, RGB 0..1 */
+  /** send_behind of a shape or line: its colour, RGB 0..1 */
   colour: number[] | null;
 }
 

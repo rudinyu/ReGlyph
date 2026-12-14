@@ -21,17 +21,22 @@ interface RowsProps {
 
 const NOTE_KEYS = {
   form: "coverNoteForm", form_text: "coverNoteFormText", outline: "coverNoteOutline", tag: "coverNoteTag",
-  shared_form: "coverNoteSharedForm",
+  shared_form: "coverNoteSharedForm", annotation: "coverNoteAnnotation",
 } as const;
 
-/** "white shape" / "image": what hides the text, in words and a swatch. */
+/** "white shape" / "line" / "image" / "annotation": what hides the text, in words and a swatch. */
 function what(c: Cover) {
   if (c.kind === "image") return <>{t("coverImage")}</>;
-  const [r, g, b] = (c.colour ?? [1, 1, 1]).map((v) => Math.round(v * 255));
-  return (
-    <><span className="swatch" style={{ background: `rgb(${r}, ${g}, ${b})` }} aria-hidden="true" />
-      {r > 245 && g > 245 && b > 245 ? t("coverWhiteShape") : t("coverShape")}</>
+  const swatch = (rgb: number[]) => (
+    <span className="swatch" style={{ background: `rgb(${rgb.join(", ")})` }} aria-hidden="true" />
   );
+  if (c.kind === "annotation") {
+    return <>{c.colour && swatch(c.colour.map((v) => Math.round(v * 255)))}{t("coverAnnotation")}</>;
+  }
+  const [r, g, b] = (c.colour ?? [1, 1, 1]).map((v) => Math.round(v * 255));
+  const words = c.kind === "line" ? t("coverLine")
+    : r > 245 && g > 245 && b > 245 ? t("coverWhiteShape") : t("coverShape");
+  return <>{swatch([r, g, b])}{words}</>;
 }
 
 /**
