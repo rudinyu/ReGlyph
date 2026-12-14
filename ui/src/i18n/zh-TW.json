@@ -162,5 +162,21 @@
  "fontStandIn": "在你取得之前，新打的字會改用「{font}」。這只是很像的字型，不保證是原字型。",
  "fontCopyName": "複製字型名稱",
  "fontCopied": "已複製",
- "fontNotEmbeddable": "本機這個字型的授權不允許嵌入 PDF。"
+ "fontNotEmbeddable": "本機這個字型的授權不允許嵌入 PDF。",
+ "coverTitle": "被蓋住的文字",
+ "coveredBy": "這段文字被蓋住了：",
+ "coverImage": "一張圖片",
+ "coverShape": "一個色塊",
+ "coverWhiteShape": "一個白色色塊",
+ "coverPreview": "預覽",
+ "sendBehind": "移到文字後面",
+ "coverCannot": "無法移到文字後面：{reason}",
+ "coverFailed": "沒有移動：{detail}",
+ "coverNoteForm": "它屬於一個較大的物件，整個物件會一起移到文字後面。",
+ "coverNoteFormText": "那個物件自己的文字也會一起移動，複製出來的文字順序會改變。",
+ "coverNoteOutline": "它的外框會一起移動。",
+ "coverNoteTag": "它的無障礙標記不會跟著移動。",
+ "coverNoteSharedForm": "這個物件在本頁畫了不只一次，每一處都會改變。",
+ "sentBehindImage": "圖片移到文字後面",
+ "sentBehindShape": "色塊移到文字後面"
 }

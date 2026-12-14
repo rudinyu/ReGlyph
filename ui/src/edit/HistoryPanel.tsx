@@ -26,7 +26,16 @@ export function HistoryPanel({ history, onToggle, onUndo, onRedo, onGoTo }: Prop
             <input type="checkbox" checked={e.enabled} aria-label={t("editEnabled")}
               onChange={(ev) => onToggle(e.id, ev.target.checked)} />
             <button className="link" onClick={() => onGoTo(e.page)}>{t("pageN", { n: e.page + 1 })}</button>
-            <span className="change"><del>{e.old_text}</del> → <ins>{e.new_text}</ins></span>
+            {e.engine === "send_behind" ? (
+              <span className="change">
+                {t(e.kind === "image" ? "sentBehindImage" : "sentBehindShape")}
+                {e.colour && <span className="swatch" aria-hidden="true"
+                  style={{ background: `rgb(${e.colour.map((v) => Math.round(v * 255)).join(", ")})` }} />}
+                {" · "}<q>{e.old_text}</q>
+              </span>
+            ) : (
+              <span className="change"><del>{e.old_text}</del> → <ins>{e.new_text}</ins></span>
+            )}
             {e.enabled && e.status !== "ok" && <span className="badge" title={e.status}>{t("statusConflictShort")}</span>}
             {e.allow_overflow && <span className="badge warn" title={t("allowOverflow")}>↔</span>}
           </li>

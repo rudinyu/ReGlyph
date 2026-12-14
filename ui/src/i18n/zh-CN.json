@@ -162,5 +162,21 @@
  "fontStandIn": "在你获取之前，新输入的字会改用“{font}”。这只是很像的字体，不保证是原字体。",
  "fontCopyName": "复制字体名称",
  "fontCopied": "已复制",
- "fontNotEmbeddable": "本机这个字体的授权不允许嵌入 PDF。"
+ "fontNotEmbeddable": "本机这个字体的授权不允许嵌入 PDF。",
+ "coverTitle": "被遮住的文字",
+ "coveredBy": "这段文字被遮住了：",
+ "coverImage": "一张图片",
+ "coverShape": "一个色块",
+ "coverWhiteShape": "一个白色色块",
+ "coverPreview": "预览",
+ "sendBehind": "移到文字后面",
+ "coverCannot": "无法移到文字后面：{reason}",
+ "coverFailed": "没有移动：{detail}",
+ "coverNoteForm": "它属于一个更大的对象，整个对象会一起移到文字后面。",
+ "coverNoteFormText": "那个对象自己的文字也会一起移动，复制出来的文字顺序会改变。",
+ "coverNoteOutline": "它的边框会一起移动。",
+ "coverNoteTag": "它的无障碍标记不会跟着移动。",
+ "coverNoteSharedForm": "这个对象在本页画了不止一次，每一处都会改变。",
+ "sentBehindImage": "图片移到文字后面",
+ "sentBehindShape": "色块移到文字后面"
 }
