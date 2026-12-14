@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- On Windows, the command line stopped with `UnicodeEncodeError` when its output went to a pipe or a file and held a character outside the system's code page, such as a Chinese file name in a `--json` report or in the "wrote …" message: Python writes such output in the code page (cp1252, cp950, …). The command line now always writes UTF-8, as the JSON-RPC core already did. Found by the Windows release check of 0.1.17, whose smoke test runs `send-behind --json` in a folder with a Chinese name.
+
 ## 0.1.17
 
 - The packaged core ran the command line only for `find`, `edit` and `info`: `reglyph-core compare`, `covers` and `send-behind` started the app's JSON-RPC sidecar instead and exited without doing anything (from the development environment, `uv run reglyph …`, they worked). Both packaged entry points (macOS and Windows) now take the list of commands from the command line itself, a test runs every command through the macOS entry, and the build's smoke test runs `compare`, `covers` and `send-behind --verify` with the packaged core.

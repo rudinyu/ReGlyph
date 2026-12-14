@@ -43,3 +43,34 @@ server.main()
     r = subprocess.run([sys.executable, "-c", script], input="請求\n".encode(), capture_output=True, timeout=60)
     assert r.returncode == 0, r.stderr.decode(errors="replace")
     assert r.stdout.decode("utf-8").split() == ["True", "0", "請求"]
+
+
+def test_the_command_line_writes_utf8_under_a_western_code_page(tmp_path):
+    """On Windows, output to a pipe is encoded in the system's code page unless
+    the command says otherwise: a Chinese file name in a report stopped it."""
+    import pymupdf
+
+    folder = tmp_path / "測試 資料夾"
+    folder.mkdir()
+    pdf = folder / "報價單.pdf"
+    d = pymupdf.open()
+    p = d.new_page()
+    p.insert_text((80, 120), "Total 2026", fontname="helv", fontsize=20)
+    p.draw_rect(pymupdf.Rect(70, 100, 300, 128), color=None, fill=(1, 1, 1))
+    d.save(pdf)
+    env = dict(os.environ, PYTHONIOENCODING="cp1252", PYTHONUTF8="0", REGLYPH_FONT_SCAN="0",
+               REGLYPH_CACHE_DIR=str(tmp_path / "cache"))
+
+    def cli(*args):
+        r = subprocess.run([sys.executable, "-m", "reglyph_core.cli", *args], env=env, capture_output=True,
+                           timeout=120, stdin=subprocess.DEVNULL)
+        return r.returncode, r.stdout.decode("utf-8"), r.stderr.decode("utf-8")
+
+    code, out, err = cli("send-behind", str(pdf), "--all", "-o", str(folder / "露出.pdf"), "--json")
+    assert code == 0, err
+    assert json.loads(out)["output"].endswith("露出.pdf")
+    code, out, err = cli("send-behind", str(pdf), "--all", "-o", str(folder / "露出2.pdf"))
+    assert code == 0 and "露出2.pdf" in err, err  # the summary names the written file
+    code, out, err = cli("edit", str(pdf), "--find", "2026", "--replace", "2027", "-o", str(folder / "改.pdf"),
+                         "--no-font-index", "--json")
+    assert code in (0, 2) and "改.pdf" in out, err

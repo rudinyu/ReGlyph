@@ -3538,6 +3538,24 @@ def test_workers_are_not_handed_the_rpc_pipe()
 
 worker 拿不到 RPC 管線。
 
+### `test_the_command_line_writes_utf8_under_a_western_code_page`
+
+```python
+def test_the_command_line_writes_utf8_under_a_western_code_page(tmp_path)
+```
+
+系統字碼頁是 cp1252 時（Windows 輸出到管線的情況），命令列的 JSON 報告與訊息裡的中文檔名仍以 UTF-8 完整輸出：send-behind 與 edit。
+
+呼叫：`cli`
+
+#### `test_the_command_line_writes_utf8_under_a_western_code_page.cli`
+
+```python
+def cli(*args)
+```
+
+在 cp1252 下以子行程執行命令列，回傳結束碼與以 UTF-8 讀回的輸出。
+
 ## core/tests/test_type1_fonts.py
 
 Type 1 字型編輯、替代字型、字型偏好、尺寸匹配。

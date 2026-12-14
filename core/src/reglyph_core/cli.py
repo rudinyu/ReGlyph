@@ -563,7 +563,18 @@ def parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _utf8_output() -> None:
+    """Write UTF-8, whatever the system's code page. On Windows, output that goes
+    to a pipe or a file is otherwise encoded in it (cp1252, cp950, ...), and a
+    Chinese file name or text in a report would stop the command. A name that
+    is not valid UTF-8 (POSIX) is written back as the bytes it was."""
+    for stream, errors in ((sys.stdout, "surrogateescape"), (sys.stderr, "backslashreplace")):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors=errors)
+
+
 def main(argv: list[str] | None = None) -> int:
+    _utf8_output()
     args = parser().parse_args(argv)
     return args.func(args)
 
