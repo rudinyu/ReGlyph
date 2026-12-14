@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.18
 
 - On Windows, the command line stopped with `UnicodeEncodeError` when its output went to a pipe or a file and held a character outside the system's code page, such as a Chinese file name in a `--json` report or in the "wrote …" message: Python writes such output in the code page (cp1252, cp950, …). The command line now always writes UTF-8, as the JSON-RPC core already did. Found by the Windows release check of 0.1.17, whose smoke test runs `send-behind --json` in a folder with a Chinese name.
 
