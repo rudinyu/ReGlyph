@@ -5,6 +5,7 @@
 - [`core/tests/__init__.py`](#coretests__init__py)
 - [`core/tests/conftest.py`](#coretestsconftestpy)
 - [`core/tests/dotmatrix.py`](#coretestsdotmatrixpy)
+- [`core/tests/test_cjk_cmaps.py`](#coreteststest_cjk_cmapspy)
 - [`core/tests/test_cli_entry.py`](#coreteststest_cli_entrypy)
 - [`core/tests/test_content_stream.py`](#coreteststest_content_streampy)
 - [`core/tests/test_dot_matrix.py`](#coreteststest_dot_matrixpy)
@@ -114,6 +115,88 @@ def tight_page(lines, spacing: float=44.0, tilt_deg: float=0.0, size: float=34.0
 行距緊、可略歪的版本。
 
 呼叫：`dot_text`
+
+## core/tests/test_cjk_cmaps.py
+
+中日韓文字不在「Identity-H、ToUnicode 正常」的 CID 字型時，尋找與編輯仍須照 MuPDF 畫出的樣子讀：PyMuPDF `insert_font` 寫入 OpenType/CFF（思源黑體）時 ToUnicode 的非 BMP 字元是 5 位十六進位；PyMuPDF 內建中日韓字型（`china-t`）用預先定義的 UniCNS-UTF16-H 且沒有字型程式；Acrobat／InDesign 用 90ms-RKSJ-H、ETen-B5-H 等預先定義 CMap（1、2 位元組字碼），`/DescendantFonts` 為獨立的陣列物件。
+
+原始碼：[core/tests/test_cjk_cmaps.py](../../core/tests/test_cjk_cmaps.py)
+
+### `_font_xref`
+
+```python
+def _font_xref(doc: pymupdf.Document) -> tuple[int, str]
+```
+
+第一頁第一個字型的 xref 與資源名。
+
+### `_session`
+
+```python
+def _session(path: Path, tmp_path: Path) -> EditSession
+```
+
+開編輯工作階段。
+
+呼叫：`edit_session.EditSession`
+
+### `test_tounicode_code_points_outside_the_bmp_are_read`
+
+```python
+def test_tounicode_code_points_outside_the_bmp_are_read()
+```
+
+5 位碼位與代理對都讀成同一字元，bfrange 依碼位遞增；損壞的單一項目只跳過該項。
+
+呼叫：`font_codec.parse_tounicode`
+
+### `test_pymupdf_opentype_cff_font_is_found_and_edited`
+
+```python
+def test_pymupdf_opentype_cff_font_is_found_and_edited(tmp_path)
+```
+
+PyMuPDF 以思源黑體 OTF 寫入的文字找得到，且用字型本身的字形改得動。
+
+呼叫：`_session`
+
+### `test_builtin_cjk_font_without_a_program_is_found`
+
+```python
+def test_builtin_cjk_font_without_a_program_is_found(tmp_path)
+```
+
+`china-t`（UniCNS-UTF16-H、無字型程式）：找得到；代理對是一個 4 位元組字碼；CMap 沒對應的字碼不算字形；沒有字型索引時編輯以缺字拒絕並說明。
+
+呼叫：`_font_xref`、`font_codec.load_codec`、`editor.PdfEditor`、`_session`
+
+### `_cid_truetype_pdf`
+
+```python
+def _cid_truetype_pdf(path: Path, cmap: str, encode, text: str, spare: str, indirect_descendants: bool = False) -> Path
+```
+
+造一個用預先定義 CMap 的 Type0 字型，底下是嵌入的 TrueType CIDFont（TW-Sung，Adobe-CNS1）：`/CIDToGIDMap` 把 MuPDF 由 CMap 讀出的 CNS1 CID 對到字形，`/W` 給真實寬度，沒有 /ToUnicode。
+
+### `test_predefined_cmap_with_embedded_program_is_found_and_edited`
+
+```python
+def test_predefined_cmap_with_embedded_program_is_found_and_edited(cmap, tmp_path)
+```
+
+UniCNS-UCS2-H 與 ETen-B5-H（混合 1、2 位元組）：字碼切分與寫回一致、寬度依 CID 從獨立的 `/DescendantFonts` 陣列讀到、未用到的字找得到字碼；尋找與編輯（含中文）都用字型本身的字形，後面的「元」不移動。
+
+呼叫：`_cid_truetype_pdf`、`font_codec.load_codec`、`_session`
+
+### `test_word_spacing_follows_single_byte_spaces`
+
+```python
+def test_word_spacing_follows_single_byte_spaces(tmp_path)
+```
+
+ETen-B5-H 的單一位元組空白套用字距（Tw）：在它之前的編輯不讓後面的文字移位。
+
+呼叫：`_cid_truetype_pdf`、`editor.PdfEditor`、`editor.Anchor`
 
 ## core/tests/test_cli_entry.py
 

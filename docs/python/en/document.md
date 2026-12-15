@@ -444,9 +444,9 @@ Calls: `adv`
 def _fill_widths(self, codec: FontCodec, fill: dict[int, float]) -> None
 ```
 
-Give glyphs whose declared PDF width is 0 or missing their real width from the font program, and reset MuPDF's font cache.
+Give glyphs whose declared PDF width is 0 or missing their real width from the font program, and reset MuPDF's font cache. A Type0 font's `/W` entries are written by CID.
 
-Calls: `_fmt_num`, `self.invalidate`
+Calls: `_fmt_num`, `font_codec.descendant_font`, `self.invalidate`
 
 #### `PdfEditor._free_space`
 
@@ -532,7 +532,7 @@ Save a copy under the lock.
 
 ## core/src/reglyph_core/document/pdf/font_codec.py
 
-Per-font encoding helpers: bytes ↔ codes ↔ Unicode, glyph presence, widths. Supports simple TrueType, Type0 Identity, Type1 with embedded CFF, and non-embedded standard Latin fonts; everything else is refused.
+Per-font encoding helpers: bytes ↔ codes ↔ Unicode, glyph presence, widths. Supports simple TrueType, Type0 Identity, Type0 with any other CMap MuPDF knows (the predefined CJK CMaps such as UniCNS-UTF16-H, 90ms-RKSJ-H and ETen-B5-H, and embedded CMaps; with or without an embedded program), Type1 with embedded CFF, and non-embedded standard Latin fonts; everything else is refused.
 
 Source: [core/src/reglyph_core/document/pdf/font_codec.py](../../../core/src/reglyph_core/document/pdf/font_codec.py)
 
@@ -562,23 +562,69 @@ Parse a CIDFont `/W` width array, tolerating damage and limiting range sizes.
 def parse_tounicode(data: bytes) -> dict[int, str]
 ```
 
-Parse a ToUnicode CMap (bfchar, bfrange).
+Parse a ToUnicode CMap (bfchar, bfrange). A damaged entry is skipped on its own; it does not make the whole font unreadable.
 
-Calls: `u`
+Calls: `_utf16`
 
-#### `parse_tounicode.u`
+### `_utf16`
 
 ```python
-def u(hexstr: bytes) -> str
+def _utf16(hexstr: bytes) -> str | None
 ```
 
-Hex to UTF-16BE text.
+A ToUnicode destination (UTF-16BE in hex) as text. PyMuPDF writes characters outside the BMP as their code point in five or six digits (`<1f10b>`) instead of a surrogate pair; those are read as code points. None when it is neither.
+
+### `class _CMap`
+
+A Type0 font's CMap as MuPDF reads it: how a string splits into codes, and the CID of each code. Using MuPDF's own CMap (built in for the predefined CJK CMaps, parsed from the stream for an embedded one) keeps the codes in step with the glyphs MuPDF draws.
+
+#### `_CMap.load`
+
+```python
+def load(cls, doc: pymupdf.Document, t: str, v: str) -> _CMap
+```
+
+Load the CMap named by `/Encoding` (predefined) or referenced by it (embedded stream).
+
+#### `_CMap.split`
+
+```python
+def split(self, raw: bytes) -> list[tuple[int, int]]
+```
+
+Each code of a string with its length in bytes, split by MuPDF's `pdf_decode_cmap` along the codespace (1 to 4 bytes, mixed lengths too).
+
+#### `_CMap.encode`
+
+```python
+def encode(self, code: int) -> bytes
+```
+
+The bytes of one code: the shortest that the CMap reads back as the same code.
+
+Calls: `self.split`
+
+#### `_CMap.cid`
+
+```python
+def cid(self, code: int) -> int | None
+```
+
+The CID of a code; None when the CMap maps it nowhere.
+
+#### `_CMap.unicode_encoding`
+
+```python
+def unicode_encoding(self) -> str | None
+```
+
+The Unicode form the codes of a Uni… CMap are in (UCS2 / UTF16 / UTF32 / UTF8).
 
 ### `class FontCodec`
 
 Encoding and glyph information of one font.
 
-Fields: `xref`, `resource`, `base_font`, `subtype`, `code_len`, `to_unicode`, `widths`, `default_width`, `_glyphs`, `_order`, `_is_cid_cff`, `_cmaps`, `_cid_to_gid`, `_enc_unicode`, `_symbolic`, `_hmtx`, `_upem`, `_names`, `_matrix`, `first_char`, `last_char`, `program_kind`
+Fields: `xref`, `resource`, `base_font`, `subtype`, `code_len`, `to_unicode`, `widths` (keyed by code in simple fonts, by CID in Type0 fonts), `default_width`, `_glyphs`, `_order`, `_is_cid_cff`, `_cmaps`, `_cid_to_gid`, `_enc_unicode`, `_symbolic`, `_hmtx`, `_upem`, `_names`, `_matrix`, `first_char`, `last_char`, `program_kind`, `_cmap` (a CMap other than Identity), `_cid_unicode` (Adobe-<ordering>-UCS2, CID → Unicode)
 
 #### `FontCodec.codes`
 
@@ -586,7 +632,7 @@ Fields: `xref`, `resource`, `base_font`, `subtype`, `code_len`, `to_unicode`, `w
 def codes(self, raw: bytes) -> list[int]
 ```
 
-Split bytes into codes.
+Split bytes into codes. A CMap other than Identity is split by `_CMap.split`; a code the CMap maps to no CID is neither drawn nor advanced by MuPDF, so it is no glyph.
 
 #### `FontCodec.encode`
 
@@ -602,7 +648,43 @@ Codes to bytes.
 def width(self, code: int) -> float
 ```
 
-Width of a code.
+Width of a code (1/1000 em): a Type0 font's code is turned into its CID before `/W` is read.
+
+Calls: `self.cid`
+
+#### `FontCodec.cid`
+
+```python
+def cid(self, code: int) -> int | None
+```
+
+The CID a Type0 font's code selects (the code itself with Identity); the code itself for simple fonts; None when the CMap maps it nowhere.
+
+#### `FontCodec.is_word_space`
+
+```python
+def is_word_space(self, code: int) -> bool
+```
+
+Word spacing (Tw) applies to the single-byte code 32 only (PDF 32000 9.3.3), in CMaps with mixed code lengths (such as ETen-B5-H) too.
+
+#### `FontCodec.char_of`
+
+```python
+def char_of(self, code: int) -> str | None
+```
+
+The text a code stands for: /ToUnicode (or a simple font's /Encoding), else what the CMap says: the Uni… CMaps are in Unicode, the others go from CID through Adobe-<ordering>-UCS2.
+
+#### `FontCodec._cmap_codes`
+
+```python
+def _cmap_codes(self, ch: str) -> list[int]
+```
+
+Codes of a CMap font that stand for `ch`: guessed from the usual encodings (UTF-16, Shift-JIS, Big5, GBK, UHC, …); each guess must be a whole code of the CMap, select a real CID and read back as `ch`.
+
+Calls: `self.char_of`
 
 #### `FontCodec.code_for`
 
@@ -610,9 +692,9 @@ Width of a code.
 def code_for(self, ch: str) -> int | None
 ```
 
-Find a code for a character that really has an outline in the embedded font.
+Find a code for a character that really has an outline in the embedded font. Candidates come from ToUnicode and, for CMap fonts, from `_cmap_codes`.
 
-Calls: `self.glyph_has_outline`
+Calls: `self._cmap_codes`, `self.glyph_has_outline`
 
 #### `FontCodec._glyph_name`
 
@@ -620,7 +702,9 @@ Calls: `self.glyph_has_outline`
 def _glyph_name(self, code: int) -> str | None
 ```
 
-Map a code to a glyph name by font type (CMap, CIDToGIDMap, differences, …).
+Map a code to a glyph name by font type (CMap, CIDToGIDMap, differences, …). A Type0 font's code is first turned into its CID.
+
+Calls: `self.cid`
 
 #### `FontCodec.program_width`
 
@@ -640,7 +724,7 @@ def width_is_missing(self, code: int) -> bool
 
 Whether the PDF gives no real width for the glyph (common from Word).
 
-Calls: `self.program_width`
+Calls: `self.program_width`, `self.cid`
 
 #### `FontCodec.outline`
 
@@ -716,15 +800,23 @@ Build a Type1 codec (embedded CFF or standard font), combining built-in encoding
 
 Calls: `_simple_widths`, `FontCodec`, `_attach_program`, `UnsupportedFont`, `_encoding_entry`, `_base_chars`
 
+### `descendant_font`
+
+```python
+def descendant_font(doc: pymupdf.Document, xref: int) -> int | None
+```
+
+The xref of a Type0 font's CIDFont. `/DescendantFonts` is an array, written in the font (`[33 0 R]`) or as an object of its own (`34 0 R`, as Acrobat does); the reference must not be taken for the font itself, or `/W` is not found and every glyph gets the default width.
+
 ### `load_codec`
 
 ```python
 def load_codec(doc: pymupdf.Document, xref: int, resource: str) -> FontCodec
 ```
 
-Build a `FontCodec` by font subtype (Type0, Type1, TrueType) and attach the embedded program; raise if unsupported.
+Build a `FontCodec` by font subtype (Type0, Type1, TrueType) and attach the embedded program; raise if unsupported. A Type0 `/Encoding` other than Identity loads its CMap (`_CMap`) and is refused only when that cannot be read.
 
-Calls: `parse_tounicode`, `UnsupportedFont`, `_resolve`, `_parse_w_array`, `FontCodec`, `_load_type1`, `_simple_widths`, `_simple_encoding`, `_attach_program`
+Calls: `parse_tounicode`, `_CMap.load`, `UnsupportedFont`, `descendant_font`, `_resolve`, `_parse_w_array`, `FontCodec`, `_load_type1`, `_simple_widths`, `_simple_encoding`, `_attach_program`
 
 ## core/src/reglyph_core/document/pdf/mupdf_backend.py
 

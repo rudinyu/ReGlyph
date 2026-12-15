@@ -27,7 +27,7 @@ import pymupdf
 
 from ...fonts.shape import SizeMatch, class_from_strokes, is_full_width, match_size, reference_kind
 from .content_stream import TextOp, encode_string_token, text_ops
-from .font_codec import FontCodec, UnsupportedFont, load_codec
+from .font_codec import FontCodec, UnsupportedFont, descendant_font, load_codec
 
 SUBSET_TAG = re.compile(r"^[A-Z]{6}\+")
 MAX_REFERENCE_GLYPHS = 80  # of the original font, for matching a substitute to it
@@ -244,7 +244,7 @@ class PdfEditor:
         for op, codes in per_op:
             codec = self.codec_for(pno, op)
             for code in codes:
-                u = codec.to_unicode.get(code)
+                u = codec.char_of(code)
                 ch = flat[k][2][0]
                 if u is not None and len(u) == 1 and ch >= 0:
                     if u != chr(ch):
@@ -471,7 +471,7 @@ class PdfEditor:
             def adv(code: int) -> float:  # TJ units (1/1000 of the font size, before Tz)
                 w = fill.get(code) or codec.width(code)
                 w += st.char_spacing * 1000 / st.size
-                if codec.code_len == 1 and code == 32:
+                if codec.is_word_space(code):
                     w += st.word_spacing * 1000 / st.size
                 return w
 
@@ -576,20 +576,21 @@ class PdfEditor:
             else:
                 doc.xref_set_key(xref, "Widths", arr)
         else:  # Type0: add "cid [w]" entries to the descendant's /W
-            m = re.search(r"(\d+) 0 R", doc.xref_get_key(xref, "DescendantFonts")[1])
-            if not m:
+            dx = descendant_font(doc, xref)
+            if dx is None:
                 return
-            dx = int(m.group(1))
             t, v = doc.xref_get_key(dx, "W")
             target = int(v.split()[0]) if t == "xref" else None
             body = (doc.xref_object(target) if target else (v if t == "array" else "[]")).strip()[1:-1]
-            body += "".join(f" {c} [{round(w)}]" for c, w in sorted(fill.items()))
+            by_cid = {cid: w for c, w in fill.items() if (cid := codec.cid(c)) is not None}
+            body += "".join(f" {c} [{round(w)}]" for c, w in sorted(by_cid.items()))
             if target:
                 doc.update_object(target, f"[{body.strip()}]")
             else:
                 doc.xref_set_key(dx, "W", f"[{body.strip()}]")
         for c, w in fill.items():
-            codec.widths[c] = float(round(w))
+            if (key := codec.cid(c)) is not None:  # widths are keyed by CID in a Type0 font
+                codec.widths[key] = float(round(w))
         # MuPDF caches loaded fonts (with their widths) in its global store: drop
         # it, or the page would still render the old 0 width (overlapping glyphs)
         # until the file is reopened, while the saved file is right

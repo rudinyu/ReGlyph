@@ -444,9 +444,9 @@ def upto_dot(codes, text, width=None)
 def _fill_widths(self, codec: FontCodec, fill: dict[int, float]) -> None
 ```
 
-對 PDF 宣告寬度為 0 或缺漏的字形補上字型程式中的真實寬度，並清 MuPDF 字型快取。
+對 PDF 宣告寬度為 0 或缺漏的字形補上字型程式中的真實寬度，並清 MuPDF 字型快取。Type0 字型的 `/W` 以 CID 寫入。
 
-呼叫：`_fmt_num`、`self.invalidate`
+呼叫：`_fmt_num`、`font_codec.descendant_font`、`self.invalidate`
 
 #### `PdfEditor._free_space`
 
@@ -532,7 +532,7 @@ def save_copy(self, path: Path, **kw) -> None
 
 ## core/src/reglyph_core/document/pdf/font_codec.py
 
-每個字型的編碼輔助：位元組↔字碼↔Unicode、字形是否存在、寬度。支援簡單 TrueType、Type0 Identity、嵌入 CFF 的 Type1、未嵌入的標準拉丁字型；其他一律拒絕。
+每個字型的編碼輔助：位元組↔字碼↔Unicode、字形是否存在、寬度。支援簡單 TrueType、Type0 Identity、MuPDF 認得的其他 CMap 的 Type0（預先定義的中日韓 CMap，如 UniCNS-UTF16-H、90ms-RKSJ-H、ETen-B5-H，以及嵌入的 CMap；字型程式嵌入與否皆可）、嵌入 CFF 的 Type1、未嵌入的標準拉丁字型；其他一律拒絕。
 
 原始碼：[core/src/reglyph_core/document/pdf/font_codec.py](../../core/src/reglyph_core/document/pdf/font_codec.py)
 
@@ -562,23 +562,69 @@ def _parse_w_array(text: str) -> dict[int, float]
 def parse_tounicode(data: bytes) -> dict[int, str]
 ```
 
-解析 ToUnicode CMap（bfchar、bfrange）。
+解析 ToUnicode CMap（bfchar、bfrange）。損壞的單一項目只跳過該項，不會讓整個字型無法讀取。
 
-呼叫：`u`
+呼叫：`_utf16`
 
-#### `parse_tounicode.u`
+### `_utf16`
 
 ```python
-def u(hexstr: bytes) -> str
+def _utf16(hexstr: bytes) -> str | None
 ```
 
-十六進位轉 UTF-16BE 文字。
+ToUnicode 的目的字串（十六進位 UTF-16BE）轉文字。PyMuPDF 把 BMP 以外的字元寫成 5～6 位的碼位（如 `<1f10b>`）而不是代理對，這種寫法當碼位讀；兩者都不是則回傳 None。
+
+### `class _CMap`
+
+MuPDF 讀到的 Type0 字型 CMap：字串怎麼切成字碼、每個字碼的 CID。用 MuPDF 自己的 CMap（預先定義的中日韓 CMap 內建於 MuPDF，嵌入的 CMap 從串流解析），字碼就和 MuPDF 畫出的字形一致。
+
+#### `_CMap.load`
+
+```python
+def load(cls, doc: pymupdf.Document, t: str, v: str) -> _CMap
+```
+
+依 `/Encoding` 的名稱（預先定義）或串流參照（嵌入）載入 CMap。
+
+#### `_CMap.split`
+
+```python
+def split(self, raw: bytes) -> list[tuple[int, int]]
+```
+
+字串中每個字碼與其位元組數，用 MuPDF 的 `pdf_decode_cmap` 依 codespace 切開（1～4 位元組、混合長度皆可）。
+
+#### `_CMap.encode`
+
+```python
+def encode(self, code: int) -> bytes
+```
+
+一個字碼的位元組：CMap 讀回仍是同一字碼的最短寫法。
+
+呼叫：`self.split`
+
+#### `_CMap.cid`
+
+```python
+def cid(self, code: int) -> int | None
+```
+
+字碼對應的 CID；CMap 沒有對應則為 None。
+
+#### `_CMap.unicode_encoding`
+
+```python
+def unicode_encoding(self) -> str | None
+```
+
+Uni… CMap 的字碼所用的 Unicode 形式（UCS2／UTF16／UTF32／UTF8）。
 
 ### `class FontCodec`
 
 一個字型的編碼與字形資訊。
 
-欄位：`xref`、`resource`、`base_font`、`subtype`、`code_len`、`to_unicode`、`widths`、`default_width`、`_glyphs`、`_order`、`_is_cid_cff`、`_cmaps`、`_cid_to_gid`、`_enc_unicode`、`_symbolic`、`_hmtx`、`_upem`、`_names`、`_matrix`、`first_char`、`last_char`、`program_kind`
+欄位：`xref`、`resource`、`base_font`、`subtype`、`code_len`、`to_unicode`、`widths`（簡單字型以字碼、Type0 以 CID 為鍵）、`default_width`、`_glyphs`、`_order`、`_is_cid_cff`、`_cmaps`、`_cid_to_gid`、`_enc_unicode`、`_symbolic`、`_hmtx`、`_upem`、`_names`、`_matrix`、`first_char`、`last_char`、`program_kind`、`_cmap`（非 Identity 的 CMap）、`_cid_unicode`（Adobe-<ordering>-UCS2，CID→Unicode）
 
 #### `FontCodec.codes`
 
@@ -586,7 +632,7 @@ def u(hexstr: bytes) -> str
 def codes(self, raw: bytes) -> list[int]
 ```
 
-位元組切成字碼。
+位元組切成字碼。非 Identity 的 CMap 由 `_CMap.split` 切；CMap 對應不到 CID 的字碼 MuPDF 不畫也不前進，因此不算字形。
 
 #### `FontCodec.encode`
 
@@ -602,7 +648,43 @@ def encode(self, codes: list[int]) -> bytes
 def width(self, code: int) -> float
 ```
 
-字碼寬度。
+字碼寬度（1/1000 em）：Type0 字型先換成 CID 再查 `/W`。
+
+呼叫：`self.cid`
+
+#### `FontCodec.cid`
+
+```python
+def cid(self, code: int) -> int | None
+```
+
+Type0 字型的字碼所選的 CID（Identity 時即字碼本身）；簡單字型回傳字碼本身；CMap 對應不到則為 None。
+
+#### `FontCodec.is_word_space`
+
+```python
+def is_word_space(self, code: int) -> bool
+```
+
+字距（Tw）只作用於單一位元組的字碼 32（PDF 32000 9.3.3）；混合長度的 CMap（如 ETen-B5-H）也適用。
+
+#### `FontCodec.char_of`
+
+```python
+def char_of(self, code: int) -> str | None
+```
+
+字碼代表的文字：先看 /ToUnicode（或簡單字型的 /Encoding），否則依 CMap：Uni… CMap 本身就是 Unicode，其他經 Adobe-<ordering>-UCS2 由 CID 轉換。
+
+#### `FontCodec._cmap_codes`
+
+```python
+def _cmap_codes(self, ch: str) -> list[int]
+```
+
+CMap 字型中代表 `ch` 的字碼：依常見編碼（UTF-16、Shift-JIS、Big5、GBK、UHC 等）猜，每個猜測都須是 CMap 的完整字碼、對應到真的 CID，且讀回正是 `ch`。
+
+呼叫：`self.char_of`
 
 #### `FontCodec.code_for`
 
@@ -610,9 +692,9 @@ def width(self, code: int) -> float
 def code_for(self, ch: str) -> int | None
 ```
 
-找出對應某字元且嵌入字型中確實有輪廓的字碼。
+找出對應某字元且嵌入字型中確實有輪廓的字碼。候選字碼來自 ToUnicode，CMap 字型再加上 `_cmap_codes`。
 
-呼叫：`self.glyph_has_outline`
+呼叫：`self._cmap_codes`、`self.glyph_has_outline`
 
 #### `FontCodec._glyph_name`
 
@@ -620,7 +702,9 @@ def code_for(self, ch: str) -> int | None
 def _glyph_name(self, code: int) -> str | None
 ```
 
-依字型類型把字碼對應到字形名稱（CMap、CIDToGIDMap、差異編碼等）。
+依字型類型把字碼對應到字形名稱（CMap、CIDToGIDMap、差異編碼等）。Type0 字型先由字碼換成 CID。
+
+呼叫：`self.cid`
 
 #### `FontCodec.program_width`
 
@@ -640,7 +724,7 @@ def width_is_missing(self, code: int) -> bool
 
 判斷 PDF 是否沒給該字形真實寬度（Word 常見）。
 
-呼叫：`self.program_width`
+呼叫：`self.program_width`、`self.cid`
 
 #### `FontCodec.outline`
 
@@ -716,15 +800,23 @@ def _load_type1(doc: pymupdf.Document, xref: int, resource: str, base: str, tu: 
 
 呼叫：`_simple_widths`、`FontCodec`、`_attach_program`、`UnsupportedFont`、`_encoding_entry`、`_base_chars`
 
+### `descendant_font`
+
+```python
+def descendant_font(doc: pymupdf.Document, xref: int) -> int | None
+```
+
+Type0 字型的 CIDFont xref。`/DescendantFonts` 是陣列，可直接寫在字型裡（`[33 0 R]`），也可以是獨立物件（`34 0 R`，Acrobat 的寫法）；後者不能把參照本身當成字型，否則讀不到 `/W`，每個字都變成預設寬度。
+
 ### `load_codec`
 
 ```python
 def load_codec(doc: pymupdf.Document, xref: int, resource: str) -> FontCodec
 ```
 
-依字型子類型（Type0、Type1、TrueType）建立 `FontCodec` 並掛上嵌入程式；不支援就丟例外。
+依字型子類型（Type0、Type1、TrueType）建立 `FontCodec` 並掛上嵌入程式；不支援就丟例外。Type0 的 `/Encoding` 不是 Identity 時載入其 CMap（`_CMap`），讀不到才拒絕。
 
-呼叫：`parse_tounicode`、`UnsupportedFont`、`_resolve`、`_parse_w_array`、`FontCodec`、`_load_type1`、`_simple_widths`、`_simple_encoding`、`_attach_program`
+呼叫：`parse_tounicode`、`_CMap.load`、`UnsupportedFont`、`descendant_font`、`_resolve`、`_parse_w_array`、`FontCodec`、`_load_type1`、`_simple_widths`、`_simple_encoding`、`_attach_program`
 
 ## core/src/reglyph_core/document/pdf/mupdf_backend.py
 
