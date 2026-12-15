@@ -5,6 +5,7 @@
 - [`core/bench/bench_spike_a.py`](#corebenchbench_spike_apy)
 - [`core/bench/bench_spike_c.py`](#corebenchbench_spike_cpy)
 - [`core/bench/eval_dataset.py`](#corebencheval_datasetpy)
+- [`core/bench/spike_d_rebuild.py`](#corebenchspike_d_rebuildpy)
 
 ## core/bench/bench_spike_a.py
 
@@ -371,3 +372,83 @@ def main() -> int
 Command-line entry.
 
 Calls: `eval_raster`, `eval_scans`, `eval_native`, `verdicts`, `markdown`
+
+## core/bench/spike_d_rebuild.py
+
+Spike D: take a scanned page apart into a background and text objects, rebuild it as layered PDF (pixels / font) and SVG, and measure appearance and text against a control.
+
+Source: [core/bench/spike_d_rebuild.py](../../../core/bench/spike_d_rebuild.py)
+
+### `runs`
+
+```python
+def runs(gray: np.ndarray, line) -> list[Run]
+```
+
+An OCR line with the spaces dropped at script boundaries put back, cut into runs at very wide gaps.
+
+### `fit_line`
+
+```python
+def fit_line(img: np.ndarray, gray: np.ndarray, line: Run, index: FontIndex, script: str) -> TextObject | None
+```
+
+Font and render parameters of one run (the steps of the RPC's `_raster_fit`).
+
+Calls: `match.trim_to_text`, `match.match`, `substitute.usual_faces`, `inverse.rerank`
+
+### `erase_line`
+
+```python
+def erase_line(bg: np.ndarray, quad, seed: int) -> tuple[np.ndarray, tuple[int, int, int, int]]
+```
+
+Erase one run's ink the way an image edit does; returns the pixels replaced.
+
+Calls: `inpaint.erase`
+
+### `cutout`
+
+```python
+def cutout(scan: np.ndarray, bg: np.ndarray, mask: np.ndarray, contrast: float) -> tuple[tuple, np.ndarray]
+```
+
+The scan's pixels as RGBA that gives the scan back over the background.
+
+### `analyse`
+
+```python
+def analyse(img: np.ndarray, index: FontIndex, pipe: OcrPipeline, timing: dict)
+```
+
+Find text objects and seals, fit fonts, make the background.
+
+Calls: `runs`, `fit_line`, `seals.find`, `erase_line`, `cutout`
+
+### `write_pdf`
+
+```python
+def write_pdf(path: Path, bg: np.ndarray, objs, seal_objs, index: FontIndex, s: float, mode: str) -> dict
+```
+
+Write a layered PDF: `pixels` (pixel objects + invisible text) or `font` (real text with embedded font subsets).
+
+Calls: `embed.FallbackFonts`, `text_op`
+
+### `write_svg`
+
+```python
+def write_svg(path: Path, bg: np.ndarray, objs, seal_objs) -> dict
+```
+
+Write an SVG with Inkscape layers and base64-embedded font subsets.
+
+### `main`
+
+```python
+def main() -> int
+```
+
+Command-line entry: take apart, rebuild, measure (with the control) and write the report.
+
+Calls: `analyse`, `write_pdf`, `write_svg`, `compare`, `composite_objects`

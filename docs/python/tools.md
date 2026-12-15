@@ -17,6 +17,7 @@
 - [`tools/gen_testset/gen_spike_a.py`](#toolsgen_testsetgen_spike_apy)
 - [`tools/gen_testset/gen_spike_b.py`](#toolsgen_testsetgen_spike_bpy)
 - [`tools/gen_testset/gen_spike_c.py`](#toolsgen_testsetgen_spike_cpy)
+- [`tools/gen_testset/gen_spike_d.py`](#toolsgen_testsetgen_spike_dpy)
 - [`tools/license_audit.py`](#toolslicense_auditpy)
 - [`tools/updater_manifest.py`](#toolsupdater_manifestpy)
 - [`tools/version.py`](#toolsversionpy)
@@ -740,6 +741,58 @@ def main() -> None
 命令列進入點。
 
 呼叫：`generate`
+
+## tools/gen_testset/gen_spike_d.py
+
+Spike D 用合成掃描頁與標準答案：繁中報價單（表格、印章）、英文信（標誌）、花紋紙上的繳費通知。
+
+原始碼：[tools/gen_testset/gen_spike_d.py](../../tools/gen_testset/gen_spike_d.py)
+
+### `class Page`
+
+合成頁：畫文字、表格線與印章，並記下每行的標準答案。
+
+### `degrade`
+
+```python
+def degrade(img: np.ndarray, rng: random.Random, angle: float) -> np.ndarray
+```
+
+像掃描一樣劣化：傾斜、模糊、雜訊。
+
+### `quote`
+
+```python
+def quote(dpi: int) -> Page
+```
+
+繁中報價單：標題、表格、壓在文字上的紅色印章。
+
+### `letter`
+
+```python
+def letter(dpi: int) -> Page
+```
+
+英文信：Times／Helvetica 與彩色標誌。
+
+### `textured`
+
+```python
+def textured(dpi: int) -> Page
+```
+
+花紋紙上的藍色宋體／楷體繳費通知。
+
+### `main`
+
+```python
+def main() -> int
+```
+
+命令列進入點：寫出影像與標準答案 JSON。
+
+呼叫：`quote`、`letter`、`textured`、`degrade`
 
 ## tools/license_audit.py
 

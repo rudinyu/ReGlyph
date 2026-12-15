@@ -127,6 +127,7 @@
 | [`tools/gen_testset/gen_spike_a.py`](tools.md#toolsgen_testsetgen_spike_apy) | Spike A 用合成 PDF：同內容兩種字型嵌入方式（TrueType 簡單字型、CFF Identity-H），刻意不含數字 9。 |
 | [`tools/gen_testset/gen_spike_b.py`](tools.md#toolsgen_testsetgen_spike_bpy) | Spike B 用 300 頁合成 PDF（文字、表格、向量圖、圖片）。 |
 | [`tools/gen_testset/gen_spike_c.py`](tools.md#toolsgen_testsetgen_spike_cpy) | Spike C 用合成文字行影像（繁／簡、多字型、多 dpi、可劣化），供 OCR 準確度測試。 |
+| [`tools/gen_testset/gen_spike_d.py`](tools.md#toolsgen_testsetgen_spike_dpy) | Spike D 用合成掃描頁與標準答案：繁中報價單（表格、印章）、英文信（標誌）、花紋紙上的繳費通知。 |
 | [`tools/license_audit.py`](tools.md#toolslicense_auditpy) | 授權稽核與 SBOM：收集 Python、Rust、JS、模型等出貨元件，檢查是否與 AGPL-3.0 相容，並產生第三方授權文字。 |
 | [`tools/updater_manifest.py`](tools.md#toolsupdater_manifestpy) | 寫更新清單 latest.json（每平台一筆下載網址與簽章）。 |
 | [`tools/version.py`](tools.md#toolsversionpy) | 全專案單一版本號：檢查一致或一次寫入所有檔案。 |
@@ -138,6 +139,7 @@
 | [`core/bench/bench_spike_a.py`](bench.md#corebenchbench_spike_apy) | Spike A 計時：命中測試、記憶體內編輯與區域預覽、匯出。 |
 | [`core/bench/bench_spike_c.py`](bench.md#corebenchbench_spike_cpy) | Spike C：PP-OCRv5 ONNX 辨識準確度（CER、繁簡互換）與速度。 |
 | [`core/bench/eval_dataset.py`](bench.md#corebencheval_datasetpy) | 第 10 階段評估：用產品本身的程式路徑量 OCR CER、繁簡互換、框 IoU、字型辨識、版面不變性、影像編輯結果與物件保存。 |
+| [`core/bench/spike_d_rebuild.py`](bench.md#corebenchspike_d_rebuildpy) | Spike D：把掃描頁拆成背景與文字物件，重建成分層 PDF（原像素／字型）與 SVG，並和對照組比較外觀與文字。 |
 
 ### [測試](tests.md)
 
