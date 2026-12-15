@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.20
 
 - On a searchable scan, an image edit left the hidden text layer unchanged, with a notice, whenever OCR read the line without the spaces the layer has (it reads "NT$21,950元" where the layer has "NT$ 21,950 元"), which is common where Chinese meets figures: the picture showed the new amount while search and copy still found the old one. The layer is now searched again with spaces ignored, and only the characters that differ are changed, so the layer keeps its own spacing. Found by hand-testing 0.1.19.
 - Find, replace and editing found nothing in text written by PyMuPDF's `insert_font` with an OpenType/CFF font (Source Han Sans, for instance), although MuPDF draws and extracts it: PyMuPDF writes characters outside the BMP into /ToUnicode as their code point in five hex digits, and that one entry made the whole font, and so the page, unreadable. Such entries are now read as code points, and a damaged entry is skipped on its own. Older than 0.1.18.
