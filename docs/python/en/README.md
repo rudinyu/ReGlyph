@@ -176,6 +176,7 @@ Covers all 100 Python files in the repository: 959 functions and methods and 157
 | [`core/tests/test_spike_a_edit.py`](tests.md#coreteststest_spike_a_editpy) | Spike A: click, change one digit, save as. |
 | [`core/tests/test_stdio_encoding.py`](tests.md#coreteststest_stdio_encodingpy) | stdio is always UTF-8. |
 | [`core/tests/test_type1_fonts.py`](tests.md#coreteststest_type1_fontspy) | Type 1 editing, substitutes, font preference, size matching. |
+| [`core/tests/test_type3_fonts.py`](tests.md#coreteststest_type3_fontspy) | Type3 fonts (as Chrome writes them): read, the rest of the page not blocked, edits with the font's own glyphs, missing characters reported. |
 | [`core/tests/test_windows_startup.py`](tests.md#coreteststest_windows_startuppy) | Startup of the Windows folder (simulated with the local interpreter). |
 | [`core/tests/test_worker_exit.py`](tests.md#coreteststest_worker_exitpy) | Render and OCR workers end when their core leaves with `os._exit`. |
 | [`core/tests/test_word_pdf.py`](tests.md#coreteststest_word_pdfpy) | PDFs exported by Word (no ToUnicode, width 0). |

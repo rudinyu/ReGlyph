@@ -38,6 +38,7 @@
 - [`core/tests/test_spike_a_edit.py`](#coreteststest_spike_a_editpy)
 - [`core/tests/test_stdio_encoding.py`](#coreteststest_stdio_encodingpy)
 - [`core/tests/test_type1_fonts.py`](#coreteststest_type1_fontspy)
+- [`core/tests/test_type3_fonts.py`](#coreteststest_type3_fontspy)
 - [`core/tests/test_windows_startup.py`](#coreteststest_windows_startuppy)
 - [`core/tests/test_worker_exit.py`](#coreteststest_worker_exitpy)
 - [`core/tests/test_word_pdf.py`](#coreteststest_word_pdfpy)
@@ -4045,6 +4046,116 @@ def test_bundled_fonts_are_indexed_unless_folders_are_given(monkeypatch)
 未指定資料夾時索引內建字型。
 
 呼叫：`index.default_font_dirs`、`index.bundled_font_dir`
+
+## core/tests/test_type3_fonts.py
+
+Type3 字型（Chrome／Skia 寫入無法嵌入的字型）：讀取字碼、字元、寬度與字形，頁上其他文字不再被擋，Type3 字形可用字型自己的字形編輯，缺字時說明；Chrome 的單字形運算子合併後畫面不變，整個數字可以搜尋和編輯。字型用手工建立（每個字形是一個方塊），不依賴 Chrome 或已安裝字型。
+
+原始碼：[core/tests/test_type3_fonts.py](../../core/tests/test_type3_fonts.py)
+
+### `type3_pdf`
+
+```python
+def type3_pdf(path, matrix='0.01 0 0 0.01 0 0', extra_glyphs=(), with_helv=True, image_glyph=False)
+```
+
+輔助：像 Chrome 一樣每個字形一個 Tj、用 Td 定位的 Type3 文字，下方一行 Helvetica。
+
+### `test_a_type3_font_is_read`
+
+```python
+def test_a_type3_font_is_read(tmp_path)
+```
+
+字元、經 `/FontMatrix` 換算的寬度、字形有無（.notdef 沒有）、外框與字型名稱。
+
+### `test_a_flipped_font_matrix_keeps_outlines_upright`
+
+```python
+def test_a_flipped_font_matrix_keeps_outlines_upright(tmp_path)
+```
+
+Chrome 的 y 向下 `/FontMatrix`：外框仍是 y 向上。
+
+### `test_a_skewed_font_matrix_is_refused_with_the_reason`
+
+```python
+def test_a_skewed_font_matrix_is_refused_with_the_reason(tmp_path)
+```
+
+傾斜的 `/FontMatrix` 拒絕並說明是 Type 3。
+
+### `test_a_glyph_drawn_only_as_an_image_counts_as_no_glyph`
+
+```python
+def test_a_glyph_drawn_only_as_an_image_counts_as_no_glyph(tmp_path)
+```
+
+只畫影像的字形算沒有字形。
+
+### `test_a_type3_font_no_longer_blocks_the_page`
+
+```python
+def test_a_type3_font_no_longer_blocks_the_page(tmp_path)
+```
+
+同一頁的 Helvetica 文字可以編輯。
+
+### `test_a_type3_glyph_is_edited_with_the_font_s_own_glyph`
+
+```python
+def test_a_type3_glyph_is_edited_with_the_font_s_own_glyph(tmp_path)
+```
+
+Type3 字形換成字型裡的另一個字形，仍以 Type3 畫出。
+
+### `test_a_character_the_type3_font_lacks_is_reported`
+
+```python
+def test_a_character_the_type3_font_lacks_is_reported(tmp_path)
+```
+
+沒有字型索引時，缺字拒絕並說明字型名稱。
+
+### `test_a_run_of_one_glyph_operators_is_joined_and_draws_the_same`
+
+```python
+def test_a_run_of_one_glyph_operators_is_joined_and_draws_the_same(tmp_path)
+```
+
+Chrome 式的單字形運算子合併成一個，畫面逐像素相同，接在後面（沒有 Td、或從行首 Td）的字形也在原處。
+
+### `test_a_joined_run_is_edited_whole`
+
+```python
+def test_a_joined_run_is_edited_whole(tmp_path)
+```
+
+整個數字一起改：較寬的字把後面的字推開，段落之後的內容與 Helvetica 那行不動。
+
+### `test_find_sees_a_joined_run`
+
+```python
+def test_find_sees_a_joined_run(tmp_path)
+```
+
+搜尋找得到合併後的整個數字。
+
+### `test_runs_whose_widths_are_not_whole_are_left_alone`
+
+```python
+def test_runs_whose_widths_are_not_whole_are_left_alone(tmp_path)
+```
+
+字寬不是整數時不合併。
+
+### `test_runs_mupdf_would_draw_otherwise_are_left_alone`
+
+```python
+def test_runs_mupdf_would_draw_otherwise_are_left_alone(tmp_path)
+```
+
+MuPDF 算出的字寬（`/FontMatrix` 0.01、寬 60 得 599）和實際不同時不合併。
 
 ## core/tests/test_windows_startup.py
 

@@ -19,6 +19,15 @@ Also supported:
 * the twelve Latin standard fonts (Times, Helvetica, Courier) when they are not
   embedded: glyphs and advances come from the substitutes MuPDF draws them with
 
+* Type3 fonts (Chrome and Skia write fonts they cannot embed this way, one
+  font per range of glyphs): codes and characters from /Encoding /Differences
+  and /ToUnicode, advances from /Widths through /FontMatrix, and a glyph
+  exists when its /CharProcs procedure draws a path. The procedures are read
+  as outlines (moveto, lineto, curves, rectangles, under cm), so the original's
+  look can size a fallback font; a glyph drawn only as an image counts as no
+  glyph, so new text needing it takes a fallback font. The font is named by
+  its descriptor's /FontName, so the installed font of that name can fill in.
+
 Anything else raises ``UnsupportedFont`` so the editor refuses instead of
 guessing.
 """
@@ -37,6 +46,7 @@ from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont
 
 from ...fonts.shape import outline
+from .content_stream import tokenize
 
 
 class UnsupportedFont(Exception):
@@ -215,6 +225,96 @@ class _CMap:
         return None
 
 
+_PAINT_OPS = frozenset({"f", "F", "f*", "B", "B*", "b", "b*", "S", "s"})
+
+
+class _Type3Glyph:
+    """A Type3 glyph procedure as a fontTools glyph: ``draw(pen)`` replays its
+    path in 1/1000 em, y up (``sx``, ``sy``: the /FontMatrix scale times 1000).
+    Only painted paths count; images, shadings and clipping draw nothing here."""
+
+    def __init__(self, data: bytes, sx: float, sy: float):
+        self.data, self.sx, self.sy = data, sx, sy
+        self.width = 0.0
+
+    def draw(self, pen) -> None:
+        ctm = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+        saved: list[tuple] = []
+        nums: list[float] = []
+        path: list[tuple] = []  # ("m"|"l"|"c"|"h", points)
+
+        def pt(x: float, y: float) -> tuple[float, float]:
+            a, b, c, d, e, f = ctm
+            return ((a * x + c * y + e) * self.sx, (b * x + d * y + f) * self.sy)
+
+        try:
+            tokens = list(tokenize(self.data))
+        except ValueError:
+            return
+        for tok in tokens:
+            if tok.kind == "num":
+                try:
+                    nums.append(float(tok.value))
+                except ValueError:
+                    nums.clear()
+                continue
+            if tok.kind != "op":
+                nums.clear()
+                continue
+            op = tok.value.decode("latin-1")
+            n = nums
+            if op == "q":
+                saved.append(ctm)
+            elif op == "Q" and saved:
+                ctm = saved.pop()
+            elif op == "cm" and len(n) >= 6:
+                a, b, c, d, e, f = n[-6:]
+                A, B, C, D, E, F = ctm
+                ctm = (a * A + b * C, a * B + b * D, c * A + d * C, c * B + d * D, e * A + f * C + E, e * B + f * D + F)
+            elif op == "m" and len(n) >= 2:
+                path.append(("m", [pt(*n[-2:])]))
+            elif op == "l" and len(n) >= 2 and path:
+                path.append(("l", [pt(*n[-2:])]))
+            elif op == "c" and len(n) >= 6 and path:
+                path.append(("c", [pt(*n[-6:-4]), pt(*n[-4:-2]), pt(*n[-2:])]))
+            elif op in ("v", "y") and len(n) >= 4 and path:
+                last = path[-1][1][-1]
+                p1, p3 = pt(*n[-4:-2]), pt(*n[-2:])
+                path.append(("c", [last, p1, p3] if op == "v" else [p1, p3, p3]))
+            elif op == "h" and path:
+                path.append(("h", []))
+            elif op == "re" and len(n) >= 4:
+                x, y, w, h = n[-4:]
+                path += [("m", [pt(x, y)]), ("l", [pt(x + w, y)]), ("l", [pt(x + w, y + h)]),
+                         ("l", [pt(x, y + h)]), ("h", [])]
+            elif op in _PAINT_OPS:
+                self._replay(path, pen)
+                path = []
+            elif op in ("n", "W", "W*"):
+                if op == "n":
+                    path = []
+            nums = []
+
+    @staticmethod
+    def _replay(path: list[tuple], pen) -> None:
+        open_ = False
+        for kind, pts in path:
+            if kind == "m":
+                if open_:
+                    pen.endPath()
+                pen.moveTo(pts[0])
+                open_ = True
+            elif kind == "l" and open_:
+                pen.lineTo(pts[0])
+            elif kind == "c" and open_:
+                pen.curveTo(*pts)
+            elif kind == "h" and open_:
+                pen.closePath()
+                open_ = False
+        if open_:
+            pen.endPath()
+
+
 @dataclass
 class FontCodec:
     xref: int
@@ -241,6 +341,19 @@ class FontCodec:
     program_kind: str = ""  # "ttf" | "otf" | "cff" | "" (no program)
     _cmap: _CMap | None = field(default=None, repr=False)  # Type0 with a CMap other than Identity
     _cid_unicode: object = field(default=None, repr=False)  # MuPDF CMap CID -> Unicode (Adobe-<ordering>-UCS2)
+    _t3_matrix_a: float = 0.0  # Type3: /FontMatrix a
+    _t3_raw_widths: dict[int, float] = field(default_factory=dict, repr=False)  # Type3: /Widths as written
+
+    def mupdf_width(self, code: int) -> float | None:
+        """A Type3 glyph's advance as MuPDF draws it: ``a * W * 1000`` in 32-bit
+        floats, cut to a whole number (``pdf_add_hmtx`` keeps ints). None for
+        other fonts."""
+        if self.subtype != "Type3":
+            return None
+        import numpy as np
+
+        w = self._t3_raw_widths.get(code, 0.0)
+        return float(int(np.float32(self._t3_matrix_a) * np.float32(w) * np.float32(1000.0)))
 
     # ---------------------------------------------------------------- decode
 
@@ -330,7 +443,7 @@ class FontCodec:
         if self._glyphs is None:
             return None
         order = self._order
-        if self.subtype == "Type1":
+        if self.subtype in ("Type1", "Type3"):
             name = self._names.get(code)
             return name if name in self._glyphs else None
         if self.subtype == "Type0":
@@ -557,6 +670,54 @@ def _load_type1(doc: pymupdf.Document, xref: int, resource: str, base: str, tu: 
     return codec
 
 
+def _load_type3(doc: pymupdf.Document, xref: int, resource: str, tu: dict[int, str]) -> FontCodec:
+    """A Type3 font: see the module notes."""
+    mt, mv = _resolve(doc, xref, "FontMatrix")
+    fm = [float(x) for x in _NUM.findall(mv.encode())] if mt in ("array", "obj") else []
+    if len(fm) != 6 or fm[0] == 0 or fm[3] == 0 or abs(fm[1]) > 1e-9 or abs(fm[2]) > 1e-9:
+        raise UnsupportedFont(f"Type 3 font /{resource}: a rotated or skewed /FontMatrix is not supported")
+    sx, sy = fm[0] * 1000.0, fm[3] * 1000.0
+    name = ""
+    fd = doc.xref_get_key(xref, "FontDescriptor")
+    if fd[0] == "xref":
+        fn = doc.xref_get_key(int(fd[1].split()[0]), "FontName")
+        name = fn[1].lstrip("/") if fn[0] == "name" else ""
+    if not name:
+        nt, nv = doc.xref_get_key(xref, "Name")
+        name = nv.lstrip("/") if nt == "name" else ""
+    first, raw = _simple_widths(doc, xref)
+    # advances in text space, in 1/1000 of the font size, as for the other fonts
+    widths = {c: w * sx for c, w in raw.items()}
+    codec = FontCodec(xref, resource, name or f"Type3-{resource}", "Type3", 1, {}, widths, 0.0)
+    codec.first_char = first
+    codec.last_char = first + len(raw) - 1
+    encoding, diffs = _encoding_entry(doc, xref)
+    names = {c: n for c, n in enumerate(StandardEncoding) if n != ".notdef"} if encoding == "StandardEncoding" else {}
+    names.update(diffs)
+    codec._names = names
+    glyphs: dict[str, _Type3Glyph] = {}
+    ct, cv = doc.xref_get_key(xref, "CharProcs")
+    body = doc.xref_object(int(cv.split()[0])) if ct == "xref" else cv if ct == "dict" else ""
+    for gname, ref in re.findall(r"/([^\s/<>\[\]()]+)\s+(\d+)\s+0\s+R", body):
+        g = _Type3Glyph(doc.xref_stream(int(ref)) or b"", sx, sy)
+        glyphs[gname] = g
+    codec._glyphs = glyphs
+    codec._order = list(glyphs)
+    for code, gname in names.items():
+        if gname in glyphs and code in widths:
+            glyphs[gname].width = widths[code]
+    enc: dict[int, str] = {}
+    for code, gname in names.items():
+        u = toUnicode(gname)
+        if len(u) == 1 and gname in glyphs:
+            enc[code] = u
+    codec.to_unicode = {**enc, **tu}
+    codec.program_kind = "type3"
+    codec._t3_matrix_a = fm[0]
+    codec._t3_raw_widths = raw
+    return codec
+
+
 def descendant_font(doc: pymupdf.Document, xref: int) -> int | None:
     """The xref of a Type0 font's CIDFont. /DescendantFonts is an array, written
     in the font (``[33 0 R]``) or as an object of its own (``34 0 R``, as
@@ -622,8 +783,10 @@ def load_codec(doc: pymupdf.Document, xref: int, resource: str) -> FontCodec:
             flags = doc.xref_get_key(int(fd[1].split()[0]), "Flags")
             # Symbolic (bit 3) without Nonsymbolic (bit 6): codes index the font directly
             codec._symbolic = flags[0] == "int" and bool(int(flags[1]) & 4) and not int(flags[1]) & 32
+    elif subtype == "Type3":
+        return _load_type3(doc, xref, resource, tu)
     else:
-        raise UnsupportedFont(f"{base}: subtype {subtype}")
+        raise UnsupportedFont(f"{base or resource}: subtype {subtype}")
 
     _name, ext, _type, buf = doc.extract_font(xref)
     if buf:

@@ -8,6 +8,19 @@ the new text according to the layout mode. Operators are never added or
 removed, so ``(page, operator ordinal, glyph range)`` stays a stable anchor
 and edits can be replayed deterministically (undo, redo, turning an edit off).
 
+The one exception comes before any anchor exists: when the editor opens a
+document, pages that use a Type3 font have their runs of one-glyph operators
+in that font joined (``_join_runs``). Chrome and Skia draw such text one glyph at a time,
+each placed with ``Td``, so a word or a number would be found and edited only
+character by character, and a character of another width could not push the
+next ones along. The run becomes one ``TJ`` whose kerning puts every glyph
+where it was, followed by the same ``Td`` total and a numbers-only ``TJ`` that
+put the line start and the current point where the original left them, so
+nothing after the run moves. Only runs whose glyph widths are whole numbers
+(in 1/1000 of the font size) are joined: MuPDF rounds widths, other viewers
+do not, and the joined run's positions depend on them. Those pages could not be edited before Type3
+fonts were read, so no edit recorded by an earlier version points into them.
+
 Refused rather than guessed (plan section 4):
 * pages whose texttrace and content streams disagree (Form XObjects, Type 3)
 * glyphs the subset font cannot draw (needs the font index of phase 4)
@@ -26,7 +39,7 @@ from pathlib import Path
 import pymupdf
 
 from ...fonts.shape import SizeMatch, class_from_strokes, is_full_width, match_size, reference_kind
-from .content_stream import TextOp, encode_string_token, text_ops
+from .content_stream import TextOp, encode_string_token, text_ops, tokenize
 from .font_codec import FontCodec, UnsupportedFont, descendant_font, load_codec
 
 SUBSET_TAG = re.compile(r"^[A-Z]{6}\+")
@@ -137,6 +150,24 @@ def _fmt_num(x: float) -> bytes:
     return (s if s not in ("-0", "") else "0").encode()
 
 
+def _fmt_kern(x: float) -> bytes:
+    """A kerning or ``Td`` value precise enough that a joined run draws every
+    glyph where it was (1e-6 of the font size)."""
+    s = f"{x:.6f}".rstrip("0").rstrip(".")
+    return (s if s not in ("-0", "") else "0").encode()
+
+
+def _glyph_origins(page: pymupdf.Page) -> list[tuple[int, tuple[float, float]]]:
+    return [(c[0], tuple(c[2])) for s in page.get_texttrace() for c in s["chars"]]
+
+
+def _num_of(tok) -> float | None:
+    try:
+        return float(tok.value)
+    except (TypeError, ValueError):
+        return None
+
+
 class PdfEditor:
     """Edits one open PyMuPDF document in place. Not thread-safe: callers hold ``lock``.
 
@@ -153,6 +184,122 @@ class PdfEditor:
         self._original: dict[int, bytes] = {}  # stream xref -> bytes before any edit
         self._extra: dict[int, set[int]] = {}  # page -> other streams (forms) its edits changed
         self._keys: dict[int, dict] = {}  # page -> {(xref, key): value before any edit}
+        self.joined_runs = 0  # one-glyph runs joined when the document was opened
+        for pno in range(doc.page_count):
+            page = doc[pno]
+            if any(f[2] == "Type3" for f in page.get_fonts(full=True)):
+                self.joined_runs += self._join_runs(pno)
+
+    # ------------------------------------------------------------ one-glyph runs
+
+    def _join_runs(self, pno: int) -> int:
+        """Join runs of text-show operators in a Type3 font that only ``x 0 Td``
+        separates into one ``TJ`` each (see the module notes). A run starts at a ``Tj`` or
+        ``TJ`` drawn at the start of a line (a ``Td``, ``TD``, ``Tm``, ``T*``
+        or ``BT`` since the last text shown), so its first glyph is where the
+        line starts; every later member follows a horizontal ``Td`` and nothing
+        else, so the font and text state are the same throughout. Returns the
+        number of runs joined."""
+        page = self.doc[pno]
+        xrefs = page.get_contents()
+        streams = [self.doc.xref_stream(x) or b"" for x in xrefs]
+        try:
+            ops, _notes = text_ops(streams)
+        except ValueError:
+            return 0
+        line_start = {b"BT", b"Td", b"TD", b"Tm", b"T*"}
+        runs: list[list[tuple[TextOp, float]]] = []
+        cur: list[tuple[TextOp, float]] = []
+        last_end: dict[int, int] = {}
+        for op in ops:
+            si = op.stream_index
+            try:
+                gap = list(tokenize(streams[si][last_end.get(si, 0):op.operand_span[0]]))
+            except ValueError:
+                gap = None
+            last_end[si] = op.operator_span[1]
+            shows = op.operator in ("Tj", "TJ") and any(m.kind in ("str", "hexstr") for m in op.members)
+            td = (gap is not None and len(gap) == 3 and gap[0].kind == gap[1].kind == "num"
+                  and gap[2].kind == "op" and gap[2].value == b"Td" and _num_of(gap[1]) == 0.0
+                  and _num_of(gap[0]) is not None)
+            if cur and shows and td and cur[-1][0].stream_index == si and cur[-1][0].state == op.state:
+                cur.append((op, _num_of(gap[0])))
+                continue
+            if len(cur) > 1:
+                runs.append(cur)
+            cur = []
+            if shows and gap is not None and any(t.kind == "op" and t.value in line_start for t in gap):
+                cur = [(op, 0.0)]
+        if len(cur) > 1:
+            runs.append(cur)
+        patches: dict[int, list[tuple[int, int, bytes]]] = {}
+        for run in runs:
+            first = run[0][0]
+            st = first.state
+            if not st.font or st.size == 0 or st.h_scale == 0:
+                continue
+            try:
+                codec = self._codec(page, st.font)
+            except UnsupportedFont:
+                continue
+            if codec.subtype != "Type3":
+                continue
+            # A joined run places its glyphs by their widths, which the
+            # original's Td did not need. MuPDF keeps widths as whole numbers
+            # (other viewers use them as written), so only runs whose widths
+            # are whole numbers in 1/1000 of the font size, as Chrome writes
+            # its Type3 fonts, draw the same everywhere.
+            codes = [c for op, _ in run for m in op.members if m.kind != "num" for c in codec.codes(m.value)]
+            if any(abs(codec.width(c) - round(codec.width(c))) > 1e-6 or codec.mupdf_width(c) != codec.width(c)
+                   for c in codes):
+                continue
+            data = streams[first.stream_index]
+
+            def advance(op: TextOp) -> float:  # TJ units: 1/1000 of the font size, before Tz
+                a = 0.0
+                for m in op.members:
+                    if m.kind == "num":
+                        a -= _num_of(m) or 0.0
+                        continue
+                    for c in codec.codes(m.value):
+                        a += codec.width(c) + st.char_spacing * 1000 / st.size
+                        if codec.is_word_space(c):
+                            a += st.word_spacing * 1000 / st.size
+                return a
+
+            parts: list[bytes] = []
+            moved = 0.0
+            for i, (op, _tx) in enumerate(run):
+                parts += [data[m.start:m.end] for m in op.members]
+                if i + 1 < len(run):
+                    tx = run[i + 1][1]
+                    moved += tx
+                    k = advance(op) - tx * 1000 / (st.size * st.h_scale)
+                    if abs(k) > 1e-6:
+                        parts.append(_fmt_kern(k))
+            back = -advance(run[-1][0])
+            new = (b"[" + b" ".join(parts) + b"] TJ " + _fmt_kern(moved) + b" 0 Td ["
+                   + _fmt_kern(back) + b"] TJ")
+            patches.setdefault(first.stream_index, []).append(
+                (first.operand_span[0], run[-1][0].operator_span[1], new))
+        if not patches:
+            return 0
+        before = _glyph_origins(page)
+        for si, items in patches.items():
+            data = streams[si]
+            for a, b, new in sorted(items, reverse=True):
+                data = data[:a] + new + data[b:]
+            self.doc.update_stream(xrefs[si], data)
+        # the joined page must draw every glyph where the original did: if not,
+        # the original streams go back and the page is left as it was
+        after = _glyph_origins(self.doc[pno])
+        if len(after) != len(before) or any(
+                ca != cb or abs(pa[0] - pb[0]) > 1e-3 or abs(pa[1] - pb[1]) > 1e-3
+                for (ca, pa), (cb, pb) in zip(before, after)):
+            for si in patches:
+                self.doc.update_stream(xrefs[si], streams[si])
+            return 0
+        return sum(len(v) for v in patches.values())
 
     # ------------------------------------------------------------ model
 

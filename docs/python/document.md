@@ -152,7 +152,7 @@ def text_ops(streams: list[bytes]) -> tuple[list[TextOp], list[str]]
 
 ## core/src/reglyph_core/document/pdf/editor.py
 
-原生 PDF 文字編輯。單位是一個文字繪製運算子：改寫其中一段連續字形，未改的字串保留原位元組，用 TJ 字距依版面模式定位。寧可拒絕也不猜：串流與 texttrace 不一致、缺字、超出可用空間。
+原生 PDF 文字編輯。單位是一個文字繪製運算子：改寫其中一段連續字形，未改的字串保留原位元組，用 TJ 字距依版面模式定位。寧可拒絕也不猜：串流與 texttrace 不一致、缺字、超出可用空間。例外只有一個，在任何錨點存在之前：開啟文件時，使用 Type3 字型的頁面會把只用 `x 0 Td` 隔開的單字形運算子合併成一個 TJ（`_join_runs`），每個字形位置不變，之後的內容也不移動，讓整個詞或數字能被找到和編輯。
 
 原始碼：[core/src/reglyph_core/document/pdf/editor.py](../../core/src/reglyph_core/document/pdf/editor.py)
 
@@ -216,6 +216,30 @@ def _fmt_num(x: float) -> bytes
 
 把數字格式化成精簡的 PDF 位元組。
 
+### `_fmt_kern`
+
+```python
+def _fmt_kern(x: float) -> bytes
+```
+
+合併後的字距或 `Td` 值，精確到字級的百萬分之一，讓每個字形留在原位。
+
+### `_glyph_origins`
+
+```python
+def _glyph_origins(page: pymupdf.Page) -> list[tuple[int, tuple[float, float]]]
+```
+
+頁面上每個字形的字碼與原點（MuPDF 的 texttrace），用來確認合併後畫在原處。
+
+### `_num_of`
+
+```python
+def _num_of(tok) -> float | None
+```
+
+數字 token 的值；不是數字時為 None。
+
 ### `class PdfEditor`
 
 就地編輯一份開啟中的 PyMuPDF 文件；呼叫端需持有鎖。
@@ -226,7 +250,19 @@ def _fmt_num(x: float) -> bytes
 def __init__(self, doc: pymupdf.Document, fallback=None)
 ```
 
-設定文件、替代字型、鎖、字型編碼快取、頁面模型 LRU 快取與原始串流備份。
+設定文件、替代字型、鎖、字型編碼快取、頁面模型 LRU 快取與原始串流備份。使用 Type3 字型的頁面接著合併單字形運算子（`joined_runs` 記下合併了幾段）。
+
+呼叫：`self._join_runs`
+
+#### `PdfEditor._join_runs`
+
+```python
+def _join_runs(self, pno: int) -> int
+```
+
+把 Type3 字型中只用 `x 0 Td` 隔開的文字運算子合併成一個 `TJ`。一段從畫在行首的 `Tj` 或 `TJ` 開始（上次畫字後出現過 `Td`、`TD`、`Tm`、`T*` 或 `BT`），之後每個成員前面只有水平的 `Td`，所以字型和文字狀態都一樣。TJ 字距用字寬算出，讓每個字形在原處；後面接同樣總量的 `Td` 和只有數字的 `TJ`，讓行首與目前位置和原本一樣，之後的內容不會移動。字寬不是整數（以字級的 1/1000 計）或 MuPDF 算出的字寬（32 位元浮點後取整）不同的段落不合併，因為合併後的位置取決於字寬，而 MuPDF 和其他閱讀器取整方式不同。合併後逐一比對字形原點，有任何移動就還原整頁。回傳合併的段數。
+
+呼叫：`text_ops`、`tokenize`、`_num_of`、`self._codec`、`_fmt_kern`、`_glyph_origins`
 
 #### `PdfEditor._codec`
 
@@ -532,7 +568,7 @@ def save_copy(self, path: Path, **kw) -> None
 
 ## core/src/reglyph_core/document/pdf/font_codec.py
 
-每個字型的編碼輔助：位元組↔字碼↔Unicode、字形是否存在、寬度。支援簡單 TrueType、Type0 Identity、MuPDF 認得的其他 CMap 的 Type0（預先定義的中日韓 CMap，如 UniCNS-UTF16-H、90ms-RKSJ-H、ETen-B5-H，以及嵌入的 CMap；字型程式嵌入與否皆可）、嵌入 CFF 的 Type1、未嵌入的標準拉丁字型；其他一律拒絕。
+每個字型的編碼輔助：位元組↔字碼↔Unicode、字形是否存在、寬度。支援簡單 TrueType、Type0 Identity、MuPDF 認得的其他 CMap 的 Type0（預先定義的中日韓 CMap，如 UniCNS-UTF16-H、90ms-RKSJ-H、ETen-B5-H，以及嵌入的 CMap；字型程式嵌入與否皆可）、嵌入 CFF 的 Type1、未嵌入的標準拉丁字型，以及 Type3（Chrome／Skia 把無法嵌入的字型寫成 Type3，每個字形範圍一個字型）；其他一律拒絕。
 
 原始碼：[core/src/reglyph_core/document/pdf/font_codec.py](../../core/src/reglyph_core/document/pdf/font_codec.py)
 
@@ -641,6 +677,14 @@ def encode(self, codes: list[int]) -> bytes
 ```
 
 字碼轉位元組。
+
+#### `FontCodec.mupdf_width`
+
+```python
+def mupdf_width(self, code: int) -> float | None
+```
+
+Type3 字形在 MuPDF 裡的字寬：`a * W * 1000` 以 32 位元浮點計算後取整（`pdf_add_hmtx` 只存整數）；其他字型回傳 None。
 
 #### `FontCodec.width`
 
@@ -800,6 +844,20 @@ def _load_type1(doc: pymupdf.Document, xref: int, resource: str, base: str, tu: 
 
 呼叫：`_simple_widths`、`FontCodec`、`_attach_program`、`UnsupportedFont`、`_encoding_entry`、`_base_chars`
 
+### `class _Type3Glyph`
+
+Type3 字形程序當成 fontTools 字形：`draw(pen)` 依 `/FontMatrix` 換成 1/1000 em、y 向上，重放其中的路徑（moveto、lineto、曲線、矩形，含 `q`／`Q`／`cm`）。只有有填色或描邊的路徑才算；影像、漸層與裁切不畫。
+
+### `_load_type3`
+
+```python
+def _load_type3(doc: pymupdf.Document, xref: int, resource: str, tu: dict[int, str]) -> FontCodec
+```
+
+建立 Type3 字型編碼器：字碼與字元來自 `/Encoding /Differences` 與 ToUnicode；寬度是 `/Widths` 乘上 `/FontMatrix`，換成和其他字型相同的 1/1000 字級；字形來自 `/CharProcs`，有畫出路徑才算有字形（只畫影像的字形算沒有，需要它的新字改用補字字型）。名稱取字型描述的 `/FontName`，讓已安裝的同名字型可以補字。`/FontMatrix` 有旋轉或傾斜時拒絕並說明原因。
+
+呼叫：`_resolve`、`_simple_widths`、`FontCodec`、`_encoding_entry`、`_Type3Glyph`
+
 ### `descendant_font`
 
 ```python
@@ -814,9 +872,9 @@ Type0 字型的 CIDFont xref。`/DescendantFonts` 是陣列，可直接寫在字
 def load_codec(doc: pymupdf.Document, xref: int, resource: str) -> FontCodec
 ```
 
-依字型子類型（Type0、Type1、TrueType）建立 `FontCodec` 並掛上嵌入程式；不支援就丟例外。Type0 的 `/Encoding` 不是 Identity 時載入其 CMap（`_CMap`），讀不到才拒絕。
+依字型子類型（Type0、Type1、TrueType、Type3）建立 `FontCodec` 並掛上嵌入程式；不支援就丟例外。Type0 的 `/Encoding` 不是 Identity 時載入其 CMap（`_CMap`），讀不到才拒絕。
 
-呼叫：`parse_tounicode`、`_CMap.load`、`UnsupportedFont`、`descendant_font`、`_resolve`、`_parse_w_array`、`FontCodec`、`_load_type1`、`_simple_widths`、`_simple_encoding`、`_attach_program`
+呼叫：`parse_tounicode`、`_CMap.load`、`UnsupportedFont`、`descendant_font`、`_resolve`、`_parse_w_array`、`FontCodec`、`_load_type1`、`_simple_widths`、`_simple_encoding`、`_load_type3`、`_attach_program`
 
 ## core/src/reglyph_core/document/pdf/mupdf_backend.py
 
