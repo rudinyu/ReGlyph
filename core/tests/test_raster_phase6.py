@@ -694,3 +694,81 @@ def test_a_donor_scaled_to_nothing_does_not_crash():
 
     png = cv2.imencode(".png", np.full((40, 20), 255, np.uint8))[1].tobytes()
     assert _donor_alpha({"png": base64.b64encode(png).decode(), "ink_h": 200}, 1.0)[0].size
+
+
+def _amount_line(old: str, new: str, mode: str = "align_left", allow_overflow: bool = False, wall: bool = False):
+    """An amount printed in one face, its fit in another (bold) face."""
+    from reglyph_core.render.raster_edit import LineGeometry, apply
+
+    p = RenderParams(FaceRef(str(SANS)), 32, color=(20, 20, 20))
+    r = render(old, p)
+    img = composite(np.full((90, 500, 3), 245, np.uint8), r, p, (150.0, 60.0))
+    if wall:  # the edge of the table cell, just right of the amount
+        cv2.line(img, (int(150 + r.advance) + 8, 5), (int(150 + r.advance) + 8, 85), (20, 20, 20), 2)
+    ends = [*r.char_x[:len(old)], r.advance]
+    chars = tuple((c, (150 + ends[i], 30.0, 150 + ends[i + 1], 68.0), 0.99) for i, c in enumerate(old))
+    quad = ((150, 28), (150 + r.advance, 28), (150 + r.advance, 68), (150, 68))
+    q = p.with_(face=FaceRef(str(FONTS / "SourceHanSansTC-Bold.otf")))
+    q = q.with_(h_scale=r.advance / render(old, q).advance)
+    o, out = apply(img, LineGeometry(quad, chars), old, new, q, (150.0, 60.0), mode, allow_overflow, span=True)
+    return o, img, out, [150 + e for e in ends]
+
+
+def _same_up_to_shift(a: np.ndarray, b: np.ndarray, shifts) -> int | None:
+    """The shift by which the columns ``a`` appear in ``b``, pixel for pixel."""
+    x0, x1, img = a
+    for dx in shifts:
+        if np.abs(img[:, x0:x1].astype(int) - b[:, x0 + dx:x1 + dx]).max() <= 2:
+            return dx
+    return None
+
+
+@pytest.mark.parametrize("new,first", [("¥12,269.43元", 1), ("¥269.43元", 4), ("¥102,269.43元", 1), ("¥69.43元", 4)])
+def test_digits_added_or_removed_move_the_rest_of_the_line_as_it_is(new, first):
+    """What follows the change is the print itself, not a redrawing."""
+    old = "¥2,269.43元"
+    o, img, out, ends = _amount_line(old, new)
+    assert o.status == "ok"
+    digit = ends[4] - ends[3]
+    n = len(new) - len(old)
+    dx = _same_up_to_shift((int(ends[first]) + 1, int(ends[-1]), img), out, range(-90, 90))
+    assert dx is not None, "the tail was redrawn"
+    comma = ends[3] - ends[2]
+    want = n * digit if n > 0 else {-2: -(digit + comma), -3: -(2 * digit + comma)}[n]
+    assert abs(dx - want) <= 2, (dx, want)
+    assert np.array_equal(out[:, :int(ends[1]) - 1], img[:, :int(ends[1]) - 1])  # the ¥ is untouched
+    right = int(ends[-1]) + dx + 3
+    assert (out[:, right:] > 235).all()  # nothing of the old line left behind
+
+
+def test_right_aligned_amounts_grow_to_the_left():
+    o, img, out, ends = _amount_line("2,269.43", "12,269.43", "align_right")
+    assert o.status == "ok"
+    assert _same_up_to_shift((int(ends[0]) + 1, int(ends[-1]), img), out, range(-2, 3)) in (-1, 0, 1)
+
+
+def test_an_amount_too_long_for_its_cell_is_still_refused():
+    o, _, out, _ = _amount_line("¥2,269.43", "¥1,232,269.43", wall=True)
+    assert o.status == "overflow" and out is None and o.overflow_px > 20
+
+
+def test_one_han_character_is_centred_where_the_old_one_was():
+    """A fit a few pixels off (less than would be noticed as a drift) with
+    noisy OCR boxes: the old glyph's ink says where the new one goes."""
+    from reglyph_core.render.raster_edit import LineGeometry, apply
+
+    old, new = "贰仟贰佰陆拾玖元肆角叁分", "贰仟贰佰陆拾捌元肆角叁分"
+    p = RenderParams(FaceRef(str(FONTS / "SourceHanSansSC-Regular.otf")), 30, color=(0, 0, 0))
+    r = render(old, p)
+    white = np.full((100, 480, 3), 255, np.uint8)
+    img = composite(white, r, p, (60.0, 65.0))
+    chars = tuple((c, (60 + i * 30 + (-1) ** i * 2, 36.0, 90 + i * 30 + (-1) ** i * 2, 72.0), 0.99)
+                  for i, c in enumerate(old))
+    quad = ((60, 36), (420, 36), (420, 72), (60, 72))
+    o, out = apply(img, LineGeometry(quad, chars), old, new, p, (56.5, 65.0), "align_left", span=True)
+    assert o.status == "ok"
+    i = new.index("捌")
+    x = slice(60 + 30 * i - 2, 60 + 30 * (i + 1) + 2)
+    ideal = composite(white, render(new, p), p, (60.0, 65.0))
+    ca, cb = (np.nonzero(cv2.cvtColor(v[:, x], cv2.COLOR_BGR2GRAY) < 128)[1].mean() for v in (out, ideal))
+    assert abs(ca - cb) <= 1.0, (ca, cb)

@@ -14,6 +14,12 @@ has to move), so the rest of the line is the scan itself, and an OCR misreading
 elsewhere in the line is not written into the image. Edits recorded before
 this (no ``span`` in the record) replay as whole-line replacements.
 
+When characters are added or taken away (2,269.43 -> 12,269.43), what follows
+them is moved as it is, pixels and all, by the line's own digit spacing
+(``_relay``); digits the line already shows are copied into the new places and
+the rest replaced slot by slot, as below. Only where the line's spacing cannot
+be read from its ink is everything after the change redrawn in the fitted font.
+
 When the new text has as many characters as the old (the usual number edit:
 12,345 -> 45,678), each changed character is replaced in its own slot: the
 old glyph's ink box (OCR box snapped to the gaps in the ink) is erased, its
@@ -783,7 +789,7 @@ CALIBRATION_FAR = 5.0  # size corrections up to this factor when the line's glyp
 CALIBRATION_SPREAD = 0.15  # ... agreeing: interquartile range within this share of the median
 WEIGHT_MIN_LINE_PX = 32  # shorter lines (150 dpi and below): strokes too few pixels wide to measure
 SPLIT_BOX_SPREAD = 0.3  # of the line height: touching glyphs told apart further than this from their OCR boxes are not trusted
-HAN_DRIFT = 0.12  # of the line height: Han characters fitted further than this from their boxes are moved onto them
+HAN_DRIFT = 0.04  # of the line height: Han characters fitted further than this from their boxes are moved onto them
 DIGIT_GAIN_MAX = 1.8  # a new digit is darkened at most this much to match the line's own
 HAN_RENDER_BLUR_MAX = 0.25  # extra blur hides fine strokes in rendered Han at scan resolution
 
@@ -1088,6 +1094,39 @@ def _touching_points(ink: np.ndarray, boxes, text: str, changed: set[int], band:
             exact = {i: v for i, v in seg.items() if i in near and _kind(text[i]) != "han"}
     boxes = [(exact[i][0], b[1], exact[i][1], b[3]) if i in exact else b for i, b in enumerate(boxes)]
     return boxes, text, changed, band, line_h, exact
+
+
+def _han_ink_offsets(ink, line_region, geo: LineGeometry, text: str, drawn, p: RenderParams, o, off, line_h: float,
+                     idx, about: dict[int, float]) -> dict[int, float]:
+    """How far the ink of each Han character lies from where the fit draws that
+    character, for those whose ink stands clear of the characters beside it."""
+    ys = np.nonzero(line_region.any(axis=1))[0]
+    if not len(ys):
+        return {}
+    clean = cv2.bitwise_and(ink, cv2.bitwise_not(inpaint.rules(ink, line_h)))[ys.min():ys.max() + 1] > 0
+    W = clean.shape[1]
+    mids = [(b[0] + b[2]) / 2 - off[0] for _, b, _ in geo.chars]
+    out = {}
+    for i in idx:
+        lo = (mids[i - 1] + mids[i]) / 2 if i else mids[i] - 0.6 * line_h
+        hi = (mids[i] + mids[i + 1]) / 2 if i + 1 < len(mids) else mids[i] + 0.6 * line_h
+        blank = [x for x in range(max(0, int(lo - 0.2 * line_h)), min(W, int(hi + 0.2 * line_h) + 1))
+                 if not clean[:, x].any()]
+        before = [x for x in blank if abs(x - lo) <= 0.2 * line_h]
+        after = [x for x in blank if abs(x - hi) <= 0.2 * line_h]
+        if not before or not after:
+            continue
+        a, b = min(before, key=lambda x: abs(x - lo)), min(after, key=lambda x: abs(x - hi))
+        cols = np.nonzero(clean[:, a:b].any(axis=0))[0]
+        r = render(text[i], p)
+        want = np.nonzero(_solid(r.coverage).any(axis=0))[0]
+        if not len(cols) or not len(want) or not 0.75 < (cols[-1] - cols[0] + 1) / (want[-1] - want[0] + 1) < 1.33:
+            continue  # part of a character, or two
+        at = _pen(o, drawn.char_x[i], p.rotation_deg)[0] - r.origin[0] + (want[0] + want[-1] + 1) / 2
+        d = a + (cols[0] + cols[-1] + 1) / 2 - at
+        if abs(d - about.get(i, d)) < 0.3 * line_h:
+            out[i] = float(d)
+    return out
 
 
 def _han_drift(text: str, offsets: list[float]) -> dict[int, float]:
@@ -1500,6 +1539,189 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
     return RasterOutcome("ok", bbox=(x0, y0, x1, y1), banked=banked), result
 
 
+def _figure(ch: str) -> bool:
+    return (ch.isascii() and ch.isdigit()) or ch in ".,"
+
+
+def _relay(pixels, crop, ink, line_region, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams,
+           origin, mode: str, off, line_h: float, free_left: float, free_right: float, allow_overflow: bool,
+           use_bank: bool, dry_run: bool, ink_threshold: float, ink_inverted: bool, donors, ignore_stamp: bool):
+    """A number that gains or loses characters, with the rest of the line moved
+    and not redrawn. Lays the line's own pixels out for the new text: what is
+    before and after the change is shifted whole, and each new place gets a copy
+    of that digit from the line, or of another one that the slot editor then
+    replaces. None when the change is not in a number or the spacing cannot be
+    read from the ink: the caller redraws by the fitted line instead."""
+    if len(geo.chars) != len(old_text) or mode == "fit_box":
+        return None
+    a, c = _shared(old_text, new_text)
+    end = len(old_text) - c  # old_text[a:end] goes, new_text[a:len - c] comes
+    middle = new_text[a:len(new_text) - c]
+    if not all(map(_figure, middle + old_text[a:end])):
+        return None
+    H, W = crop.shape[:2]
+    ys = np.nonzero(line_region.any(axis=1))[0]
+    band = (int(ys.min()), int(ys.max()) + 1) if len(ys) else (0, H)
+    boxes = [tuple(v - off[k % 2] for k, v in enumerate(b)) for _, b, _ in geo.chars]
+    near = [i for i in range(max(0, a - 1), min(len(old_text), end + 1)) if not old_text[i].isspace()]
+    seg = _token_boxes(ink, boxes, old_text, near, band, line_h)
+    if not seg:
+        return None
+    mid = {k: (l_ + r_) / 2 for k, (l_, r_) in seg.items()}
+    drift = np.array([mid[k] - (boxes[k][0] + boxes[k][2]) / 2 for k in seg])
+    if np.abs(drift - np.median(drift)).max() > SPLIT_BOX_SPREAD * line_h:
+        return None
+
+    # the line's own spacing: a digit's advance, and each mark's advance and
+    # where its ink sits in it
+    def digit(k: int) -> bool:
+        return k in mid and old_text[k].isascii() and old_text[k].isdigit()
+
+    steps = [mid[k + 1] - mid[k] for k in seg if digit(k) and digit(k + 1)]
+    if not steps:
+        return None
+    pitch = float(np.median(steps))
+    if not 0.2 * line_h < pitch < line_h or max(abs(v - pitch) for v in steps) > 0.3 * pitch:
+        return None
+    marks = {old_text[k]: (mid[k + 1] - mid[k - 1] - pitch, mid[k] - (mid[k - 1] + mid[k + 1]) / 2)
+             for k in seg if old_text[k] in ".," and digit(k - 1) and digit(k + 1)}
+    figure = render("0", p).advance
+
+    def metrics(ch: str) -> tuple[float, float]:
+        if ch.isdigit():
+            return pitch, 0.0
+        if ch in marks or marks:
+            return marks.get(ch) or next(iter(marks.values()))
+        r = render(ch, p)
+        cols = np.nonzero(_solid(r.coverage).any(axis=0))[0]
+        k = pitch / max(figure, 1.0)
+        return r.advance * k, ((cols[0] + cols[-1] + 1) / 2 - r.origin[0] - r.advance / 2) * k if len(cols) else 0.0
+
+    def edge(i: int) -> float | None:
+        """Where the cell of character ``i`` starts."""
+        if i - 1 in mid and _figure(old_text[i - 1]):
+            w, d = metrics(old_text[i - 1])
+            return mid[i - 1] - d + w / 2
+        if i in mid and _figure(old_text[i]):
+            w, d = metrics(old_text[i])
+            return mid[i] - d - w / 2
+        return None
+
+    start, stop = edge(a), edge(end)
+    if start is None or stop is None:
+        return None
+    grow = start + sum(metrics(ch)[0] for ch in middle) - stop
+    back = {"align_right": grow, "align_center": grow / 2}.get(mode, 0.0)
+    if mode == "align_decimal":
+        dot = old_text.rfind(".")
+        back = grow if dot < 0 or dot >= end else 0.0
+    before, after = -int(round(back)), int(round(grow - back))
+    over = max(after - free_right, -before - free_left) if c else max(grow - back - free_right, -before - free_left)
+    if over > 0.5 and not allow_overflow:
+        return RasterOutcome("overflow", f"the new text needs {over:.0f} px more than the free space", float(over)), None
+
+    q = geo.quad
+    slope = (q[1][1] - q[0][1]) / ((q[1][0] - q[0][0]) or 1.0)
+    rules = cv2.dilate(inpaint.rules(ink, line_h), np.ones((3, 3), np.uint8))
+    text = cv2.bitwise_and(cv2.bitwise_and(ink, line_region), cv2.bitwise_not(rules))
+
+    def cut(i: int) -> int:
+        """The column between characters ``i - 1`` and ``i``."""
+        if i <= 0:
+            return 0
+        if i >= len(old_text):
+            return W
+        if i - 1 in seg and i in seg:
+            return int(round((seg[i - 1][1] + seg[i][0]) / 2))
+        return int(math.floor(seg[i][0])) - 1 if i in seg else int(math.ceil(seg[i - 1][1])) + 1
+
+    def parts(i: int) -> bool:
+        """Whether the line can be cut before character ``i``: at a blank, or
+        where only a comma or point touches. Digits that run into each other
+        would be cut through."""
+        if i <= 0 or i >= len(old_text) or old_text[i] in ".," or old_text[i - 1] in ".,":
+            return True
+        x_ = cut(i)
+        return not (text[:, max(0, x_ - 1):x_ + 2] > 0).any(axis=0).all()
+
+    shown: dict[str, int] = {}  # a place in the line to copy each figure from
+    for k in seg:
+        if _figure(old_text[k]) and parts(k) and parts(k + 1):
+            shown.setdefault(old_text[k], k)
+    if not parts(a) or not parts(end) or (middle and not any(ch.isdigit() for ch in shown)):
+        return None
+
+    left, right = cut(a), cut(end)
+    if (text[:, left:right] > 0).any() and not ignore_stamp:
+        hit = np.zeros((H, W), np.uint8)
+        hit[band[0]:band[1], left:right] = 255
+        if _under_stamp(crop, hit, _line_ink_color(crop, ink, line_region), _paper(crop, ink, line_region)):
+            return RasterOutcome("stamp", "the text to change lies under a stamp or seal"), None
+    gone = np.zeros((H, W), np.uint8)
+    if before:
+        gone[:, :left] = text[:, :left]
+    gone[:, left:right] = text[:, left:right]
+    if after:
+        gone[:, right:] = text[:, right:]
+    soft = np.ones((5, 5), np.uint8)  # strokes with their soft edges
+    keep = cv2.bitwise_and(ink, cv2.bitwise_not(gone))
+    region = cv2.bitwise_and(cv2.dilate(gone, soft), cv2.bitwise_not(keep))
+    if not after and c:
+        region[:, right:] = 0
+    if not before and a:
+        region[:, :left] = 0
+    seed = zlib.crc32(f"{geo.quad}|{old_text}|{new_text}".encode())
+    out = _erase_with_context(pixels, crop, region, ink, line_h, seed, keep, off, ink_threshold, ink_inverted)
+    out = out.astype(np.float32)
+    paper = np.maximum(np.asarray(_paper(crop, ink, line_region), np.float32), 1.0)
+    veil = np.ones((H, W, 3), np.float32)  # how much light each text pixel lets through
+    body = cv2.bitwise_and(cv2.dilate(text, soft), cv2.bitwise_not(rules)) > 0
+    veil[body] = np.clip(crop[body].astype(np.float32) / paper, 0, 1)
+
+    def put(c0: int, c1: int, dx: int) -> None:
+        dy = int(round(slope * dx))
+        c0, c1 = max(c0, 0, -dx), min(c1, W, W - dx)
+        r0, r1 = max(0, -dy), min(H, H - dy)
+        if c1 > c0:
+            out[r0 + dy:r1 + dy, c0 + dx:c1 + dx] *= veil[r0:r1, c0:c1]
+
+    if before:
+        put(0, left, before)
+    if after and c:
+        put(right, W, after)
+    chars = [(ch, (b[0] + before, b[1], b[2] + before, b[3]), conf) for ch, b, conf in geo.chars[:a]]
+    laid, x = list(old_text[:a]), start + before
+    for ch in middle:
+        w, d = metrics(ch)
+        k = shown.get(ch)
+        if k is None:  # another of its kind, for the slot editor to replace
+            k = next((k_ for c_, k_ in shown.items() if c_.isdigit() == ch.isdigit()), next(iter(shown.values())))
+        dx = int(round(x + w / 2 + d - mid[k]))
+        put(cut(k), cut(k + 1), dx)
+        y = geo.chars[k][1]
+        chars.append((old_text[k], (seg[k][0] + dx + off[0], y[1], seg[k][1] + dx + off[0], y[3]), 0.99))
+        laid.append(old_text[k])
+        x += w
+    chars += [(ch, (b[0] + after, b[1], b[2] + after, b[3]), conf) for ch, b, conf in geo.chars[end:]]
+    laid += list(old_text[end:])
+    last = after if c else int(round(grow - back))
+    quad = tuple((qx + dx, qy + slope * dx) for (qx, qy), dx in zip(q, (before, last, last, before)))
+    moved = pixels.copy()
+    moved[off[1]:off[1] + H, off[0]:off[0] + W] = np.clip(np.round(out), 0, 255).astype(np.uint8)
+    box = (off[0], off[1], off[0] + W, off[1] + H)
+    if "".join(laid) == new_text:
+        return RasterOutcome("ok", overflow_px=max(0.0, float(over)), bbox=box, banked=len(middle)), \
+            None if dry_run else moved
+    o, res = _apply(moved, LineGeometry(quad, tuple(chars)), "".join(laid), new_text, p,
+                    (origin[0] + before, origin[1] + slope * before), "align_left", True, use_bank, dry_run, True,
+                    donors, ignore_stamp)
+    if o.status != "ok":
+        return None
+    if o.bbox:
+        box = (min(box[0], o.bbox[0]), min(box[1], o.bbox[1]), max(box[2], o.bbox[2]), max(box[3], o.bbox[3]))
+    return replace(o, bbox=box, overflow_px=max(0.0, float(over))), res
+
+
 def _han_copies(crop, ink, line_region, geo: LineGeometry, old_text: str, new_text: str, redraw: set[int], off,
                 bg_lum: float, line_h: float) -> dict[int, tuple]:
     """New Han characters that this line shows elsewhere: their own pixels, put
@@ -1645,6 +1867,15 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
             # the characters could not be told apart because the ink is not all
             # theirs: redrawing by the fitted line would only smear the ground
             return RasterOutcome("complex_background", inpaint.DARK_GROUND), None
+    if span and len(old_text) != len(new_text) and _clean_paper(crop, ink, line_region):
+        try:
+            res = _relay(pixels, crop, ink, line_region, geo, old_text, new_text, p, origin, mode, off, line_h,
+                         max(0.0, free_left), max(0.0, free_right), allow_overflow, use_bank, dry_run,
+                         ink_threshold, ink_inverted, donors, ignore_stamp)
+        except inpaint.ComplexBackground as e:
+            return RasterOutcome("complex_background", str(e)), None
+        if res is not None:
+            return res
     pl = place(old_text, new_text, p, o, mode, max(0.0, free_left), max(0.0, free_right))
     if pl.overflow_px > 0.5 and not allow_overflow:
         return RasterOutcome("overflow", f"the new text needs {pl.overflow_px:.0f} px more than the free space",
@@ -1687,10 +1918,14 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
             # so the boxes around each one say where it goes.
             if (all(_kind(old_text[i]) == "han" for i in redraw_old)
                     and all(_kind(new_text[j]) == "han" for j in redraw_new)):
-                local = _han_drift(old_text, [
-                    (b[0] + b[2]) / 2 - x0 - (o[0] + sum(_cell(old_text, old, i)) / 2
-                                              * math.cos(math.radians(p.rotation_deg)))
-                    for i, (_, b, _) in enumerate(geo.chars)])
+                offsets = [(b[0] + b[2]) / 2 - x0 - (o[0] + sum(_cell(old_text, old, i)) / 2
+                                                     * math.cos(math.radians(p.rotation_deg)))
+                           for i, (_, b, _) in enumerate(geo.chars)]
+                local = _han_drift(old_text, offsets)
+                # better than any box: where the old glyph's ink is, against
+                # where the fitted font would put that same character's
+                local.update(_han_ink_offsets(ink, line_region, geo, old_text, old, p, o, off, line_h,
+                                              sorted(redraw_old), local))
                 if max(abs(local[i]) for i in redraw_old) > HAN_DRIFT * line_h:
                     shifts = {i: local[i] for i in redraw_old}
     # the area to erase: the redrawn characters' cells across the line's height
