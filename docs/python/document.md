@@ -50,7 +50,7 @@ def probe(path: Path) -> dict
 def page_is_scan(page) -> bool
 ```
 
-一頁 PDF 是否為沒有文字層的掃描影像。每一頁各自判斷：PDF 可以混合原生頁與掃描頁；帶 OCR 文字層的掃描頁算原生文字。
+一頁 PDF 是否為掃描影像，且頁上的文字（若有）都沒有畫出來。每一頁各自判斷：PDF 可以混合原生頁與掃描頁。可搜尋的掃描頁（整頁影像上疊一層隱形的 OCR 文字，描繪模式 3，Acrobat 或掃描器軟體會這樣寫）算掃描頁：頁面顯示的是影像，所以要改的是影像；頁上只要有畫出來的文字，就算原生頁。先看 `get_text`，有文字時才逐 span 用 `span_painted` 判斷。
 
 ## core/src/reglyph_core/document/pdf/__init__.py
 
@@ -172,7 +172,7 @@ def text_ops(streams: list[bytes]) -> tuple[list[TextOp], list[str]]
 
 頁面上的一個字形（運算子、字碼、字元、邊框、原點）。
 
-欄位：`op`、`index`、`code`、`char`、`bbox`、`origin`
+欄位：`op`、`index`、`code`、`char`、`bbox`、`origin`、`painted`（False：隱形文字，描繪模式 3 或不透明度為 0）
 
 ### `class PageModel`
 
@@ -191,6 +191,14 @@ def text_ops(streams: list[bytes]) -> tuple[list[TextOp], list[str]]
 取代結果：狀態、寬度差、溢出、缺字、使用的替代字型、新位置。
 
 欄位：`status`、`detail`、`width_delta_pt`、`overflow_pt`、`missing`、`fallback_font`、`substituted`、`anchor`、`rect_mu`
+
+### `span_painted`
+
+```python
+def span_painted(span: dict) -> bool
+```
+
+texttrace 的一個 span 是否在頁面上留下墨跡。描繪模式 3（MuPDF 的 span type 3）或不透明度為 0 的文字只供搜尋與複製：例如可搜尋掃描頁的 OCR 文字層。
 
 ### `_drawn_spans`
 

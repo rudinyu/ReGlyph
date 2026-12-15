@@ -125,7 +125,7 @@ Calls: `pattern.compile_pattern`, `pattern.check_template`
 def _edit_one(src: Path, out: Path, args, project: Path | None) -> tuple[dict, int]
 ```
 
-Edit one file: refuse to overwrite the input, search (a pattern that runs too long on this file is an error of this file), call `replace_all` (per-match texts with `--regex`); unless dry-run, save as a new file (optionally with an XMP record and a `.reglyph` project) and, with `--verify`, check it; a copy that fails the check stays where it was written and the error names it. Returns its report and exit status.
+Edit one file: refuse to overwrite the input, search (a pattern that runs too long on this file is an error of this file), call `replace_all` (per-match texts with `--regex`); unless dry-run, save as a new file (optionally with an XMP record and a `.reglyph` project) and, with `--verify`, check it; a copy that fails the check stays where it was written and the error names it. Returns its report and exit status. Invisible text on a searchable scan (an OCR text layer over an image) is not edited: that match is reported `unsupported` with the reason, exit status 2; the command line does not edit images, so the line is changed by clicking it in the app.
 
 Calls: `_open`, `_pages`, `_verify_summary`
 
@@ -223,7 +223,7 @@ A changed box in user space, rounded to 0.01 pt.
 def cmd_info(args) -> int
 ```
 
-`info` subcommand: print as JSON the kind, page count, signed flag, first page size and the scanned pages judged one by one (`scanned_pages`, from 1; `scanned` means every page is a scan).
+`info` subcommand: print as JSON the kind, page count, signed flag, first page size and the scanned pages judged one by one (`scanned_pages`, from 1; `scanned` means every page is a scan). A searchable scan (an image under an invisible OCR text layer) counts as a scan.
 
 Calls: `opener.probe`, `opener.page_is_scan`, `_fail`
 
@@ -695,7 +695,7 @@ Fields: `doc_id`, `page`
 
 ### `class PageKind(Model)`
 
-Whether the page is a scanned image without a text layer (always, for image documents).
+Whether the page is a scanned image whose text, if any, is not drawn (always, for image documents). A searchable scan (an image under an invisible OCR text layer) counts, so the UI offers "Recognise page" and edits it as an image.
 
 Fields: `scanned`
 
@@ -803,7 +803,7 @@ Fields: `status`, `detail`, `overflow_px`, `banked`, `file`, `rect`, `w`, `h`
 
 ### `class RasterCommitResult(Model)`
 
-Image commit result.
+Image commit result. With `status` `ok`, `detail` is usually empty; when it is not, it says why the page's invisible text layer did not follow (the UI shows it as a notice).
 
 Fields: `status`, `detail`, `edit_id`, `overflow_px`, `changes`
 
@@ -1243,7 +1243,7 @@ Calls: `tiles.warm`, `protocol.Changes`, `_history`
 def rpc_edit_select(self, p: P.SelectParams, ctx: RequestContext)
 ```
 
-`edit.select`: the text selection under a point, and the drawings hiding that text.
+`edit.select`: the text selection under a point, and the drawings hiding that text. Invisible text on a searchable scan gives no selection, so the UI calls `ocr.at` and edits the image.
 
 Calls: `self._session`, `s.covers_at`, `_failure`, `protocol.SelectResult`, `protocol.Selection`, `_sel_dict`, `protocol.Cover`
 
@@ -1507,7 +1507,7 @@ Calls: `self._raster_args`, `self._with_donors`, `protocol.RpcFailure`, `self._p
 def rpc_raster_commit(self, p: P.RasterCommitParams, ctx: RequestContext)
 ```
 
-`raster.commit`: apply an image text replacement.
+`raster.commit`: apply an image text replacement; on a page with an invisible OCR text layer the layer is changed too, so search and copy match the image (`EditSession.raster_commit`).
 
 Calls: `self._raster_args`, `protocol.RpcFailure`, `self._with_donors`, `protocol.RasterCommitResult`, `self._changes`
 

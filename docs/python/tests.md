@@ -30,6 +30,7 @@
 - [`core/tests/test_script.py`](#coreteststest_scriptpy)
 - [`core/tests/test_search_phase7.py`](#coreteststest_search_phase7py)
 - [`core/tests/test_search_regex.py`](#coreteststest_search_regexpy)
+- [`core/tests/test_searchable_scan.py`](#coreteststest_searchable_scanpy)
 - [`core/tests/test_send_behind.py`](#coreteststest_send_behindpy)
 - [`core/tests/test_verify_saved.py`](#coreteststest_verify_savedpy)
 - [`core/tests/test_session_safety.py`](#coreteststest_session_safetypy)
@@ -2789,6 +2790,84 @@ def test_regex_over_rpc(testset, tmp_path)
 經 JSON-RPC 做規則運算式搜尋與逐處取代；無效樣式回傳錯誤。
 
 呼叫：`test_rpc.Client`
+
+## core/tests/test_searchable_scan.py
+
+可搜尋掃描頁（整頁影像上疊隱形 OCR 文字層）：命令列與 App 的尋找／取代不再只改隱形文字；點那一行改影像時隱形文字跟著改。
+
+原始碼：[core/tests/test_searchable_scan.py](../../core/tests/test_searchable_scan.py)
+
+### `searchable_scan`
+
+```python
+def searchable_scan(tmp_path: Path, visible: str='', name: str='searchable.pdf') -> Path
+```
+
+輔助：整頁影像上疊同樣兩行的隱形文字（描繪模式 3）；給 `visible` 時下方再畫一行看得見的字（混合頁）。
+
+### `hidden_only`
+
+```python
+def hidden_only(tmp_path: Path) -> Path
+```
+
+輔助：底下沒有影像的隱形文字。
+
+### `test_a_searchable_scan_counts_as_a_scan`
+
+```python
+def test_a_searchable_scan_counts_as_a_scan(tmp_path)
+```
+
+可搜尋掃描頁算掃描頁（`page_is_scan`、`reglyph info`）；有畫出來的字或沒有影像時不算。
+
+### `test_cli_refuses_to_edit_only_the_hidden_text`
+
+```python
+def test_cli_refuses_to_edit_only_the_hidden_text(tmp_path)
+```
+
+`reglyph edit` 不只改隱形文字：該處 `unsupported` 並附原因，結束碼 2，不寫出檔案。
+
+### `test_cli_still_edits_invisible_text_with_no_image_under_it`
+
+```python
+def test_cli_still_edits_invisible_text_with_no_image_under_it(tmp_path)
+```
+
+底下沒有影像的隱形文字照常修改。
+
+### `test_cli_edits_drawn_text_beside_a_searchable_scan`
+
+```python
+def test_cli_edits_drawn_text_beside_a_searchable_scan(tmp_path)
+```
+
+混合頁：看得見的字照常修改，影像上的隱形文字以 `HIDDEN_ON_MIXED` 拒絕。
+
+### `test_app_treats_a_searchable_scan_as_an_image`
+
+```python
+def test_app_treats_a_searchable_scan_as_an_image(client, tmp_path)
+```
+
+RPC：`page.kind` 為掃描、搜尋仍找得到但標為不可編輯、`edit.select` 不回傳選取、全部取代／提交／預覽都拒絕且不留紀錄。
+
+### `test_app_explains_hidden_text_on_a_page_that_also_has_drawn_text`
+
+```python
+def test_app_explains_hidden_text_on_a_page_that_also_has_drawn_text(client, tmp_path)
+```
+
+RPC 混合頁：點隱形文字得到唯讀選取與原因，看得見的字可編輯。
+
+### `test_editing_the_image_keeps_the_hidden_text_in_step`
+
+```python
+def test_editing_the_image_keeps_the_hidden_text_in_step(tmp_path)
+```
+
+RPC 端到端（需 OCR 模型與測試字型）：`ocr.at` 讀出該行、`raster.commit` 改影像，隱形文字跟著改且仍隱形；另存的檔案通過檢查，復原兩者一起還原。
 
 ## core/tests/test_send_behind.py
 

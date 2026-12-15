@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- On a searchable scan (a page that is one scanned image under an invisible OCR text layer in render mode 3, as Acrobat or a scanner's software write it), find and replace, `reglyph edit` and a click on the text edited only that hidden layer and reported success: the picture still showed the old value while search and copy returned the new one. Invisible text that lies over an image is no longer edited as text. Such a page now counts as a scan (`page.kind`, "Recognise page", `reglyph info`'s `scanned_pages`): a click on a line reads it from the image and edits the image, and the edit also changes the hidden text, so search, copy and the check after Save As agree with the picture; undo, turning the edit off and project files carry both. `reglyph edit` and replace all skip such matches with the reason (exit status 2), since the command line does not edit images. Invisible text with no image under it is edited as before; on a page that also has drawn text, the hidden text over its image is refused with the reason.
+
 ## 0.1.18
 
 - On Windows, the command line stopped with `UnicodeEncodeError` when its output went to a pipe or a file and held a character outside the system's code page, such as a Chinese file name in a `--json` report or in the "wrote …" message: Python writes such output in the code page (cp1252, cp950, …). The command line now always writes UTF-8, as the JSON-RPC core already did. Found by the Windows release check of 0.1.17, whose smoke test runs `send-behind --json` in a folder with a Chinese name.

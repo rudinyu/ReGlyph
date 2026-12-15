@@ -40,6 +40,7 @@
  "statusConflictShort": "衝突",
  "statusUnsupported": "這裡無法編輯：{detail}",
  "notEditable": "這段文字無法編輯：{reason}",
+ "textLayerStale": "圖片已修改，但頁面隱藏的文字層沒有跟著更新：{reason}",
  "imageNotEditable": "圖片中的文字將在之後的版本提供編輯。",
  "signedConfirmTitle": "已數位簽章的文件",
  "signedConfirm": "修改會使數位簽章失效。原始檔案不會被更改，存檔時會保留已簽章的版本。要繼續嗎？",

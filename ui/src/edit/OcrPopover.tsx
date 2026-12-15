@@ -18,7 +18,7 @@ interface Props {
   zoom: number;
   onClose: () => void;
   /** An edit of this line was applied (phase 6). */
-  onCommitted?: (changes: Changes) => void;
+  onCommitted?: (changes: Changes, note: string) => void;  // note: the hidden text layer was not updated
   onError?: (message: string) => void;
 }
 
@@ -108,7 +108,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
                                               allow_overflow: allowOverflow, ignore_stamp: ignoreStamp,
                                               fonts: fontNames, font: font ?? "",
                                               acknowledge_signature: acknowledge });
-      if (r.status === "ok") onCommitted?.(r.changes);
+      if (r.status === "ok") onCommitted?.(r.changes, r.detail);
       else setEdit({ status: r.status as RasterPreviewResult["status"], detail: r.detail, overflow_px: r.overflow_px,
                      banked: 0, file: null, rect: null, w: null, h: null });
     } catch (e) {

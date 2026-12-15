@@ -50,7 +50,7 @@ Calls: `protocol.RpcFailure`, `page_is_scan`
 def page_is_scan(page) -> bool
 ```
 
-Whether a PDF page is a scanned image with no text layer. Each page is judged by itself: a PDF can mix native pages and scans; a scan with an OCR text layer counts as native text.
+Whether a PDF page is a scanned image whose text, if any, is not drawn. Each page is judged by itself: a PDF can mix native pages and scans. A searchable scan (an image under an invisible OCR text layer in render mode 3, as Acrobat or a scanner's software write it) counts as a scan: what the page shows is the image, so the image is what gets edited; a page with any drawn text counts as native. `get_text` is looked at first; only when there is text are its spans judged with `span_painted`.
 
 ## core/src/reglyph_core/document/pdf/__init__.py
 
@@ -172,7 +172,7 @@ The page or operator cannot be edited safely.
 
 One glyph on the page (operator, code, character, box, origin).
 
-Fields: `op`, `index`, `code`, `char`, `bbox`, `origin`
+Fields: `op`, `index`, `code`, `char`, `bbox`, `origin`, `painted` (False: invisible text, render mode 3 or no opacity)
 
 ### `class PageModel`
 
@@ -191,6 +191,14 @@ Fields: `page`, `op`, `start`, `end`, `text`
 Replacement result: status, width difference, overflow, missing characters, fallback font used, new position.
 
 Fields: `status`, `detail`, `width_delta_pt`, `overflow_pt`, `missing`, `fallback_font`, `substituted`, `anchor`, `rect_mu`
+
+### `span_painted`
+
+```python
+def span_painted(span: dict) -> bool
+```
+
+Whether a texttrace span puts ink on the page. Text in render mode 3 (MuPDF's span type 3) or with no opacity is only there to be searched and copied: the OCR text layer of a searchable scan, for one.
 
 ### `_drawn_spans`
 
