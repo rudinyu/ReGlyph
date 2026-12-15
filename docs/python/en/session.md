@@ -279,9 +279,17 @@ Calls: `_plain`, `self._open`, `self.page_image`, `self._next_key`, `self._raste
 def _text_layer_edit(self, pno: int, im, rec_raster: dict, old_text: str, new_text: str) -> tuple[dict | None, str]
 ```
 
-The change an image edit makes to the page's invisible text layer (a searchable scan's OCR text), so that search and copy find what the image now shows. The changed words of the line (`_changed_words`) are looked for in the invisible text over the line, the occurrence nearest to where they sit in the line is taken, and the change is dry-run. Returns (anchor and new text, or None; a note when the layer could not follow). With no text layer over the line it does nothing and says nothing; when there is one but it reads the words otherwise or splits them up, or cannot take the new text, the note says so.
+The change an image edit makes to the page's invisible text layer (a searchable scan's OCR text), so that search and copy find what the image now shows. The changed words of the line (`_changed_words`) are looked for in the invisible text over the line, the occurrence nearest to where they sit in the line is taken, and the change is dry-run. When they are not found (OCR often leaves out spaces the layer has, reading "NT$21,950元" where the layer has "NT$ 21,950 元"), `_spaceless_layer_edit` looks again ignoring spaces and changes only the characters that differ, so the layer keeps its own spacing. Returns (anchor and new text, or None; a note when the layer could not follow). With no text layer over the line it does nothing and says nothing; when there is one but it reads the words otherwise or splits them up, or cannot take the new text, the note says so.
 
-Calls: `_changed_words`, `editor.Anchor`, `editor.Layout`
+Calls: `_changed_words`, `editor.Anchor`, `editor.Layout`, `self._spaceless_layer_edit`
+
+#### `EditSession._spaceless_layer_edit`
+
+```python
+def _spaceless_layer_edit(m, line, want_x: float, old_seg: str, new_seg: str) -> tuple[int, int, int, str] | None
+```
+
+(Static.) `old_seg` found in one operator of the invisible text over `line`, with spaces ignored on both sides: (operator, start, end, new text) covering only the characters that differ, so the layer keeps its own spacing ("NT$ 21,950 元" becomes "NT$ 22,950 元", not "NT$22,950元"). When characters are only added or only removed, a neighbouring character goes along so neither side is empty. The occurrence nearest to `want_x` wins; None when it is not there or only spaces changed.
 
 #### `EditSession._next_key`
 

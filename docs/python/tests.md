@@ -2861,6 +2861,22 @@ def test_the_hidden_text_over_the_edited_line_is_found(tmp_path)
 
 `_text_layer_edit` 在改的那一行上找到隱形文字；別行讀法不同時說明，沒有文字層時不說明。
 
+### `test_the_hidden_text_follows_when_the_reading_has_no_spaces`
+
+```python
+def test_the_hidden_text_follows_when_the_reading_has_no_spaces(tmp_path, read, new, want_old, want_new, result)
+```
+
+OCR 讀法沒有文字層的空格時，文字層仍跟著改：只換不同的字，保留文字層自己的空格；只增加或只刪除字時連同旁邊一個字。
+
+### `test_only_spaces_changed_leaves_the_layer_alone`
+
+```python
+def test_only_spaces_changed_leaves_the_layer_alone(tmp_path)
+```
+
+只改了空格時不動文字層。
+
 ### `test_a_layer_that_splits_the_words_is_reported`
 
 ```python

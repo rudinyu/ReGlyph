@@ -279,9 +279,17 @@ def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str
 def _text_layer_edit(self, pno: int, im, rec_raster: dict, old_text: str, new_text: str) -> tuple[dict | None, str]
 ```
 
-影像編輯對頁面隱形文字層（可搜尋掃描頁的 OCR 文字）的對應修改，讓搜尋與複製找到影像現在顯示的內容。用 `_changed_words` 取出這一行改動的整個詞，在壓在這一行上的隱形文字裡找，取位置最接近的一處，先 dry-run。回傳（錨點與新文字，或 None；文字層沒能跟上時的說明）。這一行上沒有文字層時不做任何事也不說明；有文字層，但讀法不同或把這些詞拆開，或放不進新字時，回傳說明。
+影像編輯對頁面隱形文字層（可搜尋掃描頁的 OCR 文字）的對應修改，讓搜尋與複製找到影像現在顯示的內容。用 `_changed_words` 取出這一行改動的整個詞，在壓在這一行上的隱形文字裡找，取位置最接近的一處，先 dry-run。找不到時（OCR 常省略文字層有的空格，例如讀成「NT$21,950元」而文字層是「NT$ 21,950 元」），改用 `_spaceless_layer_edit` 忽略空格再找一次，只換掉不同的字，文字層保留自己的空格。回傳（錨點與新文字，或 None；文字層沒能跟上時的說明）。這一行上沒有文字層時不做任何事也不說明；有文字層，但讀法不同或把這些詞拆開，或放不進新字時，回傳說明。
 
-呼叫：`_changed_words`、`editor.Anchor`、`editor.Layout`
+呼叫：`_changed_words`、`editor.Anchor`、`editor.Layout`、`self._spaceless_layer_edit`
+
+#### `EditSession._spaceless_layer_edit`
+
+```python
+def _spaceless_layer_edit(m, line, want_x: float, old_seg: str, new_seg: str) -> tuple[int, int, int, str] | None
+```
+
+（靜態方法）兩邊都忽略空格，在壓在 `line` 上的一個運算子的隱形文字裡找 `old_seg`，回傳（運算子、起點、終點、新文字），只涵蓋不同的字，所以文字層保留自己的空格（「NT$ 21,950 元」變成「NT$ 22,950 元」，不會變成「NT$22,950元」）。只有增加或只有刪除字時，連同旁邊一個字一起換，兩邊都不會是空的。取最接近 `want_x` 的一處；找不到或只改了空格時回傳 None。
 
 #### `EditSession._next_key`
 

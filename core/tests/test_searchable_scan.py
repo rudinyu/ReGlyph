@@ -161,6 +161,37 @@ def test_the_hidden_text_over_the_edited_line_is_found(tmp_path):
         s.close()
 
 
+@pytest.mark.parametrize("read,new,want_old,want_new,result", [
+    # the recogniser left out the spaces the layer has: only the changed characters go in
+    ("Total amount21,950NTD", "Total amount22,950NTD", "1", "2", "Total amount 22,950 NTD"),
+    ("Totalamount21,950NTD", "Totalamount21,950USD", "NT", "US", "Total amount 21,950 USD"),
+    # characters only added or only removed: one neighbour goes along
+    ("Total amount21,950NTD", "Total amount21,9500NTD", "0", "00", "Total amount 21,9500 NTD"),
+    ("Total amount21,950NTD", "Total amount21,95NTD", "50", "5", "Total amount 21,95 NTD"),
+])
+def test_the_hidden_text_follows_when_the_reading_has_no_spaces(tmp_path, read, new, want_old, want_new, result):
+    s = EditSession(searchable_scan(tmp_path), tmp_path / "work")
+    try:
+        im, rec = _line_quad(s, 104, 124)
+        layer, note = s._text_layer_edit(0, im, rec, read, new)
+        assert note == "" and (layer["old"], layer["new"]) == (want_old, want_new), (layer, note)
+        text = s.editor.op_text(0, layer["op"])
+        assert text[layer["start"]:layer["end"]] == want_old
+        assert text[:layer["start"]] + layer["new"] + text[layer["end"]:] == result
+    finally:
+        s.close()
+
+
+def test_only_spaces_changed_leaves_the_layer_alone(tmp_path):
+    s = EditSession(searchable_scan(tmp_path), tmp_path / "work")
+    try:
+        im, rec = _line_quad(s, 104, 124)
+        layer, _note = s._text_layer_edit(0, im, rec, "Total amount21,950NTD", "Total amount 21,950 NTD")
+        assert layer is None
+    finally:
+        s.close()
+
+
 def test_a_layer_that_splits_the_words_is_reported(tmp_path):
     d = pymupdf.open()
     p = d.new_page(width=595, height=300)
