@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.19
 
 - On a searchable scan (a page that is one scanned image under an invisible OCR text layer in render mode 3, as Acrobat or a scanner's software write it), find and replace, `reglyph edit` and a click on the text edited only that hidden layer and reported success: the picture still showed the old value while search and copy returned the new one. Invisible text that lies over an image is no longer edited as text. Such a page now counts as a scan (`page.kind`, "Recognise page", `reglyph info`'s `scanned_pages`): a click on a line reads it from the image and edits the image, and the edit also changes the hidden text, so search, copy and the check after Save As agree with the picture; undo, turning the edit off and project files carry both. When the hidden text cannot follow (it reads the line otherwise, or splits the changed words up), a notice says so. `reglyph edit` and replace all skip such matches with the reason (exit status 2), since the command line does not edit images. Invisible text with no image under it is edited as before; on a page that also has drawn text, the hidden text over its image is refused with the reason.
 
