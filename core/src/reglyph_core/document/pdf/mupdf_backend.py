@@ -130,7 +130,7 @@ class PdfDocument:
         slot = idx.slots[flat_index]
         u, gid, _origin, bbox = span["chars"][ci]
         ch = chr(u) if u >= 0 else ""
-        tu = slot.codec.to_unicode.get(slot.code)
+        tu = slot.codec.char_of(slot.code)
         if tu is not None and tu != ch:
             raise EditError(f"glyph mapping mismatch: trace {ch!r} vs content {tu!r}")
         run_text = "".join(chr(c[0]) if c[0] >= 0 else "" for c in span["chars"])

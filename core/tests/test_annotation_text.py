@@ -116,6 +116,9 @@ def test_nothing_is_guessed_when_no_leading_glyph_can_be_checked(tmp_path, monke
             self._codec = codec
             self.to_unicode = {}
 
+        def char_of(self, code):
+            return None
+
         def __getattr__(self, name):
             return getattr(self._codec, name)
 

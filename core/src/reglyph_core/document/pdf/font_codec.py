@@ -7,6 +7,12 @@ Supported in Spike A:
   glyphs are found through the font's (3,1) Unicode cmap (PDF 32000 9.6.6.4).
 * Type0 fonts with /Identity-H or /Identity-V (2-byte codes, /W, /DW),
   descendant CIDFontType0 (CFF) or CIDFontType2 (TrueType)
+* Type0 fonts with any other CMap MuPDF knows: the predefined CJK CMaps
+  (UniCNS-UTF16-H, 90ms-RKSJ-H, ETen-B5-H, GBK-EUC-H, ...) and CMaps embedded
+  as a stream. MuPDF's own CMap splits the codes and maps them to CIDs, so the
+  page model reads them exactly as the renderer draws them; the font program
+  may be embedded or not (``china-t`` and friends name a CID font the viewer
+  supplies)
 
 Also supported:
 * Type1 fonts with an embedded CFF program (FontFile3 /Type1C or /OpenType)
@@ -82,29 +88,131 @@ def _parse_w_array(text: str) -> dict[int, float]:
     return out
 
 
-def parse_tounicode(data: bytes) -> dict[int, str]:
-    out: dict[int, str] = {}
+def _utf16(hexstr: bytes) -> str | None:
+    """A ToUnicode destination: UTF-16BE in hexadecimal. PyMuPDF writes
+    characters outside the BMP as their code point in five or six digits
+    (``<1f10b>``) instead of a surrogate pair; those are read as code points.
+    None for a destination that is neither."""
+    if len(hexstr) % 4 == 0:
+        return bytes.fromhex(hexstr.decode()).decode("utf-16-be", errors="replace")
+    if hexstr and len(hexstr) <= 6:
+        cp = int(hexstr, 16)
+        if cp <= 0x10FFFF and not 0xD800 <= cp <= 0xDFFF:
+            return chr(cp)
+    return None
 
-    def u(hexstr: bytes) -> str:
-        b = bytes.fromhex(hexstr.decode())
-        return b.decode("utf-16-be", errors="replace")
+
+MAX_BFRANGE = 65536  # codes; a damaged range must not allocate millions of entries
+
+
+def parse_tounicode(data: bytes) -> dict[int, str]:
+    """Code -> text of a /ToUnicode CMap. A damaged entry is skipped, not the
+    whole map: one odd destination must not make the font unreadable."""
+    out: dict[int, str] = {}
 
     for block in re.findall(rb"beginbfchar(.*?)endbfchar", data, re.S):
         for src, dst in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]*)>", block):
-            out[int(src, 16)] = u(dst)
+            u = _utf16(dst)
+            if u is not None:
+                out[int(src, 16)] = u
     for block in re.findall(rb"beginbfrange(.*?)endbfrange", data, re.S):
         for m in re.finditer(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<[0-9A-Fa-f]*>|\[[^\]]*\])", block):
             lo, hi, dst = int(m.group(1), 16), int(m.group(2), 16), m.group(3)
             if dst.startswith(b"["):
                 for k, h in enumerate(re.findall(rb"<([0-9A-Fa-f]*)>", dst)):
-                    out[lo + k] = u(h)
-            else:
-                base = bytes.fromhex(dst[1:-1].decode())
+                    u = _utf16(h)
+                    if u is not None:
+                        out[lo + k] = u
+            elif 0 <= hi - lo <= MAX_BFRANGE:
+                hexstr = dst[1:-1]
+                if len(hexstr) % 4:  # a code point (see _utf16): the range counts code points
+                    first = _utf16(hexstr)
+                    if first is not None:
+                        for k in range(hi - lo + 1):
+                            if ord(first) + k <= 0x10FFFF:
+                                out[lo + k] = chr(ord(first) + k)
+                    continue
+                base = bytes.fromhex(hexstr.decode())
                 for k in range(hi - lo + 1):
                     b = bytearray(base)
-                    b[-1] = (b[-1] + k) & 0xFF  # spec: increment last byte
+                    if b:
+                        b[-1] = (b[-1] + k) & 0xFF  # spec: increment last byte
                     out[lo + k] = bytes(b).decode("utf-16-be", errors="replace")
     return out
+
+
+# Encodings to try when looking for the code of a character in a CMap that is
+# not Identity: each candidate is checked against the CMap itself (see
+# FontCodec._cmap_codes), so a wrong guess costs nothing.
+_CMAP_GUESSES = ("utf-16-be", "utf-32-be", "utf-8", "cp932", "euc_jp", "cp950", "big5hkscs", "gbk", "gb18030",
+                 "cp949")
+_UCS2_ORDERINGS = frozenset({"CNS1", "GB1", "Japan1", "Korea1"})
+
+
+class _CMap:
+    """A Type0 font's CMap as MuPDF reads it: how a string splits into codes,
+    and the CID of each code. Using MuPDF's own CMap (built in for the
+    predefined CJK CMaps, parsed from the stream for an embedded one) keeps the
+    codes in step with the glyphs MuPDF draws."""
+
+    def __init__(self, cmap, name: str):
+        self._cmap = cmap
+        self.name = name
+        self._cid: dict[int, int | None] = {}
+        self._enc: dict[int, bytes] = {}
+
+    @classmethod
+    def load(cls, doc: pymupdf.Document, t: str, v: str) -> _CMap:
+        m = pymupdf.mupdf
+        if t == "name":
+            name = v.lstrip("/")
+            return cls(m.pdf_load_system_cmap(name), name)
+        if t == "xref":
+            pdf = pymupdf._as_pdf_document(doc)
+            return cls(m.pdf_load_embedded_cmap(pdf, m.pdf_new_indirect(pdf, int(v.split()[0]), 0)), "")
+        raise ValueError(f"no CMap in {v}")
+
+    def split(self, raw: bytes) -> list[tuple[int, int]]:
+        """(code, length in bytes) of each code in a string."""
+        if not raw:
+            return []
+        m = pymupdf.mupdf
+        full = raw + b"\0"
+        mv = memoryview(full)
+        end = m.python_buffer_data(mv[len(raw):])
+        out, i = [], 0
+        while i < len(raw):
+            n, code = m.ll_pdf_decode_cmap(self._cmap.m_internal, m.python_buffer_data(mv[i:]), end)
+            n = max(1, min(n, len(raw) - i))
+            out.append((code, n))
+            i += n
+        return out
+
+    def encode(self, code: int) -> bytes:
+        """The bytes of one code: the shortest that the CMap reads back as it."""
+        b = self._enc.get(code)
+        if b is None:
+            b = code.to_bytes(max(1, (code.bit_length() + 7) // 8), "big")
+            for n in range(len(b), 5):
+                cand = code.to_bytes(n, "big")
+                if self.split(cand) == [(code, n)]:
+                    b = cand
+                    break
+            self._enc[code] = b
+        return b
+
+    def cid(self, code: int) -> int | None:
+        if code not in self._cid:
+            c = pymupdf.mupdf.pdf_lookup_cmap(self._cmap, code)
+            self._cid[code] = c if c >= 0 else None
+        return self._cid[code]
+
+    def unicode_encoding(self) -> str | None:
+        """The Unicode form the codes are in, for the Uni... CMaps."""
+        for key, enc in (("UCS2", "utf-16-be"), ("UTF16", "utf-16-be"), ("UTF32", "utf-32-be"), ("UTF8", "utf-8")):
+            if self.name.startswith("Uni") and f"-{key}-" in self.name:
+                return enc
+        return None
 
 
 @dataclass
@@ -131,24 +239,87 @@ class FontCodec:
     first_char: int = 0  # simple fonts: /FirstChar, /LastChar
     last_char: int = -1
     program_kind: str = ""  # "ttf" | "otf" | "cff" | "" (no program)
+    _cmap: _CMap | None = field(default=None, repr=False)  # Type0 with a CMap other than Identity
+    _cid_unicode: object = field(default=None, repr=False)  # MuPDF CMap CID -> Unicode (Adobe-<ordering>-UCS2)
 
     # ---------------------------------------------------------------- decode
 
     def codes(self, raw: bytes) -> list[int]:
+        if self._cmap is not None:
+            # a code the CMap maps to no CID is not drawn and does not advance
+            # (MuPDF warns "cannot encode character"): it is no glyph
+            return [c for c, _n in self._cmap.split(raw) if self._cmap.cid(c) is not None]
         n = self.code_len
         return [int.from_bytes(raw[i:i + n], "big") for i in range(0, len(raw) - n + 1, n)]
 
     def encode(self, codes: list[int]) -> bytes:
+        if self._cmap is not None:
+            return b"".join(self._cmap.encode(c) for c in codes)
         return b"".join(c.to_bytes(self.code_len, "big") for c in codes)
 
+    def cid(self, code: int) -> int | None:
+        """The CID a Type0 font's code selects (the code itself with Identity);
+        the code itself for simple fonts. None when the CMap maps it nowhere."""
+        return self._cmap.cid(code) if self._cmap is not None else code
+
+    def is_word_space(self, code: int) -> bool:
+        """Word spacing (Tw) applies to the single-byte code 32 only (PDF 32000 9.3.3)."""
+        if code != 32:
+            return False
+        if self._cmap is not None:
+            return len(self._cmap.encode(32)) == 1
+        return self.code_len == 1
+
     def width(self, code: int) -> float:
-        return self.widths.get(code, self.default_width)
+        """Advance in 1/1000 em. ``widths`` is keyed by code for simple fonts
+        and by CID for Type0 fonts."""
+        cid = self.cid(code)
+        return self.widths.get(cid, self.default_width) if cid is not None else self.default_width
+
+    def char_of(self, code: int) -> str | None:
+        """The text a code stands for: /ToUnicode (or a simple font's /Encoding),
+        else what the CMap says (the Uni... CMaps are in Unicode; the others
+        through the Adobe-<ordering>-UCS2 map of the CIDs)."""
+        u = self.to_unicode.get(code)
+        if u is not None or self._cmap is None:
+            return u
+        enc = self._cmap.unicode_encoding()
+        if enc is not None:
+            try:
+                return self._cmap.encode(code).decode(enc)
+            except UnicodeDecodeError:
+                return None
+        cid = self._cmap.cid(code)
+        if cid is None or self._cid_unicode is None:
+            return None
+        cp = pymupdf.mupdf.pdf_lookup_cmap(self._cid_unicode, cid)
+        return chr(cp) if 0 < cp <= 0x10FFFF and not 0xD800 <= cp <= 0xDFFF else None
+
+    def _cmap_codes(self, ch: str) -> list[int]:
+        """Codes of a CMap font that stand for ``ch``: each guess is a whole code
+        of the CMap, selects a real CID and reads back as ``ch``."""
+        out: list[int] = []
+        for enc in _CMAP_GUESSES:
+            try:
+                b = ch.encode(enc)
+            except UnicodeEncodeError:
+                continue
+            for raw in (b, bytes(x & 0x7F for x in b)):  # the ISO-2022 CMaps (H, V, GB-H, KSC-H): 7-bit
+                parts = self._cmap.split(raw)
+                if len(parts) != 1:
+                    continue
+                code = parts[0][0]
+                if code not in out and self._cmap.cid(code) and self.char_of(code) == ch:
+                    out.append(code)
+        return out
 
     def code_for(self, ch: str) -> int | None:
         """Return a code that maps to ``ch`` *and* has a non-empty glyph in the
         embedded program (for non-space characters)."""
-        candidates = [c for c, u in self.to_unicode.items() if u == ch]
-        for c in sorted(candidates):
+        candidates = sorted(c for c, u in self.to_unicode.items() if u == ch)
+        if self._cmap is not None:
+            candidates += [c for c in self._cmap_codes(ch) if c not in candidates]
+        for c in candidates:
             if ch.isspace() or self.glyph_has_outline(c):
                 return c
         return None
@@ -163,7 +334,10 @@ class FontCodec:
             name = self._names.get(code)
             return name if name in self._glyphs else None
         if self.subtype == "Type0":
-            if self._is_cid_cff:  # CID-keyed CFF, Identity encoding => code == CID
+            code = self.cid(code)  # from here on the CID
+            if code is None:
+                return None
+            if self._is_cid_cff:  # CID-keyed CFF: glyphs are named by CID
                 name = "cid%05d" % code
                 return name if name in self._glyphs else None
             gid = code
@@ -207,7 +381,7 @@ class FontCodec:
             return False
         if self.code_len == 1:
             return self.first_char <= code <= self.last_char and self.widths.get(code, 0.0) == 0.0
-        return code not in self.widths and abs(self.default_width - pw) > 0.05 * pw
+        return self.cid(code) not in self.widths and abs(self.default_width - pw) > 0.05 * pw
 
     def outline(self, code: int) -> list[list[tuple[float, float]]] | None:
         """The glyph's contours in the program, in 1/1000 em."""
@@ -383,6 +557,21 @@ def _load_type1(doc: pymupdf.Document, xref: int, resource: str, base: str, tu: 
     return codec
 
 
+def descendant_font(doc: pymupdf.Document, xref: int) -> int | None:
+    """The xref of a Type0 font's CIDFont. /DescendantFonts is an array, written
+    in the font (``[33 0 R]``) or as an object of its own (``34 0 R``, as
+    Acrobat does); the reference must not be taken for the font itself."""
+    t, v = doc.xref_get_key(xref, "DescendantFonts")
+    if t == "xref":
+        ref = int(v.split()[0])
+        obj = doc.xref_object(ref, compressed=True).lstrip()
+        if not obj.startswith("["):
+            return ref
+        v = obj
+    m = re.search(r"(\d+) 0 R", v)
+    return int(m.group(1)) if m else None
+
+
 def load_codec(doc: pymupdf.Document, xref: int, resource: str) -> FontCodec:
     subtype = doc.xref_get_key(xref, "Subtype")[1].lstrip("/")
     base = doc.xref_get_key(xref, "BaseFont")[1].lstrip("/")
@@ -392,14 +581,16 @@ def load_codec(doc: pymupdf.Document, xref: int, resource: str) -> FontCodec:
         tu = parse_tounicode(doc.xref_stream(int(v.split()[0])))
 
     if subtype == "Type0":
-        enc = doc.xref_get_key(xref, "Encoding")[1]
+        et, enc = doc.xref_get_key(xref, "Encoding")
+        cmap = None
         if enc not in ("/Identity-H", "/Identity-V"):
-            raise UnsupportedFont(f"{base}: Type0 encoding {enc}")
-        desc = doc.xref_get_key(xref, "DescendantFonts")
-        m = re.search(r"(\d+) 0 R", desc[1])
-        if not m:
+            try:
+                cmap = _CMap.load(doc, et, enc)
+            except Exception as e:  # noqa: BLE001  MuPDF raises FzError* for an unknown or damaged CMap
+                raise UnsupportedFont(f"{base}: Type0 encoding {enc} cannot be read ({e})") from e
+        dxref = descendant_font(doc, xref)
+        if dxref is None:
             raise UnsupportedFont(f"{base}: no DescendantFonts")
-        dxref = int(m.group(1))
         wt, wv = _resolve(doc, dxref, "W")
         widths = _parse_w_array(wv) if wt in ("array", "obj") else {}
         dw = doc.xref_get_key(dxref, "DW")
@@ -408,6 +599,15 @@ def load_codec(doc: pymupdf.Document, xref: int, resource: str) -> FontCodec:
         c2g = doc.xref_get_key(dxref, "CIDToGIDMap")
         if c2g[0] == "xref":
             codec._cid_to_gid = doc.xref_stream(int(c2g[1].split()[0]))
+        if cmap is not None:
+            codec._cmap = cmap
+            reg = doc.xref_get_key(dxref, "CIDSystemInfo/Registry")[1]
+            order = doc.xref_get_key(dxref, "CIDSystemInfo/Ordering")[1]
+            if reg == "Adobe" and order in _UCS2_ORDERINGS:
+                try:
+                    codec._cid_unicode = pymupdf.mupdf.pdf_load_system_cmap(f"Adobe-{order}-UCS2")
+                except Exception:  # noqa: BLE001  a MuPDF built without the CJK CMaps
+                    codec._cid_unicode = None
     elif subtype == "Type1":
         return _load_type1(doc, xref, resource, base, tu)
     elif subtype == "TrueType":

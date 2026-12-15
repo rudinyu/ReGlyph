@@ -5,6 +5,7 @@
 - [`core/tests/__init__.py`](#coretests__init__py)
 - [`core/tests/conftest.py`](#coretestsconftestpy)
 - [`core/tests/dotmatrix.py`](#coretestsdotmatrixpy)
+- [`core/tests/test_cjk_cmaps.py`](#coreteststest_cjk_cmapspy)
 - [`core/tests/test_cli_entry.py`](#coreteststest_cli_entrypy)
 - [`core/tests/test_content_stream.py`](#coreteststest_content_streampy)
 - [`core/tests/test_dot_matrix.py`](#coreteststest_dot_matrixpy)
@@ -114,6 +115,88 @@ def tight_page(lines, spacing: float=44.0, tilt_deg: float=0.0, size: float=34.0
 Version with close lines, optionally askew.
 
 Calls: `dot_text`
+
+## core/tests/test_cjk_cmaps.py
+
+CJK text in fonts other than an Identity-H CID font with a well-formed /ToUnicode: find and edit must read it as MuPDF draws it. PyMuPDF's `insert_font` with an OpenType/CFF font (Source Han) writes characters outside the BMP into /ToUnicode as five hex digits; PyMuPDF's built-in CJK fonts (`china-t`) use the predefined UniCNS-UTF16-H with no font program; Acrobat and InDesign use predefined CMaps such as 90ms-RKSJ-H or ETen-B5-H (1- and 2-byte codes) and write /DescendantFonts as an array object of its own.
+
+Source: [core/tests/test_cjk_cmaps.py](../../../core/tests/test_cjk_cmaps.py)
+
+### `_font_xref`
+
+```python
+def _font_xref(doc: pymupdf.Document) -> tuple[int, str]
+```
+
+The xref and resource name of the first font on page 1.
+
+### `_session`
+
+```python
+def _session(path: Path, tmp_path: Path) -> EditSession
+```
+
+Open an edit session.
+
+Calls: `edit_session.EditSession`
+
+### `test_tounicode_code_points_outside_the_bmp_are_read`
+
+```python
+def test_tounicode_code_points_outside_the_bmp_are_read()
+```
+
+Five-digit code points and surrogate pairs read as the same character, bfrange counts code points; a damaged entry is skipped on its own.
+
+Calls: `font_codec.parse_tounicode`
+
+### `test_pymupdf_opentype_cff_font_is_found_and_edited`
+
+```python
+def test_pymupdf_opentype_cff_font_is_found_and_edited(tmp_path)
+```
+
+Text PyMuPDF wrote in Source Han Sans (OTF) is found and edited with the font's own glyphs.
+
+Calls: `_session`
+
+### `test_builtin_cjk_font_without_a_program_is_found`
+
+```python
+def test_builtin_cjk_font_without_a_program_is_found(tmp_path)
+```
+
+`china-t` (UniCNS-UTF16-H, no font program): found; a surrogate pair is one 4-byte code; a code the CMap maps nowhere is no glyph; without a font index an edit is refused as a missing glyph, with the reason.
+
+Calls: `_font_xref`, `font_codec.load_codec`, `editor.PdfEditor`, `_session`
+
+### `_cid_truetype_pdf`
+
+```python
+def _cid_truetype_pdf(path: Path, cmap: str, encode, text: str, spare: str, indirect_descendants: bool = False) -> Path
+```
+
+A Type0 font with a predefined CMap over an embedded TrueType CIDFont (TW-Sung, Adobe-CNS1): its /CIDToGIDMap sends the CNS1 CIDs MuPDF reads from the CMap to the font's glyphs, /W gives real advances, and there is no /ToUnicode.
+
+### `test_predefined_cmap_with_embedded_program_is_found_and_edited`
+
+```python
+def test_predefined_cmap_with_embedded_program_is_found_and_edited(cmap, tmp_path)
+```
+
+UniCNS-UCS2-H and ETen-B5-H (mixed 1- and 2-byte codes): codes split and write back unchanged, widths are read by CID through a separate /DescendantFonts array, unused characters get a code; find and edit (Chinese too) use the font's own glyphs, and the "元" after them does not move.
+
+Calls: `_cid_truetype_pdf`, `font_codec.load_codec`, `_session`
+
+### `test_word_spacing_follows_single_byte_spaces`
+
+```python
+def test_word_spacing_follows_single_byte_spaces(tmp_path)
+```
+
+Word spacing (Tw) applies to ETen-B5-H's single-byte space: an edit before it does not move the text after it.
+
+Calls: `_cid_truetype_pdf`, `editor.PdfEditor`, `editor.Anchor`
 
 ## core/tests/test_cli_entry.py
 
