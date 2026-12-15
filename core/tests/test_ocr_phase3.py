@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import unicodedata
 from pathlib import Path
 
 import cv2
@@ -291,6 +292,21 @@ def test_neighbouring_table_cells_are_separate_lines(pipe):
     texts = [ln.text for ln in pipe.run(img)]
     assert "24" in texts and "982.7044" in texts
     assert "技術服務" in texts and "無" in texts
+
+
+def test_a_full_width_marks_own_blank_is_not_a_column(pipe):
+    """Simplified fonts draw 、。： at the left of their cell, and （ sits at the
+    right of its cell: the blank beside them is as wide as a column gap
+    (0.7-0.95 ink heights), but the line is one line (the phase 10 dataset's
+    Simplified lines were all cut there, and left out of the re-render
+    measure). A wide cell gap after a mark still separates two cells."""
+    img = _table_row([("凭证举办、事项品质", 100), ("帐户执行。处方：33688", 700)],
+                     font="SourceHanSansSC-Regular.otf")
+    assert [ln.text for ln in pipe.run(img)] == ["凭证举办、事项品质", "帐户执行。处方：33688"]
+    img = _table_row([("地址、电话（05）2913", 100)], font="SourceHanSansSC-Regular.otf")
+    assert [unicodedata.normalize("NFKC", ln.text) for ln in pipe.run(img)] == ["地址、电话(05)2913"]
+    img = _table_row([("合计：", 300), ("1200", 300 + 3 * 40 + 60)], font="SourceHanSansSC-Regular.otf")
+    assert [unicodedata.normalize("NFKC", ln.text) for ln in pipe.run(img)] == ["合计:", "1200"]
 
 
 def test_word_spaces_and_spaced_out_words_stay_whole(pipe):

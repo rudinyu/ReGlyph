@@ -26,7 +26,11 @@ The detector boxes neighbouring table cells as one line when no rule
 separates them (數量 24 | 單價 982.70, 技術 | 無). A detected line is split
 where a blank run is at least ``COLUMN_GAP`` times its ink height (word
 spaces are ~0.4, the gap around a centred 、 ~0.45; cell gaps measured
-0.83-1.07), and each piece is recognised as its own line.
+0.83-1.07), and each piece is recognised as its own line. Simplified and
+Japanese fonts draw 、。，： at the left of their cell (and （ at the right), so
+the blank beside them reaches 0.7-0.95: where a piece ends with such a mark,
+or the next starts with one, and the blank is under ``MARK_GAP_MAX``, the
+pieces are read again as one line.
 
 A small lexicon fixes look-alike misreadings that make no word in context
 (騰本 -> 謄本); the corrected characters keep a flag and the original
@@ -39,7 +43,7 @@ text is a version-2 feature).
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import cv2
@@ -48,8 +52,15 @@ import numpy as np
 from . import seals
 from .ppocr_onnx import CTC_STRIDE, PUNCT_CLASSES, PpOcrDetector, PpOcrRecognizer, RecChar, RecResult
 
-PIPELINE_VERSION = 7  # bump when the same image can give different text (OCR caches are keyed by it)
+PIPELINE_VERSION = 8  # bump when the same image can give different text (OCR caches are keyed by it)
 COLUMN_GAP = 0.7  # blank run / ink height at which one detected line is two cells
+# ... unless a full-width mark beside it explains the blank: up to this (marks
+# at the left of their cell left 0.70-0.95 in the phase 10 dataset; a cell gap
+# of 0.83 plus a mark's own ~0.6 is wider)
+MARK_GAP_MAX = 1.3
+# drawn at the left of their cell (the model often returns the half-width form)
+CLOSING_MARKS = set("、。，．：；！？）」』】〕》〉］｝,:;!?)]")
+OPENING_MARKS = set("（「『【〔《〈［｛([")  # drawn at the right
 HALF_SCALE_MIN_H = 36  # crops at least this tall are also read at half size
 PUNCT = set("、，。；：·,.;:")
 # (misread, corrected): only where the misread is not a word.
@@ -443,22 +454,29 @@ def ink_extent(crop: np.ndarray) -> tuple[float, float, float, float]:
 def column_pieces(crop: np.ndarray) -> list[tuple[float, float]]:
     """Fractions (u0, u1) along a rectified line crop of the pieces separated
     by column gaps; one piece (0, 1) when there is none."""
+    return column_gaps(crop)[0]
+
+
+def column_gaps(crop: np.ndarray) -> tuple[list[tuple[float, float]], list[float]]:
+    """``column_pieces`` and, for each cut between them, its blank run in ink
+    heights."""
+    whole: tuple[list[tuple[float, float]], list[float]] = ([(0.0, 1.0)], [])
     h, w = crop.shape[:2]
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
     _, b = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
     if (b > 0).mean() > 0.5:
-        return [(0.0, 1.0)]
+        return whole
     n = max(15, 3 * h)
     rules = cv2.morphologyEx(b, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (n, 1)))
     b = cv2.bitwise_and(b, cv2.bitwise_not(cv2.dilate(rules, np.ones((3, 3), np.uint8))))
     rows = np.nonzero((b > 0).sum(axis=1) >= 1)[0]
     if len(rows) < 2:
-        return [(0.0, 1.0)]
+        return whole
     ink_h = rows[-1] - rows[0] + 1
     cols = (b > 0).any(axis=0)
     xs = np.nonzero(cols)[0]
     if not len(xs):
-        return [(0.0, 1.0)]
+        return whole
     cuts, gaps, run = [], [], 0
     for x in range(xs[0], xs[-1] + 1):
         if cols[x]:
@@ -469,7 +487,7 @@ def column_pieces(crop: np.ndarray) -> list[tuple[float, float]]:
         else:
             run += 1
     if not cuts:
-        return [(0.0, 1.0)]
+        return whole
     # A word set with wide letter spacing (數　量, 合　計) is single characters
     # at even distances, not cells: keep it one line.
     bounds = [xs[0]] + [int(c) for c in cuts] + [xs[-1] + 1]
@@ -478,9 +496,16 @@ def column_pieces(crop: np.ndarray) -> list[tuple[float, float]]:
         ink = np.nonzero(cols[a:z])[0]
         widths.append(ink[-1] - ink[0] + 1 if len(ink) else 0)
     if all(wd <= 1.3 * ink_h for wd in widths) and max(gaps) <= 1.6 * min(gaps):
-        return [(0.0, 1.0)]
+        return whole
     edges = [0.0] + [c / w for c in cuts] + [1.0]
-    return [(edges[i], edges[i + 1]) for i in range(len(edges) - 1)]
+    return [(edges[i], edges[i + 1]) for i in range(len(edges) - 1)], [g / ink_h for g in gaps]
+
+
+def _mark_gap(left: str, right: str) -> bool:
+    """Whether the blank between two pieces of a line is a full-width mark's own:
+    the left piece ends with a closing mark or the right starts with an opening one."""
+    left, right = left.rstrip(), right.lstrip()
+    return left[-1:] in CLOSING_MARKS or right[:1] in OPENING_MARKS
 
 
 SPACED_MAX_GAP = 6.0  # character heights
@@ -581,15 +606,41 @@ class OcrPipeline:
 
     def recognize_quads(self, img: np.ndarray, quads: list[np.ndarray], batch: int = 8) -> list[OcrLine]:
         # neighbouring table cells detected as one line: split at column gaps
-        split = []
-        for q in quads:
+        pieces: list[tuple[int, float, float, float]] = []  # (detected line, u0, u1, gap before it)
+        for k, q in enumerate(quads):
             c = crop_quad(img, q)
-            if c.shape[0] < 1.5 * c.shape[1]:
-                for u0, u1 in column_pieces(c):
-                    split.append(np.array(sub_quad(q, u0, u1, 0.0, 1.0), np.float32) if (u0, u1) != (0.0, 1.0) else q)
+            spans, gaps = column_gaps(c) if c.shape[0] < 1.5 * c.shape[1] else ([(0.0, 1.0)], [])
+            pieces += [(k, u0, u1, gaps[n - 1] if n else 0.0) for n, (u0, u1) in enumerate(spans)]
+
+        def quad_of(p):
+            k, u0, u1, _ = p
+            return quads[k] if (u0, u1) == (0.0, 1.0) else np.array(sub_quad(quads[k], u0, u1, 0.0, 1.0), np.float32)
+
+        lines = self._read(img, [quad_of(p) for p in pieces], batch)
+        # ... but not where the blank is a full-width mark's own (、 and 。 sit at
+        # the left of their cell in Simplified and Japanese fonts, （ at the right)
+        joined, runs = [], []
+        for i, p in enumerate(pieces):
+            if (runs and runs[-1][-1][0] == p[0] and p[3] < MARK_GAP_MAX and lines[i - 1] is not None
+                    and lines[i] is not None and _mark_gap(lines[i - 1].text, lines[i].text)):
+                runs[-1].append(p)
+                joined.append(len(runs) - 1)
             else:
-                split.append(q)
-        quads = split
+                runs.append([p])
+        if joined:
+            whole = [(r[0][0], r[0][1], r[-1][2], r[0][3]) for r in runs]
+            again = sorted(set(joined))
+            by_run = dict(zip(again, self._read(img, [quad_of(whole[n]) for n in again], batch)))
+            out, i = [], 0
+            for n, r in enumerate(runs):
+                out.append(by_run[n] if n in by_run else lines[i])
+                i += len(r)
+            lines = [replace(ln, reading_order=n) if ln is not None else None for n, ln in enumerate(out)]
+        return merge_spaced_chars([ln for ln in lines if ln is not None and
+                                   (ln.orientation != 0 or (ln.text.strip() and ln.confidence >= self.params.min_line_conf))])
+
+    def _read(self, img: np.ndarray, quads: list[np.ndarray], batch: int = 8) -> list[OcrLine | None]:
+        """Recognise each quad as one line, in order (its ``reading_order``)."""
         crops = []
         for q in quads:
             c = crop_quad(img, q)
@@ -628,8 +679,7 @@ class OcrPipeline:
                 chars = apply_lexicon(chars)
                 text = "".join(c.char for c in chars)
                 lines[i] = OcrLine(text, sub_quad(q, lf, rt, tp, bt), round(r.confidence, 4), tuple(chars), 0, i)
-        return merge_spaced_chars([ln for ln in lines if ln is not None and
-                                   (ln.orientation != 0 or (ln.text.strip() and ln.confidence >= self.params.min_line_conf))])
+        return lines
 
     @staticmethod
     def prepare(img: np.ndarray) -> np.ndarray:

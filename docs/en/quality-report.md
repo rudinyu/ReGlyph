@@ -41,6 +41,25 @@ Native PDF: all 18 number edits per set (including rotated pages) succeeded; com
 
 Other measurements (Apple M5 Pro): median OCR per line 36 ms; font index 942 fonts; a whole set evaluates in about 2 minutes. Font matching for Latin lines about 0.6–1.1 s (0.5–0.6 s per character); `tools/bench.py` added `match_latin_ms`.
 
+### Drop in the Chinese redraw share (0.1.22 measurement, 2026-12-15)
+
+Measured again with seed 7 before the 0.1.22 release, the share of Chinese redraws with SSIM ≥ 0.9 was 87.0% (93.1% in the table above), still within target. There were two causes:
+
+1. **OCR cut Simplified lines into pieces (a defect, fixed).** Since 2026-12-03 a detected line is split where a blank is at least 0.7 × its ink height, to keep table cells without ruling lines apart. Simplified fonts draw 「、。，：」 at the left of their cell (「（」 at the right), so the blank beside them is 0.70–0.95 × the ink height: all 30 Simplified lines were cut, and 3 Traditional and household lines. The Chinese redraw compares only the piece whose text equals the reference, so these 33 lines were no longer counted: 54 counted lines instead of 87, with the same 6 below 0.9, which turned 93.1% into 88.9%. The character error rate was not affected (the evaluation joins the pieces). Fix: two neighbouring pieces that meet at a full-width mark (the first ends with 「、。，：；！？）」」 and the like, or the next starts with 「（「」 and the like) are read again as one line when the blank is under 1.3 × the ink height; a real cell gap (0.83 and up) plus the mark's own blank is still split.
+2. **This machine's fonts (not a defect).** Since 2026-12-04 the font index also holds SimHei, SimSun and SimKai in `~/Library/Fonts`, and the open fonts shipped with the app (Noto CJK and others, `fonts/bundled`). They change the top 3 candidate fonts of two lines: zh-Hans_018 from 0.926 to 0.897 (with the Sim* fonts), zh-Hant_019 from 0.973 to 0.857 (with the bundled fonts). With the same fonts, the redraw gives the same results as on 12-02.
+
+| Code | Fonts (indexed faces) | Lines counted | SSIM ≥ 0.9 |
+| --- | --- | --- | --- |
+| 12-02 (ff2882b) | 12-02 fonts (942) | 87 | 93.1% |
+| 0.1.22 | 12-02 fonts (942) | 54 | 88.9% |
+| 0.1.22 | plus Sim* (945) | 54 | 88.9% |
+| 0.1.22 | plus Sim* and bundled fonts (962, the release measurement) | 54 | 87.0% |
+| Fixed | 12-02 fonts (942) | 87 | 93.1% |
+| Fixed | plus Sim* (945) | 87 | 92.0% |
+| Fixed | plus Sim* and bundled fonts (962) | 87 | 90.8% |
+
+With the fix every other target is still met (150 dpi character error rate 0.54% → 0.48%). The results table above is the 12-02 measurement and is left as it was.
+
 ### Image edits (added 2026-12-03)
 
 Every scan sample also has the ideal result of "change one number (or one word when there is no number)": the same line drawn with the new text under exactly the same paper colour, skew, blur, noise and JPEG (`scans_edit/`; the existing scan files are byte-for-byte unchanged by the addition). The evaluation follows the app's own RPC flow: open, whole-page OCR, change the value in the OCR text, top 3 of `fonts.match`, `raster.commit`, save as PNG. Targets were set before the first measurement.
@@ -75,7 +94,7 @@ How edits are done (ADR 0002): only changed characters are touched; with the sam
 | Correct Latin font dropped | Level 2 quick comparison took only 3 Latin characters | Take 5 | Top-5 87% → 93% |
 | Damaged PDF froze the core | An extra ")" in the content stream kept the tokenizer from advancing | Skip extra delimiters; pages that cannot be parsed can be shown but not edited | Fuzzing 600 damaged files: no crash, no hang |
 | OCR of image documents differed from in-program results | MuPDF does not list embedded images for image documents, so OCR rendered at 300/72 (about 3× upscaling) | Use the image's own pixel width | Widely spaced words, leading symbols and column gaps no longer lost |
-| Adjacent table columns read as one line | The detector merges columns without ruling lines | Split at blanks ≥ 0.7 × ink height; evenly spaced words not split; distant single Han characters of a row merged | |
+| Adjacent table columns read as one line | The detector merges columns without ruling lines | Split at blanks ≥ 0.7 × ink height; evenly spaced words not split; distant single Han characters of a row merged; a full-width mark's own blank is not split (added after 0.1.22, see "Drop in the Chinese redraw share" above) | |
 | Word-exported PDFs not editable, digits overlapping | Simple TrueType fonts without ToUnicode; unused characters in the subset have width 0 | Find characters from /Encoding and the (3,1) cmap; write actual widths and update MuPDF's font cache | |
 | 「、」 still missed, 「。」 read as 「·」 | Greedy CTC decoding chose blank at 「、」 (model gave 「、」 0.1–0.5 probability); centred 「。」 of Taiwanese fonts resembles 「·」 | Restore punctuation where a spacing in the line is a full cell wider than character spacing and probability of 「、。，」 there is ≥ 0.1 (max over both sizes); change 「·」 after a Han character to 「。」 when probability of 「。」 ≥ 0.25. Restored characters flagged low confidence with original reading | Trad. 300 dpi 1.87% → 0.27% (2026: 2.08% → 0.54%) |
 | Wrong font ranking for lines with restored 「、」 | Level 4 ranked by mask residual; after blur the thin horizontals of Ming vanish and Hei gets smaller mask residual | Rank by grayscale reproduction error after fitting; font matching ignores punctuation | |
