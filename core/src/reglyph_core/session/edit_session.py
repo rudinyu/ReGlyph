@@ -464,6 +464,19 @@ class EditSession:
                     if best is None or d < best[0]:
                         best = (d, op.ordinal, k)
                 k = text.find(old_seg, k + 1)
+        if best is None and layer_here:
+            # the recogniser often leaves out the spaces the layer has (it reads
+            # "NT$21,950元" where the layer has "NT$ 21,950 元"): look again
+            # ignoring spaces, and change only the characters that differ
+            found = self._spaceless_layer_edit(m, line, want_x, old_seg, new_seg)
+            if found is not None:
+                op, k, end, new_core = found
+                old_core = self.editor.op_text(pno, op)[k:end]
+                anchor = Anchor(pno, op, k, end, old_core)
+                o = self.editor.replace(anchor, new_core, Layout.ALIGN_LEFT, allow_overflow=True, dry_run=True)
+                if o.status != EditStatus.OK:
+                    return None, f"it still reads {old_core!r} ({o.detail})"
+                return {"op": op, "start": k, "end": end, "old": old_core, "new": new_core}, ""
         if best is None:
             # no text layer there: nothing to keep in step; or one that does not
             # read these words as one piece (another reading, or split up)
@@ -474,6 +487,58 @@ class EditSession:
         if o.status != EditStatus.OK:
             return None, f"it still reads {old_seg!r} ({o.detail})"
         return {"op": op, "start": k, "end": k + len(old_seg), "old": old_seg, "new": new_seg}, ""
+
+    @staticmethod
+    def _spaceless_layer_edit(m, line, want_x: float, old_seg: str,
+                              new_seg: str) -> tuple[int, int, int, str] | None:
+        """``old_seg`` found in one operator of the invisible text over ``line``
+        with spaces ignored on both sides: (operator, start, end, new text) for
+        just the characters that differ, so the layer keeps its own spacing
+        ("NT$ 21,950 元" becomes "NT$ 22,950 元", not "NT$22,950元"). The
+        occurrence nearest to ``want_x`` wins. None when it is not there, or
+        when only spaces changed."""
+        old_ns = "".join(c for c in old_seg if not c.isspace())
+        new_ns = "".join(c for c in new_seg if not c.isspace())
+        if not old_ns or not new_ns or old_ns == new_ns:
+            return None
+        # the differing characters, as positions in ``old_ns`` and ``new_ns``
+        n = min(len(old_ns), len(new_ns))
+        p = 0
+        while p < n and old_ns[p] == new_ns[p]:
+            p += 1
+        q = 0
+        while q < n - p and old_ns[-1 - q] == new_ns[-1 - q]:
+            q += 1
+        if p == len(old_ns) - q or p == len(new_ns) - q:
+            # characters only added or only removed: take the one before (or
+            # after) along, so neither side of the change is empty
+            if p > 0:
+                p -= 1
+            else:
+                q -= 1
+        a, b = p, len(old_ns) - q
+        new_core = new_ns[p:len(new_ns) - q]
+        best = None
+        for op in m.ops:
+            glyphs = m.by_op.get(op.ordinal, [])
+            pos = [i for i, g in enumerate(glyphs) if not g.char.isspace()]  # spaceless index -> glyph index
+            text = "".join(glyphs[i].char for i in pos)
+            k = text.find(old_ns)
+            while k >= 0:
+                gs = glyphs[pos[k]:pos[k + len(old_ns) - 1] + 1]
+                box = pymupdf.Rect(min(g.bbox[0] for g in gs), min(g.bbox[1] for g in gs),
+                                   max(g.bbox[2] for g in gs), max(g.bbox[3] for g in gs))
+                mid_y = (box.y0 + box.y1) / 2
+                if not any(g.painted for g in gs) and line.y0 <= mid_y <= line.y1 \
+                        and box.x1 >= line.x0 and box.x0 <= line.x1:
+                    d = abs((box.x0 + box.x1) / 2 - want_x)
+                    if best is None or d < best[0]:
+                        best = (d, op.ordinal, pos[k + a], pos[k + b - 1] + 1)
+                k = text.find(old_ns, k + 1)
+        if best is None:
+            return None
+        _, op, start, end = best
+        return op, start, end, new_core
 
     def _next_key(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str) -> str:
         """Cache key of the page after one more raster edit on top of the

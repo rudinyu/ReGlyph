@@ -2861,6 +2861,22 @@ def test_the_hidden_text_over_the_edited_line_is_found(tmp_path)
 
 `_text_layer_edit` finds the invisible text over the edited line; over a line that reads otherwise it says so, and with no layer there it says nothing.
 
+### `test_the_hidden_text_follows_when_the_reading_has_no_spaces`
+
+```python
+def test_the_hidden_text_follows_when_the_reading_has_no_spaces(tmp_path, read, new, want_old, want_new, result)
+```
+
+When the OCR reading lacks the layer's spaces, the layer still follows: only the differing characters change and the layer keeps its spacing; characters only added or only removed take a neighbour along.
+
+### `test_only_spaces_changed_leaves_the_layer_alone`
+
+```python
+def test_only_spaces_changed_leaves_the_layer_alone(tmp_path)
+```
+
+A change of spaces alone leaves the layer as it is.
+
 ### `test_a_layer_that_splits_the_words_is_reported`
 
 ```python
