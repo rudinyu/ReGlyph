@@ -42,6 +42,7 @@ result is identical (seeded grain), so replaying an edit reproduces it.
 from __future__ import annotations
 
 import math
+import unicodedata
 import zlib
 from dataclasses import dataclass, replace
 
@@ -229,17 +230,65 @@ def _level(pixels: np.ndarray, geo: LineGeometry, p: RenderParams, origin: tuple
     return p.with_(rotation_deg=0.0), (origin[0], origin[1] - rise / 2)
 
 
-def _ink(crop: np.ndarray, rows: slice | None = None) -> np.ndarray:
+def _ink_params(crop: np.ndarray, rows: slice | None = None) -> tuple[float, bool]:
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    sample = gray[rows] if rows is not None else gray
+    t, _ = cv2.threshold(sample, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    _, band = cv2.threshold(sample, t, 255, cv2.THRESH_BINARY_INV)
+    return float(t), bool((band > 0).mean() > 0.5)
+
+
+def _ink(crop: np.ndarray, rows: slice | None = None, threshold: float | None = None,
+         invert: bool | None = None) -> np.ndarray:
     """Ink mask of the crop, with Otsu's threshold taken from ``rows`` (the
     line's own band): the extra background kept for texture patches must not
     move the threshold."""
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    t, _ = cv2.threshold(gray[rows] if rows is not None else gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-    _, ink = cv2.threshold(gray, t, 255, cv2.THRESH_BINARY_INV)
-    band = ink[rows] if rows is not None else ink
-    if (band > 0).mean() > 0.5:
+    if threshold is None or invert is None:
+        threshold, invert = _ink_params(crop, rows)
+    _, ink = cv2.threshold(gray, threshold, 255, cv2.THRESH_BINARY_INV)
+    if invert:
         ink = 255 - ink
     return ink
+
+
+def _erase_with_context(pixels: np.ndarray, crop: np.ndarray, region: np.ndarray, ink: np.ndarray,
+                        line_h: float, seed: int, keep: np.ndarray | None, offset: tuple[int, int],
+                        ink_threshold: float, ink_inverted: bool) -> np.ndarray:
+    """Retry a no-source repair with farther page context, keeping its mask fixed."""
+    try:
+        return inpaint.erase(crop, region, ink, line_h, seed, keep=keep)
+    except inpaint.ComplexBackground as error:
+        if str(error) != "not enough clean background around the text to copy from":
+            raise
+        initial_error = error
+
+    pad = 2 * inpaint.patchmatch.PATCH_R
+    extra_x = int(math.ceil(max(0, inpaint.CLONE_MAX_OFFSET_LINES - 2) * line_h)) + pad
+    extra_y = int(math.ceil(max(0, inpaint.PATCH_SEARCH_RADII[-1] - 2) * line_h)) + pad
+    ox, oy = offset
+    H, W = pixels.shape[:2]
+    x0, y0 = max(0, ox - extra_x), max(0, oy - extra_y)
+    x1 = min(W, ox + crop.shape[1] + extra_x)
+    y1 = min(H, oy + crop.shape[0] + extra_y)
+    if (x0, y0, x1, y1) == (ox, oy, ox + crop.shape[1], oy + crop.shape[0]):
+        raise initial_error
+
+    expanded = pixels[y0:y1, x0:x1].copy()
+    dx, dy = ox - x0, oy - y0
+
+    def embed(mask: np.ndarray | None) -> np.ndarray | None:
+        if mask is None:
+            return None
+        out = np.zeros(expanded.shape[:2], np.uint8)
+        out[dy:dy + mask.shape[0], dx:dx + mask.shape[1]] = mask
+        return out
+
+    expanded_ink = _ink(expanded, threshold=ink_threshold, invert=ink_inverted)
+    expanded_region = embed(region)
+    assert expanded_region is not None
+    repaired = inpaint.erase(expanded, expanded_region, expanded_ink, line_h, seed, keep=embed(keep))
+    return repaired[dy:dy + crop.shape[0], dx:dx + crop.shape[1]]
 
 
 TINT_CHROMA = 50  # max - min channel: a coloured ground (stamp, highlight), not a paper's cast
@@ -414,24 +463,149 @@ def _cell_window(seg: dict, k: int, lh: float, W: int) -> tuple[int, int]:
 COPY_PAPER_STD = 3.0  # gray levels: above this a copied cell would bring its own paper texture along
 
 
-BOOST_FROM, BOOST_LIMIT = 1.1, 1.35
+def _kind_region(shape, line_region: np.ndarray, boxes, text: str, kind: str,
+                 band: tuple[int, int], line_h: float) -> np.ndarray:
+    """A padded band around the old glyphs of one kind, clipped to the line."""
+    if len(boxes) != len(text):
+        return line_region > 0
+    area = np.zeros(shape[:2], np.uint8)
+    pad = max(1, int(round(0.35 * line_h)))
+    for ch, box in zip(text, boxes):
+        if _kind(ch) != kind:
+            continue
+        x0 = max(0, int(math.floor(box[0])) - pad)
+        x1 = min(area.shape[1], int(math.ceil(box[2])) + pad)
+        if x1 > x0:
+            area[band[0]:band[1], x0:x1] = 255
+    area = cv2.bitwise_and(area, line_region)
+    return area > 0 if area.any() else line_region > 0
 
 
-def _ink_boost(gray: np.ndarray, line_region: np.ndarray, strokes: np.ndarray, bg_lum: float,
-               rendered: np.ndarray) -> float:
-    """How much to darken rendered coverage so it looks as inked as the line's
-    print, from the mean darkness of the print's pixels over the rendering's.
-    Half of that difference (its square root): matching it whole makes new
-    glyphs look bold beside the print. 1.0 when they already agree."""
-    printed = gray[strokes].astype(np.float32)
-    drawn = rendered[(rendered > 40) & (line_region > 0)].astype(np.float32) / 255
-    if len(printed) < 50 or len(drawn) < 50:
-        return 1.0
-    contrast = bg_lum - float(np.percentile(printed, 2))
+def _ink_weight(gray: np.ndarray, measure_region: np.ndarray, strokes: np.ndarray, bg_lum: float,
+                ink_lum: float, rendered: np.ndarray, line_h: float) -> tuple[float, float]:
+    """Estimate source-to-render stroke width and density for a glyph kind.
+
+    Binary stroke width is useful at readable scan sizes. At smaller sizes its
+    one-pixel steps are too coarse, so compare total ink coverage over the same
+    glyph band and use a damped density correction instead. In particular,
+    never infer heavier ink from the average darkness of foreground pixels
+    alone: that ignores how many pixels the print actually uses.
+    """
+    area = measure_region > 0
+    source = (strokes > 0) & area
+    if int(source.sum()) < 30:
+        return 1.0, 1.0
+    polarity = 1.0 if ink_lum > bg_lum else -1.0
+    contrast = abs(bg_lum - ink_lum)
     if contrast < 40:
-        return 1.0
-    ratio = float(np.clip((bg_lum - printed) / contrast, 0, 1).mean() / drawn.mean())
-    return min(math.sqrt(ratio), BOOST_LIMIT) if ratio > BOOST_FROM else 1.0
+        return 1.0, 1.0
+
+    coverage = np.clip(rendered.astype(np.float32) / 255.0, 0.0, 1.0)
+    darkness = np.clip(polarity * (gray.astype(np.float32) - bg_lum) / contrast, 0.0, 1.0)
+    if line_h >= WEIGHT_MIN_LINE_PX:
+        drawn = (coverage > 0.5) & area
+        if int(drawn.sum()) < 30:
+            return 1.0, 1.0
+        old_width, rendered_width = _stroke_width(source), _stroke_width(drawn)
+        if old_width <= 0 or rendered_width <= 0:
+            return 1.0, 1.0
+        width_ratio = old_width / rendered_width
+        rendered_strength = float(coverage[drawn].mean())
+        source_strength = float(darkness[source].mean())
+        density = math.sqrt(source_strength / max(rendered_strength, 0.1))
+    else:
+        drawn_mass = float(coverage[area].sum())
+        if drawn_mass < 20:
+            return 1.0, 1.0
+        # The square root tempers noise and small placement differences while
+        # still correcting a visibly denser substitute at low resolution.
+        width_ratio = 1.0
+        density = math.sqrt(float(darkness[area].sum()) / drawn_mass)
+    return float(np.clip(width_ratio, 0.4, 2.0)), float(np.clip(density, 0.4, 1.35))
+
+
+def _ink_weight_samples(samples, bg_lum: float, ink_lum: float, line_h: float) -> tuple[float, float] | None:
+    """A robust weight estimate from individual Han glyphs.
+
+    Each sample is (source gray, source stroke mask, rendered coverage). Simple
+    glyphs can have a very different amount of ink from dense glyphs like 整;
+    use the densest quarter of reliable source glyphs so one sparse glyph does
+    not make a complex replacement look pale. The per-glyph median also keeps
+    a single unusually bold source character from setting the line's weight.
+    """
+    valid = [(gray, source > 0, coverage.astype(np.float32))
+             for gray, source, coverage in samples if int((source > 0).sum()) >= 30]
+    if len(valid) < 3:
+        return None
+    if len(valid) >= 4:
+        counts = np.array([int(source.sum()) for _, source, _ in valid], np.float32)
+        threshold = float(np.percentile(counts, 75))
+        dense = [sample for sample, count in zip(valid, counts) if count >= threshold]
+        if len(dense) >= 2:
+            valid = dense
+
+    contrast = abs(bg_lum - ink_lum)
+    if contrast < 40:
+        return 1.0, 1.0
+    polarity = 1.0 if ink_lum > bg_lum else -1.0
+    ratios, densities = [], []
+    for gray, source, coverage in valid:
+        drawn = coverage > 0.5
+        if int(drawn.sum()) < 30:
+            continue
+        source_strength = float(np.clip(
+            polarity * (gray.astype(np.float32) - bg_lum) / contrast, 0.0, 1.0
+        )[source].mean())
+        rendered_strength = float(coverage[drawn].mean())
+        if source_strength <= 0 or rendered_strength <= 0:
+            continue
+        if line_h >= WEIGHT_MIN_LINE_PX:
+            source_width, rendered_width = _stroke_width(source), _stroke_width(drawn)
+            if source_width <= 0 or rendered_width <= 0:
+                continue
+            ratios.append(source_width / rendered_width)
+        densities.append(math.sqrt(source_strength / max(rendered_strength, 0.1)))
+    if len(densities) < 2:
+        return None
+    width_ratio = float(np.median(ratios)) if ratios else 1.0
+    density = float(np.median(densities))
+    return float(np.clip(width_ratio, 0.4, 2.0)), float(np.clip(density, 0.4, 1.35))
+
+
+def _han_ink_weight(gray: np.ndarray, strokes: np.ndarray, boxes, text: str, band: tuple[int, int],
+                    p: RenderParams, bg_lum: float, ink_lum: float, line_h: float):
+    """Estimate Han weight from the line's own denser Han glyphs.
+
+    OCR boxes are narrow, so neighbouring character centres delimit each
+    source cell. Render each source character in isolation for its coverage
+    sample; this compares similarly complex source strokes with the substitute
+    face instead of averaging whole strings with unlike character mixes.
+    """
+    if len(boxes) != len(text):
+        return None
+    centres = [(float(b[0]) + float(b[2])) / 2 for b in boxes]
+    visible = [i for i, ch in enumerate(text) if not ch.isspace()]
+    samples_by_char = {}
+    y0, y1 = band
+    for i, ch in enumerate(text):
+        if _kind(ch) != "han":
+            continue
+        pos = visible.index(i)
+        prev = visible[pos - 1] if pos > 0 else None
+        nxt = visible[pos + 1] if pos + 1 < len(visible) else None
+        left = (centres[prev] + centres[i]) / 2 if prev is not None else centres[i] - line_h / 2
+        right = (centres[i] + centres[nxt]) / 2 if nxt is not None else centres[i] + line_h / 2
+        x0, x1 = max(0, int(math.floor(left))), min(gray.shape[1], int(math.ceil(right)))
+        if x1 - x0 < 3 or y1 - y0 < 4:
+            continue
+        source = strokes[y0:y1, x0:x1] > 0
+        if int(source.sum()) < 30:
+            continue
+        candidate = render(ch, p).coverage
+        current = samples_by_char.get(ch)
+        if current is None or int(source.sum()) > int(current[1].sum()):
+            samples_by_char[ch] = (gray[y0:y1, x0:x1], source, candidate)
+    return _ink_weight_samples(list(samples_by_char.values()), bg_lum, ink_lum, line_h)
 
 
 def _clean_paper(crop: np.ndarray, ink: np.ndarray, line_region: np.ndarray) -> bool:
@@ -584,15 +758,16 @@ WEIGHT_TOLERANCE = 0.2  # stroke width differences below this are left alone
 CALIBRATION_FAR = 5.0  # size corrections up to this factor when the line's glyphs agree
 CALIBRATION_SPREAD = 0.15  # ... agreeing: interquartile range within this share of the median
 WEIGHT_MIN_LINE_PX = 32  # shorter lines (150 dpi and below): strokes too few pixels wide to measure
+HAN_RENDER_BLUR_MAX = 0.25  # extra blur hides fine strokes in rendered Han at scan resolution
 
 
-def _match_weight(coverage: np.ndarray, width_ratio: float, density: float) -> np.ndarray:
+def _match_weight(coverage: np.ndarray, width_ratio: float, density: float,
+                  match_width: bool = True) -> np.ndarray:
     """A rendering thinned or thickened to the line's stroke width (ratio of
-    the line's to the rendering's), and lightened to its ink density: thin,
-    light print (an impact printer, a worn ribbon) next to a substitute font
-    that is bolder and solid."""
+    the line's to the rendering's), and adjusted to its ink density: a thin,
+    light print or a pale rendering beside the old glyphs."""
     cov = coverage.astype(np.float32)
-    if abs(width_ratio - 1) > WEIGHT_TOLERANCE:
+    if match_width and abs(width_ratio - 1) > WEIGHT_TOLERANCE:
         sw = _stroke_width(cov > 0.5)
         r = abs(sw * (1 - width_ratio)) / 2  # pixels to take off (or add) on each side
         n = int(round(r))
@@ -601,6 +776,8 @@ def _match_weight(coverage: np.ndarray, width_ratio: float, density: float) -> n
             cov = cv2.erode(cov, k) if width_ratio < 1 else cv2.dilate(cov, k)
     if density < 1 - WEIGHT_TOLERANCE / 2:
         cov = cov * density
+    elif density > 1 + WEIGHT_TOLERANCE / 2:
+        cov = np.clip(cov * density, 0, 1)
     return cov
 
 
@@ -653,6 +830,24 @@ def _slots(old_text: str, new_text: str, geo: LineGeometry) -> list[int] | None:
     return changed
 
 
+def _slot_segments_reliable(old_text: str, boxes, slots: list[int],
+                            seg: dict[int, tuple[float, float]]) -> bool:
+    """Whether ink segmentation found enough of each replaced digit to trust
+    the OCR character slot. A line can be read correctly while punctuation
+    restoration or touching glyphs leave a digit box with only a fragment of
+    its ink. In that case the span renderer has better placement evidence than
+    a slot inferred from that fragment.
+    """
+    for i in slots:
+        if not _kind(old_text[i]):
+            continue
+        box_width = max(1.0, float(boxes[i][2] - boxes[i][0]))
+        ink_width = max(0.0, float(seg[i][1] - seg[i][0]))
+        if ink_width < 0.4 * box_width:
+            return False
+    return True
+
+
 def _local_blur(gray: np.ndarray, mask: np.ndarray, contrast: float) -> float:
     """Blur from the steepest edges around ``mask`` (as inverse.measure)."""
     g = gray.astype(np.float32)
@@ -671,6 +866,11 @@ def _kind(ch: str) -> str:
     if "\u3400" <= ch <= "\u9fff":
         return "han"
     return ""
+
+
+def _currency_equivalent(a: str, b: str) -> bool:
+    """Whether two glyph spellings are Unicode compatibility variants."""
+    return a != b and unicodedata.normalize("NFKC", a) == unicodedata.normalize("NFKC", b)
 
 
 def _ink_height(ink: np.ndarray, box, band: tuple[int, int]) -> int | None:
@@ -769,6 +969,53 @@ def _token_boxes(ink: np.ndarray, boxes, text: str, changed: list[int], band: tu
     return out
 
 
+def digit_aspect_error(crop: np.ndarray, text: str, chars, p: RenderParams) -> tuple[float, int]:
+    """How well a fitted face's digit shapes match the line's reliable digits.
+
+    The whole-line font fit can prefer a serif face because its Han glyphs fit
+    slightly better, even when the printed digits are wide sans figures. Compare
+    rendered digit aspect ratios with ink-separated source digits, ignoring OCR
+    boxes whose ink segmentation captured only a fragment.
+    """
+    if len(chars) != len(text):
+        return float("inf"), 0
+    boxes = [tuple(b) for _ch, b in chars]
+    heights = [float(b[3] - b[1]) for b in boxes if b[3] > b[1]]
+    if not heights:
+        return float("inf"), 0
+    line_h = float(np.median(heights))
+    ys = [v for b in boxes for v in (b[1], b[3])]
+    band = (max(0, int(math.floor(min(ys)))), min(crop.shape[0], int(math.ceil(max(ys)))))
+    if band[1] <= band[0]:
+        return float("inf"), 0
+    ink = _ink(crop)
+    clean = cv2.bitwise_and(ink, cv2.bitwise_not(inpaint.rules(ink, line_h)))
+    seg = _token_boxes(clean, boxes, text, list(range(len(text))), band, line_h)
+    if seg is None:
+        return float("inf"), 0
+
+    errors = []
+    for i, ch in enumerate(text):
+        if not ch.isdigit() or i not in seg:
+            continue
+        a, b = seg[i]
+        box_width = max(1.0, boxes[i][2] - boxes[i][0])
+        if b - a < max(2.0, 0.4 * box_width):
+            continue  # uncertain OCR/segmentation: not evidence about this face
+        source = clean[band[0]:band[1], max(0, int(a)):min(clean.shape[1], int(math.ceil(b)))] > 0
+        sr, sc = np.nonzero(source)
+        if not len(sr) or not len(sc):
+            continue
+        source_aspect = (sc[-1] - sc[0] + 1) / (sr[-1] - sr[0] + 1)
+        candidate = render(ch, p).coverage > 0.5
+        cr, cc = np.nonzero(candidate)
+        if not len(cr) or not len(cc):
+            continue
+        candidate_aspect = (cc[-1] - cc[0] + 1) / (cr[-1] - cr[0] + 1)
+        errors.append(abs(math.log(max(candidate_aspect, 1e-6) / max(source_aspect, 1e-6))))
+    return (float(np.median(errors)), len(errors)) if errors else (float("inf"), 0)
+
+
 def _ownership(ink: np.ndarray, boxes, text: str, changed: set[int], band: tuple[int, int],
                line_h: float, exact=()) -> tuple[np.ndarray, np.ndarray]:
     """Which ink is the changed characters' (to erase) and which the others'
@@ -818,6 +1065,7 @@ def _ownership(ink: np.ndarray, boxes, text: str, changed: set[int], band: tuple
 
 def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: str, new_text: str,
                  slots: list[int], p: RenderParams, o, off, bounds, line_h: float, use_bank: bool, dry_run: bool,
+                 ink_threshold: float, ink_inverted: bool,
                  donors: dict | None = None, ignore_stamp: bool = False):
     x0, y0, x1, y1 = bounds
     boxes = [tuple(v - (off[k % 2]) for k, v in enumerate(b)) for _, b, _ in geo.chars]
@@ -827,6 +1075,8 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
     seg = _token_boxes(ink, boxes, old_text, slots, band, line_h)
     if seg is None:
         return None  # cannot tell the glyphs apart: the caller places by the fitted line instead
+    if not _slot_segments_reliable(old_text, boxes, slots, seg):
+        return None  # a fragment-sized slot cannot locate a digit; redraw the span instead
     boxes = [(seg[i][0], b[1], seg[i][1], b[3]) if i in seg else b for i, b in enumerate(boxes)]
     region, keep = _ownership(ink, boxes, old_text, set(slots), band, line_h, exact=seg)
     if not ignore_stamp and _under_stamp(crop, region | _cells(boxes, slots, band, crop.shape), _line_ink_color(crop, ink, line_region),
@@ -835,7 +1085,8 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
     seed = zlib.crc32(f"{geo.quad}|{old_text}|{new_text}".encode())
     try:
         interrupt.check()
-        cleaned = inpaint.erase(crop, region, ink, line_h, seed, keep=keep)
+        cleaned = _erase_with_context(pixels, crop, region, ink, line_h, seed, keep, off,
+                                      ink_threshold, ink_inverted)
     except inpaint.ComplexBackground as e:
         return RasterOutcome("complex_background", str(e)), None
     if dry_run:
@@ -915,30 +1166,19 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         if not (limit[1] < ky < limit[0] and limit[1] < kx < limit[0]):
             return p
         return p.with_(size_px=p.size_px * ky, h_scale=p.h_scale * kx / ky)
-    # stroke width and ink density of the line's own glyphs against the
-    # calibrated rendering of the same characters
-    weight = None
-    sw_old, sw_ren, dens = [], [], []
-    for i, ch in enumerate(old_text if line_h >= WEIGHT_MIN_LINE_PX else ""):
-        if not _kind(ch) or i in slots:
+    # Include the old glyphs being replaced: they are direct evidence of the
+    # print weight, even when a short line has no two unchanged characters.
+    rendered_old = composite(np.zeros(crop.shape, np.uint8), render(old_text, p),
+                             p.with_(color=(255, 255, 255)), o)[:, :, 0]
+    weights = {}
+    for kind in ("digit", "han"):
+        if not any(_kind(c) == kind for c in old_text):
             continue
-        b = boxes[i]
-        bx0, bx1 = max(0, int(np.floor(b[0]))), min(W, int(np.ceil(b[2])))
-        m = ink[band[0]:band[1], bx0:bx1] > 0
-        gm = gray[band[0]:band[1], bx0:bx1].astype(np.float32)
-        rc = render(ch, calibrated(ch)).coverage
-        if m.sum() < 15 or (rc > 0.5).sum() < 15:
-            continue
-        sw_old.append(_stroke_width(m))
-        sw_ren.append(_stroke_width(rc > 0.5))
-        span_ = abs(bg_lum - float(np.mean(color_t)))
-        if span_ > 20:
-            dens.append(float(np.clip(np.abs(bg_lum - gm[m]) / span_, 0, 1).mean() / max(1e-3, rc[rc > 0.5].mean())))
-    if len(sw_old) >= 2 and min(sw_ren) > 0:
-        ratio = float(np.median(sw_old)) / float(np.median(sw_ren))
-        density = float(np.clip(np.median(dens), 0.4, 1.0)) if dens else 1.0
-        if abs(ratio - 1) > WEIGHT_TOLERANCE or density < 1 - WEIGHT_TOLERANCE / 2:
-            weight = (float(np.clip(ratio, 0.4, 2.0)), density)
+        area = _kind_region(crop.shape, line_region, boxes, old_text, kind, band, line_h)
+        ratio = _ink_weight(gray, area, ink, bg_lum, float(np.mean(color_t)), rendered_old, line_h)
+        if (abs(ratio[0] - 1.0) > WEIGHT_TOLERANCE
+                or abs(ratio[1] - 1.0) > WEIGHT_TOLERANCE / 2):
+            weights[kind] = ratio
     out = cleaned
     banked = 0
     def ink_bottom(r) -> float:  # ink bottom of a rendering, relative to its baseline
@@ -1079,6 +1319,7 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             at = (centre if centre is not None else old_cx) - ink_cx(r)
             if len(rows):
                 base_y = band[0] + rows[-1] + 1 - ink_bottom(r)
+        weight = weights.get(_kind(old_text[i]))
         if weight is not None:
             # thin or light print: the new glyph takes the line's stroke width and density
             cov = _match_weight(r.coverage, *weight)
@@ -1196,13 +1437,15 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
     H, W = pixels.shape[:2]
     x0 = int(max(0, q[:, 0].min() - grow - line_h))
     x1 = int(min(W, q[:, 0].max() + grow + line_h))
-    # two line heights above and below: room for clean background patches (textured paper)
+    # Preserve the calibrated crop and threshold; extra source context is
+    # added only after PatchMatch specifically reports that it has no sources.
     y0 = int(max(0, q[:, 1].min() - 2 * line_h))
     y1 = int(min(H, q[:, 1].max() + 2 * line_h))
     crop = pixels[y0:y1, x0:x1].copy()
     off = (x0, y0)
     inner = slice(int(max(0, q[:, 1].min() - line_h - y0)), int(min(y1, q[:, 1].max() + line_h) - y0))
-    ink = _ink(crop, inner)
+    ink_threshold, ink_inverted = _ink_params(crop, inner)
+    ink = _ink(crop, inner, ink_threshold, ink_inverted)
     qc = q - off
     line_region = np.zeros(crop.shape[:2], np.uint8)
     cv2.fillPoly(line_region, [np.round(qc).astype(np.int32)], 255)
@@ -1228,7 +1471,8 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
         slots = None  # the fitted font reproduces these glyphs: its pen positions are exact
     if slots:
         res = _apply_slots(pixels, crop, ink, line_region, geo, old_text, new_text, slots, p, o, off,
-                           (x0, y0, x1, y1), line_h, use_bank, dry_run, donors, ignore_stamp)
+                           (x0, y0, x1, y1), line_h, use_bank, dry_run,
+                           ink_threshold, ink_inverted, donors, ignore_stamp)
         if res is not None:
             return res
     pl = place(old_text, new_text, p, o, mode, max(0.0, free_left), max(0.0, free_right))
@@ -1301,7 +1545,8 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
     seed = zlib.crc32(f"{geo.quad}|{old_text}|{new_text}".encode())
     try:
         interrupt.check()
-        cleaned = inpaint.erase(crop, region, ink, line_h, seed, keep=keep)
+        cleaned = _erase_with_context(pixels, crop, region, ink, line_h, seed, keep, off,
+                                      ink_threshold, ink_inverted)
     except inpaint.ComplexBackground as e:
         return RasterOutcome("complex_background", str(e)), None
     if dry_run:
@@ -1313,21 +1558,50 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
     banked = 0
     # new glyphs are no blurrier than the line's own edges: a fit with a
     # substitute font can drift to more blur to make up for its shapes
-    strokes = (ink > 0) & (line_region > 0)
+    rule = cv2.dilate(inpaint.rules(ink, line_h), np.ones((3, 3), np.uint8))
+    weight_ink = cv2.bitwise_and(ink, cv2.bitwise_not(rule))
+    strokes = (weight_ink > 0) & (line_region > 0)
     seen = _local_blur(gray, strokes, abs(bg_lum - float(np.mean(p.color))))
     qd = q2.with_(blur_sigma=seen) if 0 < seen < q2.blur_sigma else q2
     inkpen = Ink(crop, ink, cv2.dilate(line_region, np.ones((int(line_h) | 1, int(line_h) | 1), np.uint8)), seed + 1,
                  blur=qd.blur_sigma, strokes=strokes)
     start = (pl.origin[0] + shift, pl.origin[1])
-    # Han strokes of a substitute font drawn small come out paler than the
-    # line's print: how much more ink the line holds than its fitted rendering
-    boost = 1.0
-    if any(_kind(c) == "han" for c in old_text):
-        boost = _ink_boost(gray, line_region, strokes, bg_lum, composite(
-            np.zeros(crop.shape, np.uint8), render(old_text, p), p.with_(color=(255, 255, 255)), o)[:, :, 0])
+    ys_weight = np.nonzero(line_region.any(axis=1))[0]
+    band_weight = ((int(ys_weight.min()), int(ys_weight.max()) + 1) if len(ys_weight)
+                   else (0, crop.shape[0]))
+    weight_boxes = [tuple(v - off[k % 2] for k, v in enumerate(b)) for _, b, _ in geo.chars]
+    rendered_old = composite(np.zeros(crop.shape, np.uint8), render(old_text, p),
+                             p.with_(color=(255, 255, 255)), o)[:, :, 0]
+    weights = {}
+    for kind in ("digit", "han"):
+        if not any(_kind(c) == kind for c in old_text):
+            continue
+        area = _kind_region(crop.shape, line_region, weight_boxes, old_text, kind,
+                            band_weight, line_h)
+        ratio = (_han_ink_weight(gray, weight_ink, weight_boxes, old_text, band_weight, p,
+                                 bg_lum, float(np.mean(p.color)), line_h)
+                 if kind == "han" else None)
+        if ratio is None:
+            ratio = _ink_weight(gray, area, weight_ink, bg_lum, float(np.mean(p.color)), rendered_old, line_h)
+        if (abs(ratio[0] - 1.0) > WEIGHT_TOLERANCE
+                or abs(ratio[1] - 1.0) > WEIGHT_TOLERANCE / 2):
+            weights[kind] = ratio
     copies = {}
     if span and len(old_text) == len(new_text) == len(geo.chars) and q2 == p and _clean_paper(crop, ink, line_region):
         copies = _han_copies(crop, ink, line_region, geo, old_text, new_text, redraw_new, off, bg_lum, line_h)
+    currency_alignment = None
+    old_currency = next((i for i, ch in enumerate(old_text)
+                         if any(_currency_equivalent(ch, candidate) for candidate in ("¥", "￥"))), None)
+    new_currency = next((i for i, ch in enumerate(new_text)
+                         if any(_currency_equivalent(ch, candidate) for candidate in ("¥", "￥"))), None)
+    if (old_currency is not None and new_currency is not None and old_currency in redraw_old
+            and new_currency in redraw_new and old_currency < len(geo.chars)):
+        b = geo.chars[old_currency][1]
+        bx0 = max(0, int(np.floor(b[0] - off[0])))
+        bx1 = min(crop.shape[1], int(np.ceil(b[2] - off[0])))
+        cols = np.nonzero(ink[band_weight[0]:band_weight[1], bx0:bx1].any(axis=0))[0] if bx1 > bx0 else []
+        if len(cols):
+            currency_alignment = (new_currency, bx0 + (cols[0] + cols[-1] + 1) / 2)
     for i, ch in enumerate(new_text):
         interrupt.check()
         if ch.isspace() or i not in redraw_new:
@@ -1346,7 +1620,16 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
             out = inkpen.draw_alpha(out, alpha, ax, ay, color, copied=True)
             banked += 1
             continue
-        r = render(ch, qd)
+        han = _kind(ch) == "han"
+        draw_params = qd.with_(blur_sigma=min(qd.blur_sigma, HAN_RENDER_BLUR_MAX)) if han else qd
+        r = render(ch, draw_params)
+        if currency_alignment is not None and currency_alignment[0] == i:
+            cols = np.nonzero((r.coverage > 0.5).any(axis=0))[0]
+            if len(cols):
+                # ASCII yen and fullwidth yen have different font advances.
+                # Keep the replacement centred on the source symbol so the
+                # narrower spelling cannot drift into a nearby table rule.
+                cx = currency_alignment[1] - ((cols[0] + cols[-1] + 1) / 2 - r.origin[0])
         if donors and ch in donors:
             # the page's own glyph (another line), in the place and at the
             # ink height the fitted rendering gives this character
@@ -1362,8 +1645,17 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
                 out = inkpen.draw_alpha(out, alpha, int(round(gx - (l_ + r_) / 2)), int(round(gb - b_)), p.color, copied=True)
                 banked += 1
                 continue
-        if boost > 1.0 and _kind(ch) == "han":
-            r = replace(r, coverage=np.clip(r.coverage * boost, 0, 1).astype(r.coverage.dtype))
+        weight = weights.get(_kind(ch))
+        if weight is not None:
+            r = replace(r, coverage=_match_weight(r.coverage, *weight, match_width=not han))
+        if han:
+            # The renderer already antialiases at 4x. A second blur and a
+            # fractional warp at image resolution wash out the thin strokes in
+            # printed Han, so keep the supersampled coverage and place it at an
+            # integer pixel origin.
+            ax, ay = int(round(cx - r.origin[0])), int(round(cy - r.origin[1]))
+            out = inkpen.draw_alpha(out, r.coverage * draw_params.opacity, ax, ay, draw_params.color)
+            continue
         out = inkpen.draw(out, r, qd, (cx, cy))
     result = pixels.copy()
     result[y0:y1, x0:x1] = out

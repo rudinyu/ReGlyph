@@ -151,6 +151,8 @@ PM_THICK = 0.2  # hole depth (distance to its edge, in line heights) beyond any 
 PM_MAX_THICK_AREA = 0.05  # area that deep, in square line heights: stroke junctions only
 PM_MAX_COST = 1.25  # RMS patch difference over the background's own patch-to-patch difference
 PM_MAX_STAT_DIFF = 0.4  # filled vs surrounding texture: relative difference of structure
+PATCH_SEARCH_RADII = (2, 4)  # retry a missing-source search once, farther from dense text
+CLONE_MAX_OFFSET_LINES = 6
 
 
 def patch_fill(img: np.ndarray, target: np.ndarray, busy: np.ndarray, line_h: float, seed: int) -> np.ndarray:
@@ -163,22 +165,30 @@ def patch_fill(img: np.ndarray, target: np.ndarray, busy: np.ndarray, line_h: fl
     if not len(xs):
         return img.copy()
     H, W = img.shape[:2]
-    m = int(round(2 * line_h)) + 2 * patchmatch.PATCH_R
-    y0, y1 = max(0, int(ys.min()) - m), min(H, int(ys.max()) + 1 + m)
-    x0, x1 = max(0, int(xs.min()) - m), min(W, int(xs.max()) + 1 + m)
-    win = img[y0:y1, x0:x1]
-    hole = target[y0:y1, x0:x1] > 0
-    avoid = (busy[y0:y1, x0:x1] > 0) & ~hole
-    depth = cv2.distanceTransform(hole.astype(np.uint8), cv2.DIST_L2, 3)
-    thick = float((depth > PM_THICK * line_h).sum()) / (line_h * line_h)
+    depth_full = cv2.distanceTransform((target > 0).astype(np.uint8), cv2.DIST_L2, 3)
+    thick = float((depth_full > PM_THICK * line_h).sum()) / (line_h * line_h)
     if thick > PM_MAX_THICK_AREA:
         # pen strokes (plus the halo) are thin; a thick "ink" blob is the
         # background's own dark structure, which a fill would wipe out
         raise ComplexBackground("the background has dark areas that cannot be told apart from the text")
-    try:
-        filled, rms = patchmatch.fill(win, hole, avoid, seed)
-    except patchmatch.NoSource as e:
-        raise ComplexBackground(str(e)) from None
+
+    # Dense forms can leave no 9x9 patch centres in the closest two line
+    # heights, even when clean paper is just beyond the neighbouring text.
+    # Search farther only when the close window has too few sources; quality
+    # failures below still refuse rather than borrowing a mismatched patch.
+    for radius in PATCH_SEARCH_RADII:
+        m = int(round(radius * line_h)) + 2 * patchmatch.PATCH_R
+        y0, y1 = max(0, int(ys.min()) - m), min(H, int(ys.max()) + 1 + m)
+        x0, x1 = max(0, int(xs.min()) - m), min(W, int(xs.max()) + 1 + m)
+        win = img[y0:y1, x0:x1]
+        hole = target[y0:y1, x0:x1] > 0
+        avoid = (busy[y0:y1, x0:x1] > 0) & ~hole
+        try:
+            filled, rms = patchmatch.fill(win, hole, avoid, seed)
+            break
+        except patchmatch.NoSource as e:
+            if radius == PATCH_SEARCH_RADII[-1]:
+                raise ComplexBackground(str(e)) from None
     ref = _patch_spread(win, ~(hole | avoid), seed)
     if rms > PM_MAX_COST * ref:
         raise ComplexBackground("the background is textured and cannot be continued across the text")
@@ -281,7 +291,9 @@ def clone_fill(img: np.ndarray, target: np.ndarray, busy: np.ndarray, line_h: fl
             raise ComplexBackground("not enough background around the text to match a patch")
         dst = work[Y0:Y1, X0:X1]
         spread = float(dst[ring].std()) or 1.0
-        offsets = [(dx, 0) for dx in range(-6 * lh, 6 * lh + 1, max(1, lh // 4)) if abs(dx) >= w + pad]
+        offsets = [(dx, 0) for dx in range(-CLONE_MAX_OFFSET_LINES * lh,
+                                           CLONE_MAX_OFFSET_LINES * lh + 1,
+                                           max(1, lh // 4)) if abs(dx) >= w + pad]
         offsets += [(dx, dy) for dy in (-2 * lh, -lh - pad, lh + pad, 2 * lh) for dx in range(-lh, lh + 1, max(1, lh // 3))]
         best = None
         for dx, dy in offsets:

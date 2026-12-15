@@ -749,7 +749,7 @@ class Server:
         from ..fonts.match import CharBox, _binarize, _snap_to_gaps, trim_to_text
         from ..fonts.substitute import usual_faces
         from ..render.inverse import light_text, rerank
-        from ..render.raster_edit import params_to_dict
+        from ..render.raster_edit import digit_aspect_error, params_to_dict
 
         _d, s = self._session(d.doc_id)
         xref = 0
@@ -803,6 +803,26 @@ class Server:
         except InterruptedError:
             raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
         best = ranked[0].result
+        if not chosen and len(ranked) > 1 and sum(ch.isdigit() for ch in line.text) >= 3:
+            # A small whole-line residual advantage can come from the Han
+            # characters and hide a much poorer digit fit (for example, a
+            # narrow Song face for a line printed in sans figures). Use several
+            # reliable source digits as shape evidence, then retain the normal
+            # whole-line ranking when the digit shapes are close.
+            digit_scores = []
+            for candidate in ranked:
+                error, count = digit_aspect_error(crop, line.text, chars, candidate.result.params)
+                if count >= 3:
+                    digit_scores.append((error, candidate))
+            if len(digit_scores) > 1:
+                baseline = next((score for score, item in digit_scores if item is ranked[0]), None)
+                if baseline is not None:
+                    digit_error, digit_fit = min(digit_scores, key=lambda item: item[0])
+                    if (digit_fit is not ranked[0] and digit_error + 0.15 < baseline
+                            and digit_error <= 0.75 * baseline
+                            and digit_fit.appearance <= 1.8 * ranked[0].appearance):
+                        ranked = [digit_fit, *(item for item in ranked if item is not digit_fit)]
+                        best = ranked[0].result
         # snapped boxes back to page-image pixels (the glyph bank copies from them)
         geo["chars"] = [[c, [b[0] + x0, b[1] + y0, b[2] + x0, b[3] + y0], conf]
                         for (c, b), (_, _, conf) in zip(chars, geo["chars"])]

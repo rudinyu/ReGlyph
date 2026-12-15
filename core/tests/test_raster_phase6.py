@@ -150,6 +150,29 @@ def _apply_scene(rotation: float, new_text: str, span: bool = True):
     return img, out, ideal, r, pen
 
 
+def test_digit_face_aspect_uses_reliable_source_figures():
+    from reglyph_core.render.raster_edit import digit_aspect_error
+
+    text = "2269"
+    p = RenderParams(FaceRef(str(SANS)), 46, color=(0, 0, 0))
+    origin = (40.0, 90.0)
+    bg = np.full((150, 360, 3), 255, np.uint8)
+    fitted = render(text, p)
+    image = composite(bg, fitted, p, origin)
+    chars = []
+    for i, ch in enumerate(text):
+        left = fitted.char_x[i]
+        right = fitted.char_x[i + 1] if i + 1 < len(text) else fitted.advance
+        chars.append((ch, (origin[0] + left, 35.0, origin[0] + right, 105.0)))
+
+    source_error, source_count = digit_aspect_error(image, text, chars, p)
+    narrow_error, narrow_count = digit_aspect_error(image, text, chars, p.with_(h_scale=0.55))
+
+    assert source_count == narrow_count >= 3
+    assert source_error < 0.2
+    assert narrow_error > source_error + 0.3
+
+
 @pytest.mark.parametrize("rotation", [0.0, 1.5])
 def test_only_the_changed_characters_are_redrawn(rotation):
     """Changing the number keeps every other pixel of the line (the scan itself),

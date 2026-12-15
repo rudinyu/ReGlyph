@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.1.24
+
+- Raster text edits better match source Han and digit weight, size, and placement. Amount edits also retry background repair with wider page context when the local patch search finds no clean source, while retaining its quality gates.
+
 ## 0.1.23
 
 - OCR cut lines of Simplified Chinese into pieces at their punctuation: 凭证举办、事项品质 came back as two lines, 凭证举办、 and 事项品质, so a click picked half a sentence, and an edit or the font match saw only that half. A detected line is split where a blank is at least 0.7 of its ink height, to keep neighbouring table cells apart; Simplified and Japanese fonts draw 、。，： at the left of their cell (and （ at the right), so the blank beside them reaches 0.7-0.95 and was taken for a column. Pieces that meet at such a mark (the first ends with 、。，：；！？）」 and the like, or the next starts with （「 and the like) are now read again as one line when the blank is under 1.3 ink heights; a real cell gap after a mark (合计： | 1200) is still split. OCR results cached by earlier versions are recognised again. Present since 0.1.0; found by the 0.1.22 quality check: every Simplified line of the test set was cut, and left out of the Chinese redraw measure.
