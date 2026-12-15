@@ -152,7 +152,7 @@ Calls: `TextState`, `tokenize`, `_num`, `TextOp`
 
 ## core/src/reglyph_core/document/pdf/editor.py
 
-Native PDF text editing. The unit is one text-showing operator: a contiguous run of glyphs in it is rewritten, untouched strings keep their original bytes, and TJ spacing places things according to the layout mode. Refuses rather than guesses: stream and texttrace disagree, missing glyph, not enough room.
+Native PDF text editing. The unit is one text-showing operator: a contiguous run of glyphs in it is rewritten, untouched strings keep their original bytes, and TJ spacing places things according to the layout mode. Refuses rather than guesses: stream and texttrace disagree, missing glyph, not enough room. One exception, before any anchor exists: when a document is opened, pages using a Type3 font have their one-glyph operators separated only by `x 0 Td` joined into one TJ (`_join_runs`), every glyph where it was and nothing after it moved, so a whole word or number can be found and edited.
 
 Source: [core/src/reglyph_core/document/pdf/editor.py](../../../core/src/reglyph_core/document/pdf/editor.py)
 
@@ -216,6 +216,30 @@ def _fmt_num(x: float) -> bytes
 
 Format a number as compact PDF bytes.
 
+### `_fmt_kern`
+
+```python
+def _fmt_kern(x: float) -> bytes
+```
+
+A joined run's kerning or `Td` value, precise to a millionth of the font size, so every glyph stays where it was.
+
+### `_glyph_origins`
+
+```python
+def _glyph_origins(page: pymupdf.Page) -> list[tuple[int, tuple[float, float]]]
+```
+
+Every glyph's code and origin on the page (MuPDF's texttrace), to check a joined page draws them where they were.
+
+### `_num_of`
+
+```python
+def _num_of(tok) -> float | None
+```
+
+A number token's value; None when it is not one.
+
 ### `class PdfEditor`
 
 Edits an open PyMuPDF document in place; the caller holds the lock.
@@ -226,7 +250,19 @@ Edits an open PyMuPDF document in place; the caller holds the lock.
 def __init__(self, doc: pymupdf.Document, fallback=None)
 ```
 
-Set up document, fallback fonts, lock, font codec cache, LRU page model cache and original stream backups.
+Set up document, fallback fonts, lock, font codec cache, LRU page model cache and original stream backups. Pages using a Type3 font then have their one-glyph operators joined (`joined_runs` counts the runs).
+
+Calls: `self._join_runs`
+
+#### `PdfEditor._join_runs`
+
+```python
+def _join_runs(self, pno: int) -> int
+```
+
+Join text-show operators in a Type3 font that only `x 0 Td` separates into one `TJ`. A run starts at a `Tj` or `TJ` drawn at the start of a line (a `Td`, `TD`, `Tm`, `T*` or `BT` since the last text shown); every later member follows a horizontal `Td` and nothing else, so the font and text state are the same throughout. The TJ kerning, worked out from the widths, puts every glyph where it was; the same `Td` total and a numbers-only `TJ` follow, so the line start and the current point are where the original left them and nothing after the run moves. Runs whose widths are not whole numbers (in 1/1000 of the font size), or differ from the width MuPDF works out (32-bit floats, cut to a whole number), are not joined: the joined positions depend on the widths, and MuPDF and other viewers round them differently. The joined page's glyph origins are compared with the original's, and the whole page goes back if any moved. Returns the number of runs joined.
+
+Calls: `text_ops`, `tokenize`, `_num_of`, `self._codec`, `_fmt_kern`, `_glyph_origins`
 
 #### `PdfEditor._codec`
 
@@ -532,7 +568,7 @@ Save a copy under the lock.
 
 ## core/src/reglyph_core/document/pdf/font_codec.py
 
-Per-font encoding helpers: bytes ↔ codes ↔ Unicode, glyph presence, widths. Supports simple TrueType, Type0 Identity, Type0 with any other CMap MuPDF knows (the predefined CJK CMaps such as UniCNS-UTF16-H, 90ms-RKSJ-H and ETen-B5-H, and embedded CMaps; with or without an embedded program), Type1 with embedded CFF, and non-embedded standard Latin fonts; everything else is refused.
+Per-font encoding helpers: bytes ↔ codes ↔ Unicode, glyph presence, widths. Supports simple TrueType, Type0 Identity, Type0 with any other CMap MuPDF knows (the predefined CJK CMaps such as UniCNS-UTF16-H, 90ms-RKSJ-H and ETen-B5-H, and embedded CMaps; with or without an embedded program), Type1 with embedded CFF, non-embedded standard Latin fonts, and Type3 (Chrome and Skia write fonts they cannot embed as Type3, one font per range of glyphs); everything else is refused.
 
 Source: [core/src/reglyph_core/document/pdf/font_codec.py](../../../core/src/reglyph_core/document/pdf/font_codec.py)
 
@@ -641,6 +677,14 @@ def encode(self, codes: list[int]) -> bytes
 ```
 
 Codes to bytes.
+
+#### `FontCodec.mupdf_width`
+
+```python
+def mupdf_width(self, code: int) -> float | None
+```
+
+A Type3 glyph's advance as MuPDF draws it: `a * W * 1000` in 32-bit floats, cut to a whole number (`pdf_add_hmtx` keeps ints); None for other fonts.
 
 #### `FontCodec.width`
 
@@ -800,6 +844,20 @@ Build a Type1 codec (embedded CFF or standard font), combining built-in encoding
 
 Calls: `_simple_widths`, `FontCodec`, `_attach_program`, `UnsupportedFont`, `_encoding_entry`, `_base_chars`
 
+### `class _Type3Glyph`
+
+A Type3 glyph procedure as a fontTools glyph: `draw(pen)` replays its paths (moveto, lineto, curves, rectangles, with `q`/`Q`/`cm`) in 1/1000 em, y up, through `/FontMatrix`. Only filled or stroked paths count; images, shadings and clipping draw nothing.
+
+### `_load_type3`
+
+```python
+def _load_type3(doc: pymupdf.Document, xref: int, resource: str, tu: dict[int, str]) -> FontCodec
+```
+
+Build a Type3 codec: codes and characters from `/Encoding /Differences` and ToUnicode; widths are `/Widths` through `/FontMatrix`, in 1/1000 of the font size like the other fonts; glyphs from `/CharProcs`, and a glyph exists when its procedure draws a path (one drawn only as an image counts as none, so new text needing it takes a fallback font). The name comes from the descriptor's `/FontName`, so the installed font of that name can fill in. A rotated or skewed `/FontMatrix` is refused with the reason.
+
+Calls: `_resolve`, `_simple_widths`, `FontCodec`, `_encoding_entry`, `_Type3Glyph`
+
 ### `descendant_font`
 
 ```python
@@ -814,9 +872,9 @@ The xref of a Type0 font's CIDFont. `/DescendantFonts` is an array, written in t
 def load_codec(doc: pymupdf.Document, xref: int, resource: str) -> FontCodec
 ```
 
-Build a `FontCodec` by font subtype (Type0, Type1, TrueType) and attach the embedded program; raise if unsupported. A Type0 `/Encoding` other than Identity loads its CMap (`_CMap`) and is refused only when that cannot be read.
+Build a `FontCodec` by font subtype (Type0, Type1, TrueType, Type3) and attach the embedded program; raise if unsupported. A Type0 `/Encoding` other than Identity loads its CMap (`_CMap`) and is refused only when that cannot be read.
 
-Calls: `parse_tounicode`, `_CMap.load`, `UnsupportedFont`, `descendant_font`, `_resolve`, `_parse_w_array`, `FontCodec`, `_load_type1`, `_simple_widths`, `_simple_encoding`, `_attach_program`
+Calls: `parse_tounicode`, `_CMap.load`, `UnsupportedFont`, `descendant_font`, `_resolve`, `_parse_w_array`, `FontCodec`, `_load_type1`, `_simple_widths`, `_simple_encoding`, `_load_type3`, `_attach_program`
 
 ## core/src/reglyph_core/document/pdf/mupdf_backend.py
 

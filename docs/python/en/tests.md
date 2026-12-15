@@ -38,6 +38,7 @@
 - [`core/tests/test_spike_a_edit.py`](#coreteststest_spike_a_editpy)
 - [`core/tests/test_stdio_encoding.py`](#coreteststest_stdio_encodingpy)
 - [`core/tests/test_type1_fonts.py`](#coreteststest_type1_fontspy)
+- [`core/tests/test_type3_fonts.py`](#coreteststest_type3_fontspy)
 - [`core/tests/test_windows_startup.py`](#coreteststest_windows_startuppy)
 - [`core/tests/test_worker_exit.py`](#coreteststest_worker_exitpy)
 - [`core/tests/test_word_pdf.py`](#coreteststest_word_pdfpy)
@@ -4045,6 +4046,116 @@ def test_bundled_fonts_are_indexed_unless_folders_are_given(monkeypatch)
 Bundled fonts indexed by default.
 
 Calls: `index.default_font_dirs`, `index.bundled_font_dir`
+
+## core/tests/test_type3_fonts.py
+
+Type3 fonts (Chrome and Skia write fonts they cannot embed this way): codes, characters, widths and glyphs are read, the rest of the page is no longer blocked, a Type3 glyph is edited with the font's own glyphs, and a missing one is reported; Chrome's one-glyph operators are joined without changing the page, so a whole number is found and edited. The fonts are built by hand (every glyph a box), so nothing depends on Chrome or installed fonts.
+
+Source: [core/tests/test_type3_fonts.py](../../../core/tests/test_type3_fonts.py)
+
+### `type3_pdf`
+
+```python
+def type3_pdf(path, matrix='0.01 0 0 0.01 0 0', extra_glyphs=(), with_helv=True, image_glyph=False)
+```
+
+Helper: Type3 text drawn as Chrome does (one Tj per glyph, placed with Td), and a Helvetica line below.
+
+### `test_a_type3_font_is_read`
+
+```python
+def test_a_type3_font_is_read(tmp_path)
+```
+
+Characters, widths through `/FontMatrix`, glyph presence (.notdef has none), outlines and the font's name.
+
+### `test_a_flipped_font_matrix_keeps_outlines_upright`
+
+```python
+def test_a_flipped_font_matrix_keeps_outlines_upright(tmp_path)
+```
+
+Chrome's y-down `/FontMatrix`: outlines still come out y up.
+
+### `test_a_skewed_font_matrix_is_refused_with_the_reason`
+
+```python
+def test_a_skewed_font_matrix_is_refused_with_the_reason(tmp_path)
+```
+
+A skewed `/FontMatrix` is refused, saying it is a Type 3 font.
+
+### `test_a_glyph_drawn_only_as_an_image_counts_as_no_glyph`
+
+```python
+def test_a_glyph_drawn_only_as_an_image_counts_as_no_glyph(tmp_path)
+```
+
+A glyph drawn only as an image counts as no glyph.
+
+### `test_a_type3_font_no_longer_blocks_the_page`
+
+```python
+def test_a_type3_font_no_longer_blocks_the_page(tmp_path)
+```
+
+The Helvetica text on the same page can be edited.
+
+### `test_a_type3_glyph_is_edited_with_the_font_s_own_glyph`
+
+```python
+def test_a_type3_glyph_is_edited_with_the_font_s_own_glyph(tmp_path)
+```
+
+A Type3 glyph is replaced by another glyph of the font, still drawn in the Type3 font.
+
+### `test_a_character_the_type3_font_lacks_is_reported`
+
+```python
+def test_a_character_the_type3_font_lacks_is_reported(tmp_path)
+```
+
+Without a font index, a missing character is refused, naming the font.
+
+### `test_a_run_of_one_glyph_operators_is_joined_and_draws_the_same`
+
+```python
+def test_a_run_of_one_glyph_operators_is_joined_and_draws_the_same(tmp_path)
+```
+
+Chrome-style one-glyph operators are joined into one; the page renders pixel for pixel the same, and the glyphs after the run (with no Td, or placed from the line start) stay where they were.
+
+### `test_a_joined_run_is_edited_whole`
+
+```python
+def test_a_joined_run_is_edited_whole(tmp_path)
+```
+
+The whole number is edited: a wider character pushes the rest along; what follows the run and the Helvetica line do not move.
+
+### `test_find_sees_a_joined_run`
+
+```python
+def test_find_sees_a_joined_run(tmp_path)
+```
+
+Search finds the whole number in the joined run.
+
+### `test_runs_whose_widths_are_not_whole_are_left_alone`
+
+```python
+def test_runs_whose_widths_are_not_whole_are_left_alone(tmp_path)
+```
+
+Runs whose widths are not whole numbers are not joined.
+
+### `test_runs_mupdf_would_draw_otherwise_are_left_alone`
+
+```python
+def test_runs_mupdf_would_draw_otherwise_are_left_alone(tmp_path)
+```
+
+Runs MuPDF would draw with another width (`/FontMatrix` 0.01, width 60 giving 599) are not joined.
 
 ## core/tests/test_windows_startup.py
 

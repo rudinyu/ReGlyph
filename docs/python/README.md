@@ -176,6 +176,7 @@
 | [`core/tests/test_spike_a_edit.py`](tests.md#coreteststest_spike_a_editpy) | Spike A：點擊、換一個數字、另存。 |
 | [`core/tests/test_stdio_encoding.py`](tests.md#coreteststest_stdio_encodingpy) | stdio 一律 UTF-8。 |
 | [`core/tests/test_type1_fonts.py`](tests.md#coreteststest_type1_fontspy) | Type 1 字型編輯、替代字型、字型偏好、尺寸匹配。 |
+| [`core/tests/test_type3_fonts.py`](tests.md#coreteststest_type3_fontspy) | Type3 字型（Chrome 寫入）：讀取、頁上其他文字不被擋、用字型自己的字形編輯、缺字說明。 |
 | [`core/tests/test_windows_startup.py`](tests.md#coreteststest_windows_startuppy) | Windows 資料夾啟動方式（以本機直譯器模擬）。 |
 | [`core/tests/test_worker_exit.py`](tests.md#coreteststest_worker_exitpy) | core 以 `os._exit` 結束時，渲染與 OCR 工作程序也跟著結束。 |
 | [`core/tests/test_word_pdf.py`](tests.md#coreteststest_word_pdfpy) | Word 匯出的 PDF（無 ToUnicode、寬度 0）。 |
