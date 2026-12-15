@@ -26,7 +26,7 @@
 從 [GitHub Releases](https://github.com/rudinyu/ReGlyph/releases) 下載。目前是預覽版，沒有自動更新：
 
 - macOS（Apple Silicon）：DMG，已用 Developer ID 簽章並經 Apple 公證。沒有 Intel 版：PyMuPDF 2.x 與 onnxruntime 新版已不提供 Intel Mac 版本。
-- Windows x64：未簽章的免安裝 zip，完整解壓後執行 `ReGlyph\reglyph.exe`（需要 WebView2；見 [ADR 0005](docs/adr/0005-windows-build-on-macos-with-py2bin.md)）。Windows 版的開檔、編輯、OCR 與存檔已由維護者手動測過，但 0.1.12 與 0.1.13 尚未重測；發行前通常會在 Windows 執行器上啟動並開檔，0.1.13 沒有做（完全沒在 Windows 上執行過）。Windows on ARM 透過 Windows 內建的模擬執行這個 x64 版；2026-12-05 在 Windows 11 ARM64 執行器上只確認過啟動核心、渲染頁面、OCR 與啟動程式。沒有原生 ARM64 版。
+- Windows x64：未簽章的免安裝 zip，完整解壓後執行 `ReGlyph\reglyph.exe`（需要 WebView2；見 [ADR 0005](docs/adr/0005-windows-build-on-macos-with-py2bin.md)）。每次發行都用發行的這個 zip 在 GitHub 的 Windows 執行器上檢查：核心在中文名稱的資料夾裡編輯 PDF、正規表示式搜尋、編輯圖片、OCR、另存新檔與命令列，App 能啟動核心，並在 Windows 上執行該版原始碼的核心測試（需要維護者測試字型的測試略過）；結果寫在每一版的發行說明。維護者曾在 Windows 上手動測過開檔、編輯、OCR 與存檔，但不是在最新版上。Windows on ARM 透過 Windows 內建的模擬執行這個 x64 版；2026-12-05 在 Windows 11 ARM64 執行器上只確認過啟動核心、渲染頁面、OCR 與啟動程式。沒有原生 ARM64 版。
 
 也可依下方說明從原始碼建置。
 
