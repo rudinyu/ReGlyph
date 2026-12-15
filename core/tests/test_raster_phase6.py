@@ -532,3 +532,23 @@ def test_the_neighbouring_ocr_line_keeps_its_ink():
     g = [cv2.cvtColor(x, cv2.COLOR_BGR2GRAY)[ru] for x in (img, out)]
     assert (g[0] < 128).sum() > 100  # the glyph is there
     assert (np.abs(g[0].astype(int) - g[1].astype(int)) > 25).sum() <= 0.05 * (g[0] < 128).sum()
+
+
+def test_touching_comma_does_not_shift_later_characters():
+    """In a bitmap face "2," can be one ink run. The missing run is that one,
+    not the widest (the Han character at the end), so no character after it
+    is read a cell off."""
+    from reglyph_core.render.raster_edit import _token_boxes
+
+    ink = np.zeros((30, 240), np.uint8)
+    # ink runs of "￥2,269.43元": the 2 and the comma touch
+    runs = [(10, 26), (32, 48), (56, 66), (68, 78), (80, 90), (92, 96), (104, 114), (116, 126), (128, 150)]
+    for a, b in runs:
+        ink[8:24, a:b] = 255
+    ink[8:24, 40:42] = 0  # a thin waist where the 2 meets its comma
+    ink[8:24, 40:41] = 255
+    boxes = [(6, 8, 28, 24)] + [(30 + 12 * k, 8, 42 + 12 * k, 24) for k in range(8)] + [(125, 8, 152, 24)]
+    seg = _token_boxes(ink, boxes, "￥2,269.43元", [1, 3], (0, 30), 16.0)
+    assert seg is not None and len(seg) == 10
+    assert seg[9][0] >= 126 and seg[9][1] >= 148  # the Han character stays whole
+    assert seg[3] == (56.0, 66.0) and seg[4] == (68.0, 78.0)

@@ -904,6 +904,75 @@ def _fit_matches(ink, line_region, geo: LineGeometry, old_text: str, idx: list[i
     return bool(union) and (a & r).sum() / union >= FIT_MATCH_IOU
 
 
+# Ink width of a character relative to a digit's: a comma or full stop is a
+# speck beside the digits, a Han character or full-width sign fills two cells.
+_NARROW = set(".,:;'`|!")
+
+
+def _ink_weight_of(ch: str) -> float:
+    if ch in _NARROW or ch in "，。．、：；":
+        return 0.45
+    if _kind(ch) == "han" or unicodedata.east_asian_width(ch) in "WF":
+        return 1.8
+    return 1.0
+
+
+def _split_touching(runs: list[list[int]], token: str, colsum: np.ndarray) -> list[list[int]] | None:
+    """More characters than ink runs: some glyphs touch (a comma against the
+    digit before it in a bitmap face). Which runs hold several characters is
+    told by their widths against what each character should measure, not by
+    which run is widest (a Han character is wider than "2,"). Each such run is
+    then cut at its thinnest column near where the characters' widths put the
+    boundaries. None when that cannot be done."""
+    n, m = len(token), len(runs)
+    w = [_ink_weight_of(c) for c in token]
+    widths = [float(b - a) for a, b in runs]
+    unit = sum(widths) / sum(w)
+    pre = [0.0]
+    for x in w:
+        pre.append(pre[-1] + x)
+    inf = float("inf")
+    # best[r][c]: least mismatch giving the first c characters to the first r runs
+    best = [[inf] * (n + 1) for _ in range(m + 1)]
+    back = [[0] * (n + 1) for _ in range(m + 1)]
+    best[0][0] = 0.0
+    for r in range(1, m + 1):
+        for c in range(r, n - (m - r) + 1):
+            for c0 in range(r - 1, c):
+                if best[r - 1][c0] == inf:
+                    continue
+                cost = best[r - 1][c0] + abs(widths[r - 1] / unit - (pre[c] - pre[c0]))
+                if cost < best[r][c]:
+                    best[r][c], back[r][c] = cost, c0
+    if best[m][n] == inf:
+        return None
+    groups, c = [], n
+    for r in range(m, 0, -1):
+        groups.append((back[r][c], c))
+        c = back[r][c]
+    groups.reverse()
+    out: list[list[int]] = []
+    for (a, b), (c0, c1) in zip(runs, groups):
+        if c1 - c0 == 1:
+            out.append([a, b])
+            continue
+        total, cuts, lo = pre[c1] - pre[c0], [], a
+        for c in range(c0 + 1, c1):
+            want = a + (b - a) * (pre[c] - pre[c0]) / total
+            win = max(1, int(0.2 * (b - a)))
+            l, h = max(lo + 2, int(want) - win), min(b - 2, int(want) + win + 1)
+            if h <= l:
+                return None
+            cut = l + int(np.argmin(colsum[l:h]))
+            cuts.append(cut)
+            lo = cut
+        edges = [a, *cuts, b]
+        if any(y - x < 2 for x, y in zip(edges, edges[1:])):
+            return None
+        out.extend([x, y] for x, y in zip(edges, edges[1:]))
+    return out
+
+
 def _token_boxes(ink: np.ndarray, boxes, text: str, changed: list[int], band: tuple[int, int],
                  line_h: float) -> dict[int, tuple[float, float]] | None:
     """Per-character column extents, from the ink, for the tokens (runs of
@@ -953,14 +1022,10 @@ def _token_boxes(ink: np.ndarray, boxes, text: str, changed: list[int], band: tu
             while runs and len(runs) > n:  # a glyph broken in two (hairlines): merge the closest pair
                 k = int(np.argmin([runs[m + 1][0] - runs[m][1] for m in range(len(runs) - 1)]))
                 runs[k:k + 2] = [[runs[k][0], runs[k + 1][1]]]
-            while runs and len(runs) < n:  # glyphs touching: split the widest at its thinnest column
-                k = int(np.argmax([r[1] - r[0] for r in runs]))
-                a, b = runs[k]
-                if b - a < 4:
+            if runs and len(runs) < n:  # glyphs touching: split the runs that hold several characters
+                runs = _split_touching(runs, text[i:j], colsum)
+                if runs is None:
                     return None
-                inner = colsum[a + 1:b - 1]
-                cut = a + 1 + int(np.argmin(inner))
-                runs[k:k + 1] = [[a, cut], [cut, b]]
             if len(runs) != n:
                 return None
             for k, (a, b) in enumerate(runs):
@@ -1484,6 +1549,7 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
     # which characters are erased and redrawn
     redraw_old, redraw_new = set(range(len(old_text))), set(range(len(new_text)))
     shift = 0.0
+    shifts: dict[int, float] = {}
     if span:
         same = q2 == p and abs(pl.origin[1] - o[1]) < 1e-6
         a, c = _shared(old_text, new_text)
@@ -1503,13 +1569,20 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
         # OCR boxes (snapped to the ink) say where the changed characters are.
         if len(geo.chars) == len(old_text) and redraw_old:
             d = []
-            for i in redraw_old:
+            for i in sorted(redraw_old):
                 b = geo.chars[i][1]
                 c0, c1 = _cell(old_text, old, i)
                 d.append((b[0] + b[2]) / 2 - x0 - (o[0] + (c0 + c1) / 2 * math.cos(math.radians(p.rotation_deg))))
             med = float(np.median(d))
             if abs(med) > 0.25 * line_h:
                 shift = med
+                # Han characters fill their cells, so their boxes are exact; a
+                # fit whose pitch differs from the print drifts along the line
+                # (two table cells read as one line), and one shift for all of
+                # them leaves the far ones on their neighbours
+                if (len(old_text) == len(new_text) and redraw_old == redraw_new
+                        and all(_kind(old_text[i]) == "han" and _kind(new_text[i]) == "han" for i in redraw_old)):
+                    shifts = dict(zip(sorted(redraw_old), d))
     # the area to erase: the redrawn characters' cells across the line's height
     region = np.zeros(crop.shape[:2], np.uint8)
     if span:
@@ -1517,8 +1590,8 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
         for i in redraw_old:
             c0, c1 = _cell(old_text, old, i)
             # pen extent -> fraction along the quad's top and bottom edges
-            u0 = (_pen(o, c0, p.rotation_deg)[0] + shift - qc[0][0]) / span_x
-            u1 = (_pen(o, c1, p.rotation_deg)[0] + shift - qc[0][0]) / span_x
+            u0 = (_pen(o, c0, p.rotation_deg)[0] + shifts.get(i, shift) - qc[0][0]) / span_x
+            u1 = (_pen(o, c1, p.rotation_deg)[0] + shifts.get(i, shift) - qc[0][0]) / span_x
             top0, top1 = qc[0] + (qc[1] - qc[0]) * u0, qc[0] + (qc[1] - qc[0]) * u1
             bot0, bot1 = qc[3] + (qc[2] - qc[3]) * u0, qc[3] + (qc[2] - qc[3]) * u1
             cv2.fillPoly(region, [np.round(np.array([top0, top1, bot1, bot0])).astype(np.int32)], 255)
@@ -1607,6 +1680,8 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
         if ch.isspace() or i not in redraw_new:
             continue
         cx, cy = _pen(start, new.char_x[i], q2.rotation_deg)
+        if i in shifts:
+            cx += shifts[i] - shift
         if ch in bank and abs(q2.h_scale - p.h_scale) < 1e-6 and abs(q2.size_px - p.size_px) < 1e-6:
             alpha, dx, dy = bank[ch]
             ax, ay = int(round(cx + dx)), int(round(cy + dy))
