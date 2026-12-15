@@ -127,6 +127,7 @@ Covers all 100 Python files in the repository: 959 functions and methods and 157
 | [`tools/gen_testset/gen_spike_a.py`](tools.md#toolsgen_testsetgen_spike_apy) | Synthetic PDFs for Spike A: same content, two embedding styles (TrueType simple font, CFF Identity-H), deliberately without the digit 9. |
 | [`tools/gen_testset/gen_spike_b.py`](tools.md#toolsgen_testsetgen_spike_bpy) | 300-page synthetic PDF for Spike B (text, tables, vector chart, images). |
 | [`tools/gen_testset/gen_spike_c.py`](tools.md#toolsgen_testsetgen_spike_cpy) | Synthetic text line images for Spike C (Traditional / Simplified, several fonts and dpi, optionally degraded) for OCR accuracy. |
+| [`tools/gen_testset/gen_spike_d.py`](tools.md#toolsgen_testsetgen_spike_dpy) | Synthetic scanned pages with ground truth for Spike D: a Traditional Chinese quote (table, seal), an English letter (logo), a payment notice on patterned paper. |
 | [`tools/license_audit.py`](tools.md#toolslicense_auditpy) | License audit and SBOM: collects shipped Python, Rust, JS and model components, checks AGPL-3.0 compatibility and produces third-party license texts. |
 | [`tools/updater_manifest.py`](tools.md#toolsupdater_manifestpy) | Writes the update manifest latest.json (download URL and signature per platform). |
 | [`tools/version.py`](tools.md#toolsversionpy) | One version number for the whole project: check consistency or write it everywhere. |
@@ -138,6 +139,7 @@ Covers all 100 Python files in the repository: 959 functions and methods and 157
 | [`core/bench/bench_spike_a.py`](bench.md#corebenchbench_spike_apy) | Spike A timings: hit test, in-memory edit with region preview, export. |
 | [`core/bench/bench_spike_c.py`](bench.md#corebenchbench_spike_cpy) | Spike C: PP-OCRv5 ONNX recognition accuracy (CER, cross-script swaps) and speed. |
 | [`core/bench/eval_dataset.py`](bench.md#corebencheval_datasetpy) | Phase 10 evaluation through the product's own code paths: OCR CER, cross-script swaps, box IoU, font identification, layout invariance, image edit results, object preservation. |
+| [`core/bench/spike_d_rebuild.py`](bench.md#corebenchspike_d_rebuildpy) | Spike D: take a scanned page apart into a background and text objects, rebuild it as layered PDF (pixels / font) and SVG, and measure appearance and text against a control. |
 
 ### [Tests](tests.md)
 

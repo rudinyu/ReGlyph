@@ -5,6 +5,7 @@
 - [`core/bench/bench_spike_a.py`](#corebenchbench_spike_apy)
 - [`core/bench/bench_spike_c.py`](#corebenchbench_spike_cpy)
 - [`core/bench/eval_dataset.py`](#corebencheval_datasetpy)
+- [`core/bench/spike_d_rebuild.py`](#corebenchspike_d_rebuildpy)
 
 ## core/bench/bench_spike_a.py
 
@@ -371,3 +372,83 @@ def main() -> int
 命令列進入點。
 
 呼叫：`eval_raster`、`eval_scans`、`eval_native`、`verdicts`、`markdown`
+
+## core/bench/spike_d_rebuild.py
+
+Spike D：把掃描頁拆成背景與文字物件，重建成分層 PDF（原像素／字型）與 SVG，並和對照組比較外觀與文字。
+
+原始碼：[core/bench/spike_d_rebuild.py](../../core/bench/spike_d_rebuild.py)
+
+### `runs`
+
+```python
+def runs(gray: np.ndarray, line) -> list[Run]
+```
+
+OCR 行補回中英交界省略的空格，並在很寬的空白處切成不同段落。
+
+### `fit_line`
+
+```python
+def fit_line(img: np.ndarray, gray: np.ndarray, line: Run, index: FontIndex, script: str) -> TextObject | None
+```
+
+一段文字的字型與渲染參數（與 RPC 的 `_raster_fit` 相同的步驟）。
+
+呼叫：`match.trim_to_text`、`match.match`、`substitute.usual_faces`、`inverse.rerank`
+
+### `erase_line`
+
+```python
+def erase_line(bg: np.ndarray, quad, seed: int) -> tuple[np.ndarray, tuple[int, int, int, int]]
+```
+
+用影像編輯的修補方式擦掉一段文字，傳回被換掉的像素。
+
+呼叫：`inpaint.erase`
+
+### `cutout`
+
+```python
+def cutout(scan: np.ndarray, bg: np.ndarray, mask: np.ndarray, contrast: float) -> tuple[tuple, np.ndarray]
+```
+
+掃描上的像素切成 RGBA：疊回背景就是原圖。
+
+### `analyse`
+
+```python
+def analyse(img: np.ndarray, index: FontIndex, pipe: OcrPipeline, timing: dict)
+```
+
+找出文字物件與印章、擬合字型、做出背景。
+
+呼叫：`runs`、`fit_line`、`seals.find`、`erase_line`、`cutout`
+
+### `write_pdf`
+
+```python
+def write_pdf(path: Path, bg: np.ndarray, objs, seal_objs, index: FontIndex, s: float, mode: str) -> dict
+```
+
+寫分層 PDF：`pixels`（原像素物件＋隱形文字）或 `font`（嵌入字型子集的真文字）。
+
+呼叫：`embed.FallbackFonts`、`text_op`
+
+### `write_svg`
+
+```python
+def write_svg(path: Path, bg: np.ndarray, objs, seal_objs) -> dict
+```
+
+寫有 Inkscape 圖層的 SVG，字型子集以 base64 內嵌。
+
+### `main`
+
+```python
+def main() -> int
+```
+
+命令列進入點：拆解、重建、量測（含對照組），寫出報告。
+
+呼叫：`analyse`、`write_pdf`、`write_svg`、`compare`、`composite_objects`

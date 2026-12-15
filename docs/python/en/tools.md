@@ -17,6 +17,7 @@
 - [`tools/gen_testset/gen_spike_a.py`](#toolsgen_testsetgen_spike_apy)
 - [`tools/gen_testset/gen_spike_b.py`](#toolsgen_testsetgen_spike_bpy)
 - [`tools/gen_testset/gen_spike_c.py`](#toolsgen_testsetgen_spike_cpy)
+- [`tools/gen_testset/gen_spike_d.py`](#toolsgen_testsetgen_spike_dpy)
 - [`tools/license_audit.py`](#toolslicense_auditpy)
 - [`tools/updater_manifest.py`](#toolsupdater_manifestpy)
 - [`tools/version.py`](#toolsversionpy)
@@ -740,6 +741,58 @@ def main() -> None
 Command-line entry.
 
 Calls: `generate`
+
+## tools/gen_testset/gen_spike_d.py
+
+Synthetic scanned pages with ground truth for Spike D: a Traditional Chinese quote (table, seal), an English letter (logo), a payment notice on patterned paper.
+
+Source: [tools/gen_testset/gen_spike_d.py](../../../tools/gen_testset/gen_spike_d.py)
+
+### `class Page`
+
+A synthetic page: draws text, rules and seals, and records each line's ground truth.
+
+### `degrade`
+
+```python
+def degrade(img: np.ndarray, rng: random.Random, angle: float) -> np.ndarray
+```
+
+Degrade like a scan: tilt, blur, grain.
+
+### `quote`
+
+```python
+def quote(dpi: int) -> Page
+```
+
+Traditional Chinese quote: title, table, a red seal over text.
+
+### `letter`
+
+```python
+def letter(dpi: int) -> Page
+```
+
+English letter: Times / Helvetica and a coloured logo.
+
+### `textured`
+
+```python
+def textured(dpi: int) -> Page
+```
+
+Payment notice in blue Song / Kai on patterned paper.
+
+### `main`
+
+```python
+def main() -> int
+```
+
+Command-line entry: writes the images and their ground-truth JSON.
+
+Calls: `quote`, `letter`, `textured`, `degrade`
 
 ## tools/license_audit.py
 

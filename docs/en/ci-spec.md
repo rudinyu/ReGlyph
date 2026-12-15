@@ -51,7 +51,7 @@ The result should appear on the PR automatically, by setting a commit status on 
 
 - ruff / mypy / eslint: the project has no configuration yet; add configuration before adding the checks.
 - The SBOM is produced only at release (`packaging/release.sh`); the local check does the license audit only.
-- The 300-page scroll benchmark of Spike B (needs a GUI) and the accuracy benchmark `core/bench/bench_spike_c.py` (about 4 minutes): remain manual.
+- The 300-page scroll benchmark of Spike B (needs a GUI), the accuracy benchmark `core/bench/bench_spike_c.py` (about 4 minutes) and the scan rebuild measurement `core/bench/spike_d_rebuild.py` (15–35 s per page): remain manual.
 
 ## Done when
 

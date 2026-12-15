@@ -51,7 +51,7 @@
 
 - ruff／mypy／eslint：專案目前沒有設定檔，先加設定再加入檢查。
 - SBOM 只在發行時產生（`packaging/release.sh`）；本機檢查只做授權審查。
-- Spike B 的 300 頁捲動基準（需要 GUI）與 `core/bench/bench_spike_c.py` 準確率基準（約 4 分鐘）：保持手動執行。
+- Spike B 的 300 頁捲動基準（需要 GUI）、`core/bench/bench_spike_c.py` 準確率基準（約 4 分鐘）與 `core/bench/spike_d_rebuild.py` 掃描重建量測（每頁 15–35 秒）：保持手動執行。
 
 ## 完成條件
 
