@@ -79,6 +79,7 @@ flowchart TD
    - [`inpaint.erase`](render.md#erase)（[src](../../core/src/reglyph_core/render/inpaint.py#L88)）：抹掉舊字、補背景（紋理用 [`patchmatch.fill`](render.md#fill-1)（[src](../../core/src/reglyph_core/render/patchmatch.py#L117)））。
    - [`text_renderer.render`](render.md#render)（[src](../../core/src/reglyph_core/render/text_renderer.py#L137)）：畫新字；能從原圖複製的字形優先複製（[`raster_edit.donor_glyphs`](render.md#donor_glyphs)（[src](../../core/src/reglyph_core/render/raster_edit.py#L494)））。
 8. 可搜尋掃描頁（影像上疊隱形 OCR 文字層）也走這條路：[`opener.page_is_scan`](document.md#page_is_scan) 把它算成掃描頁，[`EditSession.select`](session.md#editsessionselect) 不選隱形文字，[`EditSession._text_layer_edit`](session.md#editsession_text_layer_edit) 讓隱形文字跟著影像改。
+9. 原生頁上的圖片（例如 Chrome 列印網頁中的 logo）也走這條路：[`EditSession.picture_at`](session.md#editsessionpicture_at) 以 [`raster.find_picture`](document.md#find_picture) 找出那一行底下的影像物件，不能就地修改時說明原因；在圖片自己的像素上編輯（[`raster.load_picture`](document.md#load_picture)），[`raster._write_picture`](document.md#_write_picture) 只把它寫回那個影像物件，保留色彩空間、位元數與軟遮罩。深色底上的淺色字在負片上編輯（[`inverse.light_text`](render.md#light_text)）。彈出視窗開啟時先以 `raster.check`（[`Server.rpc_raster_check`](rpc.md#serverrpc_raster_check)）詢問能否修改；不能時顯示翻譯過的原因（`ui/src/edit/rasterErrors.ts`），編輯框改為唯讀，複製仍可用。
 
 ### 3.5 尋找與全部取代
 

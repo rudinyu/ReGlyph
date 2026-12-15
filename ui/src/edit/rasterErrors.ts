@@ -1,0 +1,53 @@
+import { ErrorCode } from "../rpc/protocol.gen";
+import type enUS from "../i18n/en-US.json";
+
+type Key = keyof typeof enUS;
+
+/** A reason an image line cannot be edited, as a translation key and its values. */
+export interface Reason {
+  key: Key;
+  vars?: Record<string, string>;
+}
+
+// The core's own wording (core/src/reglyph_core/rpc/server.py and document/raster.py).
+const NO_IMAGE_TEXT = "this page has no image text to edit";
+const NO_CHARS = "the line has no recognised characters";
+const PICTURE_REFUSED = "this picture cannot be edited in place: ";
+
+const PICTURE_RULES: [RegExp, Key, ((m: RegExpMatchArray) => Record<string, string>)?][] = [
+  [/^the picture is an inline image/, "rasterPicInline"],
+  [/^the picture is drawn more than once/, "rasterPicTwice"],
+  [/^the same picture is used on other pages too \(([^)]*)\)/, "rasterPicShared", (m) => ({ pages: m[1] })],
+  [/^the picture is rotated, mirrored or skewed/, "rasterPicRotated"],
+  [/^the line runs past the edge of the picture/, "rasterPicEdge"],
+  [/^the text there is the page's own text/, "rasterPicPageText"],
+  [/^the picture cannot be written back: .*(mask|transparency)/, "rasterPicMask"],
+  [/^the picture cannot be written back: .*(colour|16 bits)/, "rasterPicColours"],
+];
+
+/** The reason in the core's words, as a translated message key (the core's text when it is not known). */
+export function describeRasterReason(message: string): Reason {
+  if (message === NO_IMAGE_TEXT) return { key: "rasterNoImage" };
+  if (message === NO_CHARS) return { key: "rasterNoChars" };
+  if (message.startsWith(PICTURE_REFUSED)) {
+    const why = message.slice(PICTURE_REFUSED.length);
+    for (const [re, key, vars] of PICTURE_RULES) {
+      const m = why.match(re);
+      if (m) return { key, vars: vars?.(m) };
+    }
+    return { key: "rasterPicOther", vars: { reason: why } };
+  }
+  return { key: "rasterFailed", vars: { reason: message } };
+}
+
+/**
+ * A failed raster.preview or raster.commit: what to say, and whether the line
+ * can never be edited (the image it is in is refused, or nothing was read),
+ * so the popup stops offering an edit. Null for a cancelled request.
+ */
+export function rasterFailure(e: unknown): { reason: Reason; final: boolean } | null {
+  const code = typeof e === "object" && e !== null && "code" in e ? (e as { code: unknown }).code : undefined;
+  if (code === ErrorCode.CANCELLED) return null;
+  const final = code === ErrorCode.UNSUPPORTED || code === ErrorCode.INVALID_PARAMS;
+  return { reason: describeRasterReason(e instanceof Error ? e.message : String(e)), final };
+}

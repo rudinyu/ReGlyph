@@ -1622,19 +1622,25 @@ def send_behind(doc, pno: int, target: dict, keep=lambda xref: None, keep_key=la
 
 ## core/src/reglyph_core/document/raster.py
 
-存取頁面背後影像的像素（影像文件或掃描 PDF）。在影像原解析度上編輯；PDF 保留原影像物件位元組以便完全還原。
+存取以像素承載文字的影像：影像文件（整頁就是影像）、掃描 PDF 頁（覆蓋大半頁面的影像物件），以及原生 PDF 頁上的一張圖片（例如 Chrome 列印網頁時的 logo，由 `find_picture` 依點選的那一行找出）。在影像原解析度上編輯；PDF 保留原影像物件位元組以便完全還原。
 
 原始碼：[core/src/reglyph_core/document/raster.py](../../core/src/reglyph_core/document/raster.py)
 
 ### `class RasterError(Exception)`
 
-影像處理錯誤。
+影像處理錯誤；訊息說明原因（例如圖片為何不能就地修改）。
+
+### `class Picture`
+
+原生頁上的圖片寫回時，除了像素之外還需要的資料：依影像自己的色彩空間解碼的原始樣本（沒改到的像素逐一照原樣寫回，不論色彩空間），以及它的軟遮罩。透明圖片另存合成前的顏色與頁面上它底下的內容。
+
+欄位：`native`、`bpc`、`colorspace`、`alpha`、`colour`、`under`、`smask_xref`、`smask_bpc`、`smask_object`、`smask_stream`
 
 ### `class PageImage`
 
-頁面影像：目前與原始像素、座標矩陣、PDF 影像物件資訊。
+頁面影像：目前與原始像素、座標矩陣、PDF 影像物件資訊；原生頁上的圖片另有 `picture`。
 
-欄位：`pixels`、`original`、`gray`、`to_page`、`xref`、`jpeg`、`orig_object`、`orig_stream`
+欄位：`pixels`、`original`、`gray`、`to_page`、`xref`、`jpeg`、`orig_object`、`orig_stream`、`picture`
 
 #### `PageImage.to_pixel`
 
@@ -1655,12 +1661,20 @@ pixmap 轉 BGR 陣列並回報是否灰階。
 ### `load`
 
 ```python
-def load(doc: pymupdf.Document, pno: int, source_path: str | None=None) -> PageImage
+def load(doc: pymupdf.Document, pno: int, source_path: str | None=None, xref: int=0) -> PageImage
 ```
 
-載入頁面影像；PDF 頁需有覆蓋過半頁面的影像。
+載入頁面影像；PDF 頁需有覆蓋過半頁面的影像。給 `xref` 時載入原生頁上的那張圖片（`load_picture`）。
 
-呼叫：`_to_bgr`、`PageImage`、`RasterError`
+呼叫：`load_picture`、`_to_bgr`、`PageImage`、`RasterError`
+
+### `_put_stored`
+
+```python
+def _put_stored(doc: pymupdf.Document, xref: int, obj: str, stream: bytes) -> None
+```
+
+照原樣（編碼後的位元組）放回物件與串流。MuPDF 收到不壓縮的串流時會刪掉 /Filter 與 /DecodeParms，所以之後再補回。
 
 ### `write_back`
 
@@ -1668,9 +1682,9 @@ def load(doc: pymupdf.Document, pno: int, source_path: str | None=None) -> PageI
 def write_back(doc: pymupdf.Document, pno: int, im: PageImage) -> None
 ```
 
-把編輯後像素寫回同一個影像物件（JPEG 仍用 JPEG，其他無損）。
+把編輯後像素寫回同一個影像物件（掃描頁：JPEG 仍用 JPEG，其他無損）；原生頁上的圖片交給 `_write_picture`。
 
-呼叫：`RasterError`
+呼叫：`_write_picture`、`RasterError`、`_put_stored`
 
 ### `restore`
 
@@ -1678,4 +1692,114 @@ def write_back(doc: pymupdf.Document, pno: int, im: PageImage) -> None
 def restore(doc: pymupdf.Document, pno: int, im: PageImage) -> None
 ```
 
-逐位元組還原原始影像物件。
+逐位元組還原原始影像物件（圖片的軟遮罩也一併還原）。
+
+呼叫：`_put_stored`
+
+### `_key`
+
+```python
+def _key(doc: pymupdf.Document, xref: int, key: str) -> tuple[str, str]
+```
+
+讀物件字典的一個鍵。
+
+### `_colorspace_text`
+
+```python
+def _colorspace_text(doc: pymupdf.Document, xref: int) -> str
+```
+
+/ColorSpace 的內容；指向陣列的參照追一層，足以看出調色盤、特別色或 Lab。
+
+呼叫：`_key`
+
+### `picture_problem`
+
+```python
+def picture_problem(doc: pymupdf.Document, xref: int) -> str
+```
+
+這個影像物件為何不能修改後照原樣寫回，可以則回空字串：模板遮罩（ImageMask）、色鍵或模板 /Mask、JPEG 2000 內含透明度、特別色（Separation／DeviceN）、Lab、Pattern、每色 16 位元、預乘透明度（/Matte）、軟遮罩尺寸與圖片不同。
+
+呼叫：`_key`、`_colorspace_text`
+
+### `find_picture`
+
+```python
+def find_picture(doc: pymupdf.Document, pno: int, pts, page_cache: dict | None=None) -> int
+```
+
+原生頁上那一行（MuPDF 頁面座標的四角）底下圖片的影像物件。沒有圖片、或不能安全就地修改時丟 `RasterError` 說明原因：行內影像、同頁畫了不只一次、其他頁也用到（同一個物件，改了會一起變）、旋轉／鏡像／歪斜、那一行超出圖片邊緣，或 `picture_problem` 的原因。`page_cache` 記下每個影像物件由哪些頁面畫出。
+
+呼叫：`RasterError`、`picture_pages`、`picture_problem`
+
+### `picture_pages`
+
+```python
+def picture_pages(doc: pymupdf.Document, xref: int, cache: dict | None=None) -> list[int]
+```
+
+畫出某個影像物件的頁面：先看資源（便宜），再以實際畫出的內容確認。
+
+### `_background`
+
+```python
+def _background(doc: pymupdf.Document, pno: int, xref: int, to_pixel: pymupdf.Matrix, w: int, h: int) -> np.ndarray
+```
+
+透明圖片底下的頁面內容，與圖片像素對齊（BGR）：在單頁副本中把圖片設為全透明後渲染。副本裡的圖片以儲存的位元組找出、不先畫頁面：否則 MuPDF 會留著解碼過的圖片（含遮罩），改了遮罩後仍畫舊的。
+
+呼叫：`RasterError`
+
+### `_samples`
+
+```python
+def _samples(pix: pymupdf.Pixmap) -> np.ndarray
+```
+
+pixmap 的樣本（去掉 alpha），形狀 (h, w, n)。
+
+### `load_picture`
+
+```python
+def load_picture(doc: pymupdf.Document, pno: int, xref: int) -> PageImage
+```
+
+以原解析度載入原生頁上的一張圖片。CMYK 轉 RGB 供編輯，原始樣本留在 `Picture.native`；調色盤（或沒有 /ColorSpace 的 JPEG 2000）改以它代表的顏色、每色 8 位元寫回。透明圖片依頁面上看到的樣子編輯：疊在它底下的內容上（`_background`）。
+
+呼叫：`picture_problem`、`RasterError`、`_samples`、`_colorspace_text`、`_key`、`Picture`、`_background`、`PageImage`
+
+### `_to_native`
+
+```python
+def _to_native(bgr: np.ndarray, n: int) -> np.ndarray
+```
+
+BGR 像素 (k, 3) 轉成影像自己的色彩空間 (k, n)：灰階、RGB 或 CMYK。
+
+### `_pack`
+
+```python
+def _pack(samples: np.ndarray, bpc: int) -> bytes
+```
+
+把 0–255 的樣本 (h, w, n) 依 `bpc` 位元逐列打包。
+
+### `_rewrite`
+
+```python
+def _rewrite(doc: pymupdf.Document, xref: int, original: str, data: bytes, colorspace: str | None=None, bpc: int | None=None) -> None
+```
+
+以 Flate 壓縮寫入影像物件的新樣本：保留原字典（色彩空間、位元數、軟遮罩等），只去掉描述舊編碼的鍵（/Filter、/DecodeParms、/Decode）。
+
+### `_write_picture`
+
+```python
+def _write_picture(doc: pymupdf.Document, im: PageImage) -> None
+```
+
+把修改後的圖片存回它自己的影像物件：改到的像素轉成圖片的色彩空間與位元數，其他樣本完全照舊；什麼都沒改（編輯關閉）時放回原物件。透明圖片：結果若是圖片本身顏色的某個不透明度（舊字抹成底下的內容、新筆畫是 logo 的顏色），只改軟遮罩，圖片在那裡仍透明，縮小顯示時（MuPDF 分開縮放顏色與遮罩）也不會出現抹掉的字的輪廓；其他改到的像素變成不透明。JPEG 也無損寫回，讓另存後的檢查看到沒改的像素完全相同。
+
+呼叫：`_put_stored`、`_to_native`、`_rewrite`、`_pack`

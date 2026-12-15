@@ -107,6 +107,22 @@ def _raster_step(raster: dict, old_text: str, new_text: str, layout: str) -> str
 
 把一筆影像編輯序列化成快取鍵材料；`text_layer` 不改像素，不列入。
 
+### `_xref`
+
+```python
+def _xref(rec: EditRecord) -> int
+```
+
+影像編輯改的是哪張原生頁上的圖片（影像物件），掃描頁或影像文件的影像為 0。
+
+### `_chain_seed`
+
+```python
+def _chain_seed(source_sha256: str, pno: int, xref: int=0) -> str
+```
+
+影像編輯快取鏈的起點：原檔、頁與圖片。
+
 ### `_changed_words`
 
 ```python
@@ -206,40 +222,50 @@ def close(self) -> None
 #### `EditSession.page_image`
 
 ```python
-def page_image(self, pno: int, doc=None, cache=None)
+def page_image(self, pno: int, doc=None, cache=None, xref: int=0)
 ```
 
-載入並快取某頁的底層影像（掃描檔或圖片）。
+載入並快取某頁的底層影像（掃描檔或圖片）；給 `xref` 時是原生頁上的那張圖片（快取鍵為 `(頁, xref)`）。
 
 呼叫：`raster.load`、`SessionError`
+
+#### `EditSession.picture_at`
+
+```python
+def picture_at(self, pno: int, quad_user) -> int
+```
+
+原生頁上一行（使用者座標四角）底下圖片的影像物件，並確認可以就地修改：交給 `raster.find_picture`，另外拒絕頁面自己畫在圖片上的文字（那不是圖片的像素）；不行時丟 `SessionError` 說明原因。持文件鎖載入圖片。
+
+呼叫：`self._open`、`self._to_mu`、`raster.find_picture`、`SessionError`、`self.page_image`
 
 #### `EditSession.user_to_px`
 
 ```python
-def user_to_px(self, pno: int, pts)
+def user_to_px(self, pno: int, pts, xref: int=0)
 ```
 
-PDF 使用者座標轉影像像素。
+PDF 使用者座標轉頁面影像（或圖片 `xref`）的像素。
 
 呼叫：`self.page_image`
 
 #### `EditSession.px_rect_to_user`
 
 ```python
-def px_rect_to_user(self, pno: int, bbox) -> tuple[float, float, float, float]
+def px_rect_to_user(self, pno: int, bbox, xref: int=0) -> tuple[float, float, float, float]
 ```
 
-影像像素矩形轉使用者座標。
+影像（或圖片 `xref`）的像素矩形轉使用者座標。
 
 呼叫：`self.page_image`
 
 #### `EditSession.raster_geometry`
 
 ```python
-def raster_geometry(self, pno: int, quad_user, chars_user) -> dict
+def raster_geometry(self, pno: int, quad_user, chars_user, xref: int=0) -> dict
 ```
 
-把 OCR 行與字框轉成影像像素幾何（存入編輯紀錄的格式）。
+把 OCR 行與字框轉成影像像素幾何（存入編輯紀錄的格式）；原生頁上的圖片另記影像物件 `xref`。
 
 呼叫：`self.user_to_px`
 
@@ -299,7 +325,7 @@ def _next_key(self, pno: int, rec_raster: dict, old_text: str, new_text: str, la
 
 計算「目前啟用的影像編輯再加這一筆」的快取鍵。
 
-呼叫：`self._chain`、`_raster_step`、`_plain`
+呼叫：`_xref`、`self._chain`、`_chain_seed`、`_raster_step`、`_plain`
 
 #### `EditSession._prefix`
 
@@ -595,9 +621,9 @@ def history(self) -> dict
 def _apply_records(self, editor: PdfEditor, pages: set[int], images: dict | None=None) -> dict[str, str]
 ```
 
-還原指定頁面後依序套用影像與文字編輯（影像編輯帶的 `text_layer` 依紀錄順序套用在隱形文字層，結果記在 `self.layer_statuses`），最後套用移到文字後面的編輯，回各筆狀態。用工作階段自己的編輯器時，記下每筆 PDF 文字修改改變的區域（`self.areas`，MuPDF 頁面座標），供檢查另存的檔案。
+還原指定頁面後依序套用影像與文字編輯：頁上每張有影像編輯（或已載入）的影像各自還原、重放（掃描頁影像為 0，原生頁上的圖片以 `xref` 區分），圖片無法再就地修改時（例如專案開在別的檔案上）它的編輯記為 `conflict`；影像編輯帶的 `text_layer` 依紀錄順序套用在隱形文字層，結果記在 `self.layer_statuses`；文字編輯後寫回影像，最後套用移到文字後面的編輯，回各筆狀態。用工作階段自己的編輯器時，記下每筆 PDF 文字修改改變的區域（`self.areas`，MuPDF 頁面座標），供檢查另存的檔案。
 
-呼叫：`self.page_image`、`raster.restore`、`self._replay_raster`、`editor.Layout`、`raster.write_back`、`self._apply_send_behind`
+呼叫：`_xref`、`self.page_image`、`raster.restore`、`self._replay_raster`、`editor.Layout`、`raster.write_back`、`self._apply_send_behind`
 
 #### `EditSession._apply_send_behind`
 
@@ -612,20 +638,20 @@ def _apply_send_behind(self, editor: PdfEditor, pno: int) -> dict[str, str]
 #### `EditSession._chain`
 
 ```python
-def _chain(self, pno: int, recs) -> list[str]
+def _chain(self, pno: int, recs, xref: int=0) -> list[str]
 ```
 
-每筆影像編輯後頁面狀態的內容雜湊鍵。
+每筆影像編輯後頁面影像（或圖片 `xref`）狀態的內容雜湊鍵。
 
-呼叫：`_raster_step`
+呼叫：`_chain_seed`、`_raster_step`
 
 #### `EditSession._replay_raster`
 
 ```python
-def _replay_raster(self, pno: int, im, recs) -> dict[str, str]
+def _replay_raster(self, pno: int, im, recs, xref: int=0) -> dict[str, str]
 ```
 
-從已快取的最長前綴開始重放影像編輯。
+從已快取的最長前綴開始重放頁上一張影像的影像編輯。
 
 呼叫：`self._chain`、`self._raster_apply`
 

@@ -9,6 +9,7 @@ import { previewUrl } from "../canvas/tiles";
 import { t } from "../i18n";
 import { useInView, userRectToCss } from "./geometry";
 import { FallbackFontSelect } from "./FallbackFontSelect";
+import { describeRasterReason, rasterFailure, type Reason } from "./rasterErrors";
 
 interface Props {
   info: DocumentInfo;
@@ -64,7 +65,19 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   const [allowOverflow, setAllowOverflow] = useState(false);
   const [ignoreStamp, setIgnoreStamp] = useState(false);  // the user judged there is no stamp here
   const [edit, setEdit] = useState<RasterPreviewResult | "busy" | "error" | null>(null);
+  const [editError, setEditError] = useState<Reason | null>(null);  // why the last preview failed
+  // Why this line can never be edited (the image it is in is refused, say a
+  // picture used on other pages too): the box is then read-only, Copy still works.
+  const [refusal, setRefusal] = useState<Reason | null>(null);
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    // asked up front (quick: no font is fitted), so no edit is offered that can never be applied
+    const abort = new AbortController();
+    call("raster.check", { doc_id: info.doc_id, page, line }, { signal: abort.signal })
+      .then((r) => { if (!r.editable) setRefusal(describeRasterReason(r.reason)); })
+      .catch(() => {});  // the preview says why if it fails too
+    return () => abort.abort();
+  }, [info.doc_id, page, line]);
   // the user's own font for the new characters; for this line only (null: automatic)
   const [font, setFont] = useState<string | null>(null);
   const composing = useRef(false);
@@ -83,7 +96,11 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
       call("raster.preview", { doc_id: info.doc_id, page, line, text, layout, allow_overflow: allowOverflow,
                                ignore_stamp: ignoreStamp, fonts: fontNames, font: font ?? "", draft }, { signal: abort.signal });
     const failed = (e: unknown) => {
-      if (!(e instanceof RpcError && e.code === ErrorCode.CANCELLED)) setEdit("error");
+      const f = rasterFailure(e);
+      if (!f) return;  // cancelled
+      setEdit("error");
+      setEditError(f.reason);
+      if (f.final) setRefusal(f.reason);
     };
     const timer = setTimeout(() => {
       setEdit((e) => (e === null || e === "error" ? "busy" : e));
@@ -117,7 +134,11 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
           setBusy(false);
           return apply(true);
         }
-      } else onError?.(e instanceof Error ? e.message : String(e));
+      } else {
+        const f = rasterFailure(e);
+        if (f?.final) setRefusal(f.reason);
+        else if (f) onError?.(t(f.reason.key, f.reason.vars));
+      }
     } finally {
       setBusy(false);
     }
@@ -128,7 +149,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
     else if (e.key === "Escape") { e.preventDefault(); onClose(); }
   };
   const editOk = typeof edit === "object" && edit !== null && edit.status === "ok";
-  const canApply = !busy && text !== line.text && (editOk ||
+  const canApply = !busy && !refusal && text !== line.text && (editOk ||
     (typeof edit === "object" && edit !== null && edit.status === "overflow" && allowOverflow));
   const editBox = typeof edit === "object" && edit?.file && edit.rect ? userRectToCss(info, page, edit.rect, zoom) : null;
 
@@ -218,7 +239,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
         )}
         <div className="ocr-edit">
           <div className="row">
-            <input value={text} aria-label={t("editTitle")} spellCheck={false}
+            <input value={refusal ? line.text : text} aria-label={t("editTitle")} spellCheck={false}
+              readOnly={refusal !== null} title={refusal ? t(refusal.key, refusal.vars) : undefined}
               onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
               onCompositionStart={() => { composing.current = true; }}
               onCompositionEnd={(e) => { composing.current = false; setText(e.currentTarget.value); }} />
@@ -226,7 +248,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
           </div>
           <div className="row small">
             <label>{t("layout")}{" "}
-              <select value={layout} onChange={(e) => setLayout(e.target.value as LayoutName)}>
+              <select value={layout} disabled={refusal !== null} onChange={(e) => setLayout(e.target.value as LayoutName)}>
                 {LAYOUTS.map((l) => <option key={l} value={l}>{t(`layout_${l}` as const)}</option>)}
               </select>
             </label>
@@ -234,7 +256,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             {editOk && typeof edit === "object" && edit && edit.banked > 0 &&
               <span className="muted">{t("rasterBanked", { n: edit.banked })}</span>}
           </div>
-          <FallbackFontSelect text={text} preferredFont={font} onChange={setFont} disabled={busy}
+          {refusal && <div className="row small status overflow" role="status">{t(refusal.key, refusal.vars)}</div>}
+          <FallbackFontSelect text={text} preferredFont={font} onChange={setFont} disabled={busy || refusal !== null}
             label={t("rasterFont")} />
           {typeof edit === "object" && edit && edit.status === "complex_background" &&
             <div className="row small status overflow">{t("rasterComplex")}</div>}
@@ -250,7 +273,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             <label className="row small"><input type="checkbox" checked={allowOverflow}
               onChange={(e) => setAllowOverflow(e.target.checked)} />{t("allowOverflow")}</label>
           </>)}
-          {edit === "error" && <div className="row small muted">{t("reproduceFailed")}</div>}
+          {edit === "error" && !refusal && (
+            <div className="row small muted">{editError ? t(editError.key, editError.vars) : t("reproduceFailed")}</div>)}
         </div>
         <div className="row small">
           <span className="spacer" />

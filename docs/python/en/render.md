@@ -187,6 +187,14 @@ def _is_punct(c: str) -> bool
 
 Whether punctuation.
 
+### `light_text`
+
+```python
+def light_text(img: np.ndarray) -> bool
+```
+
+Whether the text in a line's crop is lighter than what is around it (a white or coloured logo on a dark band), judged as `measure` judges it: the smaller of the two classes Otsu splits the crop into is the text.
+
 ### `measure`
 
 ```python
@@ -936,10 +944,20 @@ Column range and ink columns of a character.
 ### `apply`
 
 ```python
-def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams, origin: tuple[float, float], mode: str, allow_overflow: bool=False, use_bank: bool=True, dry_run: bool=False, span: bool=False, donors: dict | None=None, ignore_stamp: bool=False) -> tuple[RasterOutcome, np.ndarray | None]
+def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams, origin: tuple[float, float], mode: str, allow_overflow: bool=False, use_bank: bool=True, dry_run: bool=False, span: bool=False, donors: dict | None=None, ignore_stamp: bool=False, inverted: bool=False) -> tuple[RasterOutcome, np.ndarray | None]
 ```
 
-Main function of image line editing: check seals, collect glyphs, measure space, choose slot or whole-line path, erase, redraw; return outcome and new pixels.
+Main function of image line editing: check seals, collect glyphs, measure space, choose slot or whole-line path, erase, redraw; return outcome and new pixels. `inverted`: the text is lighter than what is around it (a white or coloured logo on a dark band); the editor reads ink as darker than paper, so it works on the negative and turns the result back, with `p` and `donors` of the negative too (`inverse.light_text`); seals are judged on the colours as they are.
+
+Calls: `_apply`, `seals.seal_content`, `RasterOutcome`
+
+### `_apply`
+
+```python
+def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams, origin: tuple[float, float], mode: str, allow_overflow: bool=False, use_bank: bool=True, dry_run: bool=False, span: bool=False, donors: dict | None=None, ignore_stamp: bool=False) -> tuple[RasterOutcome, np.ndarray | None]
+```
+
+The body of `apply` (text darker than paper).
 
 Calls: `seals.seal_content`, `RasterOutcome`, `donor_glyphs`, `_level`, `text_renderer.render`, `_ink`, `inpaint.rules`, `_slots`, `_clean_paper`, `_fit_matches`, `_apply_slots`, `layout.place`, `_shared`, `_kind`, `_cell`, `_pen`, `_under_stamp`, `_line_ink_color`, `_paper`, `_ownership`, `interrupt.check`, `inpaint.erase`, `_bank`, `_local_blur`, `Ink`, `_ink_boost`, `text_renderer.composite`, `_han_copies`, `_donor_alpha`, `_right_size`, `_drawn_height`
 

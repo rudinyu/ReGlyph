@@ -23,6 +23,7 @@
 - [`core/tests/test_page_cache.py`](#coreteststest_page_cachepy)
 - [`core/tests/test_page_glyphs.py`](#coreteststest_page_glyphspy)
 - [`core/tests/test_phase1_core.py`](#coreteststest_phase1_corepy)
+- [`core/tests/test_picture_edit.py`](#coreteststest_picture_editpy)
 - [`core/tests/test_raster_phase6.py`](#coreteststest_raster_phase6py)
 - [`core/tests/test_raster_replay_cache.py`](#coreteststest_raster_replay_cachepy)
 - [`core/tests/test_release_tools.py`](#coreteststest_release_toolspy)
@@ -1918,6 +1919,222 @@ def test_tile_png_is_lossless_gray_and_color()
 PNG 灰階與彩色無損。
 
 呼叫：`tiles.encode_png`
+
+## core/tests/test_picture_edit.py
+
+原生 PDF 頁上的圖片（列印成 PDF 的網頁裡的 logo）中的文字：在圖片自己的像素上編輯，寫回它自己的影像物件，保留色彩空間、位元數與軟遮罩；不能就地修改的圖片說明原因。PDF 都在測試中產生。
+
+原始碼：[core/tests/test_picture_edit.py](../../core/tests/test_picture_edit.py)
+
+### `logo_png`
+
+```python
+def logo_png(text: str=LOGO_TEXT, alpha: bool=True) -> bytes
+```
+
+輔助：像網頁那樣的 logo，透明底上的彩色文字（`alpha=False` 時為白底不透明）。
+
+呼叫：`text_renderer.RenderParams`、`text_renderer.FaceRef`、`text_renderer.composite`、`text_renderer.render`
+
+### `web_page`
+
+```python
+def web_page(doc: pymupdf.Document, logo: bytes, rotate: int=0, text_over: bool=False, band=DARK) -> pymupdf.Page
+```
+
+輔助：一頁原生 PDF：色帶、一行原生文字和放在色帶上的 logo（可旋轉，或在 logo 上再畫一行原生文字）。
+
+### `logo_line`
+
+```python
+def logo_line(text: str=LOGO_TEXT) -> dict
+```
+
+輔助：logo 上的一行 OCR 結果（使用者座標），供擬合前就拒絕的檢查用。
+
+### `sha`
+
+```python
+def sha(p: Path) -> str
+```
+
+檔案雜湊。
+
+### `ok`
+
+```python
+def ok(m)
+```
+
+確認成功並取出結果。
+
+### `samples`
+
+```python
+def samples(doc: pymupdf.Document, xref: int) -> bytes
+```
+
+影像物件解碼後的樣本。
+
+### `the_picture`
+
+```python
+def the_picture(doc: pymupdf.Document, pno: int=0) -> tuple[int, int]
+```
+
+輔助：頁上唯一圖片的影像物件與軟遮罩物件。
+
+### `client`
+
+```python
+def client(tmp_path)
+```
+
+Fixture：只索引測試字型的 core。
+
+呼叫：`test_rpc.Client`
+
+### `_read_logo`
+
+```python
+def _read_logo(c, doc_id) -> dict
+```
+
+輔助：在 logo 上點一下（`ocr.at`）讀出那一行。
+
+呼叫：`ok`
+
+### `_ink`
+
+```python
+def _ink(path: Path, band) -> int
+```
+
+輔助：縮小渲染後 logo 的墨色像素數（MuPDF 分開縮放顏色與軟遮罩：留下被抹除像素的顏色時，會在這裡現出輪廓）。
+
+### `test_a_logo_on_a_native_page_is_edited_in_its_own_image`
+
+```python
+def test_a_logo_on_a_native_page_is_edited_in_its_own_image(client, tmp_path, band, alpha)
+```
+
+深色底上的淺色字、淺色底上的深色字與不透明 logo：`ocr.at` 讀出 logo，`raster.preview`／`raster.commit` 在圖片自己的像素上改字；另存後只有那張圖片改變（檢查通過、原生文字仍在），色彩空間、位元數與軟遮罩保留，縮小顯示沒有舊字輪廓；關閉編輯後圖片逐樣本還原；專案檔重播結果相同；原檔不變。
+
+呼叫：`web_page`、`logo_png`、`sha`、`the_picture`、`samples`、`ok`、`_read_logo`、`_ink`
+
+### `test_light_text_on_a_dark_ground_is_told_apart`
+
+```python
+def test_light_text_on_a_dark_ground_is_told_apart()
+```
+
+`inverse.light_text` 分辨深色底上的淺色字與紙上的深色字。
+
+呼叫：`inverse.light_text`
+
+### `test_pictures_that_cannot_be_edited_in_place_are_refused_saying_why`
+
+```python
+def test_pictures_that_cannot_be_edited_in_place_are_refused_saying_why(client, tmp_path, case, reason)
+```
+
+同一張圖片也用在其他頁、旋轉的圖片、頁面自己畫在圖片上的文字，以及底下沒有圖片的原生文字：`raster.preview` 以 -32004 拒絕並說明原因，`raster.check` 事先給出同樣的原因。
+
+呼叫：`logo_png`、`web_page`、`ok`、`logo_line`
+
+### `_page_with`
+
+```python
+def _page_with(doc: pymupdf.Document, head: str, data: bytes, rect=pymupdf.Rect(100, 100, 300, 200)) -> int
+```
+
+輔助：一頁原生頁，畫一個以 `head` 與 `data` 建立的影像物件。
+
+### `_edit_box`
+
+```python
+def _edit_box(im: raster.PageImage) -> None
+```
+
+輔助：把一塊像素塗黑（模擬一次編輯）。
+
+### `_render`
+
+```python
+def _render(doc: pymupdf.Document) -> np.ndarray
+```
+
+輔助：以 72 dpi 渲染第一頁。
+
+### `_write_and_check`
+
+```python
+def _write_and_check(doc, xref, keep_cs: str | None=None, keep_bpc: str | None=None)
+```
+
+輔助：找出並載入圖片，沒改時寫回的是同樣的位元組；改一塊後寫回，色彩空間與位元數不變，畫面只在那一塊改變；還原後位元組相同。
+
+呼叫：`_render`、`raster.find_picture`、`raster.load`、`raster.write_back`、`_edit_box`、`raster.restore`
+
+### `test_a_cmyk_picture_stays_cmyk_and_keeps_its_untouched_samples`
+
+```python
+def test_a_cmyk_picture_stays_cmyk_and_keeps_its_untouched_samples()
+```
+
+CMYK 圖片仍是 CMYK，沒改到的樣本完全相同。
+
+呼叫：`_page_with`、`_write_and_check`、`_edit_box`、`raster.write_back`、`samples`
+
+### `test_a_one_bit_picture_stays_one_bit`
+
+```python
+def test_a_one_bit_picture_stays_one_bit()
+```
+
+1 位元圖片（JBIG2、CCITT 或 Flate）仍是 1 位元，/Decode 只套用一次。
+
+呼叫：`_page_with`、`_write_and_check`
+
+### `test_a_palette_picture_is_written_in_the_colours_it_stands_for`
+
+```python
+def test_a_palette_picture_is_written_in_the_colours_it_stands_for()
+```
+
+調色盤圖片以它代表的顏色（DeviceRGB）寫回。
+
+呼叫：`_page_with`、`_write_and_check`、`raster.load`、`_edit_box`、`raster.write_back`
+
+### `test_a_jpeg_picture_is_written_back_losslessly`
+
+```python
+def test_a_jpeg_picture_is_written_back_losslessly()
+```
+
+JPEG 圖片無損寫回：沒改的像素完全相同。
+
+呼叫：`_write_and_check`、`_edit_box`、`raster.write_back`
+
+### `test_a_compressed_scan_survives_an_edit_and_its_undo`
+
+```python
+def test_a_compressed_scan_survives_an_edit_and_its_undo()
+```
+
+回歸：寫回或還原掃描頁影像時曾遺失 /Filter（MuPDF 對不壓縮的串流會刪掉它），JPEG 或 Flate 掃描頁在修改、復原或關閉編輯後變成全黑。
+
+呼叫：`_render`、`raster.load`、`raster.write_back`、`raster.restore`
+
+### `test_pictures_whose_form_cannot_be_kept_are_refused`
+
+```python
+def test_pictures_whose_form_cannot_be_kept_are_refused(key, value, reason)
+```
+
+色鍵遮罩、特別色與每色 16 位元的圖片以原因拒絕。
+
+呼叫：`_page_with`、`raster.find_picture`
 
 ## core/tests/test_raster_phase6.py
 

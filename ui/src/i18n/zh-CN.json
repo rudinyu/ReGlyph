@@ -184,5 +184,17 @@
  "sentBehindImage": "图片移到文字后面",
  "sentBehindShape": "色块移到文字后面",
  "sentBehindLine": "线条移到文字后面",
- "sentBehindAnnotation": "注释移到文字后面"
+ "sentBehindAnnotation": "注释移到文字后面",
+ "rasterNoImage": "这里没有可以修改的图片：这段文字不在图片里（可能是用图形画出来的）。",
+ "rasterNoChars": "这一行没有识别出任何字，无法修改。",
+ "rasterPicInline": "这张图片直接写在页面的绘图指令里（内嵌图像），无法单独修改。",
+ "rasterPicTwice": "这张图片在本页画了不止一次，修改会让每一处都跟着改。",
+ "rasterPicShared": "同一张图片也用在第 {pages} 页，修改会让那些页面也跟着改。",
+ "rasterPicRotated": "这张图片在页面上经过旋转、镜像或倾斜，无法修改其中的文字。",
+ "rasterPicEdge": "这一行超出了图片的边缘，无法当成图片的一部分修改。",
+ "rasterPicPageText": "这是页面本身画在图片上的文字，不是图片的一部分。",
+ "rasterPicMask": "这张图片的透明度或遮罩在修改后无法保留，因此不修改。",
+ "rasterPicColours": "这张图片的色彩（专色、Lab 或每色 16 位）修改后无法写回，因此不修改。",
+ "rasterPicOther": "这张图片无法修改：{reason}",
+ "rasterFailed": "无法预览修改：{reason}"
 }

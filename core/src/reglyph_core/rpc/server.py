@@ -736,23 +736,30 @@ class Server:
                 round(max(p[0] for p in pts), 3), round(max(p[1] for p in pts), 3)]
 
     def _raster_fit(self, d: _Doc, page: int, line: P.OcrLine, fonts: list[str], ctx: RequestContext,
-                    chosen: str = ""):
-        """Fit a line at the page image's own pixels (image documents and scans).
-        Returns (session, record base, ranked, crop bbox, px per pt) or None when
-        the page has no image to edit. Results are cached per line."""
+                    chosen: str = "", need: bool = False):
+        """Fit a line at the own pixels of the image it is in: the page's image
+        (image documents and scans), or the picture under it on a native page
+        (a logo in a printed web page). Returns (session, record base, ranked,
+        crop bbox, px per pt) or None when there is no image to edit; with
+        ``need``, a picture that cannot be edited in place is refused saying
+        why. Results are cached per line."""
         import cv2
 
+        from ..document.raster import NO_PICTURE
         from ..fonts.match import CharBox, _binarize, _snap_to_gaps, trim_to_text
         from ..fonts.substitute import usual_faces
-        from ..render.inverse import rerank
+        from ..render.inverse import light_text, rerank
         from ..render.raster_edit import params_to_dict
 
-        if not self._image_page(d, page):
-            return None
         _d, s = self._session(d.doc_id)
+        xref = 0
         try:
-            im = s.page_image(page)
-        except SessionError:
+            if not self._image_page(d, page):
+                xref = s.picture_at(page, line.quad)
+            im = s.page_image(page, xref=xref)
+        except SessionError as e:
+            if need and not self._image_page(d, page) and str(e) != NO_PICTURE:
+                raise RpcFailure(ErrorCode.UNSUPPORTED, f"{PICTURE_REFUSED}: {e}") from None
             return None
         key = (page, tuple(tuple(round(v, 1) for v in q) for q in line.quad), line.text, chosen)
         if key in s.fits:
@@ -769,10 +776,14 @@ class Server:
             faces += [f for f in usual_faces(self.fonts, line.text) if f.id not in {x.id for x in faces}]
         if not faces:
             raise RpcFailure(ErrorCode.NOT_FOUND, "no installed font matches this line")
-        geo = s.raster_geometry(page, line.quad, [(c.char, c.quad, c.confidence) for c in line.chars])
+        geo = s.raster_geometry(page, line.quad, [(c.char, c.quad, c.confidence) for c in line.chars], xref)
         H, W = im.pixels.shape[:2]
         whole = geo["quad"]
-        geo["quad"] = trim_to_text(cv2.cvtColor(im.pixels, cv2.COLOR_BGR2GRAY), whole,
+        # light text on a darker ground is fitted and edited on the negative
+        # (the editor reads ink as darker than paper)
+        inverted = _light_line(im.pixels, whole, light_text)
+        pixels = 255 - im.pixels if inverted else im.pixels
+        geo["quad"] = trim_to_text(cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY), whole,
                                    [CharBox(c, tuple(b)) for c, b, _ in geo["chars"]])
         qx = [q[0] for q in geo["quad"]]
         qy = [q[1] for q in geo["quad"]]
@@ -782,7 +793,7 @@ class Server:
         pad_r = 0.3 * lh if max(qx) == max(q[0] for q in whole) else 0.0
         x0, y0 = int(max(0, min(qx) - pad_l)), int(max(0, min(qy) - 0.3 * lh))
         x1, y1 = int(min(W, max(qx) + pad_r)), int(min(H, max(qy) + 0.3 * lh))
-        crop = im.pixels[y0:y1, x0:x1]
+        crop = pixels[y0:y1, x0:x1]
         chars = [(c, (b[0] - x0, b[1] - y0, b[2] - x0, b[3] - y0)) for c, b, _ in geo["chars"]]
         snapped = _snap_to_gaps(_binarize(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)), [CharBox(c, b) for c, b in chars])
         chars = [(c, box) for (c, _), box in zip(chars, snapped)]
@@ -797,6 +808,8 @@ class Server:
                         for (c, b), (_, _, conf) in zip(chars, geo["chars"])]
         base = dict(geo, params=params_to_dict(best.params), origin=[best.origin[0] + x0, best.origin[1] + y0],
                     bank=True, span=True)  # span: only the changed characters are redrawn
+        if inverted:
+            base["inverted"] = True
         px_per_pt = 1 / math.sqrt(abs(im.to_page.a * im.to_page.d - im.to_page.b * im.to_page.c))
         out = (s, base, ranked, (x0, y0, x1, y1), px_per_pt)
         s.fits[key] = out
@@ -826,13 +839,16 @@ class Server:
             s, base, ranked, (x0, y0, x1, y1), scale = rf
             best = ranked[0].result
             bp = params_from_dict(base["params"])
-            img = s.page_image(p.page).pixels[y0:y1, x0:x1]
+            xref = base.get("xref", 0)
+            img = s.page_image(p.page, xref=xref).pixels[y0:y1, x0:x1]
             org = (base["origin"][0] - x0, base["origin"][1] - y0)
             rep = composite(np.full_like(img, best.measured.bg_color), render(p.line.text, bp), bp, org)
+            if base.get("inverted"):  # fitted on the negative: shown as the page has it
+                rep = 255 - rep
             out = self.preview_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
             cv2.imwrite(str(out), rep)
             self._prune_previews()
-            return self._fit_result(out, list(s.px_rect_to_user(p.page, (x0, y0, x1, y1))), rep, ranked, bp,
+            return self._fit_result(out, list(s.px_rect_to_user(p.page, (x0, y0, x1, y1), xref)), rep, ranked, bp,
                                     best.residual, scale, t)
         img, clip, chars, scale = self._line_crop(d, p.page, p.line)
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
@@ -877,6 +893,7 @@ class Server:
         from ..render.raster_edit import donor_glyphs
 
         wanted = {c for c in text if not c.isspace()} - set(line.text)
+        xref = base.get("xref", 0)
         models = find_models()
         if not wanted or models is None:
             return base
@@ -889,13 +906,19 @@ class Server:
             lines = res["lines"]
         except (OSError, ValueError, KeyError):
             return base
+        im = s.page_image(page, xref=xref)
+        H, W = im.original.shape[:2]
         cand = []
         for ln in lines:
             if not any(c["char"] in wanted for c in ln.get("chars", [])):
                 continue
-            geo = s.raster_geometry(page, ln["quad"], [(c["char"], c["quad"], c["confidence"]) for c in ln["chars"]])
+            geo = s.raster_geometry(page, ln["quad"], [(c["char"], c["quad"], c["confidence"]) for c in ln["chars"]],
+                                    xref)
+            if xref and not all(-1 <= x <= W + 1 and -1 <= y <= H + 1 for x, y in geo["quad"]):
+                continue  # a line outside the picture: not its pixels
             cand.append((geo["quad"], [(c, b, conf) for c, b, conf in geo["chars"]]))
-        donors = donor_glyphs(s.page_image(page).original, cand, wanted) if cand else {}
+        source = 255 - im.original if base.get("inverted") else im.original  # glyphs as the edit sees them
+        donors = donor_glyphs(source, cand, wanted) if cand else {}
         return dict(base, donors=donors) if donors else base
 
     def _raster_args(self, p, ctx):
@@ -904,10 +927,33 @@ class Server:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
         if not p.line.text.strip() or not p.line.chars:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, "the line has no recognised characters")
-        rf = self._raster_fit(d, p.page, p.line, p.fonts, ctx, p.font)
+        rf = self._raster_fit(d, p.page, p.line, p.fonts, ctx, p.font, need=True)
         if rf is None:
-            raise RpcFailure(ErrorCode.UNSUPPORTED, "this page has no image text to edit")
+            raise RpcFailure(ErrorCode.UNSUPPORTED, NO_IMAGE_TEXT)
         return d, rf
+
+    def rpc_raster_check(self, p: P.RasterCheckParams, ctx: RequestContext):
+        """Whether the image a line is in can be edited, judged as ``_raster_fit``
+        judges it before fitting (quick: no font is matched), so a popup can say
+        why up front instead of offering an edit that can never be applied."""
+        from ..document.raster import NO_PICTURE
+
+        d = self._doc(p.doc_id)
+        if p.page >= len(d.pages):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        if not p.line.text.strip() or not p.line.chars:
+            return P.RasterCheck(editable=False, reason="the line has no recognised characters")
+        _d, s = self._session(d.doc_id)
+        try:
+            if self._image_page(d, p.page):
+                s.page_image(p.page)
+            else:
+                s.picture_at(p.page, p.line.quad)
+        except SessionError as e:
+            reason = NO_IMAGE_TEXT if str(e) == NO_PICTURE or self._image_page(d, p.page) \
+                else f"{PICTURE_REFUSED}: {e}"
+            return P.RasterCheck(editable=False, reason=reason)
+        return P.RasterCheck(editable=True)
 
     def rpc_raster_preview(self, p: P.RasterPreviewParams, ctx: RequestContext):
         d, (s, base, _ranked, _bbox, _scale) = self._raster_args(p, ctx)
@@ -1342,6 +1388,22 @@ _SESSION_ERRORS = {"refused": ErrorCode.REFUSED, "not_found": ErrorCode.NOT_FOUN
 
 def _failure(e: SessionError) -> RpcFailure:
     return RpcFailure(_SESSION_ERRORS.get(e.code, ErrorCode.INTERNAL), str(e))
+
+
+# reasons an image line cannot be edited (the UI translates them: ui/src/edit/rasterErrors.ts)
+NO_IMAGE_TEXT = "this page has no image text to edit"
+PICTURE_REFUSED = "this picture cannot be edited in place"
+
+
+def _light_line(pixels, quad, light_text) -> bool:
+    """Whether the text of a line (its quad in image pixels) is lighter than the
+    ground around it."""
+    xs, ys = [q[0] for q in quad], [q[1] for q in quad]
+    H, W = pixels.shape[:2]
+    lh = max(ys) - min(ys)
+    x0, y0 = int(max(0, min(xs))), int(max(0, min(ys) - 0.15 * lh))
+    x1, y1 = int(min(W, max(xs))), int(min(H, max(ys) + 0.15 * lh))
+    return x1 > x0 and y1 > y0 and light_text(pixels[y0:y1, x0:x1])
 
 
 def _history(s: EditSession) -> P.History:

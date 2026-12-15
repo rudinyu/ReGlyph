@@ -187,6 +187,14 @@ def _is_punct(c: str) -> bool
 
 是否標點。
 
+### `light_text`
+
+```python
+def light_text(img: np.ndarray) -> bool
+```
+
+一行裁切中的字是否比周圍淺（深色底上的白色或彩色 logo），判斷方式與 `measure` 相同：Otsu 分成的兩類中，面積較小的是字。
+
 ### `measure`
 
 ```python
@@ -936,10 +944,20 @@ def cell(k: int) -> tuple[int, int, np.ndarray] | None
 ### `apply`
 
 ```python
-def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams, origin: tuple[float, float], mode: str, allow_overflow: bool=False, use_bank: bool=True, dry_run: bool=False, span: bool=False, donors: dict | None=None, ignore_stamp: bool=False) -> tuple[RasterOutcome, np.ndarray | None]
+def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams, origin: tuple[float, float], mode: str, allow_overflow: bool=False, use_bank: bool=True, dry_run: bool=False, span: bool=False, donors: dict | None=None, ignore_stamp: bool=False, inverted: bool=False) -> tuple[RasterOutcome, np.ndarray | None]
 ```
 
-影像行編輯主函式：檢查印章、取字形、量空間、選逐格或整行路徑、抹除、重畫，回傳結果與新像素。
+影像行編輯主函式：檢查印章、取字形、量空間、選逐格或整行路徑、抹除、重畫，回傳結果與新像素。`inverted`：字比周圍淺（深色底上的白色或彩色 logo）；編輯器把墨色當成比紙深，所以在負片上做，結果再反轉回來，`p` 與 `donors` 也是負片上的（`inverse.light_text`）；印章依原本的顏色判斷。
+
+呼叫：`_apply`、`seals.seal_content`、`RasterOutcome`
+
+### `_apply`
+
+```python
+def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams, origin: tuple[float, float], mode: str, allow_overflow: bool=False, use_bank: bool=True, dry_run: bool=False, span: bool=False, donors: dict | None=None, ignore_stamp: bool=False) -> tuple[RasterOutcome, np.ndarray | None]
+```
+
+`apply` 的本體（字比紙深時）。
 
 呼叫：`seals.seal_content`、`RasterOutcome`、`donor_glyphs`、`_level`、`text_renderer.render`、`_ink`、`inpaint.rules`、`_slots`、`_clean_paper`、`_fit_matches`、`_apply_slots`、`layout.place`、`_shared`、`_kind`、`_cell`、`_pen`、`_under_stamp`、`_line_ink_color`、`_paper`、`_ownership`、`interrupt.check`、`inpaint.erase`、`_bank`、`_local_blur`、`Ink`、`_ink_boost`、`text_renderer.composite`、`_han_copies`、`_donor_alpha`、`_right_size`、`_drawn_height`
 

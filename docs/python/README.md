@@ -165,6 +165,7 @@
 | [`core/tests/test_page_cache.py`](tests.md#coreteststest_page_cachepy) | 頁面解析快取上限。 |
 | [`core/tests/test_page_glyphs.py`](tests.md#coreteststest_page_glyphspy) | 借用本頁字形、全形字元、取字品質、印章與彩色底。 |
 | [`core/tests/test_phase1_core.py`](tests.md#coreteststest_phase1_corepy) | 協定驗證、開檔錯誤、取消、圖磚快取上限、行程生命週期。 |
+| [`core/tests/test_picture_edit.py`](tests.md#coreteststest_picture_editpy) | 原生頁上的圖片（網頁 logo）改字：寫回自己的影像物件、各種色彩空間、不能就地修改的原因。 |
 | [`core/tests/test_raster_phase6.py`](tests.md#coreteststest_raster_phase6py) | 影像與掃描 PDF 的文字編輯。 |
 | [`core/tests/test_raster_replay_cache.py`](tests.md#coreteststest_raster_replay_cachepy) | 重播快取、預覽中途取消、草稿不影響存檔。 |
 | [`core/tests/test_release_tools.py`](tests.md#coreteststest_release_toolspy) | 發佈工具。 |

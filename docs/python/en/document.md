@@ -1622,19 +1622,25 @@ Calls: `_Analysis`, `MoveOutcome`
 
 ## core/src/reglyph_core/document/raster.py
 
-Access to the pixels behind a page (image document or scanned PDF). Edits happen at native resolution; PDFs keep the original image object bytes for exact restoration.
+Access to images whose text is pixels: an image document (the page is the image), a scanned PDF page (an image object covering most of the page), and one picture on a native PDF page (a logo in a web page Chrome printed, say, found under the clicked line by `find_picture`). Edits happen at native resolution; PDFs keep the original image object bytes for exact restoration.
 
 Source: [core/src/reglyph_core/document/raster.py](../../../core/src/reglyph_core/document/raster.py)
 
 ### `class RasterError(Exception)`
 
-Image handling error.
+Image handling error; the message says why (for instance why a picture cannot be edited in place).
+
+### `class Picture`
+
+What writing a picture of a native page back needs beyond its pixels: its samples decoded in its own colour space (pixels the edit did not touch are written back exactly, whatever the colour space) and its soft mask. A transparent picture also keeps its colour before compositing and what lies under it on the page.
+
+Fields: `native`, `bpc`, `colorspace`, `alpha`, `colour`, `under`, `smask_xref`, `smask_bpc`, `smask_object`, `smask_stream`
 
 ### `class PageImage`
 
-Page image: current and original pixels, coordinate matrix, PDF image object information.
+Page image: current and original pixels, coordinate matrix, PDF image object information; a picture of a native page also has `picture`.
 
-Fields: `pixels`, `original`, `gray`, `to_page`, `xref`, `jpeg`, `orig_object`, `orig_stream`
+Fields: `pixels`, `original`, `gray`, `to_page`, `xref`, `jpeg`, `orig_object`, `orig_stream`, `picture`
 
 #### `PageImage.to_pixel`
 
@@ -1642,7 +1648,7 @@ Fields: `pixels`, `original`, `gray`, `to_page`, `xref`, `jpeg`, `orig_object`, 
 def to_pixel(self) -> pymupdf.Matrix
 ```
 
-Matrix from page coordinates to pixels.
+Page-to-pixel matrix.
 
 ### `_to_bgr`
 
@@ -1650,17 +1656,25 @@ Matrix from page coordinates to pixels.
 def _to_bgr(pix: pymupdf.Pixmap) -> tuple[np.ndarray, bool]
 ```
 
-Pixmap to BGR array, also reporting whether grayscale.
+Convert a pixmap to a BGR array and report whether it was grayscale.
 
 ### `load`
 
 ```python
-def load(doc: pymupdf.Document, pno: int, source_path: str | None=None) -> PageImage
+def load(doc: pymupdf.Document, pno: int, source_path: str | None=None, xref: int=0) -> PageImage
 ```
 
-Load the page image; a PDF page needs an image covering more than half of it.
+Load the page image; a PDF page needs an image covering more than half the page. With `xref`, load that picture of a native page (`load_picture`).
 
-Calls: `_to_bgr`, `PageImage`, `RasterError`
+Calls: `load_picture`, `_to_bgr`, `PageImage`, `RasterError`
+
+### `_put_stored`
+
+```python
+def _put_stored(doc: pymupdf.Document, xref: int, obj: str, stream: bytes) -> None
+```
+
+Put back an object and its stream exactly as stored (encoded). MuPDF drops /Filter and /DecodeParms when given a stream it is not to compress, so they are put back after it.
 
 ### `write_back`
 
@@ -1668,9 +1682,9 @@ Calls: `_to_bgr`, `PageImage`, `RasterError`
 def write_back(doc: pymupdf.Document, pno: int, im: PageImage) -> None
 ```
 
-Write edited pixels back into the same image object (JPEG stays JPEG, others lossless).
+Write edited pixels back into the same image object (scans: JPEG stays JPEG, everything else lossless); a picture of a native page goes to `_write_picture`.
 
-Calls: `RasterError`
+Calls: `_write_picture`, `RasterError`, `_put_stored`
 
 ### `restore`
 
@@ -1678,4 +1692,114 @@ Calls: `RasterError`
 def restore(doc: pymupdf.Document, pno: int, im: PageImage) -> None
 ```
 
-Restore the original image object byte for byte.
+Restore the original image object byte for byte (a picture's soft mask too).
+
+Calls: `_put_stored`
+
+### `_key`
+
+```python
+def _key(doc: pymupdf.Document, xref: int, key: str) -> tuple[str, str]
+```
+
+Read one key of an object's dictionary.
+
+### `_colorspace_text`
+
+```python
+def _colorspace_text(doc: pymupdf.Document, xref: int) -> str
+```
+
+The /ColorSpace entry, a reference to an array followed one level: enough to see a palette, spot colours or Lab.
+
+Calls: `_key`
+
+### `picture_problem`
+
+```python
+def picture_problem(doc: pymupdf.Document, xref: int) -> str
+```
+
+Why this image object cannot be edited and written back as it is, or "": a stencil mask (ImageMask), a colour-key or stencil /Mask, transparency inside JPEG 2000 data, spot colours (Separation, DeviceN), Lab, Pattern, 16 bits per component, premultiplied transparency (/Matte), a soft mask of another size.
+
+Calls: `_key`, `_colorspace_text`
+
+### `find_picture`
+
+```python
+def find_picture(doc: pymupdf.Document, pno: int, pts, page_cache: dict | None=None) -> int
+```
+
+The image object of the picture under a line of a native page (its corners in MuPDF page space). Raises `RasterError` saying why when there is none or it cannot safely be edited in place: an inline image, drawn more than once on the page or on other pages too (one object, so they would all change), rotated, mirrored or skewed, a line running past the picture's edge, or a reason from `picture_problem`. `page_cache` keeps, per image object, the pages that draw it.
+
+Calls: `RasterError`, `picture_pages`, `picture_problem`
+
+### `picture_pages`
+
+```python
+def picture_pages(doc: pymupdf.Document, xref: int, cache: dict | None=None) -> list[int]
+```
+
+The pages that draw an image object: pages whose resources name it (cheap), confirmed by what they draw.
+
+### `_background`
+
+```python
+def _background(doc: pymupdf.Document, pno: int, xref: int, to_pixel: pymupdf.Matrix, w: int, h: int) -> np.ndarray
+```
+
+What lies under a transparent picture, at the picture's pixels (BGR): the page rendered with the picture made fully transparent, in a one-page copy. The copied picture is found by its stored bytes, not by drawing the page first: MuPDF would keep the decoded picture, mask and all, and draw that again after the mask is changed.
+
+Calls: `RasterError`
+
+### `_samples`
+
+```python
+def _samples(pix: pymupdf.Pixmap) -> np.ndarray
+```
+
+A pixmap's samples (alpha dropped), shaped (h, w, n).
+
+### `load_picture`
+
+```python
+def load_picture(doc: pymupdf.Document, pno: int, xref: int) -> PageImage
+```
+
+A picture of a native page at its own resolution. CMYK is converted to RGB for editing and the original samples kept in `Picture.native`; a palette (or JPEG 2000 without /ColorSpace) is written back in the colours it stands for, 8 bits per component. A transparent picture is edited as seen: over what lies under it (`_background`).
+
+Calls: `picture_problem`, `RasterError`, `_samples`, `_colorspace_text`, `_key`, `Picture`, `_background`, `PageImage`
+
+### `_to_native`
+
+```python
+def _to_native(bgr: np.ndarray, n: int) -> np.ndarray
+```
+
+BGR pixels (k, 3) in an image's own colour space (k, n): gray, RGB or CMYK.
+
+### `_pack`
+
+```python
+def _pack(samples: np.ndarray, bpc: int) -> bytes
+```
+
+Samples (h, w, n), 0-255, packed as rows of `bpc`-bit components.
+
+### `_rewrite`
+
+```python
+def _rewrite(doc: pymupdf.Document, xref: int, original: str, data: bytes, colorspace: str | None=None, bpc: int | None=None) -> None
+```
+
+New samples for an image object, Flate-compressed: its own dictionary kept (colour space, bits, soft mask and the rest), less the keys that described the old encoding (/Filter, /DecodeParms, /Decode).
+
+### `_write_picture`
+
+```python
+def _write_picture(doc: pymupdf.Document, im: PageImage) -> None
+```
+
+Store an edited picture in its own image object: the changed pixels converted to its colour space and bits per component, every other sample exactly as it was; with nothing changed (edits turned off), the original objects. Transparent pictures: where the result is the picture's own colour at some opacity (text erased to what lies under it, new strokes in the logo's colour) only the soft mask changes, so the picture stays transparent there and a scaled-down rendering (MuPDF scales colour and mask apart) shows no outline of what was erased; other changed pixels become opaque. JPEGs are written back losslessly too, so the check after Save As finds untouched pixels unchanged.
+
+Calls: `_put_stored`, `_to_native`, `_rewrite`, `_pack`
