@@ -30,7 +30,11 @@ spaces are ~0.4, the gap around a centred 、 ~0.45; cell gaps measured
 Japanese fonts draw 、。，： at the left of their cell (and （ at the right), so
 the blank beside them reaches 0.7-0.95: where a piece ends with such a mark,
 or the next starts with one, and the blank is under ``MARK_GAP_MAX``, the
-pieces are read again as one line.
+pieces are read again as one line. So are pieces cut at a wide word space:
+Courier's space is a whole character cell, and so is about the Latin space of
+Taiwanese CJK fonts (0.71-0.92); a gap under ``WORD_GAP_MAX`` with a Latin
+letter on either side, a dash standing between spaces or a currency sign
+before it is a word space. Between digits and Han characters it stays a column.
 
 A small lexicon fixes look-alike misreadings that make no word in context
 (騰本 -> 謄本); the corrected characters keep a flag and the original
@@ -52,7 +56,7 @@ import numpy as np
 from . import seals
 from .ppocr_onnx import CTC_STRIDE, PUNCT_CLASSES, PpOcrDetector, PpOcrRecognizer, RecChar, RecResult
 
-PIPELINE_VERSION = 8  # bump when the same image can give different text (OCR caches are keyed by it)
+PIPELINE_VERSION = 9  # bump when the same image can give different text (OCR caches are keyed by it)
 COLUMN_GAP = 0.7  # blank run / ink height at which one detected line is two cells
 # ... unless a full-width mark beside it explains the blank: up to this (marks
 # at the left of their cell left 0.70-0.95 in the phase 10 dataset; a cell gap
@@ -61,6 +65,11 @@ MARK_GAP_MAX = 1.3
 # drawn at the left of their cell (the model often returns the half-width form)
 CLOSING_MARKS = set("、。，．：；！？）」』】〕》〉］｝,:;!?)]")
 OPENING_MARKS = set("（「『【〔《〈［｛([")  # drawn at the right
+# ... and a word space: Courier's is a whole character cell, a Taiwanese CJK
+# font's Latin space about as wide (0.71-0.92 in the phase 10 dataset)
+WORD_GAP_MAX = 1.1
+CURRENCY = set("$€£¥￥＄")
+DASHES = {"-", "–", "—", "－"}
 HALF_SCALE_MIN_H = 36  # crops at least this tall are also read at half size
 PUNCT = set("、，。；：·,.;:")
 # (misread, corrected): only where the misread is not a word.
@@ -501,11 +510,22 @@ def column_gaps(crop: np.ndarray) -> tuple[list[tuple[float, float]], list[float
     return [(edges[i], edges[i + 1]) for i in range(len(edges) - 1)], [g / ink_h for g in gaps]
 
 
-def _mark_gap(left: str, right: str) -> bool:
-    """Whether the blank between two pieces of a line is a full-width mark's own:
-    the left piece ends with a closing mark or the right starts with an opening one."""
+def _mark_gap(left: str, right: str, gap: float) -> bool:
+    """Whether the blank (``gap`` ink heights) between two pieces of a line is
+    not a column: a full-width mark's own (the left piece ends with a closing
+    mark or the right starts with an opening one), or a wide word space (a
+    Latin letter on either side, a dash standing between spaces, or the space
+    after a currency sign, as in NT$ 1,200). Between digits and Han characters
+    a column it stays: 數量 24 | 單價 982.70, 技術 | 無."""
     left, right = left.rstrip(), right.lstrip()
-    return left[-1:] in CLOSING_MARKS or right[:1] in OPENING_MARKS
+    if gap < MARK_GAP_MAX and (left[-1:] in CLOSING_MARKS or right[:1] in OPENING_MARKS):
+        return True
+    return gap < WORD_GAP_MAX and (_is_latin_letter(left[-1:]) or _is_latin_letter(right[:1])
+                                   or left[-1:] in CURRENCY or left in DASHES or right in DASHES)
+
+
+def _is_latin_letter(c: str) -> bool:
+    return len(c) == 1 and c.isalpha() and ord(c) < 0x250
 
 
 SPACED_MAX_GAP = 6.0  # character heights
@@ -619,10 +639,11 @@ class OcrPipeline:
         lines = self._read(img, [quad_of(p) for p in pieces], batch)
         # ... but not where the blank is a full-width mark's own (、 and 。 sit at
         # the left of their cell in Simplified and Japanese fonts, （ at the right)
+        # or a wide word space (Courier's)
         joined, runs = [], []
         for i, p in enumerate(pieces):
-            if (runs and runs[-1][-1][0] == p[0] and p[3] < MARK_GAP_MAX and lines[i - 1] is not None
-                    and lines[i] is not None and _mark_gap(lines[i - 1].text, lines[i].text)):
+            if (runs and runs[-1][-1][0] == p[0] and lines[i - 1] is not None and lines[i] is not None
+                    and _mark_gap(lines[i - 1].text, lines[i].text, p[3])):
                 runs[-1].append(p)
                 joined.append(len(runs) - 1)
             else:

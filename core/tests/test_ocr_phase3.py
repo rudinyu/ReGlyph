@@ -270,7 +270,7 @@ def test_line_boxes_hug_the_ink():
     assert tp < 0.3 and bt > 0.7
 
 
-def _table_row(cells: list[tuple[str, int]], px: int = 40, font: str = "SourceHanSansTC-Regular.otf"):
+def _table_row(cells: list[tuple[str, int]], px: int = 40, font: str | Path = "SourceHanSansTC-Regular.otf"):
     """One row of text pieces drawn at given x positions (pixels), white page."""
     from PIL import Image, ImageDraw, ImageFont
 
@@ -307,6 +307,23 @@ def test_a_full_width_marks_own_blank_is_not_a_column(pipe):
     assert [unicodedata.normalize("NFKC", ln.text) for ln in pipe.run(img)] == ["地址、电话(05)2913"]
     img = _table_row([("合计：", 300), ("1200", 300 + 3 * 40 + 60)], font="SourceHanSansSC-Regular.otf")
     assert [unicodedata.normalize("NFKC", ln.text) for ln in pipe.run(img)] == ["合计:", "1200"]
+
+
+def test_wide_word_spaces_of_latin_text_are_not_columns(pipe):
+    """Courier's word space is a whole character cell, and the Latin space of
+    a Taiwanese CJK font is about as wide: 0.7-0.9 ink heights, as wide as a
+    column gap. A gap a Latin letter touches, a dash standing between spaces
+    and the space after a currency sign are word spaces (the phase 10
+    dataset's Courier and mixed lines were cut into words there)."""
+    courier = Path("/System/Library/Fonts/Courier.ttc")
+    if not courier.exists():
+        pytest.skip("Courier not installed")
+    for text in ("Invoice Number Annual Shipping - 71.6%", "Approved Total Payment Date: NT$ 772,608.17"):
+        img = _table_row([(text, 60)], px=46, font=courier)
+        assert [ln.text for ln in pipe.run(img)] == [text]
+    for text in ("掛號學校 Report Payment 100年1月20日", "年度營業 Invoice Discount 82897"):
+        img = _table_row([(text, 60)], px=46, font="TW-Sung-98_1.ttf")
+        assert [ln.text.replace(" ", "") for ln in pipe.run(img)] == [text.replace(" ", "")]
 
 
 def test_word_spaces_and_spaced_out_words_stay_whole(pipe):

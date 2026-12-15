@@ -58,7 +58,7 @@ Measured again with seed 7 before the 0.1.22 release, the share of Chinese redra
 | Fixed | plus Sim* (945) | 87 | 92.0% |
 | Fixed | plus Sim* and bundled fonts (962) | 87 | 90.8% |
 
-With the fix every other target is still met (150 dpi character error rate 0.54% → 0.48%). The results table above is the 12-02 measurement and is left as it was.
+With the fix every other target is still met. Latin text cut at wide word spaces (Courier, English words in Taiwanese CJK fonts; see the table below) was fixed at the same time; with both fixes the OCR character error rates and line box IoU are back to their 12-02 values, and the Chinese redraw (with the bundled fonts) is still 90.8%. The results table above is the 12-02 measurement and is left as it was.
 
 ### Image edits (added 2026-12-03)
 
@@ -94,7 +94,7 @@ How edits are done (ADR 0002): only changed characters are touched; with the sam
 | Correct Latin font dropped | Level 2 quick comparison took only 3 Latin characters | Take 5 | Top-5 87% → 93% |
 | Damaged PDF froze the core | An extra ")" in the content stream kept the tokenizer from advancing | Skip extra delimiters; pages that cannot be parsed can be shown but not edited | Fuzzing 600 damaged files: no crash, no hang |
 | OCR of image documents differed from in-program results | MuPDF does not list embedded images for image documents, so OCR rendered at 300/72 (about 3× upscaling) | Use the image's own pixel width | Widely spaced words, leading symbols and column gaps no longer lost |
-| Adjacent table columns read as one line | The detector merges columns without ruling lines | Split at blanks ≥ 0.7 × ink height; evenly spaced words not split; distant single Han characters of a row merged; a full-width mark's own blank is not split (added after 0.1.22, see "Drop in the Chinese redraw share" above) | |
+| Adjacent table columns read as one line | The detector merges columns without ruling lines | Split at blanks ≥ 0.7 × ink height; evenly spaced words not split; distant single Han characters of a row merged; a full-width mark's own blank is not split (added after 0.1.22, see "Drop in the Chinese redraw share" above); nor is a wide word space under 1.1 × the ink height beside a Latin letter, around a lone dash or after a currency sign (Courier's is a whole cell, the Latin space of Taiwanese CJK fonts about as wide: 0.71–0.92) | |
 | Word-exported PDFs not editable, digits overlapping | Simple TrueType fonts without ToUnicode; unused characters in the subset have width 0 | Find characters from /Encoding and the (3,1) cmap; write actual widths and update MuPDF's font cache | |
 | 「、」 still missed, 「。」 read as 「·」 | Greedy CTC decoding chose blank at 「、」 (model gave 「、」 0.1–0.5 probability); centred 「。」 of Taiwanese fonts resembles 「·」 | Restore punctuation where a spacing in the line is a full cell wider than character spacing and probability of 「、。，」 there is ≥ 0.1 (max over both sizes); change 「·」 after a Han character to 「。」 when probability of 「。」 ≥ 0.25. Restored characters flagged low confidence with original reading | Trad. 300 dpi 1.87% → 0.27% (2026: 2.08% → 0.54%) |
 | Wrong font ranking for lines with restored 「、」 | Level 4 ranked by mask residual; after blur the thin horizontals of Ming vanish and Hei gets smaller mask residual | Rank by grayscale reproduction error after fitting; font matching ignores punctuation | |
