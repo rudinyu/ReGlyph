@@ -2845,6 +2845,30 @@ def test_cli_edits_drawn_text_beside_a_searchable_scan(tmp_path)
 
 混合頁：看得見的字照常修改，影像上的隱形文字以 `HIDDEN_ON_MIXED` 拒絕。
 
+### `test_the_changed_words_of_a_line`
+
+```python
+def test_the_changed_words_of_a_line(old, new, want)
+```
+
+`_changed_words` 把改動擴大到整個詞（含插入、刪除、相同時回傳 None）。
+
+### `test_the_hidden_text_over_the_edited_line_is_found`
+
+```python
+def test_the_hidden_text_over_the_edited_line_is_found(tmp_path)
+```
+
+`_text_layer_edit` 在改的那一行上找到隱形文字；別行讀法不同時說明，沒有文字層時不說明。
+
+### `test_a_layer_that_splits_the_words_is_reported`
+
+```python
+def test_a_layer_that_splits_the_words_is_reported(tmp_path)
+```
+
+文字層把要改的詞拆在兩個運算子時，不改並說明。
+
 ### `test_app_treats_a_searchable_scan_as_an_image`
 
 ```python

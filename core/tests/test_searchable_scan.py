@@ -21,7 +21,7 @@ import pytest
 
 from reglyph_core.document.opener import page_is_scan
 from reglyph_core.ocr.models import find_models
-from reglyph_core.session.edit_session import HIDDEN_ON_MIXED, HIDDEN_ON_SCAN
+from reglyph_core.session.edit_session import HIDDEN_ON_MIXED, HIDDEN_ON_SCAN, EditSession, _changed_words
 
 from .test_rpc import Client
 
@@ -121,6 +121,62 @@ def test_cli_edits_drawn_text_beside_a_searchable_scan(tmp_path):
     r = cli("edit", str(src), "--find", "21,950", "--replace", "22,950", "-o", str(out), "--json",
             "--no-font-index")
     assert r.returncode == 2 and json.loads(r.stdout)["rows"][0]["detail"] == HIDDEN_ON_MIXED
+
+
+@pytest.mark.parametrize("old,new,want", [
+    (LINE, LINE.replace("21,950", "22,950"), ("21,950", "22,950")),
+    (LINE, LINE.replace("21,950 NTD", "9,000 USD"), ("21,950 NTD", "9,000 USD")),
+    ("A 12 B", "A 123 B", ("12", "123")),
+    ("A 12 B", "A 1 B", ("12", "1")),
+    ("Total", "Total due", ("Total", "Total due")),
+    (LINE, LINE, None),
+])
+def test_the_changed_words_of_a_line(old, new, want):
+    got = _changed_words(old, new)
+    assert (got and (old[got[0]:got[1]], new[got[0]:got[2]])) == want
+
+
+def _line_quad(s: EditSession, y0: float, y1: float):
+    """The line's box (MuPDF page space) as image pixels, as a raster record holds it."""
+    im = s.page_image(0)
+    pts = [pymupdf.Point(x, y) * im.to_pixel for x, y in ((60, y0), (400, y0), (400, y1), (60, y1))]
+    return im, {"quad": [[p.x, p.y] for p in pts]}
+
+
+def test_the_hidden_text_over_the_edited_line_is_found(tmp_path):
+    s = EditSession(searchable_scan(tmp_path), tmp_path / "work")
+    try:
+        im, rec = _line_quad(s, 104, 124)
+        layer, note = s._text_layer_edit(0, im, rec, LINE, LINE.replace("21,950", "22,950"))
+        assert note == "" and layer["old"] == "21,950" and layer["new"] == "22,950"
+        assert s.editor.op_text(0, layer["op"])[layer["start"]:layer["end"]] == "21,950"
+        # over the other line the layer reads something else: not changed, and said so
+        im, rec = _line_quad(s, 164, 184)
+        layer, note = s._text_layer_edit(0, im, rec, LINE, LINE.replace("21,950", "22,950"))
+        assert layer is None and "21,950" in note
+        # where there is no text layer at all, nothing to say
+        im, rec = _line_quad(s, 220, 240)
+        assert s._text_layer_edit(0, im, rec, LINE, LINE.replace("21,950", "22,950")) == (None, "")
+    finally:
+        s.close()
+
+
+def test_a_layer_that_splits_the_words_is_reported(tmp_path):
+    d = pymupdf.open()
+    p = d.new_page(width=595, height=300)
+    p.insert_image(p.rect, stream=_scan_png(tmp_path))
+    w = pymupdf.get_text_length("Total amount 21,", fontname="helv", fontsize=16)
+    p.insert_text((72, 120), "Total amount 21,", fontsize=16, fontname="helv", render_mode=3)
+    p.insert_text((72 + w, 120), "950 NTD", fontsize=16, fontname="helv", render_mode=3)
+    src = tmp_path / "split.pdf"
+    d.save(src)
+    s = EditSession(src, tmp_path / "work")
+    try:
+        im, rec = _line_quad(s, 104, 124)
+        layer, note = s._text_layer_edit(0, im, rec, LINE, LINE.replace("21,950", "22,950"))
+        assert layer is None and "21,950" in note
+    finally:
+        s.close()
 
 
 @pytest.fixture

@@ -2845,6 +2845,30 @@ def test_cli_edits_drawn_text_beside_a_searchable_scan(tmp_path)
 
 Mixed page: drawn text is edited as usual; the invisible text over the image is refused with `HIDDEN_ON_MIXED`.
 
+### `test_the_changed_words_of_a_line`
+
+```python
+def test_the_changed_words_of_a_line(old, new, want)
+```
+
+`_changed_words` widens the change to whole words (insertions and deletions too; None when the same).
+
+### `test_the_hidden_text_over_the_edited_line_is_found`
+
+```python
+def test_the_hidden_text_over_the_edited_line_is_found(tmp_path)
+```
+
+`_text_layer_edit` finds the invisible text over the edited line; over a line that reads otherwise it says so, and with no layer there it says nothing.
+
+### `test_a_layer_that_splits_the_words_is_reported`
+
+```python
+def test_a_layer_that_splits_the_words_is_reported(tmp_path)
+```
+
+A layer that splits the changed words over two operators is left alone, with a note.
+
 ### `test_app_treats_a_searchable_scan_as_an_image`
 
 ```python

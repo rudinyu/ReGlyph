@@ -445,8 +445,12 @@ class EditSession:
         # where the changed words sit along the line
         want_x = line.x0 + line.width * (a + b_old) / 2 / max(1, len(old_text))
         best = None
+        layer_here = False  # invisible text over the line, whatever it reads
         for op in m.ops:
             glyphs = m.by_op.get(op.ordinal, [])
+            layer_here = layer_here or any(
+                not g.painted and line.y0 <= (g.bbox[1] + g.bbox[3]) / 2 <= line.y1
+                and g.bbox[2] >= line.x0 and g.bbox[0] <= line.x1 for g in glyphs)
             text = "".join(g.char for g in glyphs)
             k = text.find(old_seg)
             while k >= 0:
@@ -461,7 +465,9 @@ class EditSession:
                         best = (d, op.ordinal, k)
                 k = text.find(old_seg, k + 1)
         if best is None:
-            return None, ""  # no text layer there, or it reads the line otherwise: nothing to keep in step
+            # no text layer there: nothing to keep in step; or one that does not
+            # read these words as one piece (another reading, or split up)
+            return None, (f"it does not read {old_seg!r} as one piece of text there" if layer_here else "")
         _, op, k = best
         anchor = Anchor(pno, op, k, k + len(old_seg), old_seg)
         o = self.editor.replace(anchor, new_seg, Layout.ALIGN_LEFT, allow_overflow=True, dry_run=True)

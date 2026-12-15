@@ -279,7 +279,7 @@ Calls: `_plain`, `self._open`, `self.page_image`, `self._next_key`, `self._raste
 def _text_layer_edit(self, pno: int, im, rec_raster: dict, old_text: str, new_text: str) -> tuple[dict | None, str]
 ```
 
-The change an image edit makes to the page's invisible text layer (a searchable scan's OCR text), so that search and copy find what the image now shows. The changed words of the line (`_changed_words`) are looked for in the invisible text over the line, the occurrence nearest to where they sit in the line is taken, and the change is dry-run. Returns (anchor and new text, or None; a note when the layer has the old text but cannot take the new). Does nothing when there is no text layer there or it reads the line otherwise.
+The change an image edit makes to the page's invisible text layer (a searchable scan's OCR text), so that search and copy find what the image now shows. The changed words of the line (`_changed_words`) are looked for in the invisible text over the line, the occurrence nearest to where they sit in the line is taken, and the change is dry-run. Returns (anchor and new text, or None; a note when the layer could not follow). With no text layer over the line it does nothing and says nothing; when there is one but it reads the words otherwise or splits them up, or cannot take the new text, the note says so.
 
 Calls: `_changed_words`, `editor.Anchor`, `editor.Layout`
 

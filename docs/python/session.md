@@ -279,7 +279,7 @@ def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str
 def _text_layer_edit(self, pno: int, im, rec_raster: dict, old_text: str, new_text: str) -> tuple[dict | None, str]
 ```
 
-影像編輯對頁面隱形文字層（可搜尋掃描頁的 OCR 文字）的對應修改，讓搜尋與複製找到影像現在顯示的內容。用 `_changed_words` 取出這一行改動的整個詞，在壓在這一行上的隱形文字裡找，取位置最接近的一處，先 dry-run。回傳（錨點與新文字，或 None；文字層有舊字卻放不進新字時的說明）。沒有文字層、或文字層讀法不同時不做任何事。
+影像編輯對頁面隱形文字層（可搜尋掃描頁的 OCR 文字）的對應修改，讓搜尋與複製找到影像現在顯示的內容。用 `_changed_words` 取出這一行改動的整個詞，在壓在這一行上的隱形文字裡找，取位置最接近的一處，先 dry-run。回傳（錨點與新文字，或 None；文字層沒能跟上時的說明）。這一行上沒有文字層時不做任何事也不說明；有文字層，但讀法不同或把這些詞拆開，或放不進新字時，回傳說明。
 
 呼叫：`_changed_words`、`editor.Anchor`、`editor.Layout`
 
