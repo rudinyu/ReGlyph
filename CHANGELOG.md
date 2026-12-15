@@ -5,6 +5,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## 0.1.24
 
 - Raster text edits better match source Han and digit weight, size, and placement. Amount edits also retry background repair with wider page context when the local patch search finds no clean source, while retaining its quality gates.
+- Amounts in bitmap-font screenshots (¥2,269.43元 in a bank slip) came out wrong when edited: a comma touching the digit before it made every later character be read one cell off, so the wrong digits were erased. Digits drawn anew were also blurred twice and could be almost invisible (a 1 in SimSun); they now match the darkness of the digits beside them. Han characters (肆仟玖佰玖拾玖元) no longer land on their neighbours when the fitted spacing differs from the print, and a deleted comma no longer stays behind under the next digit. In small or blurred print whose digits run together, the digits are told apart by their widths and OCR positions together, and thin strokes are measured at the level the print is read at, so a new digit no longer comes out oversized or as another digit (a 4 like a 1); an edit could also fail with an internal error there.
 
 ## 0.1.23
 

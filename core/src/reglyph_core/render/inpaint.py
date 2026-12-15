@@ -149,6 +149,7 @@ def _paper_specks(ink: np.ndarray, target: np.ndarray, line_h: float, busy: np.n
 
 PM_THICK = 0.2  # hole depth (distance to its edge, in line heights) beyond any pen stroke and halo
 PM_MAX_THICK_AREA = 0.05  # area that deep, in square line heights: stroke junctions only
+DARK_GROUND = "the background has dark areas that cannot be told apart from the text"
 PM_MAX_COST = 1.25  # RMS patch difference over the background's own patch-to-patch difference
 PM_MAX_STAT_DIFF = 0.4  # filled vs surrounding texture: relative difference of structure
 PATCH_SEARCH_RADII = (2, 4)  # retry a missing-source search once, farther from dense text
@@ -170,7 +171,7 @@ def patch_fill(img: np.ndarray, target: np.ndarray, busy: np.ndarray, line_h: fl
     if thick > PM_MAX_THICK_AREA:
         # pen strokes (plus the halo) are thin; a thick "ink" blob is the
         # background's own dark structure, which a fill would wipe out
-        raise ComplexBackground("the background has dark areas that cannot be told apart from the text")
+        raise ComplexBackground(DARK_GROUND)
 
     # Dense forms can leave no 9x9 patch centres in the closest two line
     # heights, even when clean paper is just beyond the neighbouring text.

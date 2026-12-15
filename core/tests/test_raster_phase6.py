@@ -534,21 +534,163 @@ def test_the_neighbouring_ocr_line_keeps_its_ink():
     assert (np.abs(g[0].astype(int) - g[1].astype(int)) > 25).sum() <= 0.05 * (g[0] < 128).sum()
 
 
+def _bitmap_amount():
+    """Ink runs of "￥2,269.43元" in a bitmap face: the 2 and the comma touch."""
+    ink = np.zeros((30, 240), np.uint8)
+    for a, b in [(10, 26), (32, 42), (56, 66), (68, 78), (80, 90), (92, 96), (104, 114), (116, 126), (128, 150)]:
+        ink[8:24, a:b] = 255
+    ink[20:27, 42:48] = 255  # the comma, starting where the 2 ends
+    cells = [(10, 26), (32, 42), (42, 48), (56, 66), (68, 78), (80, 90), (92, 96), (104, 114), (116, 126), (128, 150)]
+    return ink, [(float(a), 8.0, float(b), 24.0) for a, b in cells]
+
+
 def test_touching_comma_does_not_shift_later_characters():
-    """In a bitmap face "2," can be one ink run. The missing run is that one,
-    not the widest (the Han character at the end), so no character after it
-    is read a cell off."""
+    """The missing run is "2,", not the widest one (the Han character at the
+    end), so no character after the comma is read a cell off."""
     from reglyph_core.render.raster_edit import _token_boxes
 
-    ink = np.zeros((30, 240), np.uint8)
-    # ink runs of "￥2,269.43元": the 2 and the comma touch
-    runs = [(10, 26), (32, 48), (56, 66), (68, 78), (80, 90), (92, 96), (104, 114), (116, 126), (128, 150)]
-    for a, b in runs:
-        ink[8:24, a:b] = 255
-    ink[8:24, 40:42] = 0  # a thin waist where the 2 meets its comma
-    ink[8:24, 40:41] = 255
-    boxes = [(6, 8, 28, 24)] + [(30 + 12 * k, 8, 42 + 12 * k, 24) for k in range(8)] + [(125, 8, 152, 24)]
+    ink, boxes = _bitmap_amount()
+    assert ink.any(axis=0)[32:48].all()  # one run, or this tests nothing
     seg = _token_boxes(ink, boxes, "￥2,269.43元", [1, 3], (0, 30), 16.0)
     assert seg is not None and len(seg) == 10
-    assert seg[9][0] >= 126 and seg[9][1] >= 148  # the Han character stays whole
-    assert seg[3] == (56.0, 66.0) and seg[4] == (68.0, 78.0)
+    for k, b in enumerate(boxes):
+        assert abs(seg[k][0] - b[0]) <= 2 and abs(seg[k][1] - b[2]) <= 2, (k, seg[k], b)
+
+
+def test_a_removed_comma_is_not_kept_with_the_digit_it_touches():
+    from reglyph_core.render.raster_edit import _ownership, _touching_points
+
+    ink, boxes = _bitmap_amount()
+    erase, keep = _ownership(ink, *_touching_points(ink, boxes, "￥2,269.43元", {2}, (0, 30), 16.0))
+    assert (erase[20:27, 44:48] > 0).all() and not keep[20:27, 44:48].any()
+    assert (keep[8:24, 32:40] > 0).all()  # the 2 stays
+
+
+def _drawn_apart(text: str, new: str, p: RenderParams, pitch: float, x0: float = 60.0):
+    """``text`` printed at its own pitch, edited with a fit ``p`` of another pitch."""
+    from reglyph_core.render.raster_edit import LineGeometry, apply
+
+    img = np.full((120, int(x0 + pitch * len(text) + 80), 3), 255, np.uint8)
+    chars = []
+    for i, ch in enumerate(text):
+        img = composite(img, render(ch, p), p, (x0 + i * pitch, 70.0))
+        chars.append((ch, (x0 + i * pitch, 70 - p.size_px, x0 + i * pitch + p.size_px, 78.0), 0.99))
+    x1 = x0 + pitch * len(text)
+    quad = ((x0, 70 - p.size_px), (x1, 70 - p.size_px), (x1, 78), (x0, 78))
+    o, out = apply(img, LineGeometry(quad, tuple(chars)), text, new, p, (x0, 70.0), "align_left", span=True)
+    assert o.status == "ok", o
+    return img, out
+
+
+@pytest.mark.parametrize("changed", [(1, 11), (0, 1, 2, 11)])
+def test_han_replacements_land_in_their_cells_when_the_fit_drifts(changed):
+    """The print is wider spaced than the fit, so the fit is further off with
+    every character. (0, 1, 2, 11): the median offset alone looks small."""
+    old = "人民币贰仟贰佰陆拾玖元肆角叁分"
+    new = "".join("壹" if i in changed else c for i, c in enumerate(old))
+    p = RenderParams(FaceRef(str(FONTS / "SourceHanSansSC-Regular.otf")), 30, color=(0, 0, 0))
+    pitch = 33.0
+    _, out = _drawn_apart(old, new, p, pitch)
+    want = np.full_like(out, 255)
+    for i, ch in enumerate(new):
+        want = composite(want, render(ch, p), p, (60.0 + i * pitch, 70.0))
+    for i in range(len(new)):
+        x = slice(int(60 + i * pitch), int(60 + (i + 1) * pitch))
+        a, b = (cv2.cvtColor(v[30:90, x], cv2.COLOR_BGR2GRAY) < 128 for v in (out, want))
+        ca, cb = (np.nonzero(v)[1].mean() for v in (a, b))
+        assert abs(ca - cb) < 0.1 * pitch, (i, new[i], ca, cb)
+        assert abs(int(a.sum()) - int(b.sum())) < 0.25 * b.sum(), (i, new[i])
+
+
+def test_new_digits_are_as_dark_as_the_digits_beside_them():
+    """A bold print fitted with a thin face at screen resolution: the new
+    digits must not come out as a pale ghost."""
+    from reglyph_core.render.raster_edit import LineGeometry, apply
+
+    old, new = "226943", "226913"
+    heavy = RenderParams(FaceRef(str(FONTS / "SourceHanSansTC-Bold.otf")), 20, color=(20, 20, 20), blur_sigma=0.6)
+    thin = heavy.with_(face=FaceRef(str(FONTS / "SourceHanSansTC-Light.otf")))
+    r = render(old, heavy)
+    img = composite(np.full((70, 200, 3), 255, np.uint8), r, heavy, (40.0, 45.0))
+    ends = [*r.char_x[:len(old)], r.advance]
+    chars = tuple((c, (40 + ends[i], 28.0, 40 + ends[i + 1], 47.0), 0.99) for i, c in enumerate(old))
+    quad = ((40, 24), (40 + r.advance, 24), (40 + r.advance, 49), (40, 49))
+    o, out = apply(img, LineGeometry(quad, chars), old, new, thin, (40.0, 45.0), "align_left", span=True)
+    assert o.status == "ok"
+    ideal = composite(np.full_like(img, 255), render(new, heavy), heavy, (40.0, 45.0))
+    x = slice(int(40 + ends[4]), int(40 + ends[5]))
+    mass, want = (float((255 - cv2.cvtColor(v[:, x], cv2.COLOR_BGR2GRAY).astype(np.float32)).sum()) for v in (out, ideal))
+    assert 0.75 * want < mass < 1.35 * want, mass / want
+
+
+def _edit_amount(old: str, new: str, source: str, fit: str, size: int, blur: float, squeeze: float = 0.0):
+    """``old`` printed in one face and edited with another: (ideal, result,
+    cells), each cell the columns of one character."""
+    from reglyph_core.render.raster_edit import LineGeometry, apply
+
+    p = RenderParams(FaceRef(str(FONTS / source)), size, color=(20, 20, 20), blur_sigma=blur)
+
+    def draw(text):
+        x, cells = size * 2.0, []
+        img = np.full((size * 4, size * (len(old) + 6), 3), 250, np.uint8)
+        for ch in text:
+            r = render(ch, p)
+            img = composite(img, r, p, (x, size * 2.5))
+            cells.append((x, x + r.advance + squeeze * size))
+            x = cells[-1][1]
+        return img, cells
+
+    img, cells = draw(old)
+    ideal, _ = draw(new)
+    y0, y1 = size * 1.5, size * 2.8
+    chars = tuple((c, (a, y0, b, y1), 0.99) for c, (a, b) in zip(old, cells))
+    quad = ((cells[0][0], y0), (cells[-1][1], y0), (cells[-1][1], y1), (cells[0][0], y1))
+    q = p.with_(face=FaceRef(str(FONTS / fit)))
+    q = q.with_(h_scale=(cells[-1][1] - cells[0][0]) / render(old, q).advance)
+    o, out = apply(img, LineGeometry(quad, chars), old, new, q, (cells[0][0], size * 2.5), "align_left", span=True)
+    assert o.status == "ok", o
+    return ideal, out, cells
+
+
+@pytest.mark.parametrize("old,new,source,fit,size,blur,squeeze", [
+    # digits run together by blur, or set tight: one run holds most of the number
+    ("￥663,613.22元", "￥253,613.26元", "SourceHanSansSC-Regular.otf", "TW-Sung-98_1.ttf", 15, 0.8, 0.0),
+    ("￥282,561.63元", "￥192,661.23元", "SourceHanSansSC-Regular.otf", "SourceHanSansTC-Bold.otf", 32, 0.5, -0.08),
+    ("￥69,180.79元", "￥99,380.99元", "SourceHanSansSC-Regular.otf", "SourceHanSansSC-Regular.otf", 15, 0.8, -0.08),
+    # thin strokes that never reach half coverage
+    ("￥777,030.18元", "￥740,090.64元", "TW-Sung-98_1.ttf", "TW-Sung-98_1.ttf", 15, 0.8, 0.0),
+])
+def test_small_blurred_amounts_come_out_as_the_number_typed(old, new, source, fit, size, blur, squeeze):
+    ideal, out, cells = _edit_amount(old, new, source, fit, size, blur, squeeze)
+
+    def dark(v):
+        g = 250 - cv2.cvtColor(v, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        return cv2.GaussianBlur(np.clip(g, 0, None), (0, 0), 0.08 * size)
+
+    a, b = dark(out), dark(ideal)
+    for i, (x0, x1) in enumerate(cells):
+        x = slice(int(x0), int(np.ceil(x1)))
+        if new[i].isdigit():
+            assert np.abs(a[:, x] - b[:, x]).sum() < 0.5 * b[:, x].sum(), (i, new[i])
+    top = slice(0, int(1.45 * size))  # nothing drawn far above the line (a giant digit)
+    assert a[top].sum() <= b[top].sum() + 1
+
+
+def test_han_drift_ignores_box_noise_and_a_cell_gap():
+    from reglyph_core.render.raster_edit import _han_drift
+
+    text = "人民币贰仟贰佰陆拾玖元"
+    noise = [2, -2, 1, -1, 2, -2, 1, 0, -2, 2, -1]
+    offsets = [-30.0] * 3 + [25 - 2.5 * k for k in range(8)]  # the amount sits in its own cell
+    d = _han_drift(text, [a + b for a, b in zip(offsets, noise)])
+    for i in range(5, len(text)):
+        assert abs(d[i] - offsets[i]) < 2.5, (i, d[i], offsets[i])
+
+
+def test_a_donor_scaled_to_nothing_does_not_crash():
+    import base64
+
+    from reglyph_core.render.raster_edit import _donor_alpha
+
+    png = cv2.imencode(".png", np.full((40, 20), 255, np.uint8))[1].tobytes()
+    assert _donor_alpha({"png": base64.b64encode(png).decode(), "ink_h": 200}, 1.0)[0].size

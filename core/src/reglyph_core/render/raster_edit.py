@@ -614,6 +614,14 @@ def _clean_paper(crop: np.ndarray, ink: np.ndarray, line_region: np.ndarray) -> 
     return away.sum() >= 20 and float(_ink_gray(crop)[away].std()) <= COPY_PAPER_STD
 
 
+def _blotched(ink: np.ndarray, line_region: np.ndarray, lh: float) -> bool:
+    """Whether the line's ink has dark areas thicker than any pen stroke: the
+    background's own (the measure ``inpaint.patch_fill`` refuses a hole by)."""
+    clean = cv2.bitwise_and(cv2.bitwise_and(ink, cv2.bitwise_not(inpaint.rules(ink, lh))), line_region)
+    depth = cv2.distanceTransform((clean > 0).astype(np.uint8), cv2.DIST_L2, 3)
+    return float((depth > inpaint.PM_THICK * lh).sum()) / (lh * lh) > inpaint.PM_MAX_THICK_AREA
+
+
 def _main_run(mass: np.ndarray, lh: float) -> tuple[list[list[int]], list[int], int]:
     """Runs of inked rows (split at blank gaps wider than the space between a
     print head's dots), the ink in each, and which run is the glyph's body."""
@@ -635,6 +643,22 @@ def _body_height(on: np.ndarray, lh: float) -> int:
     """Height of a glyph's body in a mask: specks apart from it do not count."""
     runs, _w, main = _main_run(on.sum(axis=1), lh)
     return runs[main][1] - runs[main][0] + 1 if runs else 0
+
+
+def _solid(coverage: np.ndarray, level: float = 0.5) -> np.ndarray:
+    """Where a rendering has its strokes: above ``level``, or half its own peak
+    when that is less. The thin strokes of a Song face at screen size never
+    reach half coverage, and a fixed level measures a few specks instead of
+    the glyph."""
+    return coverage > min(level, 0.5 * max(float(coverage.max(initial=0.0)), 0.1))
+
+
+def _ink_level(bg_lum: float, threshold: float, color) -> float:
+    """The coverage at which a rendering in ``color`` crosses the gray level that
+    made the ink mask. Glyphs and renderings measured at different levels
+    differ by a pixel all round: a fifth of the size of small print."""
+    contrast = abs(bg_lum - float(np.mean(color)))
+    return float(np.clip(abs(bg_lum - threshold) / contrast, 0.2, 0.5)) if contrast >= 40 else 0.5
 
 
 def _drawn_height(coverage: np.ndarray) -> int:
@@ -758,6 +782,9 @@ WEIGHT_TOLERANCE = 0.2  # stroke width differences below this are left alone
 CALIBRATION_FAR = 5.0  # size corrections up to this factor when the line's glyphs agree
 CALIBRATION_SPREAD = 0.15  # ... agreeing: interquartile range within this share of the median
 WEIGHT_MIN_LINE_PX = 32  # shorter lines (150 dpi and below): strokes too few pixels wide to measure
+SPLIT_BOX_SPREAD = 0.3  # of the line height: touching glyphs told apart further than this from their OCR boxes are not trusted
+HAN_DRIFT = 0.12  # of the line height: Han characters fitted further than this from their boxes are moved onto them
+DIGIT_GAIN_MAX = 1.8  # a new digit is darkened at most this much to match the line's own
 HAN_RENDER_BLUR_MAX = 0.25  # extra blur hides fine strokes in rendered Han at scan resolution
 
 
@@ -790,7 +817,8 @@ def _donor_alpha(d: dict, ink_h: float) -> tuple[np.ndarray, int, int, int, int]
     a = a.astype(np.float32) / 255.0
     k = ink_h / max(1, d["ink_h"])
     if abs(k - 1) > 0.02:
-        a = cv2.resize(a, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
+        size = max(1, int(round(a.shape[1] * k))), max(1, int(round(a.shape[0] * k)))
+        a = cv2.resize(a, size, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
         a = np.clip(a, 0, 1)
     on = a > 0.3
     rows, cols = np.nonzero(on.any(axis=1))[0], np.nonzero(on.any(axis=0))[0]
@@ -899,31 +927,35 @@ def _fit_matches(ink, line_region, geo: LineGeometry, old_text: str, idx: list[i
         cols[max(0, int(b[0] - off[0])):min(W, int(np.ceil(b[2] - off[0])))] = True
     area = np.zeros((H, W), bool)
     area[ys.min():ys.max() + 1] = cols[None, :]
-    a, r = clean & area, (cov > 127) & area
+    a, r = clean & area, _solid(cov / 255.0 * area)
     union = (a | r).sum()
     return bool(union) and (a & r).sum() / union >= FIT_MATCH_IOU
 
 
 # Ink width of a character relative to a digit's: a comma or full stop is a
 # speck beside the digits, a Han character or full-width sign fills two cells.
-_NARROW = set(".,:;'`|!")
+_NARROW = set(".,:;'`|!，。．、：；")
 
 
 def _ink_weight_of(ch: str) -> float:
-    if ch in _NARROW or ch in "，。．、：；":
+    if ch in _NARROW:
         return 0.45
+    if ch in "1Iijl":
+        return 0.6
     if _kind(ch) == "han" or unicodedata.east_asian_width(ch) in "WF":
         return 1.8
     return 1.0
 
 
-def _split_touching(runs: list[list[int]], token: str, colsum: np.ndarray) -> list[list[int]] | None:
+def _split_touching(runs: list[list[int]], token: str, colsum: np.ndarray,
+                    mids: list[float], line_h: float) -> list[list[int]] | None:
     """More characters than ink runs: some glyphs touch (a comma against the
     digit before it in a bitmap face). Which runs hold several characters is
-    told by their widths against what each character should measure, not by
-    which run is widest (a Han character is wider than "2,"). Each such run is
-    then cut at its thinnest column near where the characters' widths put the
-    boundaries. None when that cannot be done."""
+    told by their widths against what each character should measure, and by the
+    OCR box centres (``mids``; up to half a character off), not by which run is
+    widest (a Han character is wider than "2,"). Each such run is then cut at its thinnest column near where the characters' widths put the
+    boundaries. None when that cannot be done, or when the result contradicts
+    the OCR boxes: the caller then goes by the fitted line."""
     n, m = len(token), len(runs)
     w = [_ink_weight_of(c) for c in token]
     widths = [float(b - a) for a, b in runs]
@@ -932,6 +964,8 @@ def _split_touching(runs: list[list[int]], token: str, colsum: np.ndarray) -> li
     for x in w:
         pre.append(pre[-1] + x)
     inf = float("inf")
+    # how far each character's box centre lies outside each run
+    away = [[max(a - x, x - b, 0.0) / unit for x in mids] for a, b in runs]
     # best[r][c]: least mismatch giving the first c characters to the first r runs
     best = [[inf] * (n + 1) for _ in range(m + 1)]
     back = [[0] * (n + 1) for _ in range(m + 1)]
@@ -941,7 +975,7 @@ def _split_touching(runs: list[list[int]], token: str, colsum: np.ndarray) -> li
             for c0 in range(r - 1, c):
                 if best[r - 1][c0] == inf:
                     continue
-                cost = best[r - 1][c0] + abs(widths[r - 1] / unit - (pre[c] - pre[c0]))
+                cost = best[r - 1][c0] + abs(widths[r - 1] / unit - (pre[c] - pre[c0])) + sum(away[r - 1][c0:c])
                 if cost < best[r][c]:
                     best[r][c], back[r][c] = cost, c0
     if best[m][n] == inf:
@@ -959,7 +993,8 @@ def _split_touching(runs: list[list[int]], token: str, colsum: np.ndarray) -> li
         total, cuts, lo = pre[c1] - pre[c0], [], a
         for c in range(c0 + 1, c1):
             want = a + (b - a) * (pre[c] - pre[c0]) / total
-            win = max(1, int(0.2 * (b - a)))
+            # searched within the two characters it parts, however long the run
+            win = max(1, int(0.4 * (b - a) / total * min(w[c - 1], w[c]) + 0.5))
             l, h = max(lo + 2, int(want) - win), min(b - 2, int(want) + win + 1)
             if h <= l:
                 return None
@@ -970,6 +1005,10 @@ def _split_touching(runs: list[list[int]], token: str, colsum: np.ndarray) -> li
         if any(y - x < 2 for x, y in zip(edges, edges[1:])):
             return None
         out.extend([x, y] for x, y in zip(edges, edges[1:]))
+    # boxes can all be off one way, not one character against the others
+    off = np.array([(a + b) / 2 - x for (a, b), x in zip(out, mids)])
+    if np.abs(off - np.median(off)).max() > SPLIT_BOX_SPREAD * line_h:
+        return None
     return out
 
 
@@ -1023,7 +1062,8 @@ def _token_boxes(ink: np.ndarray, boxes, text: str, changed: list[int], band: tu
                 k = int(np.argmin([runs[m + 1][0] - runs[m][1] for m in range(len(runs) - 1)]))
                 runs[k:k + 2] = [[runs[k][0], runs[k + 1][1]]]
             if runs and len(runs) < n:  # glyphs touching: split the runs that hold several characters
-                runs = _split_touching(runs, text[i:j], colsum)
+                runs = _split_touching(runs, text[i:j], colsum,
+                                       [(b[0] + b[2]) / 2 for b in boxes[i:j]], line_h)
                 if runs is None:
                     return None
             if len(runs) != n:
@@ -1031,6 +1071,37 @@ def _token_boxes(ink: np.ndarray, boxes, text: str, changed: list[int], band: tu
             for k, (a, b) in enumerate(runs):
                 out[i + k] = (float(a), float(b))
         i = j
+    return out
+
+
+def _touching_points(ink: np.ndarray, boxes, text: str, changed: set[int], band: tuple[int, int], line_h: float):
+    """Arguments for ``_ownership`` after ``ink``. A comma or point that goes
+    away may touch a digit that stays: as one piece of ink it would be kept
+    with the digit, so their columns are read from the ink."""
+    points = [i for i in changed if text[i] in _NARROW]
+    exact: dict[int, tuple[float, float]] = {}
+    if points:
+        seg = _token_boxes(ink, boxes, text, points, band, line_h) or {}
+        near = {i for k in points for i in (k - 1, k, k + 1)}
+        mid = lambda b: (b[0] + b[2]) / 2  # noqa: E731
+        if all(abs((seg[k][0] + seg[k][1]) / 2 - mid(boxes[k])) < 0.35 * line_h for k in points if k in seg):
+            exact = {i: v for i, v in seg.items() if i in near and _kind(text[i]) != "han"}
+    boxes = [(exact[i][0], b[1], exact[i][1], b[3]) if i in exact else b for i, b in enumerate(boxes)]
+    return boxes, text, changed, band, line_h, exact
+
+
+def _han_drift(text: str, offsets: list[float]) -> dict[int, float]:
+    """How far each Han character's box is from its fitted place, read with its
+    neighbours: one box is a few pixels off either way, the drift of a fit is
+    steady along the line. Medians, so that a jump (the blank before the next
+    table cell) among the neighbours does not count."""
+    han = [i for i, c in enumerate(text) if _kind(c) == "han"]
+    out = {}
+    for i in han:
+        near = sorted(han, key=lambda k: (abs(k - i), k))[:5]
+        slopes = [(offsets[b] - offsets[a]) / (b - a) for a in near for b in near if a < b]
+        slope = float(np.median(slopes)) if slopes else 0.0
+        out[i] = float(np.median([offsets[k] + slope * (i - k) for k in near]))
     return out
 
 
@@ -1173,6 +1244,7 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         b = boxes[i]
         slot_ink[band[0]:band[1], max(0, int(b[0])):min(W, int(np.ceil(b[2])))] = True
     slot_ink &= ink > 0
+    level = _ink_level(bg_lum, ink_threshold, p.color)
     color_t, blur = p.color, p.blur_sigma
     if slot_ink.sum() >= 20:
         g = gray[slot_ink].astype(np.float32)
@@ -1198,7 +1270,7 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         rr, cc = np.nonzero(sub.any(axis=1))[0], np.nonzero(sub.any(axis=0))[0]
         if len(rr):
             kind_h.setdefault(k, []).append(float(rr[-1] - rr[0] + 1))
-        g = render(ch, p).coverage > 0.5
+        g = _solid(render(ch, p).coverage, level)
         gr, gc = np.nonzero(g.any(axis=1))[0], np.nonzero(g.any(axis=0))[0]
         if not (len(rr) and len(cc) and len(gr) and len(gc)):
             continue
@@ -1244,14 +1316,40 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         if (abs(ratio[0] - 1.0) > WEIGHT_TOLERANCE
                 or abs(ratio[1] - 1.0) > WEIGHT_TOLERANCE / 2):
             weights[kind] = ratio
+    gains: list[float] = []
+
+    def digit_gain() -> float:
+        """How much darker the line's own digits are than the same digits drawn
+        the way a new one is: at screen resolution a thin outline face comes
+        out paler than the bitmap print beside it. Small differences are left."""
+        if not gains:
+            contrast = abs(bg_lum - float(np.mean(p.color)))
+            found = []
+            for k, (a_, b_) in seg.items():
+                if not old_text[k].isdigit() or contrast < 40:
+                    continue
+                own = cv2.dilate(ink[band[0]:band[1], int(a_):int(math.ceil(b_))], np.ones((3, 3), np.uint8)) > 0
+                cell = gray[band[0]:band[1], int(a_):int(math.ceil(b_))].astype(np.float32)
+                mass = float((np.clip(abs(bg_lum - cell) / contrast, 0, 1) * own).sum())
+                cov = render(old_text[k], calibrated(old_text[k])).coverage
+                if weights.get("digit") is not None:
+                    cov = _match_weight(cov, *weights["digit"])
+                drawn_mass = float(cov.sum())
+                if mass > 0 and drawn_mass > 0:
+                    found.append(mass / drawn_mass)
+            g = float(np.clip(np.median(found), 1.0, DIGIT_GAIN_MAX)) if len(found) >= 3 else 1.0
+            gains.append(g if g > 1.1 else 1.0)
+        return gains[0]
+
     out = cleaned
     banked = 0
+
     def ink_bottom(r) -> float:  # ink bottom of a rendering, relative to its baseline
-        rows = np.nonzero((r.coverage > 0.5).any(axis=1))[0]
+        rows = np.nonzero(_solid(r.coverage, level).any(axis=1))[0]
         return (rows[-1] + 1 if len(rows) else r.coverage.shape[0]) - r.origin[1]
 
     def ink_cx(r) -> float:  # ink centre of a rendering, relative to its pen origin
-        cols = np.nonzero((r.coverage > 0.5).any(axis=0))[0]
+        cols = np.nonzero(_solid(r.coverage, level).any(axis=0))[0]
         return ((cols[0] + cols[-1] + 1) / 2 if len(cols) else r.coverage.shape[1] / 2) - r.origin[0]
 
     bottoms = {}  # the lowest ink row of each digit the ink told apart
@@ -1387,11 +1485,14 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         weight = weights.get(_kind(old_text[i]))
         if weight is not None:
             # thin or light print: the new glyph takes the line's stroke width and density
-            cov = _match_weight(r.coverage, *weight)
-            if q.blur_sigma > 0.05:
-                cov = cv2.GaussianBlur(cov, (0, 0), q.blur_sigma)
+            # (the rendering already carries the print's blur: a second one
+            # washes out thin strokes at screen resolution)
+            r = replace(r, coverage=_match_weight(r.coverage, *weight))
+        if _kind(ch) == "digit":
+            r = replace(r, coverage=np.clip(r.coverage * digit_gain(), 0, 1))
+        if weight is not None:
             ax, ay = int(round(at - r.origin[0])), int(round(base_y - r.origin[1]))
-            out = inkpen.draw_alpha(out, cov, ax, ay, p.color)
+            out = inkpen.draw_alpha(out, r.coverage, ax, ay, p.color)
             continue
         out = inkpen.draw(out, r, q, (at, base_y))
     result = pixels.copy()
@@ -1540,6 +1641,10 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
                            ink_threshold, ink_inverted, donors, ignore_stamp)
         if res is not None:
             return res
+        if _blotched(ink, line_region, line_h) and not _clean_paper(crop, ink, line_region):
+            # the characters could not be told apart because the ink is not all
+            # theirs: redrawing by the fitted line would only smear the ground
+            return RasterOutcome("complex_background", inpaint.DARK_GROUND), None
     pl = place(old_text, new_text, p, o, mode, max(0.0, free_left), max(0.0, free_right))
     if pl.overflow_px > 0.5 and not allow_overflow:
         return RasterOutcome("overflow", f"the new text needs {pl.overflow_px:.0f} px more than the free space",
@@ -1576,13 +1681,18 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
             med = float(np.median(d))
             if abs(med) > 0.25 * line_h:
                 shift = med
-                # Han characters fill their cells, so their boxes are exact; a
-                # fit whose pitch differs from the print drifts along the line
-                # (two table cells read as one line), and one shift for all of
-                # them leaves the far ones on their neighbours
-                if (len(old_text) == len(new_text) and redraw_old == redraw_new
-                        and all(_kind(old_text[i]) == "han" and _kind(new_text[i]) == "han" for i in redraw_old)):
-                    shifts = dict(zip(sorted(redraw_old), d))
+            # A fit whose pitch differs from the print (two table cells read as
+            # one line) drifts along it: no single shift suits every character,
+            # and the median can even be small. Han characters fill their cells,
+            # so the boxes around each one say where it goes.
+            if (all(_kind(old_text[i]) == "han" for i in redraw_old)
+                    and all(_kind(new_text[j]) == "han" for j in redraw_new)):
+                local = _han_drift(old_text, [
+                    (b[0] + b[2]) / 2 - x0 - (o[0] + sum(_cell(old_text, old, i)) / 2
+                                              * math.cos(math.radians(p.rotation_deg)))
+                    for i, (_, b, _) in enumerate(geo.chars)])
+                if max(abs(local[i]) for i in redraw_old) > HAN_DRIFT * line_h:
+                    shifts = {i: local[i] for i in redraw_old}
     # the area to erase: the redrawn characters' cells across the line's height
     region = np.zeros(crop.shape[:2], np.uint8)
     if span:
@@ -1608,7 +1718,7 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
         ys_ = np.nonzero(line_region.any(axis=1))[0]
         band = (int(ys_.min()), int(ys_.max()) + 1) if len(ys_) else (0, crop.shape[0])
         boxes_ = [tuple(v - (off[k % 2]) for k, v in enumerate(b)) for _, b, _ in geo.chars]
-        own, keep = _ownership(ink, boxes_, old_text, redraw_old, band, line_h)
+        own, keep = _ownership(ink, *_touching_points(ink, boxes_, old_text, redraw_old, band, line_h))
         # a changed glyph wider than its fitted cell is erased whole
         region = cv2.bitwise_or(region, own)
         # ... nor their soft edges, which the ink mask leaves out
@@ -1680,8 +1790,8 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
         if ch.isspace() or i not in redraw_new:
             continue
         cx, cy = _pen(start, new.char_x[i], q2.rotation_deg)
-        if i in shifts:
-            cx += shifts[i] - shift
+        if shifts:
+            cx += shifts[min(shifts, key=lambda k_: abs(k_ - i))] - shift
         if ch in bank and abs(q2.h_scale - p.h_scale) < 1e-6 and abs(q2.size_px - p.size_px) < 1e-6:
             alpha, dx, dy = bank[ch]
             ax, ay = int(round(cx + dx)), int(round(cy + dy))
@@ -1699,7 +1809,7 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
         draw_params = qd.with_(blur_sigma=min(qd.blur_sigma, HAN_RENDER_BLUR_MAX)) if han else qd
         r = render(ch, draw_params)
         if currency_alignment is not None and currency_alignment[0] == i:
-            cols = np.nonzero((r.coverage > 0.5).any(axis=0))[0]
+            cols = np.nonzero(_solid(r.coverage).any(axis=0))[0]
             if len(cols):
                 # ASCII yen and fullwidth yen have different font advances.
                 # Keep the replacement centred on the source symbol so the
@@ -1708,7 +1818,7 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
         if donors and ch in donors:
             # the page's own glyph (another line), in the place and at the
             # ink height the fitted rendering gives this character
-            on = r.coverage > 0.5
+            on = _solid(r.coverage)
             rows, cols = np.nonzero(on.any(axis=1))[0], np.nonzero(on.any(axis=0))[0]
             if len(rows) and len(cols) and donors[ch]["ink_h"] >= DONOR_MIN_SCALE * (rows[-1] - rows[0] + 1):
                 alpha, l_, t_, r_, b_ = _donor_alpha(donors[ch], float(rows[-1] - rows[0] + 1))
