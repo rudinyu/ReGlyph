@@ -181,6 +181,17 @@ def _raster_step(raster: dict, old_text: str, new_text: str, layout: str) -> str
     return json.dumps([pixels, old_text, new_text, layout], sort_keys=True, ensure_ascii=False, default=str)
 
 
+def _xref(rec: EditRecord) -> int:
+    """The picture of a native page a raster edit changes (its image object), or
+    0 for the image of a scan or an image document."""
+    return int((rec.raster or {}).get("xref", 0) or 0)
+
+
+def _chain_seed(source_sha256: str, pno: int, xref: int = 0) -> str:
+    tag = f"{source_sha256}|{pno}" if not xref else f"{source_sha256}|{pno}|{xref}"
+    return hashlib.sha1(tag.encode()).hexdigest()
+
+
 def _changed_words(old: str, new: str) -> tuple[int, int, int] | None:
     """Where two versions of a line differ, widened to whole words (runs of
     non-space characters): (start, end in ``old``, end in ``new``), or None
@@ -248,7 +259,10 @@ class EditSession:
         self.doc = pymupdf.open(str(self.source))
         self.is_image = not self.doc.is_pdf  # PNG/JPEG/...: the page is the image
         self.font_index = font_index
-        self._images: dict[int, object] = {}  # page -> raster.PageImage (loaded on first raster use)
+        # page -> raster.PageImage of a scan (loaded on first raster use);
+        # (page, xref) -> one picture of a native page
+        self._images: dict = {}
+        self._picture_pages: dict[int, list[int]] = {}  # image object -> the pages that draw it
         self.fits: dict[tuple, tuple] = {}  # line key -> (RenderParams, origin px, residual)
         self.raster_cache = RasterCache()
         self.editor = PdfEditor(self.doc, self._fallbacks(self.doc))
@@ -315,21 +329,44 @@ class EditSession:
 
     # ------------------------------------------------------------ raster pages (phase 6)
 
-    def page_image(self, pno: int, doc=None, cache=None):
+    def page_image(self, pno: int, doc=None, cache=None, xref: int = 0):
+        """The image behind a page (a scan, or an image document's own image);
+        with ``xref``, that picture of a native page."""
         from ..document import raster
 
         doc = doc or self.doc
         cache = self._images if cache is None else cache
-        if pno not in cache:
+        key = (pno, xref) if xref else pno
+        if key not in cache:
             try:
-                cache[pno] = raster.load(doc, pno, str(self.source) if self.is_image else None)
+                cache[key] = raster.load(doc, pno, str(self.source) if self.is_image else None, xref)
             except raster.RasterError as e:
                 raise SessionError("unsupported", str(e)) from e
-        return cache[pno]
+        return cache[key]
 
-    def user_to_px(self, pno: int, pts):
-        """PDF user space points -> image pixels of the page's image."""
-        im = self.page_image(pno)
+    def picture_at(self, pno: int, quad_user) -> int:
+        """The image object of the picture under a line of a native page (user
+        space corners), checked for editing in place; SessionError says why not."""
+        from ..document import raster
+
+        with self._open():
+            pts = [self._to_mu(pno, x, y) for x, y in quad_user]
+            try:
+                xref = raster.find_picture(self.doc, pno, pts, self._picture_pages)
+            except raster.RasterError as e:
+                raise SessionError("unsupported", str(e)) from e
+            # text the page draws over the picture is the page's own, not its pixels
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            line = pymupdf.Rect(min(xs), min(ys), max(xs), max(ys))
+            if any(g.painted and line.contains(pymupdf.Point((g.bbox[0] + g.bbox[2]) / 2, (g.bbox[1] + g.bbox[3]) / 2))
+                   for g in self.editor.page_model(pno).glyphs):
+                raise SessionError("unsupported", "the text there is the page's own text, drawn over the picture")
+            self.page_image(pno, xref=xref)  # loads it, or says why it cannot be
+        return xref
+
+    def user_to_px(self, pno: int, pts, xref: int = 0):
+        """PDF user space points -> pixels of the page's image (or of that picture)."""
+        im = self.page_image(pno, xref=xref)
         tm = self.doc[pno].transformation_matrix
         out = []
         for x, y in pts:
@@ -337,23 +374,24 @@ class EditSession:
             out.append((q.x, q.y))
         return out
 
-    def px_rect_to_user(self, pno: int, bbox) -> tuple[float, float, float, float]:
-        im = self.page_image(pno)
+    def px_rect_to_user(self, pno: int, bbox, xref: int = 0) -> tuple[float, float, float, float]:
+        im = self.page_image(pno, xref=xref)
         inv = ~pymupdf.Matrix(self.doc[pno].transformation_matrix)
         x0, y0, x1, y1 = bbox
         pts = [pymupdf.Point(x, y) * im.to_page * inv for x, y in ((x0, y0), (x1, y0), (x0, y1), (x1, y1))]
         return (round(min(q.x for q in pts), 3), round(min(q.y for q in pts), 3),
                 round(max(q.x for q in pts), 3), round(max(q.y for q in pts), 3))
 
-    def raster_geometry(self, pno: int, quad_user, chars_user) -> dict:
-        """Line geometry in image pixels, as stored in raster edit records."""
-        quad = [list(p) for p in self.user_to_px(pno, quad_user)]
+    def raster_geometry(self, pno: int, quad_user, chars_user, xref: int = 0) -> dict:
+        """Line geometry in image pixels, as stored in raster edit records; for a
+        picture of a native page the record names its image object (``xref``)."""
+        quad = [list(p) for p in self.user_to_px(pno, quad_user, xref)]
         chars = []
         for ch, q, conf in chars_user:
-            pts = self.user_to_px(pno, q)
+            pts = self.user_to_px(pno, q, xref)
             xs, ys = [p[0] for p in pts], [p[1] for p in pts]
             chars.append([ch, [min(xs), min(ys), max(xs), max(ys)], conf])
-        return {"quad": quad, "chars": chars}
+        return {"quad": quad, "chars": chars, "xref": xref} if xref else {"quad": quad, "chars": chars}
 
     def _raster_apply(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str,
                       allow_overflow: bool, dry_run: bool = False):
@@ -364,7 +402,8 @@ class EditSession:
         return apply(im.pixels, geo, old_text, new_text, params_from_dict(rec_raster["params"]),
                      tuple(rec_raster["origin"]), layout, allow_overflow, rec_raster.get("bank", True), dry_run,
                      rec_raster.get("span", False),  # edits recorded before span editing replay as before
-                     donors=rec_raster.get("donors"), ignore_stamp=rec_raster.get("ignore_stamp", False))
+                     donors=rec_raster.get("donors"), ignore_stamp=rec_raster.get("ignore_stamp", False),
+                     inverted=rec_raster.get("inverted", False))
 
     def raster_preview(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str,
                        allow_overflow: bool, out_dir: Path, cancelled=None, draft: bool = False) -> dict:
@@ -375,8 +414,9 @@ class EditSession:
         from ..render import interrupt
 
         rec_raster = _plain(rec_raster)
+        xref = rec_raster.get("xref", 0)
         with self._open(), interrupt.scope(cancelled, draft):
-            im = self.page_image(pno)
+            im = self.page_image(pno, xref=xref)
             o, pix = self._raster_apply(im, rec_raster, old_text, new_text, layout, allow_overflow)
             res = {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1),
                    "banked": o.banked}
@@ -390,14 +430,14 @@ class EditSession:
             out_dir.mkdir(parents=True, exist_ok=True)
             f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
             cv2.imwrite(str(f), pix[y0:y1, x0:x1])
-            res.update(file=str(f), rect=self.px_rect_to_user(pno, o.bbox), w=x1 - x0, h=y1 - y0)
+            res.update(file=str(f), rect=self.px_rect_to_user(pno, o.bbox, xref), w=x1 - x0, h=y1 - y0)
             return res
 
     def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str,
                       allow_overflow: bool) -> tuple[dict, ApplyReport]:
         rec_raster = _plain(rec_raster)
         with self._open():
-            im = self.page_image(pno)
+            im = self.page_image(pno, xref=rec_raster.get("xref", 0))
             done = self.raster_cache.get(self._next_key(pno, rec_raster, old_text, new_text, layout))
             overflow = 0.0
             if done is None or done[1] != "ok":
@@ -542,10 +582,12 @@ class EditSession:
 
     def _next_key(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str) -> str:
         """Cache key of the page after one more raster edit on top of the
-        current enabled ones (what a commit of this edit would replay)."""
-        recs = [r for r in self.records if r.page == pno and r.enabled and r.engine == "raster"]
-        prev = self._chain(pno, recs)
-        h = prev[-1] if prev else hashlib.sha1(f"{self.source_sha256}|{pno}".encode()).hexdigest()
+        current enabled ones of the same image (what a commit of this edit would replay)."""
+        xref = rec_raster.get("xref", 0)
+        recs = [r for r in self.records if r.page == pno and r.enabled and r.engine == "raster"
+                and _xref(r) == xref]
+        prev = self._chain(pno, recs, xref)
+        h = prev[-1] if prev else _chain_seed(self.source_sha256, pno, xref)
         return hashlib.sha1((h + _raster_step(_plain(rec_raster), old_text, new_text, layout)).encode()).hexdigest()
 
     def _prefix(self) -> str:
@@ -1100,14 +1142,27 @@ class EditSession:
         for pno in sorted(pages):
             if not self.is_image:
                 editor.restore_page(pno)
-            has_raster = any(r.page == pno and r.engine == "raster" for r in self.records)
-            im = None
-            if has_raster or pno in images:
-                im = self.page_image(pno, editor.doc, images)
+            # the page's images with raster edits (enabled or not) or already
+            # loaded: 0 for a scan's image, an image object for a picture
+            edited = {_xref(r) for r in self.records if r.page == pno and r.engine == "raster"}
+            loaded = {0 if k == pno else k[1] for k in images if k == pno or (isinstance(k, tuple) and k[0] == pno)}
+            ims = {}
+            for xref in sorted(edited | loaded):
+                recs = [r for r in self.records if r.page == pno and r.enabled and r.engine == "raster"
+                        and _xref(r) == xref]
+                try:
+                    im = self.page_image(pno, editor.doc, images, xref)
+                except SessionError:
+                    if not xref:
+                        raise
+                    # a picture that can no longer be edited in place (a project
+                    # opened on a file it was not made for): its edits are not applied
+                    statuses.update({r.id: EditStatus.CONFLICT.value for r in recs})
+                    continue
                 raster.restore(editor.doc, pno, im)
-            raster_recs = [r for r in self.records if r.page == pno and r.enabled and r.engine == "raster"]
-            if raster_recs:
-                statuses.update(self._replay_raster(pno, im, raster_recs))
+                ims[xref] = im
+                if recs:
+                    statuses.update(self._replay_raster(pno, im, recs, xref))
             for r in self.records:
                 if r.page != pno:
                     continue
@@ -1134,8 +1189,10 @@ class EditSession:
                             self.areas[r.id] = tuple(o.rect_mu)
                         else:
                             self.areas.pop(r.id, None)
-            if im is not None and has_raster and not self.is_image:
-                raster.write_back(editor.doc, pno, im)
+            if not self.is_image:
+                for xref, im in ims.items():
+                    if xref in edited:
+                        raster.write_back(editor.doc, pno, im)
             statuses.update(self._apply_send_behind(editor, pno))
         return statuses
 
@@ -1159,22 +1216,22 @@ class EditSession:
                     self.areas.pop(r.id, None)
         return statuses
 
-    def _chain(self, pno: int, recs) -> list[str]:
-        """Cache keys of the page image after each raster edit in ``recs``: a
-        hash of the page and every edit up to it (content, not ids), so equal
-        chains of edits share results whatever path led to them."""
-        h = hashlib.sha1(f"{self.source_sha256}|{pno}".encode()).hexdigest()
+    def _chain(self, pno: int, recs, xref: int = 0) -> list[str]:
+        """Cache keys of the page image (or picture ``xref``) after each raster
+        edit in ``recs``: a hash of the image and every edit up to it (content,
+        not ids), so equal chains of edits share results whatever path led to them."""
+        h = _chain_seed(self.source_sha256, pno, xref)
         keys = []
         for r in recs:
             h = hashlib.sha1((h + _raster_step(r.raster, r.old_text, r.new_text, r.layout)).encode()).hexdigest()
             keys.append(h)
         return keys
 
-    def _replay_raster(self, pno: int, im, recs) -> dict[str, str]:
-        """Apply the page's enabled raster edits in order, starting from the
-        longest prefix already computed (the result never depends on it:
-        the same chain always gives the same pixels)."""
-        keys = self._chain(pno, recs)
+    def _replay_raster(self, pno: int, im, recs, xref: int = 0) -> dict[str, str]:
+        """Apply the enabled raster edits of one image of the page in order,
+        starting from the longest prefix already computed (the result never
+        depends on it: the same chain always gives the same pixels)."""
+        keys = self._chain(pno, recs, xref)
         start = 0
         for i in range(len(keys) - 1, -1, -1):
             hit = self.raster_cache.get(keys[i])
@@ -1309,7 +1366,7 @@ class EditSession:
         bands, texts = [], []
         for r in applied:
             if r.engine == "raster" and r.raster:
-                to_page = self.page_image(r.page).to_page
+                to_page = self.page_image(r.page, xref=_xref(r)).to_page
                 pts = [pymupdf.Point(*pt) * to_page for pt in r.raster["quad"]]
                 bands.append(Band(r.page, min(p.x for p in pts), min(p.y for p in pts),
                                   max(p.x for p in pts), max(p.y for p in pts)))

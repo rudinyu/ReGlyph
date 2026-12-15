@@ -73,6 +73,22 @@ def _own_line(ink: np.ndarray, chars: list[tuple[str, tuple[float, float, float,
     return np.where(keep[labels], ink, 0).astype(np.uint8)
 
 
+def light_text(img: np.ndarray) -> bool:
+    """Whether the text in a line's crop is lighter than what is around it (a
+    white or coloured logo on a dark band), judged as ``measure`` judges it:
+    the text is the smaller of the two classes Otsu splits the crop into."""
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    if gray.size == 0:
+        return False
+    _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    if (ink > 0).mean() > 0.5:
+        ink = 255 - ink
+    fg = ink > 0
+    if not fg.any() or fg.all():
+        return False
+    return float(gray[fg].mean()) > float(gray[~fg].mean())
+
+
 def measure(img: np.ndarray, chars: list[tuple[str, tuple[float, float, float, float]]]) -> Measured:
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
     _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)

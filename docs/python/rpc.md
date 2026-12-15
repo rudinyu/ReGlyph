@@ -783,6 +783,18 @@ OCR 一行文字。
 
 欄位：`doc_id`、`page`、`line`、`text`、`layout`、`allow_overflow`、`fonts`、`ignore_stamp`、`font`
 
+### `class RasterCheckParams(Model)`
+
+影像行檢查的參數：文件、頁與 OCR 行。
+
+欄位：`doc_id`、`page`、`line`
+
+### `class RasterCheck(Model)`
+
+影像行能否修改：`editable`，不行時 `reason` 是核心的原文（與 `raster.preview` 失敗時相同）。
+
+欄位：`editable`、`reason`
+
 ### `class RasterPreviewParams(RasterEditParams)`
 
 影像預覽參數（可要求草稿品質）。
@@ -1444,12 +1456,12 @@ def _clip_to_user(self, d: _Doc, page: int, clip) -> list[float]
 #### `Server._raster_fit`
 
 ```python
-def _raster_fit(self, d: _Doc, page: int, line: P.OcrLine, fonts: list[str], ctx: RequestContext, chosen: str='')
+def _raster_fit(self, d: _Doc, page: int, line: P.OcrLine, fonts: list[str], ctx: RequestContext, chosen: str='', need: bool=False)
 ```
 
-在頁面影像原始解析度上擬合一行文字：找候選字型（含中文常用字體）、修剪非文字部分、對齊字框、重排名並快取結果；非影像頁回 None。
+在一行所在影像的原始解析度上擬合：頁面影像（影像文件與掃描頁），或原生頁上那一行底下的圖片（例如列印網頁中的 logo，`EditSession.picture_at`）。找候選字型（含中文常用字體）、修剪非文字部分、對齊字框、重排名並快取結果；字比周圍淺（深色底上的淺色字）時在負片上擬合，紀錄記下 `inverted`。沒有可改的影像時回 None；`need` 時，不能就地修改的圖片以 UNSUPPORTED 拒絕並說明原因。
 
-呼叫：`self._session`、`self.rpc_fonts_match`、`protocol.FontMatchParams`、`substitute.usual_faces`、`protocol.RpcFailure`、`match.trim_to_text`、`match.CharBox`、`match._snap_to_gaps`、`match._binarize`、`inverse.rerank`、`raster_edit.params_to_dict`
+呼叫：`self._session`、`self._image_page`、`self.rpc_fonts_match`、`protocol.FontMatchParams`、`substitute.usual_faces`、`protocol.RpcFailure`、`_light_line`、`match.trim_to_text`、`match.CharBox`、`match._snap_to_gaps`、`match._binarize`、`inverse.rerank`、`raster_edit.params_to_dict`
 
 #### `Server.rpc_render_fit`
 
@@ -1477,7 +1489,7 @@ def _fit_result(self, out, rect, rep, ranked, bp, residual, scale, t) -> P.Rende
 def _with_donors(self, d: _Doc, s: EditSession, page: int, line: P.OcrLine, text: str, base: dict, ctx: RequestContext) -> dict
 ```
 
-為本行缺少的字元，從同頁其他行（原始像素＋OCR）剪出可借用的字形，必要時先做整頁 OCR。
+為本行缺少的字元，從同頁其他行（原始像素＋OCR）剪出可借用的字形，必要時先做整頁 OCR；原生頁上的圖片只用落在同一張圖片裡的行，負片擬合的行從負片剪。
 
 呼叫：`models.find_models`、`self._ocr_cache_path`、`self._ocr_page_to`、`raster_edit.donor_glyphs`
 
@@ -1487,9 +1499,19 @@ def _with_donors(self, d: _Doc, s: EditSession, page: int, line: P.OcrLine, text
 def _raster_args(self, p, ctx)
 ```
 
-影像編輯共用的參數檢查與擬合；無影像文字則回 UNSUPPORTED。
+影像編輯共用的參數檢查與擬合；沒有圖片時回 UNSUPPORTED（「this page has no image text to edit」），圖片不能就地修改時也回 UNSUPPORTED 並說明原因。
 
 呼叫：`self._doc`、`protocol.RpcFailure`、`self._raster_fit`
+
+#### `Server.rpc_raster_check`
+
+```python
+def rpc_raster_check(self, p: P.RasterCheckParams, ctx: RequestContext)
+```
+
+`raster.check`：一行所在的影像能否修改，判斷方式與 `_raster_fit` 擬合前相同（很快：不比對字型），讓彈出視窗一開始就說明原因，不提供永遠套用不了的修改。
+
+呼叫：`self._doc`、`protocol.RpcFailure`、`protocol.RasterCheck`、`self._session`、`self._image_page`
 
 #### `Server.rpc_raster_preview`
 
@@ -1706,6 +1728,18 @@ def _failure(e: SessionError) -> RpcFailure
 把 `SessionError` 轉成對應的 RPC 錯誤。
 
 呼叫：`protocol.RpcFailure`
+
+### `NO_IMAGE_TEXT`、`PICTURE_REFUSED`
+
+影像行不能修改的原因（介面在 `ui/src/edit/rasterErrors.ts` 翻譯）：`NO_IMAGE_TEXT`（沒有可改的影像）與 `PICTURE_REFUSED`（後接圖片不能就地修改的原因）。
+
+### `_light_line`
+
+```python
+def _light_line(pixels, quad, light_text) -> bool
+```
+
+一行（影像像素中的四角）的字是否比周圍淺。
 
 ### `_history`
 

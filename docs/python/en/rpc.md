@@ -783,6 +783,18 @@ Image text replacement parameters (ignore seal, chosen font, …).
 
 Fields: `doc_id`, `page`, `line`, `text`, `layout`, `allow_overflow`, `fonts`, `ignore_stamp`, `font`
 
+### `class RasterCheckParams(Model)`
+
+Parameters of an image line check: document, page and OCR line.
+
+Fields: `doc_id`, `page`, `line`
+
+### `class RasterCheck(Model)`
+
+Whether an image line can be edited: `editable`, and when not, `reason` in the core's words (the same as a failing `raster.preview`).
+
+Fields: `editable`, `reason`
+
 ### `class RasterPreviewParams(RasterEditParams)`
 
 Image preview parameters (draft quality may be requested).
@@ -1444,12 +1456,12 @@ Convert the crop box back to PDF user coordinates.
 #### `Server._raster_fit`
 
 ```python
-def _raster_fit(self, d: _Doc, page: int, line: P.OcrLine, fonts: list[str], ctx: RequestContext, chosen: str='')
+def _raster_fit(self, d: _Doc, page: int, line: P.OcrLine, fonts: list[str], ctx: RequestContext, chosen: str='', need: bool=False)
 ```
 
-Fit a line at the page image's native resolution: candidate fonts (plus usual Chinese faces), trim non-text, snap character boxes, re-rank and cache; None for pages without an image.
+Fit a line at the own resolution of the image it is in: the page image (image documents and scans), or the picture under it on a native page (a logo in a printed web page, `EditSession.picture_at`). Candidate fonts (plus usual Chinese faces), trim non-text, snap character boxes, re-rank and cache; text lighter than what is around it (light text on a dark ground) is fitted on the negative, and the record says `inverted`. None when there is no image to edit; with `need`, a picture that cannot be edited in place is refused with UNSUPPORTED and the reason.
 
-Calls: `self._session`, `self.rpc_fonts_match`, `protocol.FontMatchParams`, `substitute.usual_faces`, `protocol.RpcFailure`, `match.trim_to_text`, `match.CharBox`, `match._snap_to_gaps`, `match._binarize`, `inverse.rerank`, `raster_edit.params_to_dict`
+Calls: `self._session`, `self._image_page`, `self.rpc_fonts_match`, `protocol.FontMatchParams`, `substitute.usual_faces`, `protocol.RpcFailure`, `_light_line`, `match.trim_to_text`, `match.CharBox`, `match._snap_to_gaps`, `match._binarize`, `inverse.rerank`, `raster_edit.params_to_dict`
 
 #### `Server.rpc_render_fit`
 
@@ -1477,7 +1489,7 @@ Calls: `protocol.RenderFitResult`, `protocol.RankedFont`
 def _with_donors(self, d: _Doc, s: EditSession, page: int, line: P.OcrLine, text: str, base: dict, ctx: RequestContext) -> dict
 ```
 
-Cut glyphs missing from the line out of other lines of the page (original pixels + OCR), running whole-page OCR first if needed.
+Cut glyphs missing from the line out of other lines of the page (original pixels + OCR), running whole-page OCR first if needed; for a picture of a native page only lines inside the same picture, and from the negative for a line fitted on it.
 
 Calls: `models.find_models`, `self._ocr_cache_path`, `self._ocr_page_to`, `raster_edit.donor_glyphs`
 
@@ -1487,9 +1499,19 @@ Calls: `models.find_models`, `self._ocr_cache_path`, `self._ocr_page_to`, `raste
 def _raster_args(self, p, ctx)
 ```
 
-Shared parameter checks and fitting for image edits; UNSUPPORTED without image text.
+Shared parameter checks and fitting for image edits; UNSUPPORTED without a picture ("this page has no image text to edit"), and UNSUPPORTED with the reason when a picture cannot be edited in place.
 
 Calls: `self._doc`, `protocol.RpcFailure`, `self._raster_fit`
+
+#### `Server.rpc_raster_check`
+
+```python
+def rpc_raster_check(self, p: P.RasterCheckParams, ctx: RequestContext)
+```
+
+`raster.check`: whether the image a line is in can be edited, judged as `_raster_fit` judges it before fitting (quick: no font is matched), so a popup can say why up front instead of offering an edit that can never be applied.
+
+Calls: `self._doc`, `protocol.RpcFailure`, `protocol.RasterCheck`, `self._session`, `self._image_page`
 
 #### `Server.rpc_raster_preview`
 
@@ -1706,6 +1728,18 @@ def _failure(e: SessionError) -> RpcFailure
 Turn a `SessionError` into the matching RPC error.
 
 Calls: `protocol.RpcFailure`
+
+### `NO_IMAGE_TEXT`, `PICTURE_REFUSED`
+
+Reasons an image line cannot be edited (translated by the UI in `ui/src/edit/rasterErrors.ts`): `NO_IMAGE_TEXT` (no image to edit) and `PICTURE_REFUSED` (followed by why a picture cannot be edited in place).
+
+### `_light_line`
+
+```python
+def _light_line(pixels, quad, light_text) -> bool
+```
+
+Whether the text of a line (its corners in image pixels) is lighter than the ground around it.
 
 ### `_history`
 

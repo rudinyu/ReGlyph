@@ -165,6 +165,7 @@ Covers all 100 Python files in the repository: 959 functions and methods and 157
 | [`core/tests/test_page_cache.py`](tests.md#coreteststest_page_cachepy) | Limit on parsed page cache. |
 | [`core/tests/test_page_glyphs.py`](tests.md#coreteststest_page_glyphspy) | Borrowing page glyphs, full-width characters, cut quality, seals and coloured grounds. |
 | [`core/tests/test_phase1_core.py`](tests.md#coreteststest_phase1_corepy) | Protocol validation, open errors, cancellation, tile cache cap, process lifetime. |
+| [`core/tests/test_picture_edit.py`](tests.md#coreteststest_picture_editpy) | Text in pictures on native pages (web logos): written back to their own image object, colour spaces, why a picture cannot be edited in place. |
 | [`core/tests/test_raster_phase6.py`](tests.md#coreteststest_raster_phase6py) | Editing text in images and scanned PDFs. |
 | [`core/tests/test_raster_replay_cache.py`](tests.md#coreteststest_raster_replay_cachepy) | Replay cache, mid-way preview cancellation, drafts not affecting saves. |
 | [`core/tests/test_release_tools.py`](tests.md#coreteststest_release_toolspy) | Release tooling. |

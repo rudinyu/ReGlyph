@@ -618,6 +618,18 @@ class RasterEditParams(Model):
                                       "empty = automatic")
 
 
+class RasterCheckParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+    line: OcrLine = Field(description="the recognised line")
+
+
+class RasterCheck(Model):
+    editable: bool = Field(description="the image the line is in can be edited (a scan, an image document, "
+                                        "or a picture of a native page that can be edited in place)")
+    reason: str = Field("", description="why not, as the core words it (raster.preview fails with the same reason)")
+
+
 class RasterPreviewParams(RasterEditParams):
     draft: bool = Field(False, description="quicker, slightly rougher background repair while typing "
                                            "(commits are always full quality)")
@@ -720,6 +732,8 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("fonts.document", DocParams, DocFontsResult, "thread", "fonts a document uses and which are missing here"),
     Method("fonts.match", FontMatchParams, FontMatchResult, "thread", "installed fonts that look like an OCR line"),
     Method("render.fit", RenderFitParams, RenderFitResult, "thread", "inverse-render an OCR line (plan section 7)"),
+    Method("raster.check", RasterCheckParams, RasterCheck, "thread",
+           "whether the image an OCR line is in can be edited, without fitting it"),
     Method("raster.preview", RasterPreviewParams, RasterPreviewResult, "thread", "preview new text in an image line"),
     Method("raster.commit", RasterCommitParams, RasterCommitResult, "thread", "replace the text of an image line"),
     Method("ocr.at", OcrAtParams, OcrAtResult, "thread", "recognise the text line under a point"),

@@ -107,6 +107,22 @@ def _raster_step(raster: dict, old_text: str, new_text: str, layout: str) -> str
 
 Serialise one image edit as cache key material; `text_layer` changes no pixels and is left out.
 
+### `_xref`
+
+```python
+def _xref(rec: EditRecord) -> int
+```
+
+The picture of a native page an image edit changes (its image object), or 0 for the image of a scan or an image document.
+
+### `_chain_seed`
+
+```python
+def _chain_seed(source_sha256: str, pno: int, xref: int=0) -> str
+```
+
+Where an image edit cache chain starts: the source file, the page and the picture.
+
 ### `_changed_words`
 
 ```python
@@ -206,40 +222,50 @@ Calls: `self._prefix`
 #### `EditSession.page_image`
 
 ```python
-def page_image(self, pno: int, doc=None, cache=None)
+def page_image(self, pno: int, doc=None, cache=None, xref: int=0)
 ```
 
-Load and cache the underlying image of a page (scan or picture).
+Load and cache the image under a page (scan or image file); with `xref`, that picture of a native page (cached under `(page, xref)`).
 
 Calls: `raster.load`, `SessionError`
+
+#### `EditSession.picture_at`
+
+```python
+def picture_at(self, pno: int, quad_user) -> int
+```
+
+The image object of the picture under a line of a native page (user-space corners), checked for editing in place: `raster.find_picture`, and text the page itself draws over the picture is refused (it is not the picture's pixels); otherwise `SessionError` says why. Loads the picture with the document lock held.
+
+Calls: `self._open`, `self._to_mu`, `raster.find_picture`, `SessionError`, `self.page_image`
 
 #### `EditSession.user_to_px`
 
 ```python
-def user_to_px(self, pno: int, pts)
+def user_to_px(self, pno: int, pts, xref: int=0)
 ```
 
-PDF user coordinates to image pixels.
+PDF user coordinates to pixels of the page's image (or of picture `xref`).
 
 Calls: `self.page_image`
 
 #### `EditSession.px_rect_to_user`
 
 ```python
-def px_rect_to_user(self, pno: int, bbox) -> tuple[float, float, float, float]
+def px_rect_to_user(self, pno: int, bbox, xref: int=0) -> tuple[float, float, float, float]
 ```
 
-Image pixel rectangle to user coordinates.
+A pixel rectangle of the image (or picture `xref`) to user coordinates.
 
 Calls: `self.page_image`
 
 #### `EditSession.raster_geometry`
 
 ```python
-def raster_geometry(self, pno: int, quad_user, chars_user) -> dict
+def raster_geometry(self, pno: int, quad_user, chars_user, xref: int=0) -> dict
 ```
 
-Convert an OCR line and character boxes to image pixel geometry (the form stored in edit records).
+Convert an OCR line and its character boxes to image-pixel geometry (the format stored in edit records); a picture of a native page also records its image object `xref`.
 
 Calls: `self.user_to_px`
 
@@ -299,7 +325,7 @@ def _next_key(self, pno: int, rec_raster: dict, old_text: str, new_text: str, la
 
 Cache key of "currently enabled image edits plus this one".
 
-Calls: `self._chain`, `_raster_step`, `_plain`
+Calls: `_xref`, `self._chain`, `_chain_seed`, `_raster_step`, `_plain`
 
 #### `EditSession._prefix`
 
@@ -595,9 +621,9 @@ Records, statuses and whether undo / redo are possible.
 def _apply_records(self, editor: PdfEditor, pages: set[int], images: dict | None=None) -> dict[str, str]
 ```
 
-Restore the given pages, apply image and text edits in order (an image edit's `text_layer` is applied to the invisible text layer in record order, its outcome kept in `self.layer_statuses`) and then the send-behind edits, return each status. With the session's own editor, records the area each PDF text edit changed (`self.areas`, MuPDF page space) for checking a saved copy.
+Restore the given pages, then apply image and text edits in order: every image of the page with image edits (or already loaded) is restored and replayed on its own (0 for a scan's image, a picture of a native page by its `xref`); when a picture can no longer be edited in place (a project opened on another file) its edits are marked `conflict`. The `text_layer` an image edit carries is applied to the invisible text layer in record order, with results in `self.layer_statuses`; images are written back after the text edits, then send-behind edits are applied, and the statuses returned. With the session's own editor, records the area each PDF text edit changed (`self.areas`, MuPDF page space) for checking a saved copy.
 
-Calls: `self.page_image`, `raster.restore`, `self._replay_raster`, `editor.Layout`, `raster.write_back`, `self._apply_send_behind`
+Calls: `_xref`, `self.page_image`, `raster.restore`, `self._replay_raster`, `editor.Layout`, `raster.write_back`, `self._apply_send_behind`
 
 #### `EditSession._apply_send_behind`
 
@@ -612,20 +638,20 @@ Calls: `zorder.send_behind`, `editor.keep_stream`, `editor.keep_key`, `editor.in
 #### `EditSession._chain`
 
 ```python
-def _chain(self, pno: int, recs) -> list[str]
+def _chain(self, pno: int, recs, xref: int=0) -> list[str]
 ```
 
-Content hash key of the page state after each image edit.
+Content hash keys of the page image (or picture `xref`) after each image edit.
 
-Calls: `_raster_step`
+Calls: `_chain_seed`, `_raster_step`
 
 #### `EditSession._replay_raster`
 
 ```python
-def _replay_raster(self, pno: int, im, recs) -> dict[str, str]
+def _replay_raster(self, pno: int, im, recs, xref: int=0) -> dict[str, str]
 ```
 
-Replay image edits starting from the longest cached prefix.
+Replay the image edits of one image of the page from the longest cached prefix.
 
 Calls: `self._chain`, `self._raster_apply`
 

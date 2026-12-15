@@ -437,6 +437,20 @@ export interface RankedFont {
   residual: number;
 }
 
+export interface RasterCheck {
+  /** the image the line is in can be edited (a scan, an image document, or a picture of a native page that can be edited in place) */
+  editable: boolean;
+  /** why not, as the core words it (raster.preview fails with the same reason) */
+  reason: string;
+}
+
+export interface RasterCheckParams {
+  doc_id: string;
+  page: number;
+  /** the recognised line */
+  line: OcrLineInput;
+}
+
 export interface RasterCommitParams {
   doc_id: string;
   page: number;
@@ -776,6 +790,8 @@ export interface Methods {
   "fonts.match": { params: FontMatchParams; result: FontMatchResult };
   /** inverse-render an OCR line (plan section 7) */
   "render.fit": { params: RenderFitParams; result: RenderFitResult };
+  /** whether the image an OCR line is in can be edited, without fitting it */
+  "raster.check": { params: RasterCheckParams; result: RasterCheck };
   /** preview new text in an image line */
   "raster.preview": { params: RasterPreviewParams; result: RasterPreviewResult };
   /** replace the text of an image line */

@@ -1150,10 +1150,30 @@ def _han_copies(crop, ink, line_region, geo: LineGeometry, old_text: str, new_te
 def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams,
           origin: tuple[float, float], mode: str, allow_overflow: bool = False, use_bank: bool = True,
           dry_run: bool = False, span: bool = False,
-          donors: dict | None = None, ignore_stamp: bool = False) -> tuple[RasterOutcome, np.ndarray | None]:
+          donors: dict | None = None, ignore_stamp: bool = False,
+          inverted: bool = False) -> tuple[RasterOutcome, np.ndarray | None]:
     """Edit ``pixels`` (BGR, whole page image). Returns the outcome and, unless
     ``dry_run``, the new pixels (a copy; the input is not modified). ``span``:
-    touch only the characters that change or move (see the module notes)."""
+    touch only the characters that change or move (see the module notes).
+    ``inverted``: the text is lighter than what is around it (a white or
+    coloured logo on a dark band). The editor reads ink as darker than paper,
+    so it works on the negative, and the result is turned back; ``p`` and
+    ``donors`` are then of the negative too (``inverse.light_text``)."""
+    if not inverted:
+        return _apply(pixels, geo, old_text, new_text, p, origin, mode, allow_overflow, use_bank, dry_run, span,
+                      donors, ignore_stamp)
+    q = np.array(geo.quad, np.float32)
+    if seal_content(pixels, tuple(q.mean(axis=0)), q):  # judged on the colours as they are
+        return RasterOutcome("seal_text", "this text is part of a seal; seals are not edited"), None
+    o, pix = _apply(255 - pixels, geo, old_text, new_text, p, origin, mode, allow_overflow, use_bank, dry_run,
+                    span, donors, ignore_stamp)
+    return o, (255 - pix if pix is not None else None)
+
+
+def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams,
+           origin: tuple[float, float], mode: str, allow_overflow: bool = False, use_bank: bool = True,
+           dry_run: bool = False, span: bool = False,
+           donors: dict | None = None, ignore_stamp: bool = False) -> tuple[RasterOutcome, np.ndarray | None]:
     q = np.array(geo.quad, np.float32)
     line_h = float(max(np.linalg.norm(q[0] - q[3]), np.linalg.norm(q[1] - q[2])))
     # a seal's own text is never edited (``ignore_stamp`` is about text under one)

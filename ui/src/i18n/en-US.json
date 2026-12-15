@@ -184,5 +184,17 @@
  "sentBehindImage": "Image sent behind text",
  "sentBehindShape": "Shape sent behind text",
  "sentBehindLine": "Line sent behind text",
- "sentBehindAnnotation": "Annotation sent behind text"
+ "sentBehindAnnotation": "Annotation sent behind text",
+ "rasterNoImage": "There is no picture here to edit: this text is not part of an image (it may be drawn as shapes).",
+ "rasterNoChars": "Nothing was recognised in this line, so there is nothing to edit.",
+ "rasterPicInline": "This picture is written into the page's drawing commands (an inline image), so it cannot be changed on its own.",
+ "rasterPicTwice": "This picture is drawn more than once on this page; changing it would change every copy.",
+ "rasterPicShared": "The same picture is also used on page {pages}; changing it would change those pages too.",
+ "rasterPicRotated": "This picture is rotated, mirrored or skewed on the page, so its text cannot be edited.",
+ "rasterPicEdge": "This line runs past the edge of the picture, so it cannot be edited as part of it.",
+ "rasterPicPageText": "This is the page's own text drawn over the picture, not part of the picture.",
+ "rasterPicMask": "This picture's transparency or mask could not be kept after an edit, so it is not changed.",
+ "rasterPicColours": "This picture's colours (spot colours, Lab or 16 bits per colour) could not be written back after an edit, so it is not changed.",
+ "rasterPicOther": "This picture cannot be edited: {reason}",
+ "rasterFailed": "Could not preview the edit: {reason}"
 }

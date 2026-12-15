@@ -184,5 +184,17 @@
  "sentBehindImage": "圖片移到文字後面",
  "sentBehindShape": "色塊移到文字後面",
  "sentBehindLine": "線條移到文字後面",
- "sentBehindAnnotation": "註解移到文字後面"
+ "sentBehindAnnotation": "註解移到文字後面",
+ "rasterNoImage": "這裡沒有可以修改的圖片：這段文字不在圖片裡（可能是用圖形畫出來的）。",
+ "rasterNoChars": "這一行沒有辨識出任何字，無法修改。",
+ "rasterPicInline": "這張圖片直接寫在頁面的繪圖指令裡（內嵌影像），無法單獨修改。",
+ "rasterPicTwice": "這張圖片在本頁畫了不只一次，修改會讓每一處都跟著改。",
+ "rasterPicShared": "同一張圖片也用在第 {pages} 頁，修改會讓那些頁面也跟著改。",
+ "rasterPicRotated": "這張圖片在頁面上經過旋轉、鏡像或傾斜，無法修改其中的文字。",
+ "rasterPicEdge": "這一行超出了圖片的邊緣，無法當成圖片的一部分修改。",
+ "rasterPicPageText": "這是頁面本身畫在圖片上的文字，不是圖片的一部分。",
+ "rasterPicMask": "這張圖片的透明度或遮罩在修改後無法保留，因此不修改。",
+ "rasterPicColours": "這張圖片的色彩（特別色、Lab 或每色 16 位元）修改後無法寫回，因此不修改。",
+ "rasterPicOther": "這張圖片無法修改：{reason}",
+ "rasterFailed": "無法預覽修改：{reason}"
 }
