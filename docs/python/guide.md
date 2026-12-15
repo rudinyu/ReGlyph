@@ -78,11 +78,12 @@ flowchart TD
    - [`layout.place`](render.md#place)（[src](../../core/src/reglyph_core/render/layout.py#L32)）：決定新字位置。
    - [`inpaint.erase`](render.md#erase)（[src](../../core/src/reglyph_core/render/inpaint.py#L88)）：抹掉舊字、補背景（紋理用 [`patchmatch.fill`](render.md#fill-1)（[src](../../core/src/reglyph_core/render/patchmatch.py#L117)））。
    - [`text_renderer.render`](render.md#render)（[src](../../core/src/reglyph_core/render/text_renderer.py#L137)）：畫新字；能從原圖複製的字形優先複製（[`raster_edit.donor_glyphs`](render.md#donor_glyphs)（[src](../../core/src/reglyph_core/render/raster_edit.py#L494)））。
+8. 可搜尋掃描頁（影像上疊隱形 OCR 文字層）也走這條路：[`opener.page_is_scan`](document.md#page_is_scan) 把它算成掃描頁，[`EditSession.select`](session.md#editsessionselect) 不選隱形文字，[`EditSession._text_layer_edit`](session.md#editsession_text_layer_edit) 讓隱形文字跟著影像改。
 
 ### 3.5 尋找與全部取代
 
 1. [`EditSession.find`](session.md#editsessionfind)（[src](../../core/src/reglyph_core/session/edit_session.py#L571)）：逐頁搜尋，比對前用 [`normalize.for_matching`](workers-text.md#for_matching)（[src](../../core/src/reglyph_core/text/normalize.py#L26)） 正規化。
-2. [`EditSession.replace_all`](session.md#editsessionreplace_all)（[src](../../core/src/reglyph_core/session/edit_session.py#L608)）：先逐筆試做，通過的併成一步 Undo。
+2. [`EditSession.replace_all`](session.md#editsessionreplace_all)（[src](../../core/src/reglyph_core/session/edit_session.py#L608)）：先逐筆試做，通過的併成一步 Undo；壓在影像上的隱形文字不改（[`EditSession._hidden_reason`](session.md#editsession_hidden_reason)）。
 3. 命令列走同一套：[`cli.cmd_edit`](rpc.md#cmd_edit)（[src](../../core/src/reglyph_core/cli.py#L89)）。
 
 ### 3.6 存檔、專案與當機復原

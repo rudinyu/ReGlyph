@@ -30,6 +30,7 @@
 - [`core/tests/test_script.py`](#coreteststest_scriptpy)
 - [`core/tests/test_search_phase7.py`](#coreteststest_search_phase7py)
 - [`core/tests/test_search_regex.py`](#coreteststest_search_regexpy)
+- [`core/tests/test_searchable_scan.py`](#coreteststest_searchable_scanpy)
 - [`core/tests/test_send_behind.py`](#coreteststest_send_behindpy)
 - [`core/tests/test_verify_saved.py`](#coreteststest_verify_savedpy)
 - [`core/tests/test_session_safety.py`](#coreteststest_session_safetypy)
@@ -2789,6 +2790,108 @@ def test_regex_over_rpc(testset, tmp_path)
 Regex find and per-match replace over JSON-RPC; an invalid pattern is an error.
 
 Calls: `test_rpc.Client`
+
+## core/tests/test_searchable_scan.py
+
+Searchable scans (an invisible OCR text layer over a whole-page image): find and replace in the CLI and the app no longer change only the hidden text; editing the line as an image keeps the hidden text in step.
+
+Source: [core/tests/test_searchable_scan.py](../../../core/tests/test_searchable_scan.py)
+
+### `searchable_scan`
+
+```python
+def searchable_scan(tmp_path: Path, visible: str='', name: str='searchable.pdf') -> Path
+```
+
+Helper: the same two lines in invisible text (render mode 3) over a whole-page image; with `visible`, a drawn line below them (a mixed page).
+
+### `hidden_only`
+
+```python
+def hidden_only(tmp_path: Path) -> Path
+```
+
+Helper: invisible text with no image under it.
+
+### `test_a_searchable_scan_counts_as_a_scan`
+
+```python
+def test_a_searchable_scan_counts_as_a_scan(tmp_path)
+```
+
+A searchable scan counts as a scan (`page_is_scan`, `reglyph info`); drawn text or no image means it does not.
+
+### `test_cli_refuses_to_edit_only_the_hidden_text`
+
+```python
+def test_cli_refuses_to_edit_only_the_hidden_text(tmp_path)
+```
+
+`reglyph edit` does not change only the hidden text: the match is `unsupported` with the reason, exit status 2, nothing written.
+
+### `test_cli_still_edits_invisible_text_with_no_image_under_it`
+
+```python
+def test_cli_still_edits_invisible_text_with_no_image_under_it(tmp_path)
+```
+
+Invisible text with no image under it is edited as usual.
+
+### `test_cli_edits_drawn_text_beside_a_searchable_scan`
+
+```python
+def test_cli_edits_drawn_text_beside_a_searchable_scan(tmp_path)
+```
+
+Mixed page: drawn text is edited as usual; the invisible text over the image is refused with `HIDDEN_ON_MIXED`.
+
+### `test_the_changed_words_of_a_line`
+
+```python
+def test_the_changed_words_of_a_line(old, new, want)
+```
+
+`_changed_words` widens the change to whole words (insertions and deletions too; None when the same).
+
+### `test_the_hidden_text_over_the_edited_line_is_found`
+
+```python
+def test_the_hidden_text_over_the_edited_line_is_found(tmp_path)
+```
+
+`_text_layer_edit` finds the invisible text over the edited line; over a line that reads otherwise it says so, and with no layer there it says nothing.
+
+### `test_a_layer_that_splits_the_words_is_reported`
+
+```python
+def test_a_layer_that_splits_the_words_is_reported(tmp_path)
+```
+
+A layer that splits the changed words over two operators is left alone, with a note.
+
+### `test_app_treats_a_searchable_scan_as_an_image`
+
+```python
+def test_app_treats_a_searchable_scan_as_an_image(client, tmp_path)
+```
+
+RPC: `page.kind` says scanned, search still finds the text but marks it not editable, `edit.select` gives no selection, and replace all, commit and preview refuse it and record nothing.
+
+### `test_app_explains_hidden_text_on_a_page_that_also_has_drawn_text`
+
+```python
+def test_app_explains_hidden_text_on_a_page_that_also_has_drawn_text(client, tmp_path)
+```
+
+RPC mixed page: a click on the invisible text gives a read-only selection with the reason; drawn text stays editable.
+
+### `test_editing_the_image_keeps_the_hidden_text_in_step`
+
+```python
+def test_editing_the_image_keeps_the_hidden_text_in_step(tmp_path)
+```
+
+RPC end to end (needs the OCR models and test fonts): `ocr.at` reads the line, `raster.commit` edits the image, and the hidden text follows and stays invisible; the saved copy passes the check, and undo puts both back.
 
 ## core/tests/test_send_behind.py
 

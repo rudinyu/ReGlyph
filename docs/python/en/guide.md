@@ -78,11 +78,12 @@ The user clicks text in a PDF.
    - [`layout.place`](render.md#place) ([src](../../../core/src/reglyph_core/render/layout.py#L32)): decides where the new text goes.
    - [`inpaint.erase`](render.md#erase) ([src](../../../core/src/reglyph_core/render/inpaint.py#L88)): erases old text and repairs the background (textures use [`patchmatch.fill`](render.md#fill-1) ([src](../../../core/src/reglyph_core/render/patchmatch.py#L117))).
    - [`text_renderer.render`](render.md#render) ([src](../../../core/src/reglyph_core/render/text_renderer.py#L137)): draws new text; glyphs that can be copied from the image are preferred ([`raster_edit.donor_glyphs`](render.md#donor_glyphs) ([src](../../../core/src/reglyph_core/render/raster_edit.py#L494))).
+8. Searchable scans (an invisible OCR text layer over an image) take this path too: [`opener.page_is_scan`](document.md#page_is_scan) counts them as scans, [`EditSession.select`](session.md#editsessionselect) does not select the invisible text, and [`EditSession._text_layer_edit`](session.md#editsession_text_layer_edit) keeps it in step with the image.
 
 ### 3.5 Find and replace all
 
 1. [`EditSession.find`](session.md#editsessionfind) ([src](../../../core/src/reglyph_core/session/edit_session.py#L571)): searches page by page, normalising with [`normalize.for_matching`](workers-text.md#for_matching) ([src](../../../core/src/reglyph_core/text/normalize.py#L26)).
-2. [`EditSession.replace_all`](session.md#editsessionreplace_all) ([src](../../../core/src/reglyph_core/session/edit_session.py#L608)): tries each first; those that pass become one undo step.
+2. [`EditSession.replace_all`](session.md#editsessionreplace_all) ([src](../../../core/src/reglyph_core/session/edit_session.py#L608)): tries each first; those that pass become one undo step. Invisible text over an image is not edited ([`EditSession._hidden_reason`](session.md#editsession_hidden_reason)).
 3. The command line uses the same path: [`cli.cmd_edit`](rpc.md#cmd_edit) ([src](../../../core/src/reglyph_core/cli.py#L89)).
 
 ### 3.6 Saving, projects and crash recovery

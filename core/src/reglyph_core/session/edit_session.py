@@ -40,6 +40,14 @@ _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 MAX_MANIFEST_BYTES = 1 << 20
 MAX_EDITS_BYTES = 128 << 20
 PROJECT_SUFFIX = ".reglyph"
+# Why invisible text over an image (a searchable scan's OCR layer) is not
+# edited as text: the page shows the image, which would keep the old text.
+HIDDEN_ON_SCAN = ("the text is invisible: it is the text layer of a scanned image, and the page shows the image. "
+                  "Changing only that layer would leave the old text in the picture; edit the image instead "
+                  "(in the ReGlyph app, click the line on the page)")
+HIDDEN_ON_MIXED = ("the text is invisible: it is the text layer of an image, and the page shows the image. "
+                   "Changing only that layer would leave the old text in the picture, and ReGlyph edits an "
+                   "image only on a page that is one scanned image with no drawn text")
 
 
 def project_source_ref(source: Path, project_dir: Path, home: Path | None = None) -> str:
@@ -168,7 +176,31 @@ def _sha256(path: Path) -> str:
 
 
 def _raster_step(raster: dict, old_text: str, new_text: str, layout: str) -> str:
-    return json.dumps([raster, old_text, new_text, layout], sort_keys=True, ensure_ascii=False, default=str)
+    # the hidden text layer an edit also changes (``text_layer``) does not change its pixels
+    pixels = {k: v for k, v in raster.items() if k != "text_layer"}
+    return json.dumps([pixels, old_text, new_text, layout], sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _changed_words(old: str, new: str) -> tuple[int, int, int] | None:
+    """Where two versions of a line differ, widened to whole words (runs of
+    non-space characters): (start, end in ``old``, end in ``new``), or None
+    when they are the same."""
+    if old == new:
+        return None
+    n = min(len(old), len(new))
+    p = 0
+    while p < n and old[p] == new[p]:
+        p += 1
+    q = 0
+    while q < n - p and old[-1 - q] == new[-1 - q]:
+        q += 1
+    a = p
+    while a > 0 and not old[a - 1].isspace() and not new[a - 1].isspace():
+        a -= 1
+    tail = q
+    while tail > 0 and not old[len(old) - tail].isspace():
+        tail -= 1
+    return a, len(old) - tail, len(new) - tail
 
 
 class RasterCache:
@@ -240,6 +272,12 @@ class EditSession:
         self.work_path: Path = self.source  # workers read the original until the first edit
         self.signature_warning_acknowledged = False
         self.closed = False
+        # per page, judged on the original: whether it is a scan (document.opener.page_is_scan),
+        # and where its images are (invisible text over them is a scan's text layer)
+        self._scan_pages: dict[int, bool] = {}
+        self._image_rects: dict[int, list] = {}
+        # raster edits: how the hidden text layer change they carry was last applied
+        self.layer_statuses: dict[str, str] = {}
         self._cover_cache: dict[int, tuple[int, list]] = {}  # page -> (revision, zorder covers)
         # Unsaved edits are mirrored to a recovery project after every change, so a
         # quit that bypasses the app (AppleScript, logout, a crash) loses nothing.
@@ -368,6 +406,9 @@ class EditSession:
                 if o.status != "ok":
                     return {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1)}, ApplyReport()
                 overflow = o.overflow_px
+            layer, note = self._text_layer_edit(pno, im, rec_raster, old_text, new_text)
+            if layer is not None:
+                rec_raster = dict(rec_raster, text_layer=layer)
             rec = EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, len(old_text), old_text, new_text, layout,
                              allow_overflow, True, "text", "raster", _plain(rec_raster))
             cmd = _Cmd("add", None, rec)
@@ -375,8 +416,64 @@ class EditSession:
             self._undo.append(cmd)
             self._redo.clear()
             report = self._replay({pno})
-            return {"status": report.statuses.get(rec.id, "ok"), "detail": "", "edit_id": rec.id,
+            return {"status": report.statuses.get(rec.id, "ok"), "detail": note, "edit_id": rec.id,
                     "overflow_px": round(overflow, 1)}, report
+
+    def _text_layer_edit(self, pno: int, im, rec_raster: dict, old_text: str,
+                         new_text: str) -> tuple[dict | None, str]:
+        """The change a raster edit makes to the page's invisible text layer (a
+        searchable scan's OCR text), so that search and copy find what the image
+        now shows: (anchor and new text, or None; a note when the layer has the
+        old text there but cannot take the new one). The changed words of the
+        line are looked for in the invisible text over the edited line; the
+        occurrence nearest to where they are in the line is taken."""
+        if self.is_image:
+            return None, ""
+        span = _changed_words(old_text, new_text)
+        if span is None:
+            return None, ""
+        a, b_old, b_new = span
+        old_seg, new_seg = old_text[a:b_old], new_text[a:b_new]
+        if not old_seg.strip():
+            return None, ""
+        m = self.editor.page_model(pno)
+        if m.problem or all(g.painted for g in m.glyphs):
+            return None, ""
+        pts = [pymupdf.Point(*pt) * im.to_page for pt in rec_raster["quad"]]
+        line = pymupdf.Rect(min(p.x for p in pts), min(p.y for p in pts), max(p.x for p in pts),
+                            max(p.y for p in pts))
+        # where the changed words sit along the line
+        want_x = line.x0 + line.width * (a + b_old) / 2 / max(1, len(old_text))
+        best = None
+        layer_here = False  # invisible text over the line, whatever it reads
+        for op in m.ops:
+            glyphs = m.by_op.get(op.ordinal, [])
+            layer_here = layer_here or any(
+                not g.painted and line.y0 <= (g.bbox[1] + g.bbox[3]) / 2 <= line.y1
+                and g.bbox[2] >= line.x0 and g.bbox[0] <= line.x1 for g in glyphs)
+            text = "".join(g.char for g in glyphs)
+            k = text.find(old_seg)
+            while k >= 0:
+                gs = glyphs[k:k + len(old_seg)]
+                box = pymupdf.Rect(min(g.bbox[0] for g in gs), min(g.bbox[1] for g in gs),
+                                   max(g.bbox[2] for g in gs), max(g.bbox[3] for g in gs))
+                mid_y = (box.y0 + box.y1) / 2
+                if not any(g.painted for g in gs) and line.y0 <= mid_y <= line.y1 \
+                        and box.x1 >= line.x0 and box.x0 <= line.x1:
+                    d = abs((box.x0 + box.x1) / 2 - want_x)
+                    if best is None or d < best[0]:
+                        best = (d, op.ordinal, k)
+                k = text.find(old_seg, k + 1)
+        if best is None:
+            # no text layer there: nothing to keep in step; or one that does not
+            # read these words as one piece (another reading, or split up)
+            return None, (f"it does not read {old_seg!r} as one piece of text there" if layer_here else "")
+        _, op, k = best
+        anchor = Anchor(pno, op, k, k + len(old_seg), old_seg)
+        o = self.editor.replace(anchor, new_seg, Layout.ALIGN_LEFT, allow_overflow=True, dry_run=True)
+        if o.status != EditStatus.OK:
+            return None, f"it still reads {old_seg!r} ({o.detail})"
+        return {"op": op, "start": k, "end": k + len(old_seg), "old": old_seg, "new": new_seg}, ""
 
     def _next_key(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str) -> str:
         """Cache key of the page after one more raster edit on top of the
@@ -402,6 +499,48 @@ class EditSession:
         xs, ys = [p.x for p in pts], [p.y for p in pts]
         return (round(min(xs), 3), round(min(ys), 3), round(max(xs), 3), round(max(ys), 3))
 
+    # ------------------------------------------------------------ invisible text over images
+
+    def page_is_scan(self, pno: int) -> bool:
+        """Whether a page is a scanned image whose text, if any, is not drawn
+        (``document.opener.page_is_scan``), judged on the original file: edits
+        do not change what kind a page is."""
+        if self.is_image:
+            return True
+        hit = self._scan_pages.get(pno)
+        if hit is None:
+            from ..document.opener import page_is_scan
+
+            with pymupdf.open(str(self.source)) as doc:
+                hit = page_is_scan(doc[pno])
+            self._scan_pages[pno] = hit
+        return hit
+
+    def _hidden_reason(self, pno: int, op: int, start: int, end: int) -> str:
+        """Why the glyphs [start, end) of an operator are not edited as text, or
+        "" when they may be: some of them are invisible (render mode 3) and lie
+        over an image. That is the OCR text layer of a searchable scan; editing
+        it alone would make search and copy disagree with what the page shows.
+        Invisible text over nothing is edited as usual."""
+        glyphs = self.editor.page_model(pno).by_op.get(op, [])[start:end]
+        hidden = [g for g in glyphs if not g.painted]
+        if not hidden:
+            return ""
+        rects = self._image_rects.get(pno)
+        if rects is None:
+            rects = [pymupdf.Rect(i["bbox"]) for i in self.doc[pno].get_image_info()]
+            self._image_rects[pno] = rects
+        if not any(pymupdf.Rect(g.bbox).intersects(r) for g in hidden for r in rects):
+            return ""
+        return HIDDEN_ON_SCAN if self.page_is_scan(pno) else HIDDEN_ON_MIXED
+
+    def _refuse_hidden(self, sel: Selection) -> dict | None:
+        why = self._hidden_reason(sel.page, sel.op, sel.start, sel.end) if sel.op >= 0 else ""
+        if not why:
+            return None
+        return {"status": EditStatus.UNSUPPORTED.value, "detail": why, "text": sel.text, "width_delta_pt": 0.0,
+                "overflow_pt": 0.0, "missing": [], "fallback_font": "", "substituted": False}
+
     # ------------------------------------------------------------ selection
 
     def select(self, pno: int, x: float, y: float, mode: str = "word") -> Selection | None:
@@ -415,7 +554,7 @@ class EditSession:
             m = self.editor.page_model(pno)
             if m.problem:
                 hit = self._raw_hit(pno, xm, ym)
-                if hit is None:
+                if hit is None or self.page_is_scan(pno):
                     return None
                 return Selection(pno, -1, 0, 0, hit[0], "text", self._rect_to_user(pno, hit[1]), hit[2], hit[3],
                                  True, False, m.problem)
@@ -437,9 +576,12 @@ class EditSession:
             layout = Layout.ALIGN_LEFT
             if kind == "number" and sel_text.strip() == text.strip():
                 layout = Layout.ALIGN_DECIMAL if "." in sel_text else Layout.ALIGN_RIGHT
+            hidden = self._hidden_reason(pno, g.op, start, end)
+            if hidden == HIDDEN_ON_SCAN:
+                return None  # a searchable scan: the line is edited as an image (ocr.at)
             return Selection(pno, g.op, start, end, sel_text, kind, self._rect_to_user(pno, rect),
                              SUBSET_TAG.sub("", codec.base_font), m.ops[g.op].state.size,
-                             codec.program_kind != "", True, "", layout.value)
+                             codec.program_kind != "", not hidden, hidden, layout.value)
 
     def _raw_hit(self, pno, xm, ym):
         for span in self.doc[pno].get_texttrace():
@@ -497,6 +639,9 @@ class EditSession:
         text, _ = self._prepare(sel, new_text)
         lay = Layout(layout or sel.default_layout)
         with self._open():
+            refused = self._refuse_hidden(sel)
+            if refused is not None:
+                return dict(refused, text=text)
             pno = sel.page
             xrefs = self.doc[pno].get_contents()
             saved = {x: self.doc.xref_stream(x) for x in xrefs}
@@ -540,6 +685,9 @@ class EditSession:
         text, kind = self._prepare(sel, new_text)
         lay = Layout(layout or sel.default_layout)
         with self._open():
+            refused = self._refuse_hidden(sel)
+            if refused is not None:
+                return dict(refused, text=text), ApplyReport()
             anchor = Anchor(sel.page, sel.op, sel.start, sel.end, sel.text)
             dry = self.editor.replace(anchor, text, lay, allow_overflow, dry_run=True,
                                       preferred_font=preferred_font)
@@ -798,9 +946,10 @@ class EditSession:
                 rect = (min(g.bbox[0] for g in glyphs), min(g.bbox[1] for g in glyphs),
                         max(g.bbox[2] for g in glyphs), max(g.bbox[3] for g in glyphs))
                 codec = self.editor.codec_for(pno, op)
+                hidden = self._hidden_reason(pno, op.ordinal, a, b)
                 sel = Selection(pno, op.ordinal, a, b, text[a:b], "text",
                                 self._rect_to_user(pno, rect), SUBSET_TAG.sub("", codec.base_font),
-                                op.state.size, codec.program_kind != "", True)
+                                op.state.size, codec.program_kind != "", not hidden, hidden)
                 out.append(Match(sel, text, new))
                 if len(out) >= limit:
                     return out, True
@@ -828,6 +977,10 @@ class EditSession:
             checks: dict[int, dict] = {}
             for k in order:
                 sel = selections[k]
+                refused = self._refuse_hidden(sel)
+                if refused is not None:
+                    checks[k] = dict(refused, text=new_for(k))
+                    continue
                 lay = Layout(layout or sel.default_layout)
                 o = self.editor.replace(Anchor(sel.page, sel.op, sel.start, sel.end, sel.text), new_for(k), lay,
                                         allow_overflow, dry_run=True, preferred_font=preferred_font)
@@ -896,8 +1049,17 @@ class EditSession:
                 if not r.enabled:
                     statuses[r.id] = "disabled"
                     continue
-                if r.engine in ("raster", "send_behind"):
-                    continue  # done above, or below
+                if r.engine == "raster":
+                    # the pixels are done above; keep the page's invisible text layer in step
+                    tl = (r.raster or {}).get("text_layer")
+                    if tl:
+                        o = editor.replace(Anchor(pno, tl["op"], tl["start"], tl["end"], tl["old"]), tl["new"],
+                                           Layout.ALIGN_LEFT, allow_overflow=True)
+                        if editor is self.editor:
+                            self.layer_statuses[r.id] = o.status.value
+                    continue
+                if r.engine == "send_behind":
+                    continue  # done below
                 else:
                     o = editor.replace(r.anchor, r.new_text, Layout(r.layout), allow_overflow=True,
                                        preferred_font=r.preferred_font)
@@ -1086,6 +1248,9 @@ class EditSession:
                 pts = [pymupdf.Point(*pt) * to_page for pt in r.raster["quad"]]
                 bands.append(Band(r.page, min(p.x for p in pts), min(p.y for p in pts),
                                   max(p.x for p in pts), max(p.y for p in pts)))
+                tl = r.raster.get("text_layer")
+                if tl and self.layer_statuses.get(r.id) == "ok":
+                    texts.append(TextCheck(r.page, tl["old"], tl["new"]))
             elif not self.is_image:
                 area = self.areas.get(r.id)
                 if area:

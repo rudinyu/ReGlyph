@@ -37,6 +37,8 @@ def __init__(self, code: str, message: str)
 
 欄位：`id`、`timestamp`、`page`、`op`、`start`、`end`、`old_text`、`new_text`、`layout`、`allow_overflow`、`enabled`、`kind`、`engine`、`raster`、`preferred_font`、`target`
 
+影像編輯（engine `raster`）的 `raster` 可帶 `text_layer`（`op`、`start`、`end`、`old`、`new`）：同時對頁面隱形文字層做的修改，重放時與文字修改依紀錄順序一起套用。
+
 移到文字後面的編輯（engine `send_behind`）：`kind` 是 `image` 或 `shape`，`target` 指出要搬的繪圖（及顯示用的填色），`old_text` 與 `new_text` 都是被蓋住的字。
 
 #### `EditRecord.anchor`
@@ -103,7 +105,15 @@ def _sha256(path: Path) -> str
 def _raster_step(raster: dict, old_text: str, new_text: str, layout: str) -> str
 ```
 
-把一筆影像編輯序列化成快取鍵材料。
+把一筆影像編輯序列化成快取鍵材料；`text_layer` 不改像素，不列入。
+
+### `_changed_words`
+
+```python
+def _changed_words(old: str, new: str) -> tuple[int, int, int] | None
+```
+
+一行的兩個版本不同之處，擴大到整個詞（連續的非空白字元）：回傳（起點、在 `old` 的終點、在 `new` 的終點），相同時回傳 None。
 
 ### `class RasterCache`
 
@@ -259,9 +269,19 @@ def raster_preview(self, pno: int, rec_raster: dict, old_text: str, new_text: st
 def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str, allow_overflow: bool) -> tuple[dict, ApplyReport]
 ```
 
-檢查（或重用預覽結果）後新增影像編輯紀錄並重放。
+檢查（或重用預覽結果）後新增影像編輯紀錄並重放。頁上有隱形文字層時，同一筆紀錄也帶上 `_text_layer_edit` 算出的文字層修改，結果的 `detail` 說明文字層沒能跟上的原因（通常是空的）。
 
-呼叫：`_plain`、`self._open`、`self.page_image`、`self._next_key`、`self._raster_apply`、`ApplyReport`、`EditRecord`、`_now`、`_Cmd`、`self._do`、`self._replay`
+呼叫：`_plain`、`self._open`、`self.page_image`、`self._next_key`、`self._raster_apply`、`self._text_layer_edit`、`ApplyReport`、`EditRecord`、`_now`、`_Cmd`、`self._do`、`self._replay`
+
+#### `EditSession._text_layer_edit`
+
+```python
+def _text_layer_edit(self, pno: int, im, rec_raster: dict, old_text: str, new_text: str) -> tuple[dict | None, str]
+```
+
+影像編輯對頁面隱形文字層（可搜尋掃描頁的 OCR 文字）的對應修改，讓搜尋與複製找到影像現在顯示的內容。用 `_changed_words` 取出這一行改動的整個詞，在壓在這一行上的隱形文字裡找，取位置最接近的一處，先 dry-run。回傳（錨點與新文字，或 None；文字層沒能跟上時的說明）。這一行上沒有文字層時不做任何事也不說明；有文字層，但讀法不同或把這些詞拆開，或放不進新字時，回傳說明。
+
+呼叫：`_changed_words`、`editor.Anchor`、`editor.Layout`
 
 #### `EditSession._next_key`
 
@@ -297,13 +317,43 @@ def _rect_to_user(self, pno: int, r) -> tuple[float, float, float, float]
 
 MuPDF 矩形轉使用者座標。
 
+#### `EditSession.page_is_scan`
+
+```python
+def page_is_scan(self, pno: int) -> bool
+```
+
+這一頁是否為掃描影像、頁上的文字（若有）都沒有畫出來（`opener.page_is_scan`）；以原始檔判斷並逐頁快取，編輯不會改變一頁的種類。圖片文件一律是。
+
+呼叫：`opener.page_is_scan`
+
+#### `EditSession._hidden_reason`
+
+```python
+def _hidden_reason(self, pno: int, op: int, start: int, end: int) -> str
+```
+
+某運算子 [start, end) 的字形為什麼不當文字改；可以改時回傳空字串。其中有隱形字形（描繪模式 3）且壓在影像上時，就是可搜尋掃描頁的 OCR 文字層：只改它會讓搜尋與複製跟頁面顯示的不一致。整頁是掃描時回傳 `HIDDEN_ON_SCAN`（請改影像），頁上還有畫出來的文字時回傳 `HIDDEN_ON_MIXED`（ReGlyph 只在整頁是一張掃描影像時改影像）。底下沒有影像的隱形文字照常可改。
+
+呼叫：`self.page_is_scan`
+
+#### `EditSession._refuse_hidden`
+
+```python
+def _refuse_hidden(self, sel: Selection) -> dict | None
+```
+
+選取是壓在影像上的隱形文字時，回傳 `unsupported` 結果與原因（格式同 `_outcome_dict`）；否則回傳 None。`preview`、`commit`、`replace_all` 都先用它檢查。
+
+呼叫：`self._hidden_reason`
+
 #### `EditSession.select`
 
 ```python
 def select(self, pno: int, x: float, y: float, mode: str='word') -> Selection | None
 ```
 
-依座標選字／詞／行；頁面不可編輯時回傳唯讀選取與原因；數字整段選取時預設靠右或小數點對齊。
+依座標選字／詞／行；頁面不可編輯時回傳唯讀選取與原因；數字整段選取時預設靠右或小數點對齊。點到可搜尋掃描頁的隱形文字時回傳 None，介面改從影像讀這一行（`ocr.at`）走影像編輯；頁上還有畫出來的文字時，回傳唯讀選取與 `_hidden_reason` 的原因。
 
 呼叫：`self._open`、`SessionError`、`self._to_mu`、`self._raw_hit`、`Selection`、`self._rect_to_user`、`self._expand`
 
@@ -349,7 +399,7 @@ def _prepare(self, sel: Selection, new_text: str) -> tuple[str, str]
 def preview(self, sel: Selection, new_text: str, layout: str | None, scale: float, out_dir: Path, allow_overflow: bool=False, preferred_font: str | None=None) -> dict
 ```
 
-暫時套用編輯、渲染該區域成 PNG，再還原內容串流。
+暫時套用編輯、渲染該區域成 PNG，再還原內容串流。壓在影像上的隱形文字不預覽（`_refuse_hidden`）。
 
 呼叫：`self._prepare`、`editor.Layout`、`self._open`、`editor.Anchor`、`self._outcome_dict`、`self._user_rect_to_mu`、`self._rect_to_user`
 
@@ -375,7 +425,7 @@ def _outcome_dict(o: EditOutcome, text: str) -> dict
 def commit(self, sel: Selection, new_text: str, layout: str | None=None, allow_overflow: bool=False, preferred_font: str | None=None) -> tuple[dict, ApplyReport]
 ```
 
-先 dry-run；若是修改先前編輯產生的文字就改寫該筆，否則新增，然後重放。
+先拒絕壓在影像上的隱形文字（`_refuse_hidden`），再 dry-run；若是修改先前編輯產生的文字就改寫該筆，否則新增，然後重放。
 
 呼叫：`self._prepare`、`editor.Layout`、`self._open`、`editor.Anchor`、`self._outcome_dict`、`ApplyReport`、`_now`、`_Cmd`、`EditRecord`、`self._do`、`self._replay`
 
@@ -429,7 +479,7 @@ def _cmd_pages(cmd: _Cmd) -> set[int]
 def find(self, query: str, case_sensitive: bool=False, pages: list[int] | None=None, limit: int=2000, cancelled=None, regex: bool=False, replacement: str | None=None) -> tuple[list[Match], bool]
 ```
 
-逐頁搜尋原生文字（正規化比對，限單一文字運算子內），最多 2000 筆、可取消。`regex` 時查詢字串是規則運算式（略過長度為零的符合），在影像文件回傳無結果之前就先檢查，並在有時間限制的子行程中執行（`regex_worker.search`）；`replacement` 範本逐處展開到 `Match.replacement`。樣式或範本無效、或執行太久時丟出 `invalid_params`。
+逐頁搜尋原生文字（正規化比對，限單一文字運算子內），最多 2000 筆、可取消。`regex` 時查詢字串是規則運算式（略過長度為零的符合），在影像文件回傳無結果之前就先檢查，並在有時間限制的子行程中執行（`regex_worker.search`）；`replacement` 範本逐處展開到 `Match.replacement`。樣式或範本無效、或執行太久時丟出 `invalid_params`。壓在影像上的隱形文字照樣找得到，但選取標為不可編輯並附原因（`_hidden_reason`）。
 
 呼叫：`normalize.for_matching`、`pattern.compile_pattern`、`pattern.check_template`、`SessionError`、`self._open`、`regex_worker.search`、`pattern.expand_spans`、`Selection`、`self._rect_to_user`、`Match`
 
@@ -439,7 +489,7 @@ def find(self, query: str, case_sensitive: bool=False, pages: list[int] | None=N
 def replace_all(self, selections: list[Selection], new_text: str, layout: str | None=None, allow_overflow: bool=False, dry_run: bool=False, preferred_font: str | None=None, texts: list[str] | None=None) -> tuple[list[dict], ApplyReport]
 ```
 
-批次取代：先逐筆 dry-run；實際套用時通過的併成一個復原步驟。`texts` 讓每處選取各有自己的新文字（規則運算式的取代）。
+批次取代：先逐筆 dry-run（壓在影像上的隱形文字回 `unsupported` 與原因）；實際套用時通過的併成一個復原步驟。`texts` 讓每處選取各有自己的新文字（規則運算式的取代）。
 
 呼叫：`self._open`、`editor.Layout`、`editor.Anchor`、`self._outcome_dict`、`ApplyReport`、`EditRecord`、`_now`、`_Cmd`、`self._do`、`self._replay`
 
@@ -537,7 +587,7 @@ def history(self) -> dict
 def _apply_records(self, editor: PdfEditor, pages: set[int], images: dict | None=None) -> dict[str, str]
 ```
 
-還原指定頁面後依序套用影像與文字編輯，最後套用移到文字後面的編輯，回各筆狀態。用工作階段自己的編輯器時，記下每筆 PDF 文字修改改變的區域（`self.areas`，MuPDF 頁面座標），供檢查另存的檔案。
+還原指定頁面後依序套用影像與文字編輯（影像編輯帶的 `text_layer` 依紀錄順序套用在隱形文字層，結果記在 `self.layer_statuses`），最後套用移到文字後面的編輯，回各筆狀態。用工作階段自己的編輯器時，記下每筆 PDF 文字修改改變的區域（`self.areas`，MuPDF 頁面座標），供檢查另存的檔案。
 
 呼叫：`self.page_image`、`raster.restore`、`self._replay_raster`、`editor.Layout`、`raster.write_back`、`self._apply_send_behind`
 
@@ -635,7 +685,7 @@ def save_as(self, out: Path, xmp: bool=True) -> dict
 def _verify_plan(self) -> tuple[list, list, int]
 ```
 
-現在寫出的副本應有的樣子（呼叫時須持有文件鎖）：各個已套用修改的區域（PDF 文字修改記下的區域，或影像那一行的四邊形）、PDF 文字修改的文字檢查，以及已套用的修改數。
+現在寫出的副本應有的樣子（呼叫時須持有文件鎖）：各個已套用修改的區域（PDF 文字修改記下的區域，或影像那一行的四邊形）、PDF 文字修改與影像編輯對隱形文字層的修改的文字檢查，以及已套用的修改數。
 
 呼叫：`verify.Band`、`verify.TextCheck`、`self.page_image`
 

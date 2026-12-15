@@ -71,7 +71,17 @@ def probe(path: Path) -> dict:
 
 
 def page_is_scan(page) -> bool:
-    """Whether a PDF page is a scanned image with no text layer. Each page is
-    judged by itself: a native cover page can come before scans, and the
-    other way round. (A scan with an OCR text layer counts as native text.)"""
-    return bool(page.get_images()) and not page.get_text("text").strip()
+    """Whether a PDF page is a scanned image whose text, if any, is not drawn.
+    Each page is judged by itself: a native cover page can come before scans,
+    and the other way round. A searchable scan (an image under an invisible OCR
+    text layer) counts as a scan: what the page shows is the image, so the
+    image is what gets edited. A page with any drawn text counts as native."""
+    if not page.get_images():
+        return False
+    if not page.get_text("text").strip():
+        return True
+    from .pdf.editor import span_painted
+
+    # a glyph with no Unicode (c[0] < 0) is still ink
+    return not any(span_painted(s) and any(c[0] < 0 or not chr(c[0]).isspace() for c in s["chars"])
+                   for s in page.get_texttrace())

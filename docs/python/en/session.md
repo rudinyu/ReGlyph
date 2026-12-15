@@ -37,6 +37,8 @@ One edit record (PDF text or image engine), storable in a project file.
 
 Fields: `id`, `timestamp`, `page`, `op`, `start`, `end`, `old_text`, `new_text`, `layout`, `allow_overflow`, `enabled`, `kind`, `engine`, `raster`, `preferred_font`, `target`
 
+An image edit's `raster` (engine `raster`) can carry `text_layer` (`op`, `start`, `end`, `old`, `new`): the change it also makes to the page's invisible text layer, replayed with the text edits in record order.
+
 Send-behind edits (engine `send_behind`): `kind` is `image` or `shape`, `target` names the drawing to move (and its fill colour, for showing), and `old_text` and `new_text` both hold the text it hid.
 
 #### `EditRecord.anchor`
@@ -103,7 +105,15 @@ File SHA-256, computed in chunks.
 def _raster_step(raster: dict, old_text: str, new_text: str, layout: str) -> str
 ```
 
-Serialise one image edit as cache key material.
+Serialise one image edit as cache key material; `text_layer` changes no pixels and is left out.
+
+### `_changed_words`
+
+```python
+def _changed_words(old: str, new: str) -> tuple[int, int, int] | None
+```
+
+Where two versions of a line differ, widened to whole words (runs of non-space characters): (start, end in `old`, end in `new`), or None when they are the same.
 
 ### `class RasterCache`
 
@@ -259,9 +269,19 @@ Calls: `_plain`, `self._open`, `interrupt.scope`, `self.page_image`, `self._rast
 def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str, allow_overflow: bool) -> tuple[dict, ApplyReport]
 ```
 
-Check (or reuse the preview), add an image edit record and replay.
+Check (or reuse the preview), add an image edit record and replay. On a page with an invisible text layer the record also carries the layer change from `_text_layer_edit`; the result's `detail` says why the layer could not follow (usually empty).
 
-Calls: `_plain`, `self._open`, `self.page_image`, `self._next_key`, `self._raster_apply`, `ApplyReport`, `EditRecord`, `_now`, `_Cmd`, `self._do`, `self._replay`
+Calls: `_plain`, `self._open`, `self.page_image`, `self._next_key`, `self._raster_apply`, `self._text_layer_edit`, `ApplyReport`, `EditRecord`, `_now`, `_Cmd`, `self._do`, `self._replay`
+
+#### `EditSession._text_layer_edit`
+
+```python
+def _text_layer_edit(self, pno: int, im, rec_raster: dict, old_text: str, new_text: str) -> tuple[dict | None, str]
+```
+
+The change an image edit makes to the page's invisible text layer (a searchable scan's OCR text), so that search and copy find what the image now shows. The changed words of the line (`_changed_words`) are looked for in the invisible text over the line, the occurrence nearest to where they sit in the line is taken, and the change is dry-run. Returns (anchor and new text, or None; a note when the layer could not follow). With no text layer over the line it does nothing and says nothing; when there is one but it reads the words otherwise or splits them up, or cannot take the new text, the note says so.
+
+Calls: `_changed_words`, `editor.Anchor`, `editor.Layout`
 
 #### `EditSession._next_key`
 
@@ -297,13 +317,43 @@ def _rect_to_user(self, pno: int, r) -> tuple[float, float, float, float]
 
 MuPDF rectangle to user coordinates.
 
+#### `EditSession.page_is_scan`
+
+```python
+def page_is_scan(self, pno: int) -> bool
+```
+
+Whether a page is a scanned image whose text, if any, is not drawn (`opener.page_is_scan`), judged on the original file and cached per page: edits do not change what kind a page is. Always true for image documents.
+
+Calls: `opener.page_is_scan`
+
+#### `EditSession._hidden_reason`
+
+```python
+def _hidden_reason(self, pno: int, op: int, start: int, end: int) -> str
+```
+
+Why the glyphs [start, end) of an operator are not edited as text, or "" when they may be. When some of them are invisible (render mode 3) and lie over an image, they are the OCR text layer of a searchable scan: editing that alone would make search and copy disagree with what the page shows. Returns `HIDDEN_ON_SCAN` (edit the image instead) when the page is a scan, `HIDDEN_ON_MIXED` (ReGlyph edits an image only on a page that is one scanned image) when it also has drawn text. Invisible text over nothing is edited as usual.
+
+Calls: `self.page_is_scan`
+
+#### `EditSession._refuse_hidden`
+
+```python
+def _refuse_hidden(self, sel: Selection) -> dict | None
+```
+
+For a selection of invisible text over an image, an `unsupported` result with the reason (shaped like `_outcome_dict`); otherwise None. `preview`, `commit` and `replace_all` check with it first.
+
+Calls: `self._hidden_reason`
+
 #### `EditSession.select`
 
 ```python
 def select(self, pno: int, x: float, y: float, mode: str='word') -> Selection | None
 ```
 
-Select character / word / line at a point; returns a read-only selection with the reason on non-editable pages; whole-number selections default to right or decimal alignment.
+Select character / word / line at a point; returns a read-only selection with the reason on non-editable pages; whole-number selections default to right or decimal alignment. A click on the invisible text of a searchable scan returns None, so the app reads the line from the image (`ocr.at`) and edits the image; on a page that also has drawn text it returns a read-only selection with the reason from `_hidden_reason`.
 
 Calls: `self._open`, `SessionError`, `self._to_mu`, `self._raw_hit`, `Selection`, `self._rect_to_user`, `self._expand`
 
@@ -349,7 +399,7 @@ Calls: `numbers.reformat`
 def preview(self, sel: Selection, new_text: str, layout: str | None, scale: float, out_dir: Path, allow_overflow: bool=False, preferred_font: str | None=None) -> dict
 ```
 
-Apply temporarily, render the area to PNG, then restore the content stream.
+Apply temporarily, render the area to PNG, then restore the content stream. Invisible text over an image is not previewed (`_refuse_hidden`).
 
 Calls: `self._prepare`, `editor.Layout`, `self._open`, `editor.Anchor`, `self._outcome_dict`, `self._user_rect_to_mu`, `self._rect_to_user`
 
@@ -375,7 +425,7 @@ Turn an `EditOutcome` into a reply dict.
 def commit(self, sel: Selection, new_text: str, layout: str | None=None, allow_overflow: bool=False, preferred_font: str | None=None) -> tuple[dict, ApplyReport]
 ```
 
-Dry-run first; rewrite the earlier record if the text came from an earlier edit, else add one, then replay.
+Refuse invisible text over an image (`_refuse_hidden`), then dry-run; rewrite the earlier record if the text came from an earlier edit, else add one, then replay.
 
 Calls: `self._prepare`, `editor.Layout`, `self._open`, `editor.Anchor`, `self._outcome_dict`, `ApplyReport`, `_now`, `_Cmd`, `EditRecord`, `self._do`, `self._replay`
 
@@ -429,7 +479,7 @@ Pages a command affects.
 def find(self, query: str, case_sensitive: bool=False, pages: list[int] | None=None, limit: int=2000, cancelled=None, regex: bool=False, replacement: str | None=None) -> tuple[list[Match], bool]
 ```
 
-Search native text page by page (normalised, within one text operator), at most 2000 hits, cancellable. With `regex`, the query is a regular expression (empty matches skipped), checked before an image document returns no hits, and run in a child process with a time limit (`regex_worker.search`); a `replacement` template is expanded per match into `Match.replacement`. An invalid pattern or template, or one that runs too long, raises `invalid_params`.
+Search native text page by page (normalised, within one text operator), at most 2000 hits, cancellable. With `regex`, the query is a regular expression (empty matches skipped), checked before an image document returns no hits, and run in a child process with a time limit (`regex_worker.search`); a `replacement` template is expanded per match into `Match.replacement`. An invalid pattern or template, or one that runs too long, raises `invalid_params`. Invisible text over an image is still found, but its selection is marked not editable with the reason (`_hidden_reason`).
 
 Calls: `normalize.for_matching`, `pattern.compile_pattern`, `pattern.check_template`, `SessionError`, `self._open`, `regex_worker.search`, `pattern.expand_spans`, `Selection`, `self._rect_to_user`, `Match`
 
@@ -439,7 +489,7 @@ Calls: `normalize.for_matching`, `pattern.compile_pattern`, `pattern.check_templ
 def replace_all(self, selections: list[Selection], new_text: str, layout: str | None=None, allow_overflow: bool=False, dry_run: bool=False, preferred_font: str | None=None, texts: list[str] | None=None) -> tuple[list[dict], ApplyReport]
 ```
 
-Batch replace: dry-run each first; when applying, those that pass form one undo step. `texts` gives each selection its own new text (a regex replacement).
+Batch replace: dry-run each first (invisible text over an image gets `unsupported` and the reason); when applying, those that pass form one undo step. `texts` gives each selection its own new text (a regex replacement).
 
 Calls: `self._open`, `editor.Layout`, `editor.Anchor`, `self._outcome_dict`, `ApplyReport`, `EditRecord`, `_now`, `_Cmd`, `self._do`, `self._replay`
 
@@ -537,7 +587,7 @@ Records, statuses and whether undo / redo are possible.
 def _apply_records(self, editor: PdfEditor, pages: set[int], images: dict | None=None) -> dict[str, str]
 ```
 
-Restore the given pages, apply image and text edits in order and then the send-behind edits, return each status. With the session's own editor, records the area each PDF text edit changed (`self.areas`, MuPDF page space) for checking a saved copy.
+Restore the given pages, apply image and text edits in order (an image edit's `text_layer` is applied to the invisible text layer in record order, its outcome kept in `self.layer_statuses`) and then the send-behind edits, return each status. With the session's own editor, records the area each PDF text edit changed (`self.areas`, MuPDF page space) for checking a saved copy.
 
 Calls: `self.page_image`, `raster.restore`, `self._replay_raster`, `editor.Layout`, `raster.write_back`, `self._apply_send_behind`
 
@@ -635,7 +685,7 @@ Calls: `SessionError`, `self._save_image_as`, `self._open`, `self.is_signed`, `e
 def _verify_plan(self) -> tuple[list, list, int]
 ```
 
-What a copy written now should show (call with the document lock held): the area of each applied edit (a PDF text edit's recorded area, or the raster line's quad), text checks for PDF text edits, and how many edits were applied.
+What a copy written now should show (call with the document lock held): the area of each applied edit (a PDF text edit's recorded area, or the raster line's quad), text checks for PDF text edits and for image edits' changes to the invisible text layer, and how many edits were applied.
 
 Calls: `verify.Band`, `verify.TextCheck`, `self.page_image`
 

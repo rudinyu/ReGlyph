@@ -40,6 +40,7 @@
  "statusConflictShort": "冲突",
  "statusUnsupported": "这里无法编辑：{detail}",
  "notEditable": "这段文字无法编辑：{reason}",
+ "textLayerStale": "图片已修改，但页面隐藏的文字层没有跟着更新：{reason}",
  "imageNotEditable": "图片中的文字将在之后的版本提供编辑。",
  "signedConfirmTitle": "已数字签名的文档",
  "signedConfirm": "修改会使数字签名失效。原始文件不会被更改，保存时会保留已签名的版本。要继续吗？",

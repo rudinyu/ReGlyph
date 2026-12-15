@@ -40,6 +40,7 @@
  "statusConflictShort": "conflict",
  "statusUnsupported": "Cannot edit here: {detail}",
  "notEditable": "This text cannot be edited: {reason}",
+ "textLayerStale": "The image was edited, but the page's hidden text layer was not updated: {reason}",
  "imageNotEditable": "Editing text in images arrives in a later version.",
  "signedConfirmTitle": "Digitally signed document",
  "signedConfirm": "Editing will invalidate the digital signature. The original file is not changed, and the signed revision is kept inside the saved copy. Continue?",

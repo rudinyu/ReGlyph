@@ -125,7 +125,7 @@ def _check_pattern(args) -> str | None
 def _edit_one(src: Path, out: Path, args, project: Path | None) -> tuple[dict, int]
 ```
 
-修改一個檔案：拒絕覆寫原檔，搜尋（樣式在這個檔案上執行太久算這個檔案的錯誤）後呼叫 `replace_all`（`--regex` 時每處各有新文字）；非 dry-run 時另存新檔（可附 XMP 紀錄與 `.reglyph` 專案），有 `--verify` 時加以檢查；沒通過檢查的副本留在寫出的位置，錯誤訊息會指名它。回傳該檔的報告與結束碼。
+修改一個檔案：拒絕覆寫原檔，搜尋（樣式在這個檔案上執行太久算這個檔案的錯誤）後呼叫 `replace_all`（`--regex` 時每處各有新文字）；非 dry-run 時另存新檔（可附 XMP 紀錄與 `.reglyph` 專案），有 `--verify` 時加以檢查；沒通過檢查的副本留在寫出的位置，錯誤訊息會指名它。回傳該檔的報告與結束碼。可搜尋掃描頁上的隱形文字（壓在影像上的 OCR 文字層）不改：該處記為 `unsupported` 並附原因，結束碼 2；命令列不改影像，要在 App 裡點那一行改圖片。
 
 呼叫：`_open`、`_pages`、`_verify_summary`
 
@@ -223,7 +223,7 @@ def user(pno, r)
 def cmd_info(args) -> int
 ```
 
-`info` 子命令：以 JSON 印出文件種類、頁數、是否簽章、首頁尺寸，以及逐頁判斷的掃描頁（`scanned_pages`，從 1 起算；`scanned` 表示每一頁都是掃描）。
+`info` 子命令：以 JSON 印出文件種類、頁數、是否簽章、首頁尺寸，以及逐頁判斷的掃描頁（`scanned_pages`，從 1 起算；`scanned` 表示每一頁都是掃描）。可搜尋掃描頁（影像上疊隱形 OCR 文字層）也算掃描頁。
 
 呼叫：`opener.probe`、`opener.page_is_scan`、`_fail`
 
@@ -695,7 +695,7 @@ OCR 一行文字。
 
 ### `class PageKind(Model)`
 
-這一頁是否為沒有文字層的掃描影像（圖片文件一律是）。
+這一頁是否為掃描影像、頁上的文字（若有）都沒畫出來（圖片文件一律是）。可搜尋掃描頁（影像上疊隱形 OCR 文字層）也算，介面因此提供「辨識本頁」並以影像方式修改。
 
 欄位：`scanned`
 
@@ -803,7 +803,7 @@ OCR 一行文字。
 
 ### `class RasterCommitResult(Model)`
 
-影像提交結果。
+影像提交結果。`status` 為 `ok` 時 `detail` 通常是空的；不是空的時，說明頁面隱形文字層為什麼沒跟著改（介面顯示成提示）。
 
 欄位：`status`、`detail`、`edit_id`、`overflow_px`、`changes`
 
@@ -1243,7 +1243,7 @@ def _changes(self, d: _Doc, s: EditSession, page_revs: dict[int, int]) -> P.Chan
 def rpc_edit_select(self, p: P.SelectParams, ctx: RequestContext)
 ```
 
-`edit.select`：回傳座標下的文字選取，以及蓋住那段文字的繪圖。
+`edit.select`：回傳座標下的文字選取，以及蓋住那段文字的繪圖。可搜尋掃描頁的隱形文字不回傳選取，介面接著呼叫 `ocr.at` 改影像。
 
 呼叫：`self._session`、`s.covers_at`、`_failure`、`protocol.SelectResult`、`protocol.Selection`、`_sel_dict`、`protocol.Cover`
 
@@ -1507,7 +1507,7 @@ def rpc_raster_preview(self, p: P.RasterPreviewParams, ctx: RequestContext)
 def rpc_raster_commit(self, p: P.RasterCommitParams, ctx: RequestContext)
 ```
 
-`raster.commit`：套用影像文字取代。
+`raster.commit`：套用影像文字取代；頁上有隱形 OCR 文字層時一併修改，讓搜尋與複製跟影像一致（`EditSession.raster_commit`）。
 
 呼叫：`self._raster_args`、`protocol.RpcFailure`、`self._with_donors`、`protocol.RasterCommitResult`、`self._changes`
 

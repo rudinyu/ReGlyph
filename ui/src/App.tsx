@@ -548,7 +548,10 @@ export function App() {
                   {ocr && ocr.page === pg && (
                     <OcrPopover key={`${pg}_${ocr.line.reading_order}_${ocr.line.text}`} info={info} page={pg}
                       line={ocr.line} script={ocr.script} zoom={zoom} onClose={() => setOcr(null)}
-                      onCommitted={(c) => { applyChanges(c); setOcr(null); setOcrPages((m) => ({ ...m, [pg]: undefined as never })); }}
+                      onCommitted={(c, note) => {
+                        applyChanges(c); setOcr(null); setOcrPages((m) => ({ ...m, [pg]: undefined as never }));
+                        if (note) setBanner({ kind: "info", text: t("textLayerStale", { reason: note }) });
+                      }}
                       onError={(m) => setBanner({ kind: "error", text: t("error", { msg: m }) })} />
                   )}
                 </>

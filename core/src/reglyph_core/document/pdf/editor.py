@@ -66,6 +66,7 @@ class GlyphInfo:
     char: str
     bbox: tuple[float, float, float, float]  # MuPDF page coordinates (top-left origin)
     origin: tuple[float, float]
+    painted: bool = True  # False: invisible text (render mode 3, or no opacity)
 
 
 @dataclass
@@ -102,6 +103,14 @@ class EditOutcome:
 
 # Annotations a send-behind edit drew into the page (document/pdf/zorder.py).
 FLATTENED_FORM = re.compile(rb"/(RGA\d+(?:_\d+)?)\s+Do\b")
+
+
+def span_painted(span: dict) -> bool:
+    """Whether a texttrace span puts ink on the page. Text in render mode 3
+    (MuPDF's span type 3) or with no opacity is only there to be searched and
+    copied: the OCR text layer of a searchable scan, as Acrobat or a scanner's
+    software write it."""
+    return span.get("type") != 3 and span.get("opacity", 1.0) > 0
 
 
 def _drawn_spans(trace: list[dict]) -> list[tuple[int, dict]]:
@@ -205,7 +214,7 @@ class PdfEditor:
                     for i, code in enumerate(codes):
                         si, span, ch = flat[k]
                         g = GlyphInfo(op.ordinal, i, code, chr(ch[0]) if ch[0] >= 0 else "�",
-                                      tuple(ch[3]), tuple(ch[2]))
+                                      tuple(ch[3]), tuple(ch[2]), span_painted(span))
                         glyphs.append(g)
                         lst.append(g)
                         span_of.append((si, span["font"], span["size"], tuple(span["color"])))
