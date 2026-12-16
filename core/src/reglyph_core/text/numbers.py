@@ -7,7 +7,9 @@ digits. ``parse_format`` reads the style from the original text and
 ``apply_format`` writes a new value in that style.
 
 The edited value itself is never rounded silently: if the user types more
-decimals than the original had, the original's decimal count is widened.
+decimals than the original had, the original's decimal count is widened. Nor are
+decimals added against what was typed: 297029.70 in place of 99009.900990099 (the
+raw result of a division, not a format) stays as it is.
 """
 
 from __future__ import annotations
@@ -116,8 +118,22 @@ def parse_input(text: str) -> Decimal | None:
     return -v if neg else v
 
 
+MAX_STYLE_DECIMALS = 4  # more than prices and rates are written with: digits of a calculation
+
+
+def _decimals(value: Decimal, fmt: NumberFormat) -> int:
+    """How many decimals the new number gets: the original's, so that 98765.4
+    becomes 98,765.40, but never fewer than typed; and exactly those typed when
+    the original's are no format, or the typed ones end in a zero nobody types
+    without meaning it (5.10 for 4.1250)."""
+    typed = max(0, -value.as_tuple().exponent)
+    if fmt.decimals > MAX_STYLE_DECIMALS or (typed >= 2 and value.as_tuple().digits[-1] == 0):
+        return typed
+    return max(fmt.decimals, typed)
+
+
 def apply_format(value: Decimal, fmt: NumberFormat, group_if_unknown: bool = False) -> str:
-    decimals = max(fmt.decimals, -value.as_tuple().exponent if value.as_tuple().exponent < 0 else 0)
+    decimals = _decimals(value, fmt)
     q = Decimal(1).scaleb(-decimals)
     with localcontext() as ctx:  # default precision (28 digits) is too small for long numbers
         ctx.prec = max(28, len(value.as_tuple().digits) + decimals + 2)

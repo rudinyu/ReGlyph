@@ -47,6 +47,7 @@
  "statusOverflowLength": "比這一欄的空間長 {pt} pt。",
  "statusOverflowColumns": "會蓋到旁邊的文字 {pt} pt。",
  "dragBox": "拖曳調整文字框大小",
+ "dragScale": "拖曳角落以縮放文字",
  "dragMove": "拖曳以移動文字",
  "pushesText": "空間不足，後面的文字會讓開 {pt} pt。",
  "movedText": "文字已移到新位置。",
