@@ -291,6 +291,8 @@ export interface OcrAtParams {
 
 export interface OcrAtResult {
   line: OcrLineOutput | null;
+  /** with reason native_text: a point on the page's own text that the line was read from (edit.select it instead) */
+  native_at: number[] | null;
   reason: "ok" | "no_text" | "native_text" | "models_missing" | "seal";
   script: "zh-Hant" | "zh-Hans" | "und";
   cached: boolean;
@@ -316,6 +318,43 @@ export interface OcrCharOutput {
 }
 
 export type OcrChar = OcrCharOutput;
+
+export interface OcrFindMatch {
+  page: number;
+  line: OcrLineOutput;
+  /** in line.text */
+  start: number;
+  end: number;
+  /** PDF user space [x0, y0, x1, y1] */
+  rect: number[];
+  /** of the least certain character of the match */
+  confidence: number;
+  /** matched only by another possible reading */
+  uncertain: boolean;
+}
+
+export interface OcrFindParams {
+  doc_id: string;
+  query: string;
+  case_sensitive?: boolean;
+  regex?: boolean;
+  /** also match the other possible readings of doubtful characters */
+  uncertain?: boolean;
+  /** 0-based pages; None = whole document */
+  pages?: number[] | null;
+  /** read pages that were not recognised yet (slow) instead of listing them in pending */
+  recognise?: boolean;
+}
+
+export interface OcrFindResult {
+  matches: OcrFindMatch[];
+  truncated: boolean;
+  /** pages with images that were not recognised yet */
+  pending: number[];
+  /** pages with images whose text only OCR can read */
+  pages: number;
+  script: "zh-Hant" | "zh-Hans" | "und";
+}
 
 export interface OcrLineInput {
   text: string;
@@ -885,6 +924,8 @@ export interface Methods {
   "raster.commit": { params: RasterCommitParams; result: RasterCommitResult };
   /** recognise the text line under a point */
   "ocr.at": { params: OcrAtParams; result: OcrAtResult };
+  /** find text in images (recognised pages) */
+  "ocr.find": { params: OcrFindParams; result: OcrFindResult };
   /** recognise a whole page (cached) */
   "ocr.page": { params: OcrPageParams; result: OcrPageResult };
 }

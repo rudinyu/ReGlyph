@@ -11,7 +11,7 @@ import {
   call, core, ErrorCode, exitApp, launchConfig, onCoreFailed, onCoreRestarted, RpcError, setMenuLocale, setUnsaved,
   takeOpenRequests, updates, type DocumentInfo,
 } from "./rpc/client";
-import type { Changes, Cover, FindMatch, History, OcrLine, Selection } from "./rpc/protocol.gen";
+import type { Changes, Cover, FindMatch, History, OcrFindMatch, OcrLine, Selection } from "./rpc/protocol.gen";
 import { CoverPopover } from "./edit/CoverRows";
 import { TextBoxes } from "./edit/TextBoxes";
 import { EditPopover } from "./edit/EditPopover";
@@ -95,6 +95,7 @@ export function App() {
   const [searching, setSearching] = useState(false);
   const [showFonts, setShowFonts] = useState(false);
   const [hits, setHits] = useState<FindMatch[]>([]);
+  const [imageHits, setImageHits] = useState<OcrFindMatch[]>([]);
   const view = useRef<DocumentViewHandle>(null);
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
@@ -202,6 +203,10 @@ export function App() {
 
   const ocrAt = useCallback(async (d: DocumentInfo, pg: number, x: number, y: number) => {
     const r = await call("ocr.at", { doc_id: d.doc_id, page: pg, x, y });
+    if (r.native_at) {  // a click beside the page's own text
+      const s = await call("edit.select", { doc_id: d.doc_id, page: pg, x: r.native_at[0], y: r.native_at[1], mode: "word" });
+      if (s.selection?.editable) { setOcr(null); setCovers(null); setSelection(s.selection); return; }
+    }
     if (r.reason === "ok" && r.line) { setSelection(null); setCovers(null); setOcr({ page: pg, line: r.line, script: r.script }); }
     else {
       setOcr(null);
@@ -410,7 +415,7 @@ export function App() {
       const inField = (e.target as HTMLElement).closest("input, select, textarea") !== null;
       if (k === "z" && !inField) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
       if (k === "s") { e.preventDefault(); if (e.shiftKey) void saveAs(); else void saveProject(); return; }
-      if (k === "f") { e.preventDefault(); if (current.current.info?.kind === "pdf") setSearching(true); return; }
+      if (k === "f") { e.preventDefault(); if (current.current.info) setSearching(true); return; }
       if (k === "o") { e.preventDefault(); void pickFile(); }
       else if (k === "=" || k === "+") { e.preventDefault(); zoomBy(1); }
       else if (k === "-") { e.preventDefault(); zoomBy(-1); }
@@ -504,7 +509,7 @@ export function App() {
           <button onClick={() => setShowBoxes((v) => !v)} aria-pressed={showBoxes} title={t("textBoxesHint")}>
             {t("textBoxes")}</button>
         )}
-        {info?.kind === "pdf" && (
+        {info && (
           <button onClick={() => setSearching((v) => !v)} aria-pressed={searching} title={`${t("search")} (${MOD}F)`}>
             {t("search")}</button>
         )}
@@ -543,10 +548,11 @@ export function App() {
                   onCommitted={(c) => { applyChanges(c); setCovers(null); }}
                   onClose={() => setCovers(null)}
                   onError={(m) => setBanner({ kind: "error", text: t("error", { msg: m }) })} />
-              ) : hits.some((h) => h.selection.page === pg) && !(ocr && ocr.page === pg) ? (
-                <>{hits.filter((h) => h.selection.page === pg).map((h) => (
-                  <div key={`${h.selection.op}_${h.selection.start}`} className="search-hit"
-                    style={userRectToCss(info, pg, h.selection.rect, zoom)} />
+              ) : (hits.some((h) => h.selection.page === pg) || imageHits.some((h) => h.page === pg))
+                  && !(ocr && ocr.page === pg) ? (
+                <>{[...hits.filter((h) => h.selection.page === pg).map((h) => h.selection.rect),
+                    ...imageHits.filter((h) => h.page === pg).map((h) => h.rect)].map((r) => (
+                  <div key={r.join("_")} className="search-hit" style={userRectToCss(info, pg, r, zoom)} />
                 ))}</>
               ) : (ocr && ocr.page === pg) || ocrPages[pg] ? (
                 <>
@@ -569,7 +575,11 @@ export function App() {
               </>} />
           : <div className="empty">{t("emptyHint", { key: `${MOD}O` })}</div>}
         {info && searching && (
-          <SearchPanel info={info} page={page} onMatches={setHits}
+          <SearchPanel key={info.doc_id} info={info} page={page} revs={revs} onMatches={setHits} onImageMatches={setImageHits}
+            onOpenImage={(m, script) => {
+              view.current?.scrollToPage(m.page);
+              setSelection(null); setCovers(null); setOcr({ page: m.page, line: m.line, script });
+            }}
             onGoTo={(pg) => view.current?.scrollToPage(pg)}
             onApplied={(c) => applyChanges(c)} onClose={() => { setSearching(false); setHits([]); }} />
         )}

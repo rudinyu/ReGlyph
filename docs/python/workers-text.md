@@ -610,3 +610,12 @@ def render_tile(spec: TileSpec, cache_dir: str) -> dict
 渲染一塊圖磚或整頁縮圖，原子寫入。
 
 呼叫：`_doc`、`encode_png`
+
+## core/src/reglyph_core/text/ocr_search.py
+
+在辨識出的一行內搜尋：與原生文字相同的正規化，另外忽略空白；可選擇也比對不確定字元的其他讀法。繁簡不互相轉換。
+
+- `find_spans`：符合的位置，由左到右、不重疊。
+- `span_rect`：符合部分的外框；沒有逐字框時依比例取行框。
+
+原始碼：[core/src/reglyph_core/text/ocr_search.py](../../core/src/reglyph_core/text/ocr_search.py)

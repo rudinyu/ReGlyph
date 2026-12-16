@@ -511,10 +511,41 @@ OcrAtReason = Literal["ok", "no_text", "native_text", "models_missing", "seal"] 
 
 class OcrAtResult(Model):
     line: OcrLine | None
+    native_at: list[float] | None = Field(None, description="with reason native_text: a point on the page's own text "
+                                                            "that the line was read from (edit.select it instead)")
     reason: OcrAtReason
     script: ScriptName
     cached: bool
     ms: float
+
+
+class OcrFindParams(Model):
+    doc_id: str
+    query: str = Field(min_length=1)
+    case_sensitive: bool = False
+    regex: bool = False
+    uncertain: bool = Field(False, description="also match the other possible readings of doubtful characters")
+    pages: list[int] | None = Field(None, description="0-based pages; None = whole document")
+    recognise: bool = Field(False, description="read pages that were not recognised yet (slow) instead of "
+                                               "listing them in pending")
+
+
+class OcrFindMatch(Model):
+    page: int
+    line: OcrLine
+    start: int = Field(description="in line.text")
+    end: int
+    rect: list[float] = Field(description="PDF user space [x0, y0, x1, y1]")
+    confidence: float = Field(description="of the least certain character of the match")
+    uncertain: bool = Field(description="matched only by another possible reading")
+
+
+class OcrFindResult(Model):
+    matches: list[OcrFindMatch]
+    truncated: bool
+    pending: list[int] = Field(description="pages with images that were not recognised yet")
+    pages: int = Field(description="pages with images whose text only OCR can read")
+    script: ScriptName
 
 
 class PageParams(Model):
@@ -774,6 +805,7 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("raster.preview", RasterPreviewParams, RasterPreviewResult, "thread", "preview new text in an image line"),
     Method("raster.commit", RasterCommitParams, RasterCommitResult, "thread", "replace the text of an image line"),
     Method("ocr.at", OcrAtParams, OcrAtResult, "thread", "recognise the text line under a point"),
+    Method("ocr.find", OcrFindParams, OcrFindResult, "thread", "find text in images (recognised pages)"),
     Method("ocr.page", OcrPageParams, OcrPageResult, "thread", "recognise a whole page (cached)"),
 ]}
 

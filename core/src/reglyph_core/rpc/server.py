@@ -111,6 +111,7 @@ class _Doc:
     session: EditSession | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     image_pages: dict[int, bool] = field(default_factory=dict)  # page -> one image, no text layer
+    ocr_search: dict[int, str] = field(default_factory=dict)  # page -> "scan" | "pictures" | "" (``_searched_by_ocr``)
     script: ScriptTally = field(default_factory=ScriptTally)  # from OCR results (plan section 5)
 
     @property
@@ -1131,10 +1132,9 @@ class Server:
 
         from ..ocr.pipeline import PIPELINE_VERSION
 
-        # an edited page's revision restarts in every session: the session
-        # token keeps another session's (or an earlier run's) edits apart
-        rev = 0 if original else d.rev(page)
-        edit_tag = f"{d.session.token}:{rev}" if rev and d.session is not None else "0"
+        # an edited page is named by its edits, so that undoing one, or opening the
+        # document again with the same ones, finds the result read before
+        edit_tag = "0" if original or d.session is None or not d.rev(page) else d.session.page_state(page) or "0"
         key = hashlib.sha1(f"{d.key}|{page}|{edit_tag}|{models}|{PIPELINE_VERSION}|{_OCR_CACHE_FORMAT}"
                            .encode()).hexdigest()[:20]
         return self.ocr_dir / f"{key}.json"
@@ -1219,7 +1219,8 @@ class Server:
 
             fut.add_done_callback(keep)
             raise
-        self._write_ocr_cache(cache, res)
+        if path == d.path or (d.rev(page) == rev and d.session is session):  # else it may show either state
+            self._write_ocr_cache(cache, res)
         for ln in res["lines"]:
             d.script.add(ln["text"])
         return res
@@ -1255,9 +1256,10 @@ class Server:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
         t = time.perf_counter()
 
-        def done(line, reason, cached=False):
+        def done(line, reason, cached=False, native_at=None):
             lines, script = self._flag(d, [line] if line else [])
             return P.OcrAtResult(line=lines[0] if lines else None, reason=reason, script=script, cached=cached,
+                                 native_at=native_at,
                                  ms=round((time.perf_counter() - t) * 1000, 1))
 
         models = find_models()
@@ -1270,7 +1272,14 @@ class Server:
             with pymupdf.open(d.render_path) as doc:
                 if not doc[p.page].get_images():
                     return done(None, "native_text")  # plan section 5: no OCR on native PDF text
+
         def answer(line, reason, cached=False):
+            if line is not None and not self._image_page(d, p.page):
+                # a click beside the page's own text reads that text: select it instead
+                _d, s = self._session(p.doc_id)
+                at = s.native_in(p.page, line["quad"], p.x, p.y)
+                if at is not None:
+                    return done(None, "native_text", cached, list(at))
             # a seal's own content is not edited: say so instead of offering the line (or nothing)
             check = ocr_worker.OcrJob(d.render_path, p.page, None, None, (mx, my))
             if self._wait(self._ocr().submit(ocr_worker.seal_check, check, line and line["quad"]), ctx):
@@ -1299,6 +1308,95 @@ class Server:
         if line is None or not line["text"].strip():  # a mark read as nothing is not a line to edit
             return answer(None, "no_text")
         return answer(line, "ok")
+
+    def _searched_by_ocr(self, d: _Doc, pages: list[int], ctx: RequestContext) -> dict[int, str]:
+        """Pages whose text only OCR can find: "scan" for an image without a text
+        layer (a searchable scan is found by its text), "pictures" for a native
+        page with pictures large enough to hold text."""
+        if d.kind != "pdf":
+            return {q: "scan" for q in pages}
+        todo = [q for q in pages if q not in d.ocr_search]
+        if todo:
+            import pymupdf
+
+            with pymupdf.open(d.path) as doc:  # the original: edits do not change what kind a page is
+                for q in todo:
+                    ctx.check()
+                    page, kind = doc[q], ""
+                    if page.get_images():
+                        if self._image_page(d, q):
+                            kind = "" if page.get_text("text").strip() else "scan"
+                        elif any(pymupdf.Rect(i["bbox"]).width >= 24 and pymupdf.Rect(i["bbox"]).height >= 8
+                                 for i in page.get_image_info()):
+                            kind = "pictures"
+                    d.ocr_search[q] = kind
+        return {q: d.ocr_search[q] for q in pages if d.ocr_search[q]}
+
+    def rpc_ocr_find(self, p: P.OcrFindParams, ctx: RequestContext):
+        from ..ocr.models import find_models
+        from ..text import regex_worker
+        from ..text.normalize import for_matching
+        from ..text.ocr_search import Span, find_spans, span_rect
+        from ..text.pattern import PatternError, compile_pattern
+
+        d = self._doc(p.doc_id)
+        pages = sorted(set(p.pages)) if p.pages is not None else list(range(len(d.pages)))
+        if any(not 0 <= q < len(d.pages) for q in pages):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, "page out of range")
+        rx = None
+        if p.regex:
+            try:
+                rx = compile_pattern(p.query, p.case_sensitive)
+            except PatternError as e:
+                raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from None
+        models = find_models()
+        if models is None:
+            if p.recognise:
+                raise RpcFailure(ErrorCode.UNSUPPORTED, "OCR models are not installed")
+            return P.OcrFindResult(matches=[], truncated=False, pending=[], pages=0, script="und")
+        kinds = self._searched_by_ocr(d, pages, ctx)
+        pending, found, script = [], [], "und"
+        for k, (q, kind) in enumerate(kinds.items()):
+            ctx.check()
+            cache = self._ocr_cache_path(d, q, models.id)
+            res = self._read_ocr_cache(cache)
+            if res is None:
+                if not p.recognise:
+                    pending.append(q)
+                    continue
+                ctx.progress(k, len(kinds), "ocr")
+                res = self._ocr_page_to(d, d.render_path, q, cache, ctx)
+            lines, script = self._flag(d, res["lines"])
+            if kind == "pictures" and lines:
+                _d, s = self._session(p.doc_id)
+                lines = [lines[i] for i in s.picture_lines(q, [ln.quad for ln in lines])]
+            found += [(q, ln) for ln in lines]
+        if rx is not None:
+            try:
+                hits, truncated = regex_worker.search(rx.pattern, rx.flags, [for_matching(ln.text, True) for _, ln in found],
+                                                      OCR_FIND_LIMIT, cancelled=ctx.cancelled)
+            except regex_worker.RegexTimeout:
+                raise RpcFailure(ErrorCode.INVALID_PARAMS, "the regular expression takes too long on this document; "
+                                 "make it more specific") from None
+            except regex_worker.RegexCancelled:
+                raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
+            except ValueError as e:
+                raise RpcFailure(ErrorCode.INVALID_PARAMS, f"invalid regular expression: {e}") from None
+            spans = [(i, Span(groups[0][0], groups[0][1], False)) for i, groups in hits]
+        else:
+            spans = [(i, sp) for i, (_, ln) in enumerate(found)
+                     for sp in find_spans(ln.text, p.query, p.case_sensitive,
+                                          [c.alternatives for c in ln.chars] if p.uncertain else None)]
+            truncated = len(spans) > OCR_FIND_LIMIT
+        out = []
+        for i, sp in spans[:OCR_FIND_LIMIT]:
+            q, ln = found[i]
+            chars = ln.chars[sp.start:sp.end] if len(ln.chars) == len(ln.text) else []
+            out.append(P.OcrFindMatch(
+                page=q, line=ln, start=sp.start, end=sp.end, uncertain=sp.uncertain,
+                rect=span_rect(ln.quad, [c.quad for c in ln.chars], len(ln.text), sp.start, sp.end),
+                confidence=min((c.confidence for c in chars if not c.char.isspace()), default=ln.confidence)))
+        return P.OcrFindResult(matches=out, truncated=truncated, pending=pending, pages=len(kinds), script=script)
 
     def _prune_previews(self, keep: int = 40) -> None:
         files = sorted(self.preview_dir.glob("preview_*.png"), key=lambda f: f.stat().st_mtime)
@@ -1383,6 +1481,9 @@ def _tilt(quad) -> float:
     """How far a line's top edge is from level, in degrees."""
     (x0, y0), (x1, y1) = quad[0], quad[1]
     return math.degrees(math.atan2(abs(y1 - y0), abs(x1 - x0)))
+
+
+OCR_FIND_LIMIT = 2000
 
 
 def _piece_at(lines: list[dict], pt, row_slack: float = 0.25) -> dict | None:
