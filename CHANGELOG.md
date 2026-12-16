@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.26
 
 - Closing the window with unsaved edits, and confirming, left the app running without a window: its icon stayed in the Dock and opened nothing until it was forced to quit. It quits now.
 - PDF text can be made wider, narrower, taller or lower (20 to 500 %), and set in a text box: drag the side of the selection or tick Wrap, and the text breaks into lines of that width, with the line distance of the text around it. Shift+Enter starts a new line. Chinese punctuation does not start a line and numbers are not cut. Text outside the selection does not move, and an edit that would run into the lines above or below is refused unless overlapping is allowed. A project with such edits needs this version or later.
