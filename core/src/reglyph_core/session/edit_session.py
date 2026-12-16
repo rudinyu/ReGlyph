@@ -29,11 +29,12 @@ from pathlib import Path
 import pymupdf
 
 from .. import __version__
-from ..document.pdf.editor import Anchor, EditOutcome, EditStatus, Layout, PdfEditor
+from ..document.pdf.editor import Anchor, EditOutcome, EditStatus, Frame, Layout, PdfEditor, TextStyle
 from ..text.numbers import find_number, parse_format, reformat
 from .xmp import add_edit_record
 
 PROJECT_FORMAT = 1
+PROJECT_FORMAT_STYLED = 2  # has PDF text at another size or in a text box
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 # A project holds a small manifest and one line per edit. Reading is capped, whatever the
 # archive declares: a few kilobytes of deflate can inflate to gigabytes.
@@ -106,6 +107,7 @@ class EditRecord:
     # send_behind: the drawing to move (zorder target) and, for showing it, its fill colour;
     # old_text and new_text both hold the text it hid
     target: dict | None = None
+    style: dict | None = None  # PDF text drawn at another size or in a text box (editor.TextStyle)
 
     @property
     def anchor(self) -> Anchor:
@@ -127,6 +129,7 @@ class Selection:
     editable: bool
     reason: str = ""
     default_layout: str = Layout.ALIGN_LEFT.value
+    direction: tuple[float, float] = (1.0, 0.0)  # user space: the way the text runs (down for vertical text)
 
 
 @dataclass
@@ -179,6 +182,12 @@ def _raster_step(raster: dict, old_text: str, new_text: str, layout: str) -> str
     # the hidden text layer an edit also changes (``text_layer``) does not change its pixels
     pixels = {k: v for k, v in raster.items() if k != "text_layer"}
     return json.dumps([pixels, old_text, new_text, layout], sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _direction(g) -> tuple[float, float]:
+    """The way the text of glyph ``g`` runs, in user space."""
+    u = (Frame.of(g) or Frame()).u
+    return u[0] + 0.0, -u[1] + 0.0
 
 
 def _xref(rec: EditRecord) -> int:
@@ -690,7 +699,7 @@ class EditSession:
                 return None  # a searchable scan: the line is edited as an image (ocr.at)
             return Selection(pno, g.op, start, end, sel_text, kind, self._rect_to_user(pno, rect),
                              SUBSET_TAG.sub("", codec.base_font), m.ops[g.op].state.size,
-                             codec.program_kind != "", not hidden, hidden, layout.value)
+                             codec.program_kind != "", not hidden, hidden, layout.value, _direction(g))
 
     def _raw_hit(self, pno, xm, ym):
         for span in self.doc[pno].get_texttrace():
@@ -743,7 +752,8 @@ class EditSession:
         return new_text, "text"
 
     def preview(self, sel: Selection, new_text: str, layout: str | None, scale: float, out_dir: Path,
-                allow_overflow: bool = False, preferred_font: str | None = None) -> dict:
+                allow_overflow: bool = False, preferred_font: str | None = None,
+                style: dict | None = None) -> dict:
         """Render the selection's line area with the edit applied, without keeping it."""
         text, _ = self._prepare(sel, new_text)
         lay = Layout(layout or sel.default_layout)
@@ -756,7 +766,7 @@ class EditSession:
             saved = {x: self.doc.xref_stream(x) for x in xrefs}
             anchor = Anchor(pno, sel.op, sel.start, sel.end, sel.text)
             dry = self.editor.replace(anchor, text, lay, allow_overflow, dry_run=True,
-                                      preferred_font=preferred_font)
+                                      preferred_font=preferred_font, style=TextStyle.of(style))
             result = self._outcome_dict(dry, text)
             if dry.status != EditStatus.OK and not (dry.status == EditStatus.OVERFLOW and allow_overflow):
                 return result
@@ -764,7 +774,8 @@ class EditSession:
             area = sel_mu | pymupdf.Rect(dry.rect_mu)
             area = pymupdf.Rect(area.x0 - 2, area.y0 - 2, area.x1 + 2, area.y1 + 2) & self.doc[pno].rect
             try:
-                self.editor.replace(anchor, text, lay, allow_overflow=True, preferred_font=preferred_font)
+                self.editor.replace(anchor, text, lay, allow_overflow=True, preferred_font=preferred_font,
+                                    style=TextStyle.of(style))
                 pix = self.doc[pno].get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=area, alpha=False)
             finally:
                 for x, data in saved.items():
@@ -787,10 +798,12 @@ class EditSession:
         return {"status": o.status.value, "detail": o.detail, "text": text,
                 "width_delta_pt": round(o.width_delta_pt, 3), "overflow_pt": round(o.overflow_pt, 3),
                 "missing": o.missing, "fallback_font": o.fallback_font,
-                "substituted": o.substituted}
+                "substituted": o.substituted, "overflow_axis": o.overflow_axis,
+                "room_pt": round(o.room_pt, 3), "lines": o.lines, "pushed_pt": round(o.pushed_pt, 3)}
 
     def commit(self, sel: Selection, new_text: str, layout: str | None = None,
-               allow_overflow: bool = False, preferred_font: str | None = None) -> tuple[dict, ApplyReport]:
+               allow_overflow: bool = False, preferred_font: str | None = None,
+               style: dict | None = None) -> tuple[dict, ApplyReport]:
         text, kind = self._prepare(sel, new_text)
         lay = Layout(layout or sel.default_layout)
         with self._open():
@@ -799,20 +812,28 @@ class EditSession:
                 return dict(refused, text=text), ApplyReport()
             anchor = Anchor(sel.page, sel.op, sel.start, sel.end, sel.text)
             dry = self.editor.replace(anchor, text, lay, allow_overflow, dry_run=True,
-                                      preferred_font=preferred_font)
+                                      preferred_font=preferred_font, style=TextStyle.of(style))
             if dry.status != EditStatus.OK:
                 return self._outcome_dict(dry, text), ApplyReport()
             # Editing text that an earlier edit produced: amend that edit.
+            # Not when either changes the size or the place: those are relative to the
+            # text they were chosen for, so that edit stays and this one goes on top of it.
+            asked = TextStyle.of(style)
+            if asked.plain:
+                style = {"push": True} if dry.pushed_pt else None
             prev = next((r for r in reversed(self.records) if r.enabled and r.page == sel.page and r.op == sel.op
                          and r.start == sel.start and r.new_text == sel.text), None)
-            if prev is not None:
-                new = replace(prev, new_text=text, layout=lay.value, allow_overflow=allow_overflow,
+            if (prev is not None and "\n" not in prev.new_text + text
+                    and TextStyle.of(prev.style).plain and asked.plain):
+                # applied to the original text, where it may need room it has here
+                style = {"push": True} if asked.push or prev.style else None
+                new = replace(prev, new_text=text, layout=lay.value, allow_overflow=allow_overflow, style=style,
                               preferred_font=preferred_font, timestamp=_now())
                 cmd = _Cmd("replace", prev, new)
             else:
                 new = EditRecord(uuid.uuid4().hex[:12], _now(), sel.page, sel.op, sel.start, sel.end,
                                  sel.text, text, lay.value, allow_overflow, True, kind,
-                                 preferred_font=preferred_font)
+                                 preferred_font=preferred_font, style=style)
                 cmd = _Cmd("add", None, new)
             self._do(cmd)
             self._undo.append(cmd)
@@ -1184,7 +1205,7 @@ class EditSession:
                     continue  # done below
                 else:
                     o = editor.replace(r.anchor, r.new_text, Layout(r.layout), allow_overflow=True,
-                                       preferred_font=r.preferred_font)
+                                       preferred_font=r.preferred_font, style=TextStyle.of(r.style))
                     statuses[r.id] = o.status.value
                     if editor is self.editor:
                         if o.status == EditStatus.OK and o.rect_mu:
@@ -1380,7 +1401,8 @@ class EditSession:
                 if area:
                     bands.append(Band(r.page, *area))
                 if r.engine != "send_behind":  # moving a drawing changes no text
-                    texts.append(TextCheck(r.page, r.old_text, r.new_text))
+                    boxed = "\n" in r.new_text or TextStyle.of(r.style).box_width_pt is not None
+                    texts.append(TextCheck(r.page, r.old_text, r.new_text, boxed))
         return bands, texts, len(applied)
 
     def verify_saved(self, saved: Path, cancelled=None) -> dict:
@@ -1449,7 +1471,10 @@ class EditSession:
         # The source is named relative to the project file, so a shared project
         # does not reveal the folders of the machine it was made on, and a
         # project moved together with its source still opens.
-        manifest = {"format_version": PROJECT_FORMAT, "app": f"ReGlyph {__version__}", "saved": _now(),
+        # an older version would drop a size or box it does not know and write the
+        # text another way: it must refuse the project instead
+        sized = any(r.style or (r.engine == "pdf_text" and "\n" in r.new_text) for r in self.records)
+        manifest = {"format_version": PROJECT_FORMAT_STYLED if sized else PROJECT_FORMAT, "app": f"ReGlyph {__version__}", "saved": _now(),
                     "source_path": project_source_ref(self.source, path.parent),
                     "source_sha256": self.source_sha256,
                     "signature_warning_acknowledged": self.signature_warning_acknowledged}
@@ -1479,7 +1504,7 @@ class EditSession:
             raise SessionError("unsupported", f"not a ReGlyph project: {type(e).__name__}: {e}") from e
         if not isinstance(manifest, dict):
             raise SessionError("unsupported", "not a ReGlyph project: the manifest is not an object")
-        if manifest.get("format_version") != PROJECT_FORMAT:
+        if manifest.get("format_version") not in (PROJECT_FORMAT, PROJECT_FORMAT_STYLED):
             raise SessionError("unsupported", f"project format {manifest.get('format_version')} is not supported")
         # The hash is what proves the project belongs to the file it names: a missing,
         # empty or malformed one must never read as "matches" (an empty prefix matches
@@ -1497,6 +1522,7 @@ class EditSession:
             try:
                 row = json.loads(ln)
                 records.append(EditRecord(**{k: v for k, v in row.items() if k in fields}))
+                TextStyle.of(records[-1].style)  # refuses sizes no edit can have
             except (ValueError, RecursionError, TypeError, AttributeError) as e:
                 raise SessionError("unsupported", f"not a ReGlyph project: edit record {n} is malformed "
                                                   f"({type(e).__name__})") from e

@@ -193,6 +193,8 @@ class Selection(Model):
     editable: bool
     reason: str = ""
     default_layout: LayoutName = "align_left"
+    direction: list[float] = Field(default_factory=lambda: [1.0, 0.0], min_length=2, max_length=2,
+                                   description="user space: the way the text runs, [0, -1] for vertical text")
 
 
 class SelectParams(Model):
@@ -222,10 +224,21 @@ class SelectResult(Model):
                                 description="drawings hiding the text under the point (also without a selection)")
 
 
+class TextStyle(Model):
+    width: float = Field(1.0, ge=0.2, le=5, description="width of the glyphs on the screen, 1 = as the old text")
+    height: float = Field(1.0, ge=0.2, le=5, description="height of the glyphs on the screen, 1 = as the old text")
+    box_width_pt: float | None = Field(None, gt=0, le=20000,
+                                       description="break the text into lines (or columns) no longer than this (PDF points)")
+    dx_pt: float = Field(0.0, ge=-20000, le=20000, description="move the text to the right, as seen on the screen")
+    dy_pt: float = Field(0.0, ge=-20000, le=20000, description="... and down")
+    push: bool = Field(False, description="without enough room, move the text that follows on the line along")
+
+
 class EditParams(Model):
     doc_id: str
     selection: Selection
-    text: str
+    text: str = Field(description="line breaks start a new line")
+    style: TextStyle | None = Field(None, description="another size or a text box; PDF text only")
     layout: LayoutName | None = None
     allow_overflow: bool = False
     preferred_font: str | None = Field(None, description="preferred installed fallback face (PostScript name)")
@@ -247,6 +260,10 @@ class EditCheck(Model):
     missing: list[str]
     fallback_font: str = Field("", description="installed font supplying glyphs the embedded subset lacks")
     substituted: bool = Field(False, description="the fallback font is a stand-in, not the original's own")
+    overflow_axis: Literal["x", "y"] = Field("x", description="y: it reaches into the lines above or below")
+    room_pt: float = Field(0, description="free width beside the old text, where the new text grows to")
+    lines: int = Field(1, description="lines the new text takes")
+    pushed_pt: float = Field(0, description="how far the text after it on the line moves to make room")
 
 
 class PreviewResult(EditCheck):
@@ -269,6 +286,7 @@ class EditInfo(Model):
     status: str
     engine: Literal["pdf_text", "raster", "send_behind"] = "pdf_text"
     colour: list[float] | None = Field(None, description="send_behind of a shape or line: its colour, RGB 0..1")
+    style: TextStyle | None = None
 
 
 class History(Model):

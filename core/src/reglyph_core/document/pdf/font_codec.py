@@ -98,6 +98,34 @@ def _parse_w_array(text: str) -> dict[int, float]:
     return out
 
 
+def _parse_w2_array(text: str) -> dict[int, tuple[float, float, float]]:
+    """Parse a CIDFont /W2 array (vertical metrics: advance, and where the
+    vertical origin is): c [w1 vx vy ...] | c_first c_last w1 vx vy."""
+    out: dict[int, tuple[float, float, float]] = {}
+    toks = re.findall(r"\[|\]|-?\d+(?:\.\d*)?|-?\.\d+", text)
+    if toks and toks[0] == "[":
+        toks = toks[1:-1]
+    i = 0
+    try:
+        while i < len(toks):
+            first = int(float(toks[i]))
+            if toks[i + 1] == "[":
+                end = toks.index("]", i)
+                v = [float(t) for t in toks[i + 2:end]]
+                for k in range(len(v) // 3):
+                    out[first + k] = (v[3 * k], v[3 * k + 1], v[3 * k + 2])
+                i = end + 1
+            else:
+                last, w1, vx, vy = int(float(toks[i + 1])), *(float(t) for t in toks[i + 2:i + 5])
+                if 0 <= last - first <= MAX_W_RANGE:
+                    for c in range(first, last + 1):
+                        out[c] = (w1, vx, vy)
+                i += 5
+    except (IndexError, ValueError, TypeError):
+        pass
+    return out
+
+
 def _utf16(hexstr: bytes) -> str | None:
     """A ToUnicode destination: UTF-16BE in hexadecimal. PyMuPDF writes
     characters outside the BMP as their code point in five or six digits
@@ -341,6 +369,8 @@ class FontCodec:
     program_kind: str = ""  # "ttf" | "otf" | "cff" | "" (no program)
     _cmap: _CMap | None = field(default=None, repr=False)  # Type0 with a CMap other than Identity
     _cid_unicode: object = field(default=None, repr=False)  # MuPDF CMap CID -> Unicode (Adobe-<ordering>-UCS2)
+    v_metrics: dict[int, tuple[float, float, float]] = field(default_factory=dict, repr=False)  # /W2, by CID
+    v_default: tuple[float, float] = (880.0, -1000.0)  # /DW2: height of the vertical origin, advance
     _t3_matrix_a: float = 0.0  # Type3: /FontMatrix a
     _t3_raw_widths: dict[int, float] = field(default_factory=dict, repr=False)  # Type3: /Widths as written
 
@@ -388,6 +418,12 @@ class FontCodec:
         and by CID for Type0 fonts."""
         cid = self.cid(code)
         return self.widths.get(cid, self.default_width) if cid is not None else self.default_width
+
+    def vertical(self, code: int) -> tuple[float, float]:
+        """In vertical writing: how far down the next glyph starts, and how far
+        the glyph's top (the pen) is above its horizontal baseline (1/1000 em)."""
+        w1, _, vy = self.v_metrics.get(self.cid(code), (self.v_default[1], 0.0, self.v_default[0]))
+        return -w1, vy
 
     def char_of(self, code: int) -> str | None:
         """The text a code stands for: /ToUnicode (or a simple font's /Encoding),
@@ -757,6 +793,13 @@ def load_codec(doc: pymupdf.Document, xref: int, resource: str) -> FontCodec:
         dw = doc.xref_get_key(dxref, "DW")
         codec = FontCodec(xref, resource, base, subtype, 2, tu, widths,
                           float(dw[1]) if dw[0] in ("int", "float") else 1000.0)
+        vt, vv = _resolve(doc, dxref, "W2")
+        if vt in ("array", "obj"):
+            codec.v_metrics = _parse_w2_array(vv)
+        vt, vv = _resolve(doc, dxref, "DW2")
+        nums = re.findall(r"-?\d+(?:\.\d*)?|-?\.\d+", vv) if vt in ("array", "obj") else []
+        if len(nums) == 2 and float(nums[1]) < 0:
+            codec.v_default = (float(nums[0]), float(nums[1]))
         c2g = doc.xref_get_key(dxref, "CIDToGIDMap")
         if c2g[0] == "xref":
             codec._cid_to_gid = doc.xref_stream(int(c2g[1].split()[0]))

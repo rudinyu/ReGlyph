@@ -23,4 +23,11 @@ describe("popoverPlace", () => {
     const p = popoverPlace({ left: 10, top: 40, width: 80, height: 20 }, size, page, narrow);
     expect(p.left).toBe(-100 + 8);
   });
+  it("goes beside vertical text, on the side with room, and under it without", () => {
+    const column = { left: 420, top: 40, width: 20, height: 300 };
+    expect(popoverPlace(column, size, page, view, 8, true)).toEqual({ left: 420 - 10 - 320, top: 40 });
+    expect(popoverPlace({ ...column, left: 20 }, size, page, view, 8, true)).toEqual({ left: 50, top: 40 });
+    const narrow = { ...view, right: 450 };
+    expect(popoverPlace({ ...column, left: 100 }, size, page, narrow, 8, true).top).toBe(346);
+  });
 });

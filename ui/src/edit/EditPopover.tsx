@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
-import type { Changes, Cover, PreviewResult, Selection } from "../rpc/protocol.gen";
+import type { Changes, Cover, PreviewResult, Selection, TextStyle } from "../rpc/protocol.gen";
 
 type LayoutName = Selection["default_layout"];
 import { previewUrl } from "../canvas/tiles";
 import { t } from "../i18n";
 import { useInView, userRectToCss } from "./geometry";
+import { boxFromDrag, boxOnScreen, clampPercent, handles, isVertical, MAX_PERCENT, MIN_PERCENT, runsTo, textStyle, type Move, type Side } from "./textStyle";
 import { FallbackFontSelect } from "./FallbackFontSelect";
 import { setPreferredFallbackFont, usePreferredFallbackFont } from "./fallbackFontPreference";
 import { CoverPreviewImage, CoverRows } from "./CoverRows";
@@ -39,18 +40,31 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onCommi
   const [coverPreview, setCoverPreview] = useState<Parameters<typeof CoverRows>[0]["preview"]>(null);
   const preferredFont = usePreferredFallbackFont();
   const composing = useRef(false);
-  const input = useRef<HTMLInputElement>(null);
+  const moveFrom = useRef<{ x: number; y: number; move: Move; dragged: boolean } | null>(null);
+  const dragFrom = useRef<{ x: number; y: number; length: number } | null>(null);
+  const input = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+  const [widthPct, setWidthPct] = useState("100");
+  const [heightPct, setHeightPct] = useState("100");
+  const end = runsTo(selection.direction, info.pages[selection.page].to_view);
+  const column = isVertical(end);
+  const oldLength = Math.abs(selection.direction[0]) > 0.5 ? selection.rect[2] - selection.rect[0]
+                                                           : selection.rect[3] - selection.rect[1];
+  const [boxWidth, setBoxWidth] = useState<number | null>(null); // pt; null: one line, no box
+  const [move, setMove] = useState<Move>({ x: 0, y: 0 }); // dragged away from its place, pt on the screen
+  const style = useMemo<TextStyle | null>(() => textStyle(widthPct, heightPct, boxWidth, move),
+                                          [widthPct, heightPct, boxWidth, move]);
+  const changed = text !== selection.text || style !== null;
 
-  useEffect(() => { input.current?.focus(); input.current?.select(); }, []);
+  useEffect(() => { input.current?.focus({ preventScroll: true }); input.current?.select(); }, []);
 
   // Live preview, debounced; a newer keystroke cancels the older request.
   useEffect(() => {
     if (composing.current) return;
-    if (text === selection.text) { setCheck(null); return; }
+    if (!changed) { setCheck(null); return; }
     const abort = new AbortController();
     const timer = setTimeout(() => {
       call("edit.preview", { doc_id: info.doc_id, selection, text, layout, allow_overflow: allowOverflow, scale,
-                             preferred_font: preferredFont },
+                             preferred_font: preferredFont, style: { ...style, push: true } },
            { signal: abort.signal })
         .then((r) => { if (!abort.signal.aborted) setCheck(r); })
         .catch((e) => {
@@ -58,14 +72,14 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onCommi
         });
     }, PREVIEW_DELAY_MS);
     return () => { clearTimeout(timer); abort.abort(); };
-  }, [text, layout, allowOverflow, preferredFont, selection, info.doc_id, scale]);
+  }, [text, layout, allowOverflow, preferredFont, selection, info.doc_id, scale, style, changed]);
 
   async function commit(acknowledge = false) {
     setBusy(true);
     try {
       const r = await call("edit.commit", { doc_id: info.doc_id, selection, text, layout,
                                             allow_overflow: allowOverflow, acknowledge_signature: acknowledge,
-                                            preferred_font: preferredFont });
+                                            preferred_font: preferredFont, style: { ...style, push: true } });
       if (r.status === "ok") onCommitted(r.changes);
       else setCheck({ ...r, file: null, rect: null, w: null, h: null });
     } catch (e) {
@@ -80,18 +94,73 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onCommi
     }
   }
 
-  const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
+  const onKey = (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return; // Enter that confirms an IME candidate is not "apply"
-    if (e.key === "Enter") { e.preventDefault(); if (text !== selection.text && !busy) void commit(); }
+    if (e.key === "Enter" && e.shiftKey && boxWidth !== null) return; // a line break in the text box
+    if (e.key === "Enter") { e.preventDefault(); if (canApply) void commit(); }
     else if (e.key === "Escape") { e.preventDefault(); onClose(); }
   };
 
   const box = userRectToCss(info, selection.page, selection.rect, zoom);
-  const pop = useInView(box);
   const prev = check?.file && check.rect ? userRectToCss(info, selection.page, check.rect, zoom) : null;
-  const status = statusText(check);
-  const canApply = !busy && text !== selection.text && (!check || check.status === "ok" ||
+  const shownLength = boxWidth === null ? (column ? box.height : box.width) : boxWidth * zoom;
+  const placed = boxOnScreen(layout, end, box, shownLength);
+  const shown = { ...placed, left: placed.left + move.x * zoom, top: placed.top + move.y * zoom };
+  // the box with its handle, taller text and further lines stay in sight: the popover goes around them
+  const around = [shown, ...(prev && style ? [prev] : [])];
+  const top = Math.min(...around.map((r) => r.top));
+  const left = Math.min(...around.map((r) => r.left));
+  const pop = useInView({ left: column ? left : box.left, top,
+                          width: column ? Math.max(...around.map((r) => r.left + r.width)) - left : box.width,
+                          height: Math.max(...around.map((r) => r.top + r.height)) - top + (column ? 6 : 0) }, column);
+  const status = statusText(check, column);
+  const canApply = !busy && changed && text !== "" && (!check || check.status === "ok" ||
                    (check.status === "overflow" && allowOverflow));
+
+
+  // Dragging a side of the box sets its width (and turns wrapping on).
+  const drag = (side: Side) => ({
+    onPointerDown: (e: PointerEvent<HTMLDivElement>) => {
+      e.preventDefault(); e.stopPropagation();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      dragFrom.current = { x: e.clientX, y: e.clientY, length: shownLength };
+    },
+    onPointerMove: (e: PointerEvent<HTMLDivElement>) => {
+      const from = dragFrom.current;
+      if (from) setBoxWidth(boxFromDrag(from.length, e.clientX - from.x, e.clientY - from.y, side, layout, zoom));
+    },
+    onPointerUp: () => { if (dragFrom.current) swallowClick(); dragFrom.current = null; },
+    onPointerCancel: () => { dragFrom.current = null; },
+    onClick: (e: { stopPropagation: () => void }) => e.stopPropagation(),
+  });
+  // Dragging the box itself moves the text. A click without a drag goes to the
+  // page: it selects the word, or the line at the third.
+  const endMove = () => {
+    if (moveFrom.current?.dragged) swallowClick();
+    moveFrom.current = null;
+  };
+  const moveBox = {
+    onPointerDown: (e: PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      moveFrom.current = { x: e.clientX, y: e.clientY, move, dragged: false };
+    },
+    onPointerMove: (e: PointerEvent<HTMLDivElement>) => {
+      const from = moveFrom.current;
+      if (!from) return;
+      const dx = e.clientX - from.x, dy = e.clientY - from.y;
+      if (!from.dragged && Math.hypot(dx, dy) < 4) return;
+      from.dragged = true;
+      setMove({ x: from.move.x + dx / zoom, y: from.move.y + dy / zoom });
+    },
+    onPointerUp: endMove,
+    onPointerCancel: () => { moveFrom.current = null; },
+  };
+  const field = {
+    value: text, "aria-label": t("editTitle"), spellCheck: false, onKeyDown: onKey,
+    onCompositionStart: () => { composing.current = true; },
+  };
 
   return (
     <>
@@ -100,14 +169,21 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onCommi
           style={{ left: prev.left, top: prev.top, width: prev.width, height: prev.height }} />
       )}
       <CoverPreviewImage info={info} page={selection.page} preview={coverPreview} zoom={zoom} />
-      <div className="edit-highlight" style={box} />
+      <div className="edit-highlight movable" style={shown} title={t("dragMove")} {...moveBox}>
+        {handles(layout, end).map((side) =>
+          <div key={side} className={`edit-handle ${side}`} title={t("dragBox")} {...drag(side)} />)}
+      </div>
       <div className="edit-popover" ref={pop.ref} style={pop.style}
         onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t("editTitle")}>
         <div className="row">
-          <input ref={input} value={text} aria-label={t("editTitle")} spellCheck={false}
-            onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
-            onCompositionStart={() => { composing.current = true; }}
-            onCompositionEnd={(e) => { composing.current = false; setText(e.currentTarget.value); }} />
+          {boxWidth === null ? (
+            <input ref={input} {...field} onChange={(e) => setText(e.target.value)}
+              onCompositionEnd={(e) => { composing.current = false; setText(e.currentTarget.value); }} />
+          ) : (
+            <textarea ref={input} {...field} rows={3} title={t("lineBreakHint")}
+              onChange={(e) => setText(e.target.value)}
+              onCompositionEnd={(e) => { composing.current = false; setText(e.currentTarget.value); }} />
+          )}
           <button className="primary" disabled={!canApply} onClick={() => void commit()}>{t("apply")}</button>
           <button onClick={onClose}>{t("cancel")}</button>
         </div>
@@ -121,6 +197,27 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onCommi
           <span className="meta">{selection.font} · {Math.round(selection.font_size * 10) / 10} pt
             {selection.kind === "number" && <> · {t("numberMode")}</>}</span>
         </div>
+        <div className="row small sizes">
+          <label>{t("textWidth")}{" "}
+            <input type="number" min={MIN_PERCENT} max={MAX_PERCENT} step={5} value={widthPct}
+              onChange={(e) => setWidthPct(e.target.value)} onBlur={() => setWidthPct(clampPercent(widthPct))} />%</label>
+          <label>{t("textHeight")}{" "}
+            <input type="number" min={MIN_PERCENT} max={MAX_PERCENT} step={5} value={heightPct}
+              onChange={(e) => setHeightPct(e.target.value)} onBlur={() => setHeightPct(clampPercent(heightPct))} />%</label>
+          <label>
+            <input type="checkbox" checked={boxWidth !== null}
+              onChange={(e) => {
+                setBoxWidth(e.target.checked ? oldLength + Math.max(0, check?.room_pt ?? 0) : null);
+                if (!e.target.checked) setText((v) => v.replace(/\s*\n\s*/g, " "));
+              }} />
+            {t(column ? "wrapColumns" : "wrapText")}
+          </label>
+          {boxWidth !== null && (
+            <label>{t(column ? "boxLength" : "boxWidth")}{" "}
+              <input type="number" min={1} step={5} value={Math.round(boxWidth)}
+                onChange={(e) => { const v = Number(e.target.value); if (v > 0) setBoxWidth(v); }} /> pt</label>
+          )}
+        </div>
         {check && check.text !== text && check.status === "ok" && (
           <div className="row small">{t("willWrite", { text: check.text })}</div>
         )}
@@ -132,6 +229,13 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onCommi
         {check && (check.fallback_font || check.missing.length > 0) && (
           <FallbackFontSelect text={check.text} preferredFont={preferredFont}
             onChange={setPreferredFallbackFont} disabled={busy} />
+        )}
+        {check?.status === "ok" && check.pushed_pt > 0 && (
+          <div className="row small muted">{t("pushesText", { pt: check.pushed_pt.toFixed(1) })}</div>
+        )}
+        {(move.x !== 0 || move.y !== 0) && (
+          <div className="row small muted">{t("movedText")}{" "}
+            <button onClick={() => setMove({ x: 0, y: 0 })}>{t("moveBack")}</button></div>
         )}
         {status && <div className={`row small status ${check?.status}`}>{status}</div>}
         {check?.status === "overflow" && (
@@ -149,12 +253,22 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onCommi
   );
 }
 
-function statusText(c: PreviewResult | null): string {
+/** A drag ends with a click wherever the pointer is; the page would take it for
+ *  a click beside the text and close the editor. */
+function swallowClick() {
+  const stop = (e: Event) => e.stopPropagation();
+  window.addEventListener("click", stop, { capture: true, once: true });
+  setTimeout(() => window.removeEventListener("click", stop, { capture: true }), 0);
+}
+
+function statusText(c: PreviewResult | null, column: boolean): string {
   if (!c) return "";
   switch (c.status) {
     case "ok": return "";
     case "missing_glyph": return t("statusMissing", { chars: c.missing.join(" "), detail: c.detail });
-    case "overflow": return t("statusOverflow", { pt: c.overflow_pt.toFixed(1) });
+    case "overflow": return t(c.overflow_axis === "y" ? (column ? "statusOverflowColumns" : "statusOverflowY")
+                                                          : column ? "statusOverflowLength" : "statusOverflow",
+                                { pt: c.overflow_pt.toFixed(1) });
     case "conflict": return t("statusConflict");
     default: return t("statusUnsupported", { detail: c.detail });
   }

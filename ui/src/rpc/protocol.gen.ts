@@ -47,7 +47,10 @@ export interface Changes {
 export interface CommitParams {
   doc_id: string;
   selection: SelectionInput;
+  /** line breaks start a new line */
   text: string;
+  /** another size or a text box; PDF text only */
+  style?: TextStyleInput | null;
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   allow_overflow?: boolean;
   /** preferred installed fallback face (PostScript name) */
@@ -67,6 +70,14 @@ export interface CommitResult {
   fallback_font: string;
   /** the fallback font is a stand-in, not the original's own */
   substituted: boolean;
+  /** y: it reaches into the lines above or below */
+  overflow_axis: "x" | "y";
+  /** free width beside the old text, where the new text grows to */
+  room_pt: number;
+  /** lines the new text takes */
+  lines: number;
+  /** how far the text after it on the line moves to make room */
+  pushed_pt: number;
   edit_id: string | null;
   changes: Changes;
 }
@@ -162,6 +173,7 @@ export interface EditInfo {
   engine: "pdf_text" | "raster" | "send_behind";
   /** send_behind of a shape or line: its colour, RGB 0..1 */
   colour: number[] | null;
+  style: TextStyleOutput | null;
 }
 
 export type Empty = Record<string, never>;
@@ -382,7 +394,10 @@ export interface Pong {
 export interface PreviewParams {
   doc_id: string;
   selection: SelectionInput;
+  /** line breaks start a new line */
   text: string;
+  /** another size or a text box; PDF text only */
+  style?: TextStyleInput | null;
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   allow_overflow?: boolean;
   /** preferred installed fallback face (PostScript name) */
@@ -402,6 +417,14 @@ export interface PreviewResult {
   fallback_font: string;
   /** the fallback font is a stand-in, not the original's own */
   substituted: boolean;
+  /** y: it reaches into the lines above or below */
+  overflow_axis: "x" | "y";
+  /** free width beside the old text, where the new text grows to */
+  room_pt: number;
+  /** lines the new text takes */
+  lines: number;
+  /** how far the text after it on the line moves to make room */
+  pushed_pt: number;
   file: string | null;
   /** PDF user space area the image covers */
   rect: number[] | null;
@@ -603,6 +626,8 @@ export interface SelectionInput {
   editable: boolean;
   reason?: string;
   default_layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box";
+  /** user space: the way the text runs, [0, -1] for vertical text */
+  direction?: number[];
 }
 
 export interface SelectionOutput {
@@ -620,6 +645,8 @@ export interface SelectionOutput {
   editable: boolean;
   reason: string;
   default_layout: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box";
+  /** user space: the way the text runs, [0, -1] for vertical text */
+  direction: number[];
 }
 
 export type Selection = SelectionOutput;
@@ -662,6 +689,38 @@ export interface TextIssue {
   text: string;
   issue: "old_remains" | "new_missing";
 }
+
+export interface TextStyleInput {
+  /** width of the glyphs on the screen, 1 = as the old text */
+  width?: number;
+  /** height of the glyphs on the screen, 1 = as the old text */
+  height?: number;
+  /** break the text into lines (or columns) no longer than this (PDF points) */
+  box_width_pt?: number | null;
+  /** move the text to the right, as seen on the screen */
+  dx_pt?: number;
+  /** ... and down */
+  dy_pt?: number;
+  /** without enough room, move the text that follows on the line along */
+  push?: boolean;
+}
+
+export interface TextStyleOutput {
+  /** width of the glyphs on the screen, 1 = as the old text */
+  width: number;
+  /** height of the glyphs on the screen, 1 = as the old text */
+  height: number;
+  /** break the text into lines (or columns) no longer than this (PDF points) */
+  box_width_pt: number | null;
+  /** move the text to the right, as seen on the screen */
+  dx_pt: number;
+  /** ... and down */
+  dy_pt: number;
+  /** without enough room, move the text that follows on the line along */
+  push: boolean;
+}
+
+export type TextStyle = TextStyleOutput;
 
 export interface TileParams {
   doc_id: string;

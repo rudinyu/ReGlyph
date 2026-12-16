@@ -59,6 +59,7 @@ class TextCheck:
     page: int
     old: str
     new: str
+    in_lines: bool = False  # the new text is broken into lines, which extraction puts blanks between
 
 
 @dataclass
@@ -194,14 +195,20 @@ def compare(original: Path, saved: Path, bands: list[Band] = (), texts: list[Tex
             made = sum(_squash(t.new).count(_squash(old)) for t in texts if t.page == pno)
             if after > max(0, before - n) + made:
                 rep.text.append({"page": pno, "text": old, "issue": "old_remains"})
+        for t in texts:
+            if t.in_lines and "".join(t.new.split()) not in "".join(text_of(b, page_b, t.page).split()):
+                rep.text.append({"page": t.page, "text": _squash(t.new), "issue": "new_missing"})
         wanted: dict[tuple[int, str], int] = {}
         for t in texts:
-            if _squash(t.new):
+            if _squash(t.new) and not t.in_lines:
                 wanted[(t.page, t.new)] = wanted.get((t.page, t.new), 0) + 1
         for (pno, new), n in wanted.items():
             # counted against the original: the page may hold the new text already
             # elsewhere, and an old text that contained it ("120" -> "12") took one away
             lost = sum(_squash(t.old).count(_squash(new)) for t in texts if t.page == pno)
-            if _count(text_of(b, page_b, pno), new) < _count(text_of(a, page_a, pno), new) + n - lost:
+            # vertical text is extracted one character a line: then the blanks do not count
+            joined = ["".join(v.split()) for v in (text_of(a, page_a, pno), text_of(b, page_b, pno), new)]
+            if (_count(text_of(b, page_b, pno), new) < _count(text_of(a, page_a, pno), new) + n - lost
+                    and joined[1].count(joined[2]) < joined[0].count(joined[2]) + n - lost):
                 rep.text.append({"page": pno, "text": new, "issue": "new_missing"})
     return rep

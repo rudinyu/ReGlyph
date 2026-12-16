@@ -48,6 +48,7 @@ class EmbeddedFallback:
     widths: dict[int, float] = field(default_factory=dict)  # code -> width in 1/1000 em
     xrefs: dict[str, int] = field(default_factory=dict)  # type0, cid, desc, file, tounicode
     resources: dict[int, str] = field(default_factory=dict)  # page xref -> resource name
+    vertical: bool = False  # for vertical writing: Identity-V, with the font's vertical punctuation
 
     @property
     def code_len(self) -> int:
@@ -65,7 +66,26 @@ def _load_full(face: FontFace):
     return TTFont(face.path, fontNumber=face.index, lazy=False)
 
 
-def _subset(face: FontFace, chars: set[str]) -> tuple[bytes, dict[str, int], dict[int, float], bool, dict]:
+def _vertical_forms(font) -> dict[str, str]:
+    """Glyph name -> its form for vertical writing (GSUB ``vert``): brackets
+    turned, 、。 in the upper right corner."""
+    out: dict[str, str] = {}
+    if "GSUB" not in font:
+        return out
+    table = font["GSUB"].table
+    if table.FeatureList is None or table.LookupList is None:
+        return out
+    wanted = {k for r in table.FeatureList.FeatureRecord if r.FeatureTag == "vert" for k in r.Feature.LookupListIndex}
+    for k in sorted(wanted):
+        for sub in table.LookupList.Lookup[k].SubTable:
+            sub = getattr(sub, "ExtSubTable", sub)
+            if sub.LookupType == 1:
+                for a, b in sub.mapping.items():
+                    out.setdefault(a, b)
+    return out
+
+
+def _subset(face: FontFace, chars: set[str], vertical: bool = False) -> tuple[bytes, dict[str, int], dict[int, float], bool, dict]:
     """New subset program and, per character, its code and width."""
     import logging
 
@@ -83,6 +103,9 @@ def _subset(face: FontFace, chars: set[str]) -> tuple[bytes, dict[str, int], dic
     cid_keyed = cff and font["CFF "].cff.topDictIndex[0].ROS is not None if cff else False
     hmtx = font["hmtx"].metrics
     names = {c: cmap.get(ord(c), ".notdef") for c in chars}
+    if vertical:
+        forms = _vertical_forms(font)
+        names = {c: forms.get(g, g) for c, g in names.items()}
     opts = subset.Options()
     opts.retain_gids = True
     opts.notdef_outline = True
@@ -91,7 +114,8 @@ def _subset(face: FontFace, chars: set[str]) -> tuple[bytes, dict[str, int], dic
     opts.hinting = True
     opts.desubroutinize = False
     sub = subset.Subsetter(opts)
-    sub.populate(unicodes=[ord(c) for c in chars if not c.isspace()] + [32])
+    sub.populate(unicodes=[ord(c) for c in chars if not c.isspace()] + [32],
+                 glyphs=[g for g in names.values() if g != ".notdef"] if vertical else [])
     sub.subset(font)
     buf = io.BytesIO()
     font.save(buf)
@@ -130,7 +154,8 @@ class FallbackFonts:
     def __init__(self, doc: pymupdf.Document, index: FontIndex | None):
         self.doc = doc
         self.index = index
-        self._by_face: dict[int, EmbeddedFallback] = {}
+        self._by_face: dict[tuple[int, bool], EmbeddedFallback] = {}
+        self._plain: dict[int, str] = {}  # page xref -> resource of a horizontal font that draws nothing
 
     def find_face(self, postscript_name: str) -> FontFace | None:
         if self.index is None:
@@ -167,16 +192,26 @@ class FallbackFonts:
                 return other, widths, True, ""
         return None, {}, False, f"{why}, and no installed substitute has them all"
 
-    def prepare(self, page: pymupdf.Page, face: FontFace, text: str) -> EmbeddedFallback:
+    def horizontal(self, page: pymupdf.Page) -> str:
+        """Resource name of a horizontal font on ``page``. Numbers shown in it move
+        the pen sideways, which nothing in a vertical font can; it draws no glyph,
+        so a standard font that needs no program will do."""
+        if page.xref not in self._plain:
+            xref = self.doc.get_new_xref()
+            self.doc.update_object(xref, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            self._plain[page.xref] = self._add_resource(page, xref)
+        return self._plain[page.xref]
+
+    def prepare(self, page: pymupdf.Page, face: FontFace, text: str, vertical: bool = False) -> EmbeddedFallback:
         """Make sure the fallback ``face`` holds every character of ``text`` and
         is a font resource of ``page``. Raises FallbackError."""
         if not face.embeddable:
             raise FallbackError(f"the licence of {face.postscript_name} does not allow embedding it "
                                 f"(fsType {face.fs_type})")
-        fb = self._by_face.get(face.id)
+        fb = self._by_face.get((face.id, vertical))
         if fb is None:
-            fb = EmbeddedFallback(face)
-            self._by_face[face.id] = fb
+            fb = EmbeddedFallback(face, vertical=vertical)
+            self._by_face[(face.id, vertical)] = fb
         need = {c for c in text if not c.isspace() or c == " "}
         if not need <= fb.chars:
             self._write(fb, fb.chars | need)
@@ -185,7 +220,7 @@ class FallbackFonts:
         return fb
 
     def _write(self, fb: EmbeddedFallback, chars: set[str]) -> None:
-        data, codes, widths, cff, m = _subset(fb.face, chars)
+        data, codes, widths, cff, m = _subset(fb.face, chars, fb.vertical)
         doc = self.doc
         if not fb.xrefs:
             fb.xrefs = {k: doc.get_new_xref() for k in ("type0", "cid", "desc", "file", "tounicode")}
@@ -216,7 +251,8 @@ class FallbackFonts:
             f"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
             f"/FontDescriptor {x['desc']} 0 R /DW 1000 /W {_w_array(widths)}{gidmap} >>"))
         doc.update_object(x["type0"], (
-            f"<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H "
+            f"<< /Type /Font /Subtype /Type0 /BaseFont /{base} "
+            f"/Encoding /Identity-{'V' if fb.vertical else 'H'} "
             f"/DescendantFonts [{x['cid']} 0 R] /ToUnicode {x['tounicode']} 0 R >>"))
         fb.chars, fb.codes, fb.widths = set(chars), codes, widths
 
