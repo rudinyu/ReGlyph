@@ -93,11 +93,14 @@ def erase(img: np.ndarray, region: np.ndarray, ink: np.ndarray, line_h: float, s
     if keep is not None:
         protect = cv2.bitwise_or(protect, keep)
     halo = max(2, int(round(line_h * 0.06)))
-    target = cv2.dilate(cv2.bitwise_and(ink, region), np.ones((2 * halo + 1, 2 * halo + 1), np.uint8))
+    # (a rule inside the region is not erased, so neither are its soft edges)
+    target = cv2.dilate(cv2.bitwise_and(cv2.bitwise_and(ink, region), cv2.bitwise_not(protect)), np.ones((2 * halo + 1, 2 * halo + 1), np.uint8))
     target = cv2.bitwise_and(target, cv2.bitwise_not(protect))
     busy = cv2.dilate(ink, np.ones((2 * halo + 3, 2 * halo + 3), np.uint8)) | protect
     ring = cv2.dilate(region, np.ones((int(line_h) | 1, int(line_h) | 1), np.uint8))
     samples = cv2.bitwise_and(ring, cv2.bitwise_not(busy))
+    if int((samples > 0).sum()) < MIN_SAMPLES:
+        samples = _wider_samples(img, samples, ring, busy, line_h)
     try:
         bg = fit_background(img, samples)
     except ComplexBackground:
@@ -109,6 +112,33 @@ def erase(img: np.ndarray, region: np.ndarray, ink: np.ndarray, line_h: float, s
         except ComplexBackground:
             pass
     return fill(img, target, bg, seed)
+
+
+def _wider_samples(img: np.ndarray, near: np.ndarray, ring: np.ndarray, busy: np.ndarray,
+                   line_h: float) -> np.ndarray:
+    """More background, from farther off, for small text in a tight table cell:
+    its rules and letters leave a few dozen clean pixels beside it, which is
+    no reason to call white paper textured. Only where the paper is plain and
+    of the colour found beside the text; else ``near`` as it was."""
+    free = cv2.bitwise_not(busy)
+    # what there is beside the text; right at the strokes when even that is too little
+    beside = img[near > 0] if int((near > 0).sum()) >= 12 else img[ring > 0]
+    if not len(beside):
+        return near
+    gray = beside.astype(np.float32).mean(axis=1)
+    light = float(np.median(img[free > 0].mean(axis=1))) >= float(np.median(gray)) if (free > 0).any() else True
+    # the paper is the end of the scale the ink is not at
+    paper = np.median(beside[gray >= np.percentile(gray, 70)] if light else beside[gray <= np.percentile(gray, 30)], axis=0)
+    for lines in (1, 2, 4):
+        n = int(line_h * 2 * lines) | 1
+        wide = cv2.bitwise_and(cv2.dilate(ring, np.ones((n, n), np.uint8)), free)
+        if int((wide > 0).sum()) < 2 * MIN_SAMPLES:
+            continue
+        same = np.abs(img.astype(np.float32) - paper).max(axis=2) <= COMPLEX_STD
+        if float(same[wide > 0].mean()) < 0.9:
+            return near
+        return cv2.bitwise_or(near, np.where(same, wide, 0).astype(np.uint8))
+    return near
 
 
 def textured_fill(img: np.ndarray, target: np.ndarray, busy: np.ndarray, line_h: float, seed: int,

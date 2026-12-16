@@ -2,6 +2,12 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Small text in a tight table cell (a bank slip at half size) was refused as "background too complex" though the paper is plain white: the rules and letters leave a few dozen clean pixels beside it, fewer than the repair asked for. It now looks farther off, on paper of the same colour. The soft edges of a rule beside the text are no longer erased with it.
+- New digits in an image are drawn the way the line's own digits are: the matched faces, the print's softness and its darkness are tried on the digits the line has, and the closest is used. A bitmap Song amount came out in PingFang, and in small print the new digits were a blot. They stand on the pixel grid when the print does, digits are copied through JPEG noise too, and a comma next to a small changed digit is no longer erased.
+- The popup of a recognised line shows the reason an edit cannot be made in full instead of cutting it off at the window's edge.
+
 ## 0.1.25
 
 - New digits in an image (2,269.43 to 4,555.43) could stand up to a pixel higher or lower than each other and than the digits beside them: each was placed by the rows of the digit it replaced, counted in whole pixels, and a small tilt of the OCR box or the fit was followed though the print is level. Their height, baseline and tilt are now read from all the digits of the line together, to a fraction of a pixel.

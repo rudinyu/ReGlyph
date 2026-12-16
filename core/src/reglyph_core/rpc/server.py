@@ -830,6 +830,8 @@ class Server:
                     bank=True, span=True)  # span: only the changed characters are redrawn
         if inverted:
             base["inverted"] = True
+        if not chosen:  # the line is fitted as a whole; its digits may be nearer to another candidate
+            base["digit_faces"] = [[f.path, f.index] for f in faces]
         px_per_pt = 1 / math.sqrt(abs(im.to_page.a * im.to_page.d - im.to_page.b * im.to_page.c))
         out = (s, base, ranked, (x0, y0, x1, y1), px_per_pt)
         s.fits[key] = out

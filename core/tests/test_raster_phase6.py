@@ -804,3 +804,71 @@ def test_new_digits_stand_on_one_line_with_the_old_ones(fit, skew_px):
     fives = [now[i] for i in (2, 3, 4)]
     assert max(fives) - min(fives) < 0.35, fives
     assert all(abs(y - line) < 0.5 for y in fives), (fives, line)
+
+
+def _small_cell(text: str, face: str, size: int = 9, rules: bool = True):
+    """Small print in a tight table cell of a white form: rules with soft
+    edges right above, below and beside it."""
+    p = RenderParams(FaceRef(str(FONTS / face)), size, color=(20, 20, 20), blur_sigma=0.35)
+    img = np.full((60, 130, 3), 253, np.uint8)
+    if rules:
+        for y in (18, 33, 48):
+            img[y], img[y + 1] = 30, 205
+        img[:, 24:26] = 90
+    r = render(text, p)
+    img = composite(img, r, p, (29.0, 30.0))
+    ends = [29 + x for x in (*r.char_x[:len(text)], r.advance)]
+    chars = tuple((c, (ends[i], 19.0, ends[i + 1], 33.0), 0.99) for i, c in enumerate(text))
+    quad = ((29, 19), (ends[-1], 19), (ends[-1], 33), (29, 33))
+    return img, _geometry(quad, chars), p, ends
+
+
+def _geometry(quad, chars):
+    from reglyph_core.render.raster_edit import LineGeometry
+
+    return LineGeometry(quad, chars)
+
+
+@pytest.mark.parametrize("new", ["4,269.43", "2,555.43", "2,807.43"])
+def test_small_print_in_a_tight_white_cell_is_not_a_complex_background(new):
+    """The rules and letters leave a few dozen clean pixels beside the text: the
+    edit was refused as if the paper were a photo."""
+    from reglyph_core.render.raster_edit import apply
+
+    img, geo, p, ends = _small_cell("2,269.43", "TW-Sung-98_1.ttf")
+    o, out = apply(img, geo, "2,269.43", new, p, (29.0, 30.0), "align_left", span=True)
+    assert o.status == "ok", o
+    for y in (18, 19, 33, 34, 48, 49):  # the rules keep their soft edges too
+        assert np.abs(out[y].astype(int) - img[y]).max() <= 2, y
+
+
+def test_wider_background_is_taken_only_from_plain_paper_of_the_same_colour():
+    from reglyph_core.render.inpaint import _wider_samples
+
+    ring = np.zeros((60, 120), np.uint8)
+    ring[25:35, 50:60] = 255
+    near = np.zeros_like(ring)
+    near[25:27, 50:60] = 255
+    busy = cv2.bitwise_and(ring, cv2.bitwise_not(near))
+    paper = np.full((60, 120, 3), 250, np.uint8)
+    assert (_wider_samples(paper, near, ring, busy, 12.0) > 0).sum() > 100
+    shaded = np.full((60, 120, 3), 180, np.uint8)  # the next cell has another colour
+    shaded[25:35, 50:60] = 250
+    assert np.array_equal(_wider_samples(shaded, near, ring, busy, 12.0), near)
+
+
+def test_new_digits_take_the_face_that_draws_the_lines_own_digits_best():
+    """Fitted as a whole, a Song line can come out in a bold sans face; its
+    digits say otherwise."""
+    from reglyph_core.render.raster_edit import apply
+
+    img, geo, p, ends = _small_cell("2,269.43", "TW-Sung-98_1.ttf", 16, rules=False)
+    sans = p.with_(face=FaceRef(str(FONTS / "SourceHanSansTC-Bold.otf")))
+    sans = sans.with_(h_scale=(ends[-1] - ends[0]) / render("2,269.43", sans).advance)
+    ideal = _small_cell("2,555.43", "TW-Sung-98_1.ttf", 16, rules=False)[0].astype(np.float32)
+    err = []
+    for faces in (None, [p.face]):
+        o, out = apply(img, geo, "2,269.43", "2,555.43", sans, (29.0, 30.0), "align_left", span=True, digit_faces=faces)
+        assert o.status == "ok", o
+        err.append(float(np.abs(out.astype(np.float32) - ideal).sum()))
+    assert err[1] < 0.6 * err[0], err

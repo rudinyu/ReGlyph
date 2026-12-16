@@ -480,6 +480,7 @@ def _cell_window(seg: dict, k: int, lh: float, W: int) -> tuple[int, int]:
     return int(max(0, math.floor(min(left, a)))), int(min(W, math.ceil(max(right, b))))
 
 
+MOVE_PAPER_STD = 8.0  # for text moved along its line: only its strokes move, so JPEG noise around them may stay
 COPY_PAPER_STD = 3.0  # gray levels: above this a copied cell would bring its own paper texture along
 
 
@@ -628,10 +629,10 @@ def _han_ink_weight(gray: np.ndarray, strokes: np.ndarray, boxes, text: str, ban
     return _ink_weight_samples(list(samples_by_char.values()), bg_lum, ink_lum, line_h)
 
 
-def _clean_paper(crop: np.ndarray, ink: np.ndarray, line_region: np.ndarray) -> bool:
+def _clean_paper(crop: np.ndarray, ink: np.ndarray, line_region: np.ndarray, spread: float | None = None) -> bool:
     away = (cv2.dilate(ink, np.ones((5, 5), np.uint8)) == 0) & (line_region > 0)
     # a coloured stamp or highlight is not paper texture: a copy leaves it behind
-    return away.sum() >= 20 and float(_ink_gray(crop)[away].std()) <= COPY_PAPER_STD
+    return away.sum() >= 20 and float(_ink_gray(crop)[away].std()) <= (spread or COPY_PAPER_STD)
 
 
 def _blotched(ink: np.ndarray, line_region: np.ndarray, lh: float) -> bool:
@@ -824,6 +825,7 @@ CALIBRATION_SPREAD = 0.15  # ... agreeing: interquartile range within this share
 WEIGHT_MIN_LINE_PX = 32  # shorter lines (150 dpi and below): strokes too few pixels wide to measure
 SPLIT_BOX_SPREAD = 0.3  # of the line height: touching glyphs told apart further than this from their OCR boxes are not trusted
 HAN_DRIFT = 0.04  # of the line height: Han characters fitted further than this from their boxes are moved onto them
+DIGIT_MISFIT_MAX = 0.45  # squared difference, as a share of the digits' own: above it nothing was learnt from them
 DIGIT_GAIN_MAX = 1.8  # a new digit is darkened at most this much to match the line's own
 HAN_RENDER_BLUR_MAX = 0.25  # extra blur hides fine strokes in rendered Han at scan resolution
 
@@ -906,8 +908,14 @@ def _slot_segments_reliable(old_text: str, boxes, slots: list[int],
     its ink. In that case the span renderer has better placement evidence than
     a slot inferred from that fragment.
     """
+    # small print has thin digits in wide boxes: as wide as the line's other
+    # digits is whole, whatever the box says
+    usual = [seg[k][1] - seg[k][0] for k in seg if old_text[k].isdigit() and old_text[k] != "1"]
+    usual_width = float(np.median(usual)) if len(usual) >= 3 else None
     for i in slots:
         if not _kind(old_text[i]):
+            continue
+        if usual_width and old_text[i].isdigit() and seg[i][1] - seg[i][0] >= 0.6 * usual_width:
             continue
         box_width = max(1.0, float(boxes[i][2] - boxes[i][0]))
         ink_width = max(0.0, float(seg[i][1] - seg[i][0]))
@@ -1275,7 +1283,7 @@ def _ownership(ink: np.ndarray, boxes, text: str, changed: set[int], band: tuple
 def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: str, new_text: str,
                  slots: list[int], p: RenderParams, o, off, bounds, line_h: float, use_bank: bool, dry_run: bool,
                  ink_threshold: float, ink_inverted: bool,
-                 donors: dict | None = None, ignore_stamp: bool = False):
+                 donors: dict | None = None, ignore_stamp: bool = False, digit_faces=None):
     x0, y0, x1, y1 = bounds
     boxes = [tuple(v - (off[k % 2]) for k, v in enumerate(b)) for _, b, _ in geo.chars]
     H, W = crop.shape[:2]
@@ -1434,52 +1442,154 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
     if len(bottoms) >= 3 and np.ptp([y for _, y in bottoms.values()]) > 1:
         slope = float(np.polyfit(*zip(*bottoms.values()), 1)[0])
 
-    smooth = _clean_paper(crop, inked, line_region)
+    even = _clean_paper(crop, inked, line_region)
+    # JPEG noise around small print: its digits can be copied, less what is not stroke
+    smooth = even or _clean_paper(crop, inked, line_region, MOVE_PAPER_STD)
 
     lines: list = []
 
     def figures():
-        """Where the line's digits stand, read from all of them together: the
-        scale that makes the fitted font's as tall, their baseline at a given
-        column, and its tilt in degrees. One digit's own rows say it only to a
-        pixel, and each new one would sit a little higher or lower than the
-        next. None when they are too few or do not agree."""
+        """How this line sets its digits, learnt by drawing the ones it has: the
+        face, size, width, softness and darkness whose rendering comes closest
+        to their pixels, their common baseline and its tilt. One digit's own
+        rows say where it stands only to a pixel, and a whole-line fit chooses
+        its face by the Han characters. Returns (render a digit, baseline at a
+        column), or None when the digits are too few or do not agree."""
         if lines:
             return lines[0]
         lines.append(None)
         contrast = abs(bg_lum - float(np.mean(p.color)))
-        found = []
+        if contrast < 40:
+            return None
+        found = []  # index, source coverage, where it counts, left column, centre, top, bottom, width
         for k, (a_, b_) in seg.items():
-            if not old_text[k].isdigit() or contrast < 40:
+            if not old_text[k].isdigit():
                 continue
-            c = slice(int(a_), int(math.ceil(b_)))
-            own = cv2.dilate(ink[band[0]:band[1], c], np.ones((3, 3), np.uint8)) > 0
-            e = _extent(np.abs(bg_lum - gray[band[0]:band[1], c].astype(np.float32)) / contrast * own)
-            if e is not None:
-                found.append((k, (a_ + b_) / 2, band[0] + e[0], band[0] + e[1]))
+            c0, c1 = max(0, int(a_) - 1), min(W, int(math.ceil(b_)) + 1)
+            strokes_ = np.zeros((band[1] - band[0], c1 - c0), np.uint8)
+            inner = slice(int(a_) - c0, int(math.ceil(b_)) - c0)
+            strokes_[:, inner] = ink[band[0]:band[1], int(a_):int(math.ceil(b_))]
+            own = cv2.dilate(strokes_, np.ones((3, 3), np.uint8)) > 0
+            cover = np.abs(bg_lum - gray[band[0]:band[1], c0:c1].astype(np.float32)) / contrast * own
+            counts = own | (inked[band[0]:band[1], c0:c1] == 0)  # not a neighbour's ink, nor a rule
+            e, w_ = _extent(cover), _extent(cover.T)
+            if e is not None and w_ is not None:
+                # its own width only where blank columns part it from both neighbours
+                apart = not any(0 <= x < W and (ink[band[0]:band[1], x] > 0).any()
+                                for x in (int(a_) - 1, int(math.ceil(b_))))
+                found.append((k, cover, counts, c0, c0 + (w_[0] + w_[1]) / 2, band[0] + e[0], band[0] + e[1],
+                              w_[1] - w_[0] if apart else None))
         if len(found) < 3:
             return None
-        xs = np.array([f[1] for f in found])
-        mids = np.array([(f[2] + f[3]) / 2 for f in found])
+        # a 7 or a 1 ends in a stem or a flag paler than its bar: the others say where the rows are
+        sure = [n for n, f in enumerate(found) if old_text[f[0]] not in "17"]
+        if len(sure) < 3:
+            sure = list(range(len(found)))
+        xs = np.array([f[4] for f in found])
+        mids = np.array([(f[5] + f[6]) / 2 for f in found])
         lean = -tan
         if len(found) >= 4 and np.ptp(xs) > 2 * line_h:
             # the digits themselves: the OCR box of a short line tilts by itself
             lean = float(np.median([(mids[v] - mids[u]) / (xs[v] - xs[u])
                                     for u in range(len(xs)) for v in range(u + 1, len(xs)) if xs[v] != xs[u]]))
         tilt = -math.degrees(math.atan(lean))
-        drawn_ = [(_extent(r_.coverage), r_.origin[1]) for r_ in
-                  (render(old_text[f[0]], calibrated(old_text[f[0]]).with_(rotation_deg=tilt)) for f in found)]
-        if any(e is None for e, _ in drawn_):
+
+        def as_fitted(cov: np.ndarray) -> np.ndarray:
+            if weights.get("digit") is not None:
+                cov = _match_weight(cov, *weights["digit"])
+            return np.clip(cov * digit_gain(), 0, 1)
+
+        def attempt(face: FaceRef):
+            """(error, params, baseline offset, finish) of the best rendering in one face."""
+            own_face = face == p.face
+            q_ = calibrated("0") if own_face else p.with_(face=face, variations=(), skew_deg=0.0)
+            q_ = q_.with_(rotation_deg=tilt)
+            for _ in range(2):
+                drawn_ = [render(old_text[f[0]], q_) for f in found]
+                es = [(_extent(r_.coverage), _extent(r_.coverage.T)) for r_ in drawn_]
+                if any(e is None or w_ is None for e, w_ in es):
+                    return None
+                sy = float(np.median([(found[n][6] - found[n][5]) / max(es[n][0][1] - es[n][0][0], 1.0) for n in sure]))
+                wide = [f[7] / max(w_[1] - w_[0], 0.5) for f, (_, w_) in zip(found, es)
+                        if f[7] is not None and old_text[f[0]] != "1"]
+                if len(wide) < 2 and not own_face:
+                    return None  # nothing says how wide another face's digits should be
+                sx = float(np.median(wide)) if len(wide) >= 2 else 1.0
+                if not (0.5 < sy < 2 and 0.5 < sx / sy < 1.8):
+                    return None
+                if own_face:
+                    sx = 1.0 if 0.9 < sx < 1.1 else sx  # the fit has the widths already, but for a rounding
+                q_ = q_.with_(size_px=q_.size_px * sy, h_scale=q_.h_scale * sx / sy)
+            sharp = [render(old_text[f[0]], q_.with_(blur_sigma=0.0)) for f in found]
+            es = [(_extent(r_.coverage), _extent(r_.coverage.T)) for r_ in sharp]
+            if any(e is None or w_ is None for e, w_ in es):
+                return None
+            soft = [render(old_text[f[0]], q_) for f in found]  # as soft as the print, to compare rows with
+            offs = np.array([(found[n][5] + found[n][6]) / 2 - lean * found[n][4]
+                             - (sum(_extent(soft[n].coverage) or (0, 0)) / 2 - soft[n].origin[1]) for n in sure])
+            at0_ = float(np.median(offs))
+            if float(np.median(np.abs(offs - at0_))) > 0.05 * line_h:
+                return None
+
+            def placed(blur_: float, nudge: float = 0.0):
+                for f, r_, (_, w_) in zip(found, sharp, es):
+                    cov = r_.coverage
+                    if blur_ > 0.05:
+                        pad_ = int(3 * blur_ + 2)
+                        cov = cv2.GaussianBlur(cv2.copyMakeBorder(cov, pad_, pad_, pad_, pad_, cv2.BORDER_CONSTANT),
+                                               (0, 0), blur_)
+                    else:
+                        pad_ = 0
+                    dx = f[4] - f[3] - (w_[0] + w_[1]) / 2 - pad_
+                    dy = at0_ + nudge + lean * f[4] - band[0] - r_.origin[1] - pad_
+                    yield f, cv2.warpAffine(cov, np.float32([[1, 0, dx], [0, 1, dy]]), f[1].shape[::-1])
+
+            total = sum(float((f[1][f[2]] ** 2).sum()) for f in found) or 1.0
+            # the pixels have the last word on where the line stands
+            most = round(p.blur_sigma, 2)  # the steepest edges: the print is no softer than this
+
+            def misfit(nudge: float) -> float:
+                return sum(float(((f[1][f[2]] - as_fitted(cov)[f[2]]) ** 2).sum()) for f, cov in placed(most, nudge))
+
+            at0_ += min((0.0, -0.25, 0.25, -0.5, 0.5, -0.75, 0.75, -1.0, 1.0), key=misfit)
+            trials = []
+            for blur_ in sorted({most, *(v for v in (0.0, 0.35, 0.6, 0.9) if v < most)}):
+                pairs = [(f[1][f[2]], cov[f[2]], as_fitted(cov)[f[2]] if own_face else None) for f, cov in placed(blur_)]
+                if own_face and blur_ == most:
+                    # the recipe measured from the whole line keeps a head start
+                    trials.append((0.92 * sum(float(((v - g_) ** 2).sum()) for v, _, g_ in pairs) / total,
+                                   blur_, as_fitted))
+                num = sum(float((v * u).sum()) for v, u, _ in pairs)
+                gain = float(np.clip(num / max(sum(float((u * u).sum()) for _, u, _ in pairs), 1e-6), 0.5, 2.5))
+                trials.append((sum(float(((v - np.clip(u * gain, 0, 1)) ** 2).sum()) for v, u, _ in pairs) / total,
+                               blur_, lambda cov, gain=gain: np.clip(cov * gain, 0, 1)))
+            err, blur_, finish = min(trials, key=lambda t: t[0])
+            return err, q_.with_(blur_sigma=blur_), at0_, finish
+
+        best = attempt(p.face)
+        for face in digit_faces or ():
+            if face != p.face:
+                other = attempt(face)
+                if other is not None and (best is None or other[0] < 0.9 * best[0]):
+                    best = other
+        if best is None or best[0] > DIGIT_MISFIT_MAX:
             return None
-        scale = float(np.median([(f[3] - f[2]) / max(e[1] - e[0], 1.0) for f, (e, _) in zip(found, drawn_)]))
-        if not 0.67 < scale < 1.5:
-            return None
-        base = np.array([(f[2] + f[3]) / 2 - lean * f[1] - ((e[0] + e[1]) / 2 - oy) * scale
-                         for f, (e, oy) in zip(found, drawn_)])
-        at0 = float(np.median(base))
-        if float(np.median(np.abs(base - at0))) > 0.05 * line_h:
-            return None
-        lines[0] = scale, (lambda x: at0 + lean * x), tilt
+        _, q_, at0, finish = best
+
+        def drawn(ch: str):
+            r_ = render(ch, q_)
+            return replace(r_, coverage=finish(r_.coverage))
+
+        # print set on the pixel grid (a screenshot) has every digit at the same
+        # fraction of a pixel; off it, the same digit comes out different from
+        # place to place, and in small print a 5 can look like a 6
+        turn = np.exp(2j * np.pi * xs).mean()
+        phase = float(np.angle(turn) / (2 * np.pi)) if abs(turn) > 0.5 else None
+
+        def on_grid(x: float) -> float:
+            return x if phase is None else round(x - phase) + phase
+
+        lines[0] = drawn, (lambda x: at0 + lean * x), q_, on_grid
         return lines[0]
 
     def own_copy(out: np.ndarray, i: int, at_x: float, want: float | None) -> np.ndarray | None:
@@ -1500,6 +1610,8 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             return None
         alpha = np.clip((bg_lum - cell) / (bg_lum - dark), 0, 1)
         alpha[alpha < 0.04] = 0
+        if not even:
+            alpha[cv2.dilate(ink[r0:r1, c0:c1], np.ones((3, 3), np.uint8)) == 0] = 0
         # only the digit's own rows (and their soft edge): a rule or underline
         # close below is not part of it, and would make it look too tall
         own_rows = np.nonzero(ink[band[0]:band[1], int(seg[k][0]):int(math.ceil(seg[k][1]))].any(axis=1))[0]
@@ -1603,12 +1715,13 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
                 base_y = band[0] + rows[-1] + 1 - ink_bottom(r)
         row = figures() if _kind(ch) == "digit" and _kind(old_text[i]) == "digit" else None
         if row is not None:
-            scale, baseline, tilt = row
-            q = calibrated(ch)
-            q = q.with_(size_px=q.size_px * scale, h_scale=q.h_scale / scale, rotation_deg=tilt)
-            r = render(ch, q)
-            x_ = centre if centre is not None else old_cx
-            at, base_y = x_ - ink_cx(r), baseline(x_)
+            drawn_digit, baseline, q, on_grid = row
+            r = drawn_digit(ch)
+            x_ = on_grid(centre if centre is not None else old_cx)
+            w_ = _extent(r.coverage.T)
+            at = x_ - ((w_[0] + w_[1]) / 2 - r.origin[0] if w_ is not None else ink_cx(r))
+            out = inkpen.draw(out, r, q, (at, baseline(x_)))
+            continue
         weight = weights.get(_kind(old_text[i]))
         if weight is not None:
             # thin or light print: the new glyph takes the line's stroke width and density
@@ -1617,7 +1730,7 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             r = replace(r, coverage=_match_weight(r.coverage, *weight))
         if _kind(ch) == "digit":
             r = replace(r, coverage=np.clip(r.coverage * digit_gain(), 0, 1))
-        if weight is not None and row is None:
+        if weight is not None:
             ax, ay = int(round(at - r.origin[0])), int(round(base_y - r.origin[1]))
             out = inkpen.draw_alpha(out, r.coverage, ax, ay, p.color)
             continue
@@ -1633,7 +1746,8 @@ def _figure(ch: str) -> bool:
 
 def _relay(pixels, crop, ink, line_region, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams,
            origin, mode: str, off, line_h: float, free_left: float, free_right: float, allow_overflow: bool,
-           use_bank: bool, dry_run: bool, ink_threshold: float, ink_inverted: bool, donors, ignore_stamp: bool):
+           use_bank: bool, dry_run: bool, ink_threshold: float, ink_inverted: bool, donors, ignore_stamp: bool,
+           digit_faces=None):
     """A number that gains or loses characters, with the rest of the line moved
     and not redrawn. Lays the line's own pixels out for the new text: what is
     before and after the change is shifted whole, and each new place gets a copy
@@ -1802,7 +1916,7 @@ def _relay(pixels, crop, ink, line_region, geo: LineGeometry, old_text: str, new
             None if dry_run else moved
     o, res = _apply(moved, LineGeometry(quad, tuple(chars)), "".join(laid), new_text, p,
                     (origin[0] + before, origin[1] + slope * before), "align_left", True, use_bank, dry_run, True,
-                    donors, ignore_stamp)
+                    donors, ignore_stamp, digit_faces)
     if o.status != "ok":
         return None
     if o.bbox:
@@ -1868,29 +1982,32 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
           origin: tuple[float, float], mode: str, allow_overflow: bool = False, use_bank: bool = True,
           dry_run: bool = False, span: bool = False,
           donors: dict | None = None, ignore_stamp: bool = False,
-          inverted: bool = False) -> tuple[RasterOutcome, np.ndarray | None]:
+          inverted: bool = False, digit_faces=None) -> tuple[RasterOutcome, np.ndarray | None]:
     """Edit ``pixels`` (BGR, whole page image). Returns the outcome and, unless
     ``dry_run``, the new pixels (a copy; the input is not modified). ``span``:
     touch only the characters that change or move (see the module notes).
     ``inverted``: the text is lighter than what is around it (a white or
     coloured logo on a dark band). The editor reads ink as darker than paper,
     so it works on the negative, and the result is turned back; ``p`` and
-    ``donors`` are then of the negative too (``inverse.light_text``)."""
+    ``donors`` are then of the negative too (``inverse.light_text``).
+    ``digit_faces``: other faces (``FaceRef``) new digits may be drawn in when
+    one of them reproduces the line's own digits better than ``p``'s."""
     if not inverted:
         return _apply(pixels, geo, old_text, new_text, p, origin, mode, allow_overflow, use_bank, dry_run, span,
-                      donors, ignore_stamp)
+                      donors, ignore_stamp, digit_faces)
     q = np.array(geo.quad, np.float32)
     if seal_content(pixels, tuple(q.mean(axis=0)), q):  # judged on the colours as they are
         return RasterOutcome("seal_text", "this text is part of a seal; seals are not edited"), None
     o, pix = _apply(255 - pixels, geo, old_text, new_text, p, origin, mode, allow_overflow, use_bank, dry_run,
-                    span, donors, ignore_stamp)
+                    span, donors, ignore_stamp, digit_faces)
     return o, (255 - pix if pix is not None else None)
 
 
 def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams,
            origin: tuple[float, float], mode: str, allow_overflow: bool = False, use_bank: bool = True,
            dry_run: bool = False, span: bool = False,
-           donors: dict | None = None, ignore_stamp: bool = False) -> tuple[RasterOutcome, np.ndarray | None]:
+           donors: dict | None = None, ignore_stamp: bool = False,
+           digit_faces=None) -> tuple[RasterOutcome, np.ndarray | None]:
     q = np.array(geo.quad, np.float32)
     line_h = float(max(np.linalg.norm(q[0] - q[3]), np.linalg.norm(q[1] - q[2])))
     # a seal's own text is never edited (``ignore_stamp`` is about text under one)
@@ -1948,18 +2065,18 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
     if slots:
         res = _apply_slots(pixels, crop, ink, line_region, geo, old_text, new_text, slots, p, o, off,
                            (x0, y0, x1, y1), line_h, use_bank, dry_run,
-                           ink_threshold, ink_inverted, donors, ignore_stamp)
+                           ink_threshold, ink_inverted, donors, ignore_stamp, digit_faces)
         if res is not None:
             return res
         if _blotched(ink, line_region, line_h) and not _clean_paper(crop, ink, line_region):
             # the characters could not be told apart because the ink is not all
             # theirs: redrawing by the fitted line would only smear the ground
             return RasterOutcome("complex_background", inpaint.DARK_GROUND), None
-    if span and len(old_text) != len(new_text) and _clean_paper(crop, ink, line_region):
+    if span and len(old_text) != len(new_text) and _clean_paper(crop, ink, line_region, MOVE_PAPER_STD):
         try:
             res = _relay(pixels, crop, ink, line_region, geo, old_text, new_text, p, origin, mode, off, line_h,
                          max(0.0, free_left), max(0.0, free_right), allow_overflow, use_bank, dry_run,
-                         ink_threshold, ink_inverted, donors, ignore_stamp)
+                         ink_threshold, ink_inverted, donors, ignore_stamp, digit_faces)
         except inpaint.ComplexBackground as e:
             return RasterOutcome("complex_background", str(e)), None
         if res is not None:

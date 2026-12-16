@@ -396,6 +396,7 @@ class EditSession:
     def _raster_apply(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str,
                       allow_overflow: bool, dry_run: bool = False):
         from ..render.raster_edit import LineGeometry, apply, params_from_dict
+        from ..render.text_renderer import FaceRef
 
         geo = LineGeometry(tuple(tuple(p) for p in rec_raster["quad"]),
                            tuple((c, tuple(b), conf) for c, b, conf in rec_raster["chars"]))
@@ -403,6 +404,7 @@ class EditSession:
                      tuple(rec_raster["origin"]), layout, allow_overflow, rec_raster.get("bank", True), dry_run,
                      rec_raster.get("span", False),  # edits recorded before span editing replay as before
                      donors=rec_raster.get("donors"), ignore_stamp=rec_raster.get("ignore_stamp", False),
+                     digit_faces=[FaceRef(f, i) for f, i in rec_raster.get("digit_faces", ()) if os.path.exists(f)],
                      inverted=rec_raster.get("inverted", False))
 
     def raster_preview(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str,

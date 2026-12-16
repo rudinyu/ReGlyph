@@ -48,6 +48,8 @@ button.link { background: none; border: none; color: inherit; text-decoration: u
 .fallback-font-select { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .fallback-font-select select { max-width: 100%; min-width: 0; }
 .edit-popover input:not([type]) { flex: 1; min-width: 0; padding: 4px 6px; font-size: 14px; }
+/* a reason is read in full: the toolbar's one-line .status would cut it off at the popover's edge */
+.edit-popover .row.status { display: block; margin-left: 0; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
 .edit-popover .meta { margin-left: auto; opacity: .7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .edit-popover .status.missing_glyph, .edit-popover .status.overflow, .edit-popover .status.unsupported,
 .edit-popover .status.conflict { color: #b3261e; }
