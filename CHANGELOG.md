@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.30
 
 - Text that a page draws as shapes ("converted to outlines", as design programs and some printers write it) can be edited: it was refused with "There is no picture here to edit". Clicking it reads the line; characters the line already has are copies of its own shapes, others come from the installed font that measures most like it, in the same size and colour. Moving, resizing, undo, projects and the check after Save As work as for other text. Still refused, with the reason: shapes whose characters cannot be told apart, and shapes inside embedded objects. A project with such an edit needs this version or later (project format 5).
 - A click on a page that consists of shapes alone, without any picture, did nothing.
