@@ -133,6 +133,39 @@ def test_digits_that_touch_are_cut_at_their_pitch():
     assert [round(b - a) for a, b in seg[:-1]] == [7, 7, 7, 7] or all(6 <= b - a <= 8 for a, b in seg)
 
 
+def test_a_project_with_moved_image_text_is_refused_by_older_versions(tmp_path):
+    import json
+    import zipfile
+
+    from reglyph_core.render.raster_edit import params_to_dict
+    from reglyph_core.session.edit_session import EditSession
+
+    img, geo, p = scene()
+    cv2.imwrite(str(tmp_path / "a.png"), img)
+    s = EditSession(tmp_path / "a.png", tmp_path / "w")
+    try:
+        style = {"width": 1.0, "height": 1.0, "dx_pt": 0.0, "dy_pt": 40.0}
+        rec = {"quad": [list(c) for c in geo.quad], "chars": [[c, list(b), v] for c, b, v in geo.chars],
+               "params": params_to_dict(p), "origin": [120.0, 100.0], "span": True,
+               "transform": s.raster_transform(0, style)}
+        res, _ = s.raster_commit(0, rec, "99009.90", "297029.70", "align_left", False, style)
+        assert res["status"] == "ok", res
+        moved = s.page_image(0).pixels.copy()
+        path = s.save_project(tmp_path / "p")
+        with zipfile.ZipFile(path) as z:
+            assert json.loads(z.read("manifest.json"))["format_version"] == 3
+        _, recs = EditSession.read_project(path)
+    finally:
+        s.close()
+    again = EditSession(tmp_path / "a.png", tmp_path / "w2")
+    try:
+        again.load_records(recs)
+        assert np.array_equal(again.page_image(0).pixels, moved)
+        again.undo()
+    finally:
+        again.close()
+
+
 def test_damaged_transforms_are_refused():
     for bad in ({"width": 0}, {"height": "2"}, {"dx": float("nan")}):
         with pytest.raises(ValueError):

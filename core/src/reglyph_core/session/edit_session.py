@@ -35,6 +35,7 @@ from .xmp import add_edit_record
 
 PROJECT_FORMAT = 1
 PROJECT_FORMAT_STYLED = 2  # has PDF text at another size or in a text box
+PROJECT_FORMAT_MOVED = 3  # has image text that was moved or resized (0.1.26 reads 2, but knows no such edit)
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 # A project holds a small manifest and one line per edit. Reading is capped, whatever the
 # archive declares: a few kilobytes of deflate can inflate to gigabytes.
@@ -1508,7 +1509,9 @@ class EditSession:
         # an older version would drop a size or box it does not know and write the
         # text another way: it must refuse the project instead
         sized = any(r.style or (r.engine == "pdf_text" and "\n" in r.new_text) for r in self.records)
-        manifest = {"format_version": PROJECT_FORMAT_STYLED if sized else PROJECT_FORMAT, "app": f"ReGlyph {__version__}", "saved": _now(),
+        moved = any(r.raster and r.raster.get("transform") for r in self.records)
+        manifest = {"format_version": (PROJECT_FORMAT_MOVED if moved else
+                                       PROJECT_FORMAT_STYLED if sized else PROJECT_FORMAT), "app": f"ReGlyph {__version__}", "saved": _now(),
                     "source_path": project_source_ref(self.source, path.parent),
                     "source_sha256": self.source_sha256,
                     "signature_warning_acknowledged": self.signature_warning_acknowledged}
@@ -1538,7 +1541,7 @@ class EditSession:
             raise SessionError("unsupported", f"not a ReGlyph project: {type(e).__name__}: {e}") from e
         if not isinstance(manifest, dict):
             raise SessionError("unsupported", "not a ReGlyph project: the manifest is not an object")
-        if manifest.get("format_version") not in (PROJECT_FORMAT, PROJECT_FORMAT_STYLED):
+        if manifest.get("format_version") not in (PROJECT_FORMAT, PROJECT_FORMAT_STYLED, PROJECT_FORMAT_MOVED):
             raise SessionError("unsupported", f"project format {manifest.get('format_version')} is not supported")
         # The hash is what proves the project belongs to the file it names: a missing,
         # empty or malformed one must never read as "matches" (an empty prefix matches
