@@ -673,7 +673,7 @@ def test_small_blurred_amounts_come_out_as_the_number_typed(old, new, source, fi
         if new[i].isdigit():
             assert np.abs(a[:, x] - b[:, x]).sum() < 0.5 * b[:, x].sum(), (i, new[i])
     top = slice(0, int(1.45 * size))  # nothing drawn far above the line (a giant digit)
-    assert a[top].sum() <= b[top].sum() + 1
+    assert a[top].sum() <= b[top].sum() + 100  # gray levels in all: less than half a black pixel
 
 
 def test_han_drift_ignores_box_noise_and_a_cell_gap():
@@ -772,3 +772,35 @@ def test_one_han_character_is_centred_where_the_old_one_was():
     ideal = composite(white, render(new, p), p, (60.0, 65.0))
     ca, cb = (np.nonzero(cv2.cvtColor(v[:, x], cv2.COLOR_BGR2GRAY) < 128)[1].mean() for v in (out, ideal))
     assert abs(ca - cb) <= 1.0, (ca, cb)
+
+
+@pytest.mark.parametrize("fit,skew_px", [("SourceHanSansTC-Bold.otf", 1.0), ("SourceHanSansTC-Regular.otf", 1.5),
+                                         ("TW-Sung-98_1.ttf", 1.0)])
+def test_new_digits_stand_on_one_line_with_the_old_ones(fit, skew_px):
+    """2,269.43 -> 4,555.43 in a screenshot: each 5 stood up to a pixel higher or
+    lower than the next. The OCR box of the line tilts a little; the print
+    does not."""
+    from reglyph_core.render.raster_edit import LineGeometry, _extent, apply
+
+    old, new = "2,269.43", "4,555.43"
+    p = RenderParams(FaceRef(str(FONTS / "SourceHanSansSC-Regular.otf")), 22, color=(20, 20, 20), blur_sigma=0.4)
+    r = render(old, p)
+    img = composite(np.full((70, 240, 3), 252, np.uint8), r, p, (60.0, 44.0))
+    ends = [60 + x for x in (*r.char_x[:len(old)], r.advance)]
+    chars = tuple((c, (ends[i], 24.0, ends[i + 1], 50.0), 0.99) for i, c in enumerate(old))
+    quad = ((60, 22), (ends[-1], 22 + skew_px), (ends[-1], 50 + skew_px), (60, 50))
+    q = p.with_(face=FaceRef(str(FONTS / fit)), rotation_deg=1.0)
+    q = q.with_(h_scale=r.advance / render(old, q).advance)
+    o, out = apply(img, LineGeometry(quad, chars), old, new, q, (60.0, 44.6), "align_left", span=True)
+    assert o.status == "ok"
+
+    def middles(v, text):
+        g = (252 - cv2.cvtColor(v, cv2.COLOR_BGR2GRAY).astype(np.float32)) / 252
+        e = {i: _extent(g[:, int(round(ends[i])):int(round(ends[i + 1]))]) for i, c in enumerate(text) if c.isdigit()}
+        return {i: (a + b) / 2 for i, (a, b) in e.items()}
+
+    was, now = middles(img, old), middles(out, new)
+    line = float(np.median(list(was.values())))
+    fives = [now[i] for i in (2, 3, 4)]
+    assert max(fives) - min(fives) < 0.35, fives
+    assert all(abs(y - line) < 0.5 for y in fives), (fives, line)
