@@ -300,7 +300,7 @@ class EditInfo(Model):
     enabled: bool
     kind: Literal["text", "number", "image", "shape", "line", "annotation"]
     status: str
-    engine: Literal["pdf_text", "raster", "send_behind"] = "pdf_text"
+    engine: Literal["pdf_text", "raster", "outline", "send_behind"] = "pdf_text"
     colour: list[float] | None = Field(None, description="send_behind of a shape or line: its colour, RGB 0..1")
     style: TextStyle | None = None
 
@@ -692,8 +692,8 @@ class RasterCheckParams(Model):
 
 
 class RasterCheck(Model):
-    editable: bool = Field(description="the image the line is in can be edited (a scan, an image document, "
-                                        "or a picture of a native page that can be edited in place)")
+    editable: bool = Field(description="the line can be edited: the image it is in (a scan, an image document, or a "
+                                        "picture of a native page), or the shapes it is drawn with")
     reason: str = Field("", description="why not, as the core words it (raster.preview fails with the same reason)")
 
 

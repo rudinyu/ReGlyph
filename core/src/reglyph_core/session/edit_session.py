@@ -63,6 +63,7 @@ PROJECT_FORMAT = 1
 PROJECT_FORMAT_STYLED = 2  # has PDF text at another size or in a text box
 PROJECT_FORMAT_MOVED = 3  # has image text that was moved or resized (0.1.26 reads 2, but knows no such edit)
 PROJECT_FORMAT_RUNS = 4  # has an edit of text over several operators
+PROJECT_FORMAT_OUTLINE = 5  # has an edit of text drawn as shapes
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 # A project holds a small manifest and one line per edit. Reading is capped, whatever the
 # archive declares: a few kilobytes of deflate can inflate to gigabytes.
@@ -129,8 +130,10 @@ class EditRecord:
     allow_overflow: bool = False
     enabled: bool = True
     kind: str = "text"  # "text" | "number"; "image" | "shape" | "line" | "annotation" for send_behind
-    engine: str = "pdf_text"  # "pdf_text" | "raster" | "send_behind"
-    raster: dict | None = None  # raster edits: line geometry, fitted parameters, origin (image pixels)
+    engine: str = "pdf_text"  # "pdf_text" | "raster" | "outline" | "send_behind"
+    # raster edits: line geometry, fitted parameters, origin (image pixels); outline edits
+    # (text drawn as shapes): the line's quad and characters (user space) and the faces to draw from
+    raster: dict | None = None
     preferred_font: str | None = None  # installed PostScript name selected for PDF text fallback
     # send_behind: the drawing to move (zorder target) and, for showing it, its fill colour;
     # old_text and new_text both hold the text it hid
@@ -407,6 +410,139 @@ class EditSession:
                 raise SessionError("unsupported", "the text there is the page's own text, drawn over the picture")
             self.page_image(pno, xref=xref)  # loads it, or says why it cannot be
         return xref
+
+    # ------------------------------------------------------------ text drawn as shapes
+
+    def _outline_edit(self, editor: PdfEditor, pno: int, rec: dict, new_text: str, layout: str, allow_overflow: bool,
+                      style: dict | None):
+        """(outcome, content streams, patches) of an edit of text drawn as shapes
+        (``document.pdf.outline_text``). Raises OutlineError."""
+        from ..document.pdf import outline_text as ot
+
+        m = editor.page_model(pno)  # (its forms are part of the page from now on)
+        doc = editor.doc
+        page = doc[pno]
+        xrefs = page.get_contents()
+        streams = [doc.xref_stream(x) or b"" for x in xrefs]
+        if len(set(xrefs)) != len(xrefs):
+            raise ot.OutlineError("the page draws the same content twice")
+        line = ot.find_line(streams, rec["quad"], [(c, q) for c, q, _ in rec["chars"]])
+        faces = []
+        for path, index, name in rec["faces"]:
+            if not os.path.exists(path):  # a project from another computer
+                face = self.font_index.by_postscript_name(name) if self.font_index is not None else None
+                if face is None:
+                    continue
+                path, index = face.path, face.index
+            faces.append(ot.Face(path, index, name))
+        inv = ~pymupdf.Matrix(page.transformation_matrix)
+        boxes = [g.bbox for g in (*m.glyphs, *(v[0] for v in m.locked)) if g.painted and not g.char.isspace()]
+        boxes += [i["bbox"] for i in page.get_image_info()]
+        around = ot.Obstacles([tuple(pymupdf.Rect(b) * inv) for b in boxes],
+                              tuple(page.rect * page.derotation_matrix * inv))
+        s = TextStyle.of(style)
+        # right and down on the screen -> user space -> along and across the line, directions only
+        t = pymupdf.Matrix(page.derotation_matrix) * inv * line.frame
+        upright = abs(t.a) >= abs(t.b)
+        kwargs = {"scale": (s.width, s.height) if upright else (s.height, s.width),
+                  "move": (s.dx_pt * t.a + s.dy_pt * t.c, s.dx_pt * t.b + s.dy_pt * t.d)} if not s.plain else {}
+        if layout == Layout.FIT_BOX.value:
+            layout = Layout.ALIGN_LEFT.value
+        out, patches = ot.edit_line(line, new_text, layout, faces, around, allow_overflow, **kwargs)
+        return out, xrefs, streams, patches
+
+    def _outline_place(self, pno: int, rec: dict, old_text: str, new_text: str, layout: str, allow_overflow: bool,
+                       style: dict | None):
+        """``_outline_edit`` as a preview or commit makes it, and its layout: an
+        amount without room on its right grows to the left."""
+        from ..document.pdf.outline_text import OutlineError
+
+        try:
+            found = self._outline_edit(self.editor, pno, rec, new_text, layout, allow_overflow, style)
+            if found[0].status == "overflow" and self._may_grow_left(rec, old_text, layout):
+                other = self._outline_edit(self.editor, pno, rec, new_text, Layout.ALIGN_RIGHT.value, False, style)
+                if other[0].status == "ok":
+                    return other, Layout.ALIGN_RIGHT.value
+            return found, layout
+        except OutlineError as e:
+            raise SessionError("no_shapes", str(e)) from e
+
+    @staticmethod
+    def _outline_write(editor: PdfEditor, pno: int, xrefs: list[int], streams: list[bytes], patches) -> None:
+        from ..document.pdf.outline_text import write
+
+        for si, data in write(streams, patches).items():
+            editor.keep_stream(pno, xrefs[si])
+            editor.doc.update_stream(xrefs[si], data)
+        editor.invalidate(pno)
+
+    def _user_box_to_mu(self, pno: int, r) -> tuple[float, float, float, float]:
+        return tuple(pymupdf.Rect(r) * self.doc[pno].transformation_matrix)
+
+    def outline_check(self, pno: int, rec: dict) -> str:
+        """Why a recognised line cannot be edited as shapes, or "" when it can be."""
+        from ..document.pdf import outline_text as ot
+
+        with self._open():
+            self.editor.page_model(pno)
+            try:
+                streams = [self.doc.xref_stream(x) or b"" for x in self.doc[pno].get_contents()]
+                ot.find_line(streams, rec["quad"], [(c, q) for c, q, _ in rec["chars"]])
+            except ot.OutlineError as e:
+                return str(e)
+            except ValueError as e:
+                return f"the page's content cannot be read: {e}"
+        return ""
+
+    def outline_preview(self, pno: int, rec: dict, old_text: str, new_text: str, layout: str, allow_overflow: bool,
+                        style: dict | None, out_dir: Path, scale: float = 4.0) -> dict:
+        rec = _plain(rec)
+        with self._open():
+            (o, xrefs, streams, patches), _ = self._outline_place(pno, rec, old_text, new_text, layout,
+                                                                  allow_overflow, style)
+            # the popup counts in pixels; here a pixel is 1/96 inch
+            res = {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_pt * 4 / 3, 1),
+                   "banked": o.copied}
+            if not patches:
+                return res
+            area = pymupdf.Rect(self._user_box_to_mu(pno, o.rect))
+            area = pymupdf.Rect(area.x0 - 2, area.y0 - 2, area.x1 + 2, area.y1 + 2)
+            kept = set(self.editor._original)
+            try:
+                self._outline_write(self.editor, pno, xrefs, streams, patches)
+                page = self.doc[pno]
+                area &= page.rect * page.derotation_matrix
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=area * page.rotation_matrix, alpha=False)
+            finally:
+                for x, data in zip(xrefs, streams):
+                    self.doc.update_stream(x, data)
+                for x in set(self.editor._original) - kept:
+                    del self.editor._original[x]
+                self.editor.invalidate(pno)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
+            f.write_bytes(pix.tobytes("png"))
+            res.update(file=str(f), rect=self._rect_to_user(pno, area), w=pix.width, h=pix.height)
+            return res
+
+    def outline_commit(self, pno: int, rec: dict, old_text: str, new_text: str, layout: str, allow_overflow: bool,
+                       style: dict | None) -> tuple[dict, ApplyReport]:
+        rec = _plain(rec)
+        with self._open():
+            (o, *_), layout = self._outline_place(pno, rec, old_text, new_text, layout, allow_overflow, style)
+            res = {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_pt * 4 / 3, 1)}
+            if o.status != "ok":
+                return res, ApplyReport()
+            rec = dict(rec, faces=[[o.face.path, o.face.index, o.face.name]])  # the one that fitted
+            new = EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, len(old_text), old_text, new_text, layout,
+                             allow_overflow, True, "text", "outline", rec,
+                             style=None if TextStyle.of(style).plain else style)
+            cmd = _Cmd("add", None, new)
+            self._do(cmd)
+            self._undo.append(cmd)
+            self._redo.clear()
+            report = self._replay({pno})
+            return dict(res, status=report.statuses.get(new.id, "ok"), edit_id=new.id), report
 
     def user_to_px(self, pno: int, pts, xref: int = 0):
         """PDF user space points -> pixels of the page's image (or of that picture)."""
@@ -1420,6 +1556,9 @@ class EditSession:
                     continue
                 if r.engine == "send_behind":
                     continue  # done below
+                if r.engine == "outline":
+                    statuses[r.id] = self._replay_outline(editor, pno, r)
+                    continue
                 else:
                     o = editor.replace(r.anchor, r.new_text, Layout(r.layout), allow_overflow=True,
                                        preferred_font=r.preferred_font, style=TextStyle.of(r.style))
@@ -1435,6 +1574,20 @@ class EditSession:
                         raster.write_back(editor.doc, pno, im)
             statuses.update(self._apply_send_behind(editor, pno))
         return statuses
+
+    def _replay_outline(self, editor: PdfEditor, pno: int, r: EditRecord) -> str:
+        from ..document.pdf.outline_text import OutlineError
+
+        self.areas.pop(r.id, None) if editor is self.editor else None
+        try:
+            o, xrefs, streams, patches = self._outline_edit(editor, pno, r.raster or {}, r.new_text, r.layout, True,
+                                                            r.style)
+        except (OutlineError, KeyError, TypeError, ValueError):
+            return EditStatus.CONFLICT.value  # the shapes are no longer there, or a damaged project
+        self._outline_write(editor, pno, xrefs, streams, patches)
+        if editor is self.editor:
+            self.areas[r.id] = self._user_box_to_mu(pno, o.rect)
+        return EditStatus.OK.value
 
     def _apply_send_behind(self, editor: PdfEditor, pno: int) -> dict[str, str]:
         """Move the drawings of the page's send_behind edits, in order, after its
@@ -1626,7 +1779,7 @@ class EditSession:
                 area = self.areas.get(r.id)
                 if area:
                     bands.append(Band(r.page, *area))
-                if r.engine != "send_behind":  # moving a drawing changes no text
+                if r.engine not in ("send_behind", "outline"):  # drawings: they hold no characters
                     boxed = "\n" in r.new_text or TextStyle.of(r.style).box_width_pt is not None
                     texts.append(TextCheck(r.page, r.old_text, r.new_text, boxed))
         return bands, texts, len(applied)
@@ -1702,7 +1855,8 @@ class EditSession:
         sized = any(r.style or (r.engine == "pdf_text" and "\n" in r.new_text) for r in self.records)
         moved = any(r.raster and r.raster.get("transform") for r in self.records)
         runs = any(r.end_op is not None for r in self.records)
-        manifest = {"format_version": (PROJECT_FORMAT_RUNS if runs else PROJECT_FORMAT_MOVED if moved else
+        shapes = any(r.engine == "outline" for r in self.records)
+        manifest = {"format_version": (PROJECT_FORMAT_OUTLINE if shapes else PROJECT_FORMAT_RUNS if runs else PROJECT_FORMAT_MOVED if moved else
                                        PROJECT_FORMAT_STYLED if sized else PROJECT_FORMAT), "app": f"ReGlyph {__version__}", "saved": _now(),
                     "source_path": project_source_ref(self.source, path.parent),
                     "source_sha256": self.source_sha256,
@@ -1734,7 +1888,7 @@ class EditSession:
         if not isinstance(manifest, dict):
             raise SessionError("unsupported", "not a ReGlyph project: the manifest is not an object")
         if manifest.get("format_version") not in (PROJECT_FORMAT, PROJECT_FORMAT_STYLED, PROJECT_FORMAT_MOVED,
-                                                  PROJECT_FORMAT_RUNS):
+                                                  PROJECT_FORMAT_RUNS, PROJECT_FORMAT_OUTLINE):
             raise SessionError("unsupported", f"project format {manifest.get('format_version')} is not supported")
         # The hash is what proves the project belongs to the file it names: a missing,
         # empty or malformed one must never read as "matches" (an empty prefix matches

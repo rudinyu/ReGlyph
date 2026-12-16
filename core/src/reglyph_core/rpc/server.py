@@ -968,6 +968,7 @@ class Server:
         """Whether the image a line is in can be edited, judged as ``_raster_fit``
         judges it before fitting (quick: no font is matched), so a popup can say
         why up front instead of offering an edit that can never be applied."""
+        from ..document.pdf.outline_text import NO_SHAPES
         from ..document.raster import NO_PICTURE
 
         d = self._doc(p.doc_id)
@@ -976,16 +977,64 @@ class Server:
         if not p.line.text.strip() or not p.line.chars:
             return P.RasterCheck(editable=False, reason="the line has no recognised characters")
         _d, s = self._session(d.doc_id)
+        why = self._shapes_refused(d, s, p.page, p.line)
+        if not why:
+            return P.RasterCheck(editable=True)
         try:
             if self._image_page(d, p.page):
                 s.page_image(p.page)
             else:
                 s.picture_at(p.page, p.line.quad)
         except SessionError as e:
-            reason = NO_IMAGE_TEXT if str(e) == NO_PICTURE or self._image_page(d, p.page) \
-                else f"{PICTURE_REFUSED}: {e}"
+            if why != NO_SHAPES:
+                reason = f"{SHAPES_REFUSED}: {why}"
+            elif str(e) == NO_PICTURE or self._image_page(d, p.page):
+                reason = NO_IMAGE_TEXT
+            else:
+                reason = f"{PICTURE_REFUSED}: {e}"
             return P.RasterCheck(editable=False, reason=reason)
         return P.RasterCheck(editable=True)
+
+    @staticmethod
+    def _outline_line(line: P.OcrLine) -> dict:
+        return {"quad": line.quad, "chars": [[c.char, c.quad, c.confidence] for c in line.chars]}
+
+    def _outline_args(self, p: P.RasterEditParams, ctx: RequestContext) -> tuple[_Doc, EditSession, dict] | None:
+        """For a line the page draws as shapes: the document, its session and the
+        record of an edit of them. None for a line in an image."""
+        from ..document.pdf.outline_text import NO_SHAPES
+        from ..fonts.substitute import usual_faces
+
+        d = self._doc(p.doc_id)
+        if p.page >= len(d.pages) or not p.line.text.strip() or not p.line.chars:
+            return None  # (``_raster_args`` says what is wrong)
+        _d, s = self._session(d.doc_id)
+        why = self._shapes_refused(d, s, p.page, p.line)
+        if why:
+            check = self.rpc_raster_check(P.RasterCheckParams(doc_id=p.doc_id, page=p.page, line=p.line), ctx)
+            if why == NO_SHAPES or check.editable:
+                return None
+            raise RpcFailure(ErrorCode.UNSUPPORTED, check.reason)
+        rec = self._outline_line(p.line)
+        names = [p.font] if p.font else (p.fonts or [c.postscript_name for c in self.rpc_fonts_match(
+            P.FontMatchParams(doc_id=d.doc_id, page=p.page, line=p.line), ctx).candidates]) + OUTLINE_FACES
+        faces = [f for f in (self.fonts.by_postscript_name(n) for n in dict.fromkeys(names)) if f is not None]
+        if not p.font:
+            faces += usual_faces(self.fonts, p.line.text)
+        rec["faces"] = [[str(f.path), f.index, f.postscript_name] for f in faces if f.embeddable]
+        return d, s, rec
+
+    def _shapes_refused(self, d: _Doc, s: EditSession, page: int, line: P.OcrLine) -> str:
+        """Why the line cannot be edited as shapes, or "" when it can. Asked before
+        looking for a picture: shapes over a picture are what is seen."""
+        from ..document.pdf.outline_text import NO_SHAPES
+
+        return s.outline_check(page, self._outline_line(line)) if d.kind == "pdf" else NO_SHAPES
+
+    @staticmethod
+    def _outline_failure(e: SessionError) -> RpcFailure:
+        # about the text typed, not about the line: another text may well do
+        return RpcFailure(ErrorCode.NOT_FOUND, str(e)) if e.code == "no_shapes" else _failure(e)
 
     @staticmethod
     def _with_transform(s, p: P.RasterEditParams, base: dict) -> dict:
@@ -995,6 +1044,17 @@ class Server:
         return dict(base, transform=t) if t else base
 
     def rpc_raster_preview(self, p: P.RasterPreviewParams, ctx: RequestContext):
+        shapes = self._outline_args(p, ctx)
+        if shapes is not None:
+            _d, s, rec = shapes
+            try:
+                r = s.outline_preview(p.page, rec, p.line.text, p.text, p.layout, p.allow_overflow,
+                                      p.style.model_dump() if p.style else None, self.preview_dir)
+            except SessionError as e:
+                raise self._outline_failure(e) from e
+            self._prune_previews()
+            rect = r.pop("rect", None)
+            return P.RasterPreviewResult(**r, rect=list(rect) if rect else None)
         d, (s, base, _ranked, _bbox, _scale) = self._raster_args(p, ctx)
         ctx.check()
         if not p.font:  # a chosen font draws what the line lacks, not other lines' glyphs
@@ -1012,12 +1072,24 @@ class Server:
         return P.RasterPreviewResult(**r, rect=list(rect) if rect else None)
 
     def rpc_raster_commit(self, p: P.RasterCommitParams, ctx: RequestContext):
-        d, (s, base, _ranked, _bbox, _scale) = self._raster_args(p, ctx)
+        shapes = self._outline_args(p, ctx)
+        if shapes is not None:
+            d, s, rec = shapes
+        else:
+            d, (s, base, _ranked, _bbox, _scale) = self._raster_args(p, ctx)
         if s.is_signed and not (p.acknowledge_signature or s.signature_warning_acknowledged):
             raise RpcFailure(ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED,
                              "this document is digitally signed; editing invalidates the signature")
         if s.is_signed:
             s.signature_warning_acknowledged = True
+        if shapes is not None:
+            try:
+                res, rep = s.outline_commit(p.page, rec, p.line.text, p.text, p.layout, p.allow_overflow,
+                                            p.style.model_dump() if p.style else None)
+            except SessionError as e:
+                raise self._outline_failure(e) from e
+            return P.RasterCommitResult(status=res["status"], detail="", edit_id=res.get("edit_id"),
+                                        overflow_px=res["overflow_px"], changes=self._changes(d, s, rep.page_revs))
         if not p.font:
             base = self._with_donors(d, s, p.page, p.line, p.text, base, ctx)
         if p.ignore_stamp:
@@ -1270,8 +1342,9 @@ class Server:
         mx, my = a * p.x + c * p.y + e, b * p.x + dd * p.y + f  # user -> MuPDF page space
         if d.kind == "pdf":  # judged on this page: a PDF can mix native pages and scans
             with pymupdf.open(d.render_path) as doc:
-                if not doc[p.page].get_images():
-                    return done(None, "native_text")  # plan section 5: no OCR on native PDF text
+                # plan section 5: no OCR on native PDF text
+                if not doc[p.page].get_images() and not _shapes_near(doc[p.page], mx, my):
+                    return done(None, "native_text")
 
         def answer(line, reason, cached=False):
             if line is not None and not self._image_page(d, p.page):
@@ -1329,6 +1402,8 @@ class Server:
                         elif any(pymupdf.Rect(i["bbox"]).width >= 24 and pymupdf.Rect(i["bbox"]).height >= 8
                                  for i in page.get_image_info()):
                             kind = "pictures"
+                    elif not page.get_text("text").strip() and len(_letter_shapes(page)) >= 5:
+                        kind = "scan"  # a page whose text is drawn as shapes
                     d.ocr_search[q] = kind
         return {q: d.ocr_search[q] for q in pages if d.ocr_search[q]}
 
@@ -1486,6 +1561,18 @@ def _tilt(quad) -> float:
 OCR_FIND_LIMIT = 2000
 
 
+def _letter_shapes(page) -> list[tuple[float, float, float, float]]:
+    """The boxes of painted paths that can hold letters: not a rule, nor a page's ground."""
+    return [r for kind, r in page.get_bboxlog() if kind in ("fill-path", "stroke-path")
+            and r[2] - r[0] > 1 and 3 < r[3] - r[1] and (r[3] - r[1] < 150 or r[2] - r[0] < 150)]
+
+
+def _shapes_near(page, x: float, y: float, reach: float = 20.0) -> bool:
+    """Whether a click may mean text drawn as shapes."""
+    return any(r[0] - reach <= x <= r[2] + reach and r[1] - reach / 2 <= y <= r[3] + reach / 2
+               for r in _letter_shapes(page))
+
+
 def _piece_at(lines: list[dict], pt, row_slack: float = 0.25) -> dict | None:
     """The piece of text under ``pt``, from the clicked line or a whole page.
     Recognition splits a line at wide gaps (「，」「如」「《…》」…), and on a contract
@@ -1535,6 +1622,10 @@ def _failure(e: SessionError) -> RpcFailure:
 # reasons an image line cannot be edited (the UI translates them: ui/src/edit/rasterErrors.ts)
 NO_IMAGE_TEXT = "this page has no image text to edit"
 PICTURE_REFUSED = "this picture cannot be edited in place"
+SHAPES_REFUSED = "this text is drawn as shapes that cannot be edited"
+# tried for text drawn as shapes besides the faces found by its look
+OUTLINE_FACES = ["Helvetica", "ArialMT", "Helvetica-Bold", "Arial-BoldMT", "LiberationSans", "TimesNewRomanPSMT",
+                 "TimesNewRomanPS-BoldMT", "Times-Roman", "CourierNewPSMT", "Calibri", "Verdana", "HelveticaNeue"]
 
 
 def _light_line(pixels, quad, light_text) -> bool:
