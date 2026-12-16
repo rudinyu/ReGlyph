@@ -694,6 +694,22 @@ export interface TextIssue {
   issue: "old_remains" | "new_missing";
 }
 
+export interface TextObject {
+  /** PDF user space [x0, y0, x1, y1] */
+  rect: number[];
+  editable: boolean;
+}
+
+export interface TextObjects {
+  /** the visible pieces of text of a page, in drawing order */
+  objects: TextObject[];
+}
+
+export interface TextObjectsParams {
+  doc_id: string;
+  page: number;
+}
+
 export interface TextStyleInput {
   /** width of the glyphs on the screen, 1 = as the old text */
   width?: number;
@@ -807,6 +823,8 @@ export interface Methods {
   "bench.write_report": { params: BenchReportParams; result: Ok };
   /** selection under a point */
   "edit.select": { params: SelectParams; result: SelectResult };
+  /** the pieces of text on a page */
+  "edit.objects": { params: TextObjectsParams; result: TextObjects };
   /** render an edit without keeping it */
   "edit.preview": { params: PreviewParams; result: PreviewResult };
   /** apply an edit */

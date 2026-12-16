@@ -2,6 +2,13 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.1.28
+
+- Fake-bold text (filled and outlined, as Word and WPS write headings) that was resized or wrapped made its whole page uneditable, also after saving and opening the copy: "text on this page is drawn in a way ReGlyph cannot edit yet". Its parts were counted twice. Since 0.1.26.
+- Text inside form objects (Form XObjects: the filled-in fields of contracts and invoices, letterheads, watermarks) can be edited like any other text. They are made part of the page when it is first used, which looks the same; pages whose picture or text would change keep theirs. A form that several pages share changes only on the page that is edited. In a project from an older version, a drawing sent behind text from inside such an object may have to be sent behind again.
+- One piece of text that cannot be edited no longer locks the whole page: only that piece is refused, with its reason, and the rest is edited as usual.
+- Every piece of text on a page has a dashed box that shows what a click selects. "Text boxes" in the toolbar hides them.
+
 ## 0.1.27
 
 - A long number can be made short: changing 99009.900990099 to 297029.70 in a PDF wrote 297029.700000000, because the number of decimals was always kept. Decimals that are no format (more than four), or a final zero that was typed, are now taken as typed. 98765.4 in place of 12,345.67 still becomes 98,765.40.

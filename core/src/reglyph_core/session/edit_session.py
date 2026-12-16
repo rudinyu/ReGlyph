@@ -704,7 +704,7 @@ class EditSession:
                                  True, False, m.problem)
             found = self.editor.glyph_at(pno, xm, ym)
             if found is None:
-                return None
+                return self._locked_hit(pno, m, xm, ym)
             _, gi = found
             g = m.glyphs[gi]
             text = self.editor.op_text(pno, g.op)
@@ -726,6 +726,46 @@ class EditSession:
             return Selection(pno, g.op, start, end, sel_text, kind, self._rect_to_user(pno, rect),
                              SUBSET_TAG.sub("", codec.base_font), m.ops[g.op].state.size,
                              codec.program_kind != "", not hidden, hidden, layout.value, _direction(g))
+
+    def text_objects(self, pno: int) -> list[tuple[tuple[float, float, float, float], bool]]:
+        """The visible pieces of text of a page, each with its box (user space)
+        and whether it can be edited: one for each text operator that draws
+        something, without the blanks around it. A scan has none: its text is
+        recognised instead."""
+        if self.is_image:
+            return []
+        with self._open():
+            if not 0 <= pno < self.doc.page_count:
+                raise SessionError("invalid_params", f"page {pno} out of range")
+            if self.page_is_scan(pno):
+                return []
+            m = self.editor.page_model(pno)
+            locked: dict[int, list] = {}
+            for g, *_ in m.locked:
+                if g.op >= 0:
+                    locked.setdefault(g.op, []).append(g)
+            out = []
+            for op in m.ops:
+                editable = op.ordinal in m.by_op
+                inked = [g for g in (m.by_op if editable else locked).get(op.ordinal, [])
+                         if g.painted and not g.char.isspace()]
+                if inked:
+                    box = (min(g.bbox[0] for g in inked), min(g.bbox[1] for g in inked),
+                           max(g.bbox[2] for g in inked), max(g.bbox[3] for g in inked))
+                    out.append((self._rect_to_user(pno, box), editable))
+            return out
+
+    def _locked_hit(self, pno: int, m, xm: float, ym: float) -> Selection | None:
+        """The visible character under the point that cannot be edited, as a
+        selection that says why; the rest of the page is not affected."""
+        for g, font, size, why in reversed(m.locked):  # the topmost first
+            r = pymupdf.Rect(g.bbox)
+            if g.painted and r.contains(pymupdf.Point(xm, ym)):
+                if self.page_is_scan(pno):
+                    return None  # edited as an image (ocr.at)
+                return Selection(pno, -1, 0, 0, g.char, "text", self._rect_to_user(pno, r), font, size,
+                                 True, False, why)
+        return None
 
     def _raw_hit(self, pno, xm, ym):
         for span in self.doc[pno].get_texttrace():
@@ -926,6 +966,7 @@ class EditSession:
         rev = self.page_rev.get(pno, 0)
         hit = self._cover_cache.get(pno)
         if hit is None or hit[0] != rev:
+            self.editor.prepare(pno)
             hit = (rev, zorder.find_covers(self.doc, pno))
             self._cover_cache[pno] = hit
         return hit[1]
@@ -1071,7 +1112,7 @@ class EditSession:
                 m = self.editor.page_model(pno)
                 if m.problem:
                     continue
-                todo += [(pno, m, op, self.editor.op_text(pno, op.ordinal)) for op in m.ops]
+                todo += [(pno, m, op, self.editor.op_text(pno, op.ordinal)) for op in m.ops if op.ordinal in m.by_op]
             if regex:
                 # in a child process with a time limit: a pattern that backtracks
                 # without end must not freeze the core

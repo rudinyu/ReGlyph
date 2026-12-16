@@ -165,6 +165,8 @@
  "notAStamp": "不是印章，仍要修改",
  "stampIgnored": "已略過印章檢查。套用前請看預覽，重疊的彩色圖案可能被一起改掉。",
  "docFonts": "文件字型",
+ "textBoxes": "文字框",
+ "textBoxesHint": "在頁面上框出每一段可以修改的文字",
  "fontsRescan": "重新掃描",
  "fontsImageNote": "這是圖片或掃描檔，沒有字型資料。辨識文字時只能列出本機「很像的字型」，不保證是原字型。",
  "fontsMissingCount": "有 {n} 個字型這台電腦沒有。",

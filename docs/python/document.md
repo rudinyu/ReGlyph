@@ -8,6 +8,7 @@
 - [`core/src/reglyph_core/document/pdf/content_stream.py`](#coresrcreglyph_coredocumentpdfcontent_streampy)
 - [`core/src/reglyph_core/document/pdf/editor.py`](#coresrcreglyph_coredocumentpdfeditorpy)
 - [`core/src/reglyph_core/document/pdf/font_codec.py`](#coresrcreglyph_coredocumentpdffont_codecpy)
+- [`core/src/reglyph_core/document/pdf/forms.py`](#coresrcreglyph_coredocumentpdfformspy)
 - [`core/src/reglyph_core/document/pdf/mupdf_backend.py`](#coresrcreglyph_coredocumentpdfmupdf_backendpy)
 - [`core/src/reglyph_core/document/pdf/zorder.py`](#coresrcreglyph_coredocumentpdfzorderpy)
 - [`core/src/reglyph_core/document/raster.py`](#coresrcreglyph_coredocumentrasterpy)
@@ -300,37 +301,17 @@ def op_codes(self, pno: int, op: TextOp) -> list[int]
 def page_model(self, pno: int) -> PageModel
 ```
 
-解析頁面：配對內容串流字碼與 texttrace 字形；最多快取 32 頁。
+解析頁面：配對內容串流字碼與 texttrace 字形；最多快取 32 頁。不能編輯的文字連同原因放在 `PageModel.locked`，同頁其他文字照常可編輯。
 
-呼叫：`content_stream.text_ops`、`_drawn_spans`、`self.op_codes`、`self._drop_flattened`、`self._annotation_glyphs_follow`、`GlyphInfo`、`PageModel`
+呼叫：`content_stream.text_ops`、`_drawn_spans`、`self.op_codes`、`self._glyphs_by_colour`、`GlyphInfo`、`PageModel`
 
-#### `PdfEditor._annotation_glyphs_follow`
-
-```python
-def _annotation_glyphs_follow(self, pno: int, page: pymupdf.Page, per_op, flat) -> bool
-```
-
-texttrace 多出來的字形是否為註解的文字：MuPDF 先畫頁面內容，再畫註解與表單欄位，所以多出來的會接在後面。只有在頁面有註解、而且前面每個字形都是它的代碼對應的字（至少檢查到一個）時才採信，其他情況仍拒絕。
-
-呼叫：`self.codec_for`
-
-#### `PdfEditor._drop_flattened`
+#### `PdfEditor._glyphs_by_colour`
 
 ```python
-def _drop_flattened(self, pno: int, streams: list[bytes], per_op, flat) -> list
+def _glyphs_by_colour(self, pno: int, xrefs: list[int], streams: list[bytes], ops: list[TextOp], flat) -> list[list[int]] | None
 ```
 
-去掉「移到文字後面」畫進頁面的註解（zorder 的 RGA… 表單）所畫的字形，它們不是頁面文字：每個表單的字形接在它之前的文字運算子之後，數量由 `_form_glyphs` 算出。
-
-呼叫：`self._form_glyphs`
-
-#### `PdfEditor._form_glyphs`
-
-```python
-def _form_glyphs(self, pno: int, names: list[str]) -> dict[str, int]
-```
-
-在頁面的暫存副本裡單獨畫出每個表單，數它畫了幾個字形。
+光靠數字數無法配對時（表單、註解、表單欄位、隱藏圖層的文字，或讀不了的字型），找出每個文字運算子畫了哪些字形：暫時替每個運算子塗上獨有的顏色，重新取得 texttrace 讀回顏色，再把串流還原。結果與原頁不是同樣的文字時回傳 None。
 
 呼叫：`_drawn_spans`
 
@@ -565,6 +546,20 @@ def save_copy(self, path: Path, **kw) -> None
 ```
 
 加鎖存一份副本。
+
+## core/src/reglyph_core/document/pdf/forms.py
+
+把 Form XObject 裡的文字變成頁面自己的文字：頁面第一次使用時，把畫出含文字表單的 `Do` 換成表單的內容（儲存狀態、套用 Matrix、以 BBox 裁切、內容、還原），資源以自己的名稱加進頁面。表單本身不變，所以共用它的其他頁不受影響。字形與畫面前後不同就還原；圖樣、預設色彩空間與選擇性內容的表單保持原狀。
+
+#### `inline_forms`
+
+```python
+def inline_forms(doc: pymupdf.Document, pno: int) -> bool
+```
+
+把這一頁含文字的表單換成其內容；頁面有改變時回傳 True，外觀不變。
+
+原始碼：[core/src/reglyph_core/document/pdf/forms.py](../../core/src/reglyph_core/document/pdf/forms.py)
 
 ## core/src/reglyph_core/document/pdf/font_codec.py
 
