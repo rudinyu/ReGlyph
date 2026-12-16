@@ -224,6 +224,20 @@ class SelectResult(Model):
                                 description="drawings hiding the text under the point (also without a selection)")
 
 
+class TextObjectsParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+
+
+class TextObject(Model):
+    rect: list[float] = Field(description="PDF user space [x0, y0, x1, y1]")
+    editable: bool
+
+
+class TextObjects(Model):
+    objects: list[TextObject] = Field(description="the visible pieces of text of a page, in drawing order")
+
+
 class TextStyle(Model):
     width: float = Field(1.0, ge=0.2, le=5, description="width of the glyphs on the screen, 1 = as the old text")
     height: float = Field(1.0, ge=0.2, le=5, description="height of the glyphs on the screen, 1 = as the old text")
@@ -724,6 +738,7 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("page.kind", PageParams, PageKind, "thread", "whether a page is a scanned image"),
     Method("bench.write_report", BenchReportParams, Ok, "thread", "write a benchmark report"),
     Method("edit.select", SelectParams, SelectResult, "thread", "selection under a point"),
+    Method("edit.objects", TextObjectsParams, TextObjects, "thread", "the pieces of text on a page"),
     Method("edit.preview", PreviewParams, PreviewResult, "thread", "render an edit without keeping it"),
     Method("edit.commit", CommitParams, CommitResult, "thread", "apply an edit"),
     Method("edit.send_behind_preview", SendBehindPreviewParams, SendBehindPreview, "thread",

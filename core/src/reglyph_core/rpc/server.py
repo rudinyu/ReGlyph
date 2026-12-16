@@ -485,6 +485,14 @@ class Server:
         return P.SelectResult(selection=P.Selection(**_sel_dict(sel)) if sel else None,
                               covers=[P.Cover(**c) for c in covers])
 
+    def rpc_edit_objects(self, p: P.TextObjectsParams, ctx: RequestContext):
+        _, s = self._session(p.doc_id)
+        try:
+            found = s.text_objects(p.page)
+        except SessionError as e:
+            raise _failure(e) from e
+        return P.TextObjects(objects=[P.TextObject(rect=list(r), editable=ok) for r, ok in found])
+
     def rpc_edit_send_behind_preview(self, p: P.SendBehindPreviewParams, ctx: RequestContext):
         d, s = self._session(p.doc_id)
         ctx.check()

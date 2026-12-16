@@ -165,6 +165,8 @@
  "notAStamp": "Not a stamp, edit anyway",
  "stampIgnored": "Stamp check skipped. Look at the preview before applying: coloured art that overlaps may be changed too.",
  "docFonts": "Document fonts",
+ "textBoxes": "Text boxes",
+ "textBoxesHint": "Outline every piece of text that can be edited",
  "fontsRescan": "Rescan",
  "fontsImageNote": "This is a picture or a scan, so it has no font data. For recognised text we can only list installed fonts that look similar; none is guaranteed to be the original.",
  "fontsMissingCount": "{n} font(s) are not installed on this computer.",

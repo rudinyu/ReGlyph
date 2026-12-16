@@ -60,24 +60,6 @@ def test_page_text_stays_editable_next_to_annotation_text(add, tmp_path):
     assert "Holle world" in text
 
 
-def test_a_page_whose_trace_does_not_start_with_its_own_text_is_still_refused(tmp_path):
-    """Text in a Form XObject drawn before the page's own text, plus an annotation:
-    the leading glyphs are not the page's, so nothing is guessed."""
-    other = pymupdf.open()
-    other.new_page().insert_text((72, 72), "XXXX", fontname="helv")
-    doc = pymupdf.open()
-    p = doc.new_page()
-    p.show_pdf_page(p.rect, other, 0)
-    p.insert_font("LS", str(FONT))
-    p.insert_text((72, 120), "Hello world", fontname="LS")
-    _freetext(p)
-    src = tmp_path / "b.pdf"
-    doc.save(src)
-    s = EditSession(src, tmp_path / "work")
-    sel = s.select(0, 80, 842 - 116, "word")
-    assert sel is None or not sel.editable
-
-
 @pytest.mark.parametrize("mode", [1, 2], ids=["outline only", "fill and stroke (fake bold)"])
 def test_text_drawn_with_a_stroke_is_one_piece_of_text(mode, tmp_path):
     """Render mode 2 is reported by MuPDF as a fill span and a stroke span with the same
@@ -94,33 +76,3 @@ def test_text_drawn_with_a_stroke_is_one_piece_of_text(mode, tmp_path):
     assert sel is not None and sel.editable and sel.text == "Hello"
     res, _ = s.commit(sel, "Holle")
     assert res["status"] == "ok"
-
-
-def test_nothing_is_guessed_when_no_leading_glyph_can_be_checked(tmp_path, monkeypatch):
-    """Codes without a Unicode mapping prove nothing: with none verified, the surplus
-    glyphs are not taken for annotation text and the page stays refused."""
-    from reglyph_core.document.pdf.editor import PdfEditor
-
-    doc = pymupdf.open()
-    p = _page(doc)
-    _freetext(p)
-    src = tmp_path / "c.pdf"
-    doc.save(src)
-    s = EditSession(src, tmp_path / "work")
-    assert s.editor.page_model(0).problem is None  # sanity: verifiable, so editable
-    s.editor.invalidate(0)
-    real = PdfEditor.codec_for
-
-    class NoUnicode:  # the real codec, minus its Unicode mapping
-        def __init__(self, codec):
-            self._codec = codec
-            self.to_unicode = {}
-
-        def char_of(self, code):
-            return None
-
-        def __getattr__(self, name):
-            return getattr(self._codec, name)
-
-    monkeypatch.setattr(PdfEditor, "codec_for", lambda self, pno, op: NoUnicode(real(self, pno, op)))
-    assert s.editor.page_model(0).problem is not None

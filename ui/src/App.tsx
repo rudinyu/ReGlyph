@@ -13,6 +13,7 @@ import {
 } from "./rpc/client";
 import type { Changes, Cover, FindMatch, History, OcrLine, Selection } from "./rpc/protocol.gen";
 import { CoverPopover } from "./edit/CoverRows";
+import { TextBoxes } from "./edit/TextBoxes";
 import { EditPopover } from "./edit/EditPopover";
 import { FontsPanel } from "./edit/FontsPanel";
 import { HistoryPanel } from "./edit/HistoryPanel";
@@ -83,6 +84,7 @@ export function App() {
   const [history, setHistory] = useState<History>(EMPTY_HISTORY);
   const [revs, setRevs] = useState<Record<number, number>>({});
   const [showHistory, setShowHistory] = useState(true);
+  const [showBoxes, setShowBoxes] = useState(true);
   const [dirty, setDirty] = useState(false);
   const [ocr, setOcr] = useState<{ page: number; line: OcrLine; script: string } | null>(null);
   const [ocrPages, setOcrPages] = useState<Record<number, OcrLine[]>>({});
@@ -499,6 +501,10 @@ export function App() {
               <button className="link" onClick={() => recognizing.abort.abort()}>{t("cancel")}</button></span>
           : <button onClick={() => void recognizePage()}>{t("recognizePage")}</button>)}
         {info?.kind === "pdf" && (
+          <button onClick={() => setShowBoxes((v) => !v)} aria-pressed={showBoxes} title={t("textBoxesHint")}>
+            {t("textBoxes")}</button>
+        )}
+        {info?.kind === "pdf" && (
           <button onClick={() => setSearching((v) => !v)} aria-pressed={searching} title={`${t("search")} (${MOD}F)`}>
             {t("search")}</button>
         )}
@@ -520,7 +526,9 @@ export function App() {
         {info
           ? <DocumentView key={info.doc_id} ref={view} info={info} mode={mode} epoch={epoch}
               onPageChange={onPageChange} onZoom={setZoom} revs={revs} onPick={onPick}
-              overlayFor={(pg) => selection && selection.page === pg ? (
+              overlayFor={(pg) => <>
+                {showBoxes && info.kind === "pdf" && <TextBoxes info={info} page={pg} rev={revs[pg] ?? 0} zoom={zoom} />}
+                {selection && selection.page === pg ? (
                 <EditPopover key={`${selection.page}_${selection.op}_${selection.start}_${selection.end}_${revs[pg] ?? 0}`}
                   info={info} selection={selection} zoom={zoom}
                   covers={covers && covers.page === pg ? covers.list : []}
@@ -557,7 +565,8 @@ export function App() {
                       onError={(m) => setBanner({ kind: "error", text: t("error", { msg: m }) })} />
                   )}
                 </>
-              ) : null} />
+              ) : null}
+              </>} />
           : <div className="empty">{t("emptyHint", { key: `${MOD}O` })}</div>}
         {info && searching && (
           <SearchPanel info={info} page={page} onMatches={setHits}

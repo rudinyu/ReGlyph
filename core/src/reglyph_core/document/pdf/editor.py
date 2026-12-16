@@ -22,7 +22,10 @@ do not, and the joined run's positions depend on them. Those pages could not be 
 fonts were read, so no edit recorded by an earlier version points into them.
 
 Refused rather than guessed (plan section 4):
-* pages whose texttrace and content streams disagree (Form XObjects, Type 3)
+* text operators whose glyphs cannot be told (a font that cannot be read, a
+  hidden layer); the rest of the page stays editable (``_glyphs_by_colour``)
+* text inside a Form XObject that could not be made part of the page when the
+  page was first used (``forms.inline_forms``)
 * glyphs the subset font cannot draw (needs the font index of phase 4)
 * text wider than the free space unless the caller allows the overflow
 
@@ -47,6 +50,7 @@ import pymupdf
 from ...fonts.shape import SizeMatch, class_from_strokes, is_full_width, match_size, reference_kind
 from ...text.wrap import wrap
 from .content_stream import TextOp, encode_string_token, text_ops, tokenize
+from .forms import inline_forms
 from .font_codec import FontCodec, UnsupportedFont, descendant_font, load_codec
 
 SUBSET_TAG = re.compile(r"^[A-Z]{6}\+")
@@ -191,6 +195,9 @@ class PageModel:
     by_op: dict[int, list[GlyphInfo]]
     span_of: list[tuple[int, str, float, tuple]]  # per glyph: (span id, font name, size, color)
     problem: str | None = None  # set when the page cannot be edited
+    # what is drawn but cannot be edited: (glyph, font name, size, why). ``op`` is the
+    # operator, or -1 for text that is not in the page's own streams
+    locked: list[tuple[GlyphInfo, str, float, str]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -219,8 +226,7 @@ class EditOutcome:
     pushed_pt: float = 0.0  # how far the text after it on the line was moved to make room
 
 
-# Annotations a send-behind edit drew into the page (document/pdf/zorder.py).
-FLATTENED_FORM = re.compile(rb"/(RGA\d+(?:_\d+)?)\s+Do\b")
+NOT_PAGE_TEXT = "this text belongs to a comment, a form field or an embedded object, not to the page's own text"
 
 
 def span_painted(span: dict) -> bool:
@@ -235,18 +241,31 @@ def _drawn_spans(trace: list[dict]) -> list[tuple[int, dict]]:
     """The trace's spans, each piece of text once.
 
     Text drawn with render mode 2 (fill and stroke, the usual fake bold) is
-    reported by MuPDF twice: a fill span, then a stroke span with the very same
-    glyphs. The stroke half is dropped; a stroke span that is not preceded by
-    its fill (render mode 1, outline text) is kept.
+    reported by MuPDF twice: its fill spans, then stroke spans with the very
+    same glyphs. One text object can hold several spans (another font or size
+    within it, as an edit in another size writes), and then all the fills come
+    before all the strokes. The stroke half is dropped; stroke spans that do
+    not follow their fills (render mode 1, outline text) are kept.
     """
+    def glyphs(span: dict) -> list:
+        return [(c[0], tuple(c[2])) for c in span["chars"]]
+
     out = []
-    prev = None
-    for si, span in enumerate(trace):
-        same = (prev is not None and prev["type"] == 0 and span["type"] == 1
-                and [(c[0], tuple(c[2])) for c in prev["chars"]] == [(c[0], tuple(c[2])) for c in span["chars"]])
-        if not same:
-            out.append((si, span))
-        prev = span
+    i = 0
+    while i < len(trace):
+        if trace[i]["type"] == 1:
+            fills = strokes = 0
+            while fills < i and trace[i - 1 - fills]["type"] == 0:
+                fills += 1
+            while i + strokes < len(trace) and trace[i + strokes]["type"] == 1:
+                strokes += 1
+            n = next((n for n in range(min(fills, strokes), 0, -1)
+                      if all(glyphs(trace[i - n + j]) == glyphs(trace[i + j]) for j in range(n))), 0)
+            if n:
+                i += n
+                continue
+        out.append((i, trace[i]))
+        i += 1
     return out
 
 
@@ -320,12 +339,23 @@ class PdfEditor:
         self._pages: OrderedDict[int, PageModel] = OrderedDict()  # least recently used first
         self._original: dict[int, bytes] = {}  # stream xref -> bytes before any edit
         self._extra: dict[int, set[int]] = {}  # page -> other streams (forms) its edits changed
+        self._prepared: set[int] = set()  # pages whose forms were made part of them
         self._keys: dict[int, dict] = {}  # page -> {(xref, key): value before any edit}
         self.joined_runs = 0  # one-glyph runs joined when the document was opened
         for pno in range(doc.page_count):
             page = doc[pno]
             if any(f[2] == "Type3" for f in page.get_fonts(full=True)):
                 self.joined_runs += self._join_runs(pno)
+
+    def prepare(self, pno: int) -> None:
+        """Make the text of the page's forms text of the page (``forms``), once
+        and before anything else is done to the page: the places of edits count
+        on it. Done when a page is first used, since it takes a moment for each."""
+        if pno in self._prepared:
+            return
+        self._prepared.add(pno)
+        if inline_forms(self.doc, pno) and any(f[2] == "Type3" for f in self.doc[pno].get_fonts(full=True)):
+            self.joined_runs += self._join_runs(pno)
 
     # ------------------------------------------------------------ one-glyph runs
 
@@ -468,6 +498,7 @@ class PdfEditor:
         if m is not None:
             self._pages.move_to_end(pno)
             return m
+        self.prepare(pno)
         page = self.doc[pno]
         xrefs = page.get_contents()
         streams = [self.doc.xref_stream(x) or b"" for x in xrefs]
@@ -480,102 +511,110 @@ class PdfEditor:
         glyphs: list[GlyphInfo] = []
         by_op: dict[int, list[GlyphInfo]] = {}
         span_of = []
+        locked = []
         problem = None
-        try:
-            per_op = [(op, self.op_codes(pno, op)) for op in ops]
-            total = sum(len(c) for _, c in per_op)
-            if len(flat) > total:
-                flat = self._drop_flattened(pno, streams, per_op, flat)
-            if len(flat) > total and self._annotation_glyphs_follow(pno, page, per_op, flat):
-                flat = flat[:total]  # the rest is the text of annotations and form fields: not editable here
-            if total != len(flat):
-                problem = (f"text on this page is drawn in a way ReGlyph cannot edit yet "
-                           f"(texttrace {len(flat)} glyphs, content streams {total}; {', '.join(notes) or 'Type 3?'})")
-            else:
-                k = 0
-                for op, codes in per_op:
-                    lst = by_op.setdefault(op.ordinal, [])
-                    for i, code in enumerate(codes):
-                        si, span, ch = flat[k]
-                        box = tuple(ch[3])
-                        if span["wmode"]:
-                            box = _vertical_cell(ch, span, *self.codec_for(pno, op).vertical(code))
-                        g = GlyphInfo(op.ordinal, i, code, chr(ch[0]) if ch[0] >= 0 else "�",
-                                      box, tuple(ch[2]), span_painted(span), tuple(span["dir"]), span["wmode"])
-                        glyphs.append(g)
-                        lst.append(g)
-                        span_of.append((si, span["font"], span["size"], tuple(span["color"])))
-                        k += 1
-        except (UnsupportedFont, NotEditable) as e:
-            problem = str(e)
-        m = PageModel(ops, xrefs, glyphs, by_op, span_of, problem)
+        per_op: list[tuple[TextOp, list[int] | None]] = []  # None: the font cannot be read
+        why: dict[int, str] = {}
+        for op in ops:
+            try:
+                per_op.append((op, self.op_codes(pno, op)))
+            except (UnsupportedFont, NotEditable) as e:
+                per_op.append((op, None))
+                why[op.ordinal] = str(e)
+
+        def info(op: TextOp | None, i: int, code: int, entry) -> GlyphInfo:
+            _, span, ch = entry
+            box = tuple(ch[3])
+            if span["wmode"] and code >= 0:
+                box = _vertical_cell(ch, span, *self.codec_for(pno, op).vertical(code))
+            return GlyphInfo(op.ordinal if op else -1, i, code, chr(ch[0]) if ch[0] >= 0 else "\ufffd",
+                             box, tuple(ch[2]), span_painted(span), tuple(span["dir"]), span["wmode"])
+
+        if not why and sum(len(c) for _, c in per_op) == len(flat):
+            owner, k = [], 0
+            for op, codes in per_op:
+                owner.append(range(k, k + len(codes)))
+                k += len(codes)
+        else:
+            owner = self._glyphs_by_colour(pno, xrefs, streams, ops, flat)
+        if owner is None:
+            total = sum(len(c or ()) for _, c in per_op)
+            problem = (f"text on this page is drawn in a way ReGlyph cannot edit yet "
+                       f"(texttrace {len(flat)} glyphs, content streams {total}; {', '.join(notes) or 'Type 3?'})")
+        else:
+            owned = set()
+            for (op, codes), at in zip(per_op, owner):
+                owned.update(at)
+                if codes is None or len(codes) != len(at):
+                    reason = why.get(op.ordinal, "the characters of this text cannot be told apart")
+                    locked += [(info(op, i, -1, flat[k]), flat[k][1]["font"], flat[k][1]["size"], reason)
+                               for i, k in enumerate(at)]
+                    continue
+                lst = by_op.setdefault(op.ordinal, [])
+                for i, (code, k) in enumerate(zip(codes, at)):
+                    si, span, _ = flat[k]
+                    g = info(op, i, code, flat[k])
+                    glyphs.append(g)
+                    lst.append(g)
+                    span_of.append((si, span["font"], span["size"], tuple(span["color"])))
+            locked += [(info(None, 0, -1, e), e[1]["font"], e[1]["size"], NOT_PAGE_TEXT)
+                       for k, e in enumerate(flat) if k not in owned]
+        m = PageModel(ops, xrefs, glyphs, by_op, span_of, problem, locked)
         self._pages[pno] = m
         while len(self._pages) > PAGE_MODEL_CACHE:
             self._pages.popitem(last=False)  # rebuilt from the document when asked for again
         return m
 
-    def _annotation_glyphs_follow(self, pno: int, page: pymupdf.Page, per_op, flat) -> bool:
-        """True when the surplus glyphs of the trace are annotation text.
+    def _glyphs_by_colour(self, pno: int, xrefs: list[int], streams: list[bytes], ops: list[TextOp],
+                          flat) -> list[list[int]] | None:
+        """Which glyphs of the trace each text operator draws (indexes into
+        ``flat``), for pages where counting does not tell: text in forms,
+        annotations, form fields or hidden layers, or fonts that cannot be read.
 
-        MuPDF draws a page's own content first and its annotations and form
-        fields after it, so the trace is the content's glyphs followed by theirs.
-        That is only believed when the page has annotations and every leading
-        glyph is the character its code maps to; anything else stays refused.
-        A code with no mapping proves nothing, so at least one glyph must have
-        been checked and found equal.
+        Every operator is given a colour of its own, the page is traced, and the
+        colours are read back; the streams are then put back as they were. None
+        when the trace is not the same text in other colours.
         """
-        if page.first_annot is None and page.first_widget is None:
-            return False
-        k = 0
-        checked = 0
-        for op, codes in per_op:
-            codec = self.codec_for(pno, op)
-            for code in codes:
-                u = codec.char_of(code)
-                ch = flat[k][2][0]
-                if u is not None and len(u) == 1 and ch >= 0:
-                    if u != chr(ch):
-                        return False
-                    checked += 1
-                k += 1
-        return checked > 0
+        if not ops:
+            return []
+        if len(set(xrefs)) != len(xrefs):  # one stream drawn twice: its operators have no single place
+            return None
+        mark = 341 / 1024  # fractions of 1024 are exact, as text and as floats
 
-    def _drop_flattened(self, pno: int, streams: list[bytes], per_op, flat) -> list:
-        """The trace without the glyphs of annotations that a send-behind edit
-        drew into the page (zorder: the forms named RGA...), which are not page
-        text. Each form's glyphs follow those of the text operators before it;
-        how many it draws is counted by drawing it alone in a scratch copy of
-        the page."""
-        dos = sorted((si, mt.start(), mt.group(1).decode("latin-1"))
-                     for si, data in enumerate(streams) for mt in FLATTENED_FORM.finditer(data))
-        if not dos:
-            return flat
-        counts = self._form_glyphs(pno, sorted({name for _, _, name in dos}))
-        pos = [(op.stream_index, op.operator_span[0], len(codes)) for op, codes in per_op]
-        cuts: list[tuple[int, int]] = []
-        for si, off, name in dos:
-            before = sum(n for s, o, n in pos if (s, o) < (si, off)) + sum(n for _, n in cuts)
-            cuts.append((before, counts.get(name, 0)))
-        out = list(flat)
-        for start, n in reversed(cuts):
-            del out[start:start + n]
-        return out
+        def colour(k: int) -> tuple[float, float, float]:
+            return ((k % 1000 + 1) / 1024, (k // 1000 + 1) / 1024, mark)
 
-    def _form_glyphs(self, pno: int, names: list[str]) -> dict[str, int]:
-        tmp = pymupdf.open()
+        patched = []
+        for si, data in enumerate(streams):
+            out, at = [], 0
+            for op in ops:
+                if op.stream_index != si:
+                    continue
+                c = " ".join(f"{v:.10f}" for v in colour(op.ordinal))
+                end = op.operator_span[1]
+                out += [data[at:op.lead], f" {c} rg {c} RG ".encode(), data[op.lead:end], b" 0 g 0 G "]
+                at = end
+            patched.append(b"".join(out) + data[at:])
         try:
-            tmp.insert_pdf(self.doc, from_page=pno, to_page=pno, links=False, annots=False, widgets=False)
-            page = tmp[0]
-            xs = page.get_contents()
-            out = {}
-            for name in names:
-                tmp.update_stream(xs[0], f"q /{name} Do Q".encode("latin-1"))
-                for x in xs[1:]:
-                    tmp.update_stream(x, b"")
-                out[name] = sum(len(span["chars"]) for _, span in _drawn_spans(page.get_texttrace()))
-            return out
+            for x, data in zip(xrefs, patched):
+                self.doc.update_stream(x, data)
+            spans = _drawn_spans(self.doc[pno].get_texttrace())
         finally:
-            tmp.close()
+            for x, data in zip(xrefs, streams):
+                self.doc.update_stream(x, data)
+        seen = [(span, ch) for _, span in spans for ch in span["chars"]]
+        if len(seen) != len(flat) or any(
+                a[0] != b[0] or abs(a[2][0] - b[2][0]) > 1e-3 or abs(a[2][1] - b[2][1]) > 1e-3
+                for (_, a), (_, _, b) in zip(seen, flat)):
+            return None
+        by_colour = {colour(op.ordinal): op.ordinal for op in ops}
+        owner: list[list[int]] = [[] for _ in ops]
+        for k, (span, _) in enumerate(seen):
+            c = tuple(span["color"])
+            if len(c) == 3 and (o := by_colour.get(tuple(round(v * 1024) / 1024 for v in c))) is not None \
+                    and all(abs(v * 1024 - round(v * 1024)) < 1e-2 for v in c):
+                owner[o].append(k)
+        return owner
 
     def invalidate(self, pno: int) -> None:
         self._pages.pop(pno, None)
@@ -605,7 +644,7 @@ class PdfEditor:
         m = self.page_model(pno)
         out: dict[str, list] = {}
         for op in m.ops:
-            if op.state.font != resource:
+            if op.state.font != resource or op.ordinal not in m.by_op:
                 continue
             codec = self.codec_for(pno, op)
             for g in m.by_op.get(op.ordinal, []):
@@ -650,6 +689,7 @@ class PdfEditor:
     def restore_page(self, pno: int) -> None:
         """Put the page's content streams, the forms its edits changed and the
         keys they set back to what they were before any edit."""
+        self.prepare(pno)
         for xref in [*self.doc[pno].get_contents(), *sorted(self._extra.get(pno, ()))]:
             if xref in self._original:
                 self.doc.update_stream(xref, self._original[xref])
@@ -1280,7 +1320,7 @@ class PdfEditor:
         near, far = oy + frame.band[0] * h, oy + frame.band[1] * h
         ids = {(g.op, g.index) for g in sel}
         left, right = float("inf"), float("inf")
-        for g in m.glyphs:
+        for g in [*m.glyphs, *(x[0] for x in m.locked if x[0].op >= 0)]:
             if (g.op, g.index) in ids or g.char.isspace():
                 continue
             b = frame.rect(g.bbox)

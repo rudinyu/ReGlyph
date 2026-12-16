@@ -55,6 +55,7 @@
 | [`core/src/reglyph_core/document/pdf/content_stream.py`](document.md#coresrcreglyph_coredocumentpdfcontent_streampy) | 精簡的 PDF 內容串流斷詞器：找出文字繪製運算子（Tj、TJ、'、"）的字串運算元、精確位元組範圍與當時文字狀態，讓編輯器只改幾個位元組。 |
 | [`core/src/reglyph_core/document/pdf/editor.py`](document.md#coresrcreglyph_coredocumentpdfeditorpy) | 原生 PDF 文字編輯。單位是一個文字繪製運算子：改寫其中一段連續字形，未改的字串保留原位元組，用 TJ 字距依版面模式定位。寧可拒絕也不猜：串流與 texttrace 不一致、缺字、超出可用空間。 |
 | [`core/src/reglyph_core/document/pdf/font_codec.py`](document.md#coresrcreglyph_coredocumentpdffont_codecpy) | 每個字型的編碼輔助：位元組↔字碼↔Unicode、字形是否存在、寬度。支援簡單 TrueType、Type0 Identity、嵌入 CFF 的 Type1、未嵌入的標準拉丁字型；其他一律拒絕。 |
+| [`core/src/reglyph_core/document/pdf/forms.py`](document.md#coresrcreglyph_coredocumentpdfformspy) | 把 Form XObject 裡的文字變成頁面自己的文字，外觀不變，讓它可以編輯。 |
 | [`core/src/reglyph_core/document/pdf/mupdf_backend.py`](document.md#coresrcreglyph_coredocumentpdfmupdf_backendpy) | 早期驗證階段的 PyMuPDF 後端：點擊→字元與字型→改一個字→另存。只改一個字串運算元的位元組，不用 redaction。 |
 | [`core/src/reglyph_core/document/raster.py`](document.md#coresrcreglyph_coredocumentrasterpy) | 存取頁面背後影像的像素（影像文件或掃描 PDF）。在影像原解析度上編輯；PDF 保留原影像物件位元組以便完全還原。 |
 

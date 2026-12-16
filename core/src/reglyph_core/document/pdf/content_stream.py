@@ -249,6 +249,7 @@ class TextOp:
     operator_span: tuple[int, int]  # bytes of the operator keyword
     members: tuple[Token, ...]  # strings and (for TJ) numbers, in order
     state: TextState
+    lead: int = 0  # where its operands may start: the end of the operator before it
 
     @property
     def strings(self) -> list[Token]:
@@ -275,6 +276,7 @@ def text_ops(streams: list[bytes]) -> tuple[list[TextOp], list[str]]:
     for si, data in enumerate(streams):
         operands: list = []  # Token, or ("array", start, end, [Token...])
         arr_start: list[tuple[int, list[Token]]] = []
+        lead = 0
         for tok in tokenize(data):
             if tok.kind == "[":
                 arr_start.append((tok.start, []))
@@ -324,11 +326,12 @@ def text_ops(streams: list[bytes]) -> tuple[list[TextOp], list[str]]:
                 if op == b"TJ" and isinstance(last, tuple):
                     _, a, b, items = last
                     members = tuple(t for t in items if t.kind in ("str", "hexstr", "num"))
-                    ops.append(TextOp(len(ops), si, name, (a, b), (tok.start, tok.end), members, st))
+                    ops.append(TextOp(len(ops), si, name, (a, b), (tok.start, tok.end), members, st, lead))
                 elif op != b"TJ" and isinstance(last, Token) and last.kind in ("str", "hexstr"):
                     ops.append(TextOp(len(ops), si, name, (last.start, last.end), (tok.start, tok.end),
-                                      (last,), st))
+                                      (last,), st, lead))
             elif op == b"Do" and operands and isinstance(operands[-1], Token):
                 notes.append("Do /" + operands[-1].value.decode("latin-1"))
             operands.clear()
+            lead = tok.end
     return ops, notes

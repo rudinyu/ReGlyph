@@ -8,6 +8,7 @@
 - [`core/src/reglyph_core/document/pdf/content_stream.py`](#coresrcreglyph_coredocumentpdfcontent_streampy)
 - [`core/src/reglyph_core/document/pdf/editor.py`](#coresrcreglyph_coredocumentpdfeditorpy)
 - [`core/src/reglyph_core/document/pdf/font_codec.py`](#coresrcreglyph_coredocumentpdffont_codecpy)
+- [`core/src/reglyph_core/document/pdf/forms.py`](#coresrcreglyph_coredocumentpdfformspy)
 - [`core/src/reglyph_core/document/pdf/mupdf_backend.py`](#coresrcreglyph_coredocumentpdfmupdf_backendpy)
 - [`core/src/reglyph_core/document/pdf/zorder.py`](#coresrcreglyph_coredocumentpdfzorderpy)
 - [`core/src/reglyph_core/document/raster.py`](#coresrcreglyph_coredocumentrasterpy)
@@ -300,37 +301,17 @@ Calls: `self.codec_for`
 def page_model(self, pno: int) -> PageModel
 ```
 
-Parse a page: pair content stream codes with texttrace glyphs; at most 32 pages cached.
+Parse a page: pair content stream codes with texttrace glyphs; at most 32 pages cached. Text that cannot be edited goes to `PageModel.locked` with the reason; the rest of the page stays editable.
 
-Calls: `content_stream.text_ops`, `_drawn_spans`, `self.op_codes`, `self._drop_flattened`, `self._annotation_glyphs_follow`, `GlyphInfo`, `PageModel`
+Calls: `content_stream.text_ops`, `_drawn_spans`, `self.op_codes`, `self._glyphs_by_colour`, `GlyphInfo`, `PageModel`
 
-#### `PdfEditor._annotation_glyphs_follow`
-
-```python
-def _annotation_glyphs_follow(self, pno: int, page: pymupdf.Page, per_op, flat) -> bool
-```
-
-Are the trace's surplus glyphs annotation text: MuPDF draws a page's content first and its annotations and form fields after it, so they follow. Believed only when the page has annotations and every leading glyph is the character its code maps to (at least one checked); anything else stays refused.
-
-Calls: `self.codec_for`
-
-#### `PdfEditor._drop_flattened`
+#### `PdfEditor._glyphs_by_colour`
 
 ```python
-def _drop_flattened(self, pno: int, streams: list[bytes], per_op, flat) -> list
+def _glyphs_by_colour(self, pno: int, xrefs: list[int], streams: list[bytes], ops: list[TextOp], flat) -> list[list[int]] | None
 ```
 
-The trace without the glyphs of annotations a send-behind edit drew into the page (zorder's RGA… forms), which are not page text: each form's glyphs follow those of the text operators before it; how many it draws comes from `_form_glyphs`.
-
-Calls: `self._form_glyphs`
-
-#### `PdfEditor._form_glyphs`
-
-```python
-def _form_glyphs(self, pno: int, names: list[str]) -> dict[str, int]
-```
-
-Draw each form alone in a scratch copy of the page and count the glyphs it draws.
+Which glyphs each text operator draws, where counting cannot tell (text in forms, annotations, form fields or hidden layers, or fonts that cannot be read): every operator is given a colour of its own, the page is traced, the colours are read back and the streams restored. None when the result is not the same text as before.
 
 Calls: `_drawn_spans`
 
@@ -565,6 +546,20 @@ def save_copy(self, path: Path, **kw) -> None
 ```
 
 Save a copy under the lock.
+
+## core/src/reglyph_core/document/pdf/forms.py
+
+Makes text inside Form XObjects text of the page: when a page is first used, each `Do` of a form that holds text is replaced by the form's content (save the state, apply Matrix, clip to BBox, content, restore), with its resources added to the page under names of their own. The form itself is unchanged, so other pages that draw it are not affected. The page is put back when its glyphs or picture differ; forms with patterns, default colour spaces or optional content stay as they are.
+
+#### `inline_forms`
+
+```python
+def inline_forms(doc: pymupdf.Document, pno: int) -> bool
+```
+
+Replace the page's forms that hold text by their content; True when the page was changed. It looks the same either way.
+
+Source: [core/src/reglyph_core/document/pdf/forms.py](../../../core/src/reglyph_core/document/pdf/forms.py)
 
 ## core/src/reglyph_core/document/pdf/font_codec.py
 
