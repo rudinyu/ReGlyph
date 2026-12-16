@@ -212,12 +212,14 @@ def _pen(origin: tuple[float, float], d: float, rotation_deg: float) -> tuple[fl
 
 def _level(pixels: np.ndarray, geo: LineGeometry, p: RenderParams, origin: tuple[float, float]):
     """A line whose digits stand on one pixel row, fitted with a tilt under one
-    pixel over its width: take it as level (baseline kept at mid-line). Such a
+    pixel over its width, or with one that would have put them on different
+    rows: take it as level (baseline kept at mid-line). Such a
     tilt is noise of the fit (the OCR quad of a level line can lean too), yet it
     rounds a glyph copied along the line up or down by a whole pixel."""
     q = np.array(geo.quad, np.float32)
     rise = math.sin(math.radians(p.rotation_deg)) * float(q[1][0] - q[0][0])
-    if not 0 < abs(rise) < 1:
+    tall = float(np.linalg.norm(q[0] - q[3]))
+    if not 0 < abs(rise) < max(1.0, 0.25 * tall):
         return p, origin
     x0, y0 = (int(max(0, v)) for v in q.min(axis=0))
     x1, y1 = (int(math.ceil(v)) for v in q.max(axis=0))
@@ -225,14 +227,26 @@ def _level(pixels: np.ndarray, geo: LineGeometry, p: RenderParams, origin: tuple
     if not crop.size:
         return p, origin
     ink = _ink(crop)
-    bottoms = []
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    dark = np.abs(float(np.median(gray[ink == 0])) - gray) / 255 if (ink == 0).any() else None
+    bottoms, at = [], []
     for ch, box, _ in geo.chars:
         if ch.isdigit():
-            rows = np.nonzero(ink[:, max(0, int(box[0]) + 1 - x0):max(0, int(box[2]) - x0)].any(axis=1))[0]
+            cols = slice(max(0, int(box[0]) + 1 - x0), max(0, int(box[2]) - x0))
+            rows = np.nonzero(ink[:, cols].any(axis=1))[0]
             if len(rows):
                 bottoms.append(rows[-1])
+                e = _extent(dark[:, cols]) if dark is not None else None
+                if e is not None:
+                    at.append(((box[0] + box[2]) / 2, (e[0] + e[1]) / 2))
     if len(bottoms) < 3 or np.ptp(bottoms) > 1:
         return p, origin
+    if abs(rise) >= 1:
+        # steep enough to matter: level only when the digits, read to a
+        # fraction of a pixel, rise by less than a third of what it says
+        pairs = [((v[1] - u[1]) / (v[0] - u[0])) for n, u in enumerate(at) for v in at[n + 1:] if v[0] - u[0] > tall]
+        if len(at) < 4 or not pairs or abs(float(np.median(pairs))) > abs(math.tan(math.radians(p.rotation_deg))) / 3:
+            return p, origin
     return p.with_(rotation_deg=0.0), (origin[0], origin[1] - rise / 2)
 
 
@@ -657,6 +671,26 @@ def _solid(coverage: np.ndarray, level: float = 0.5) -> np.ndarray:
     reach half coverage, and a fixed level measures a few specks instead of
     the glyph."""
     return coverage > min(level, 0.5 * max(float(coverage.max(initial=0.0)), 0.1))
+
+
+def _extent(cover: np.ndarray) -> tuple[float, float] | None:
+    """Top and bottom of a glyph to a fraction of a pixel: where its rows pass
+    half of its own darkness. Counting inked rows is a pixel off either way,
+    a step one can see between digits side by side."""
+    if cover.shape[0] < 3 or not cover.shape[1]:
+        return None
+    n = min(3, cover.shape[1])
+    rows = np.sort(cover, axis=1)[:, -n:].mean(axis=1)
+    level = 0.5 * float(rows.max())
+    on = np.nonzero(rows >= level)[0]
+    if level <= 0.05 or not len(on):
+        return None
+
+    def edge(y: int, step: int) -> float:
+        before = float(rows[y + step]) if 0 <= y + step < len(rows) else 0.0
+        return (float(rows[y]) - level) / max(float(rows[y]) - before, 1e-6)
+
+    return float(on[0]) - edge(int(on[0]), -1), float(on[-1]) + edge(int(on[-1]), 1)
 
 
 def _ink_level(bg_lum: float, threshold: float, color) -> float:
@@ -1402,6 +1436,52 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
 
     smooth = _clean_paper(crop, inked, line_region)
 
+    lines: list = []
+
+    def figures():
+        """Where the line's digits stand, read from all of them together: the
+        scale that makes the fitted font's as tall, their baseline at a given
+        column, and its tilt in degrees. One digit's own rows say it only to a
+        pixel, and each new one would sit a little higher or lower than the
+        next. None when they are too few or do not agree."""
+        if lines:
+            return lines[0]
+        lines.append(None)
+        contrast = abs(bg_lum - float(np.mean(p.color)))
+        found = []
+        for k, (a_, b_) in seg.items():
+            if not old_text[k].isdigit() or contrast < 40:
+                continue
+            c = slice(int(a_), int(math.ceil(b_)))
+            own = cv2.dilate(ink[band[0]:band[1], c], np.ones((3, 3), np.uint8)) > 0
+            e = _extent(np.abs(bg_lum - gray[band[0]:band[1], c].astype(np.float32)) / contrast * own)
+            if e is not None:
+                found.append((k, (a_ + b_) / 2, band[0] + e[0], band[0] + e[1]))
+        if len(found) < 3:
+            return None
+        xs = np.array([f[1] for f in found])
+        mids = np.array([(f[2] + f[3]) / 2 for f in found])
+        lean = -tan
+        if len(found) >= 4 and np.ptp(xs) > 2 * line_h:
+            # the digits themselves: the OCR box of a short line tilts by itself
+            lean = float(np.median([(mids[v] - mids[u]) / (xs[v] - xs[u])
+                                    for u in range(len(xs)) for v in range(u + 1, len(xs)) if xs[v] != xs[u]]))
+        tilt = -math.degrees(math.atan(lean))
+        drawn_ = [(_extent(r_.coverage), r_.origin[1]) for r_ in
+                  (render(old_text[f[0]], calibrated(old_text[f[0]]).with_(rotation_deg=tilt)) for f in found)]
+        if any(e is None for e, _ in drawn_):
+            return None
+        scale = float(np.median([(f[3] - f[2]) / max(e[1] - e[0], 1.0) for f, (e, _) in zip(found, drawn_)]))
+        if not 0.67 < scale < 1.5:
+            return None
+        base = np.array([(f[2] + f[3]) / 2 - lean * f[1] - ((e[0] + e[1]) / 2 - oy) * scale
+                         for f, (e, oy) in zip(found, drawn_)])
+        at0 = float(np.median(base))
+        if float(np.median(np.abs(base - at0))) > 0.05 * line_h:
+            return None
+        lines[0] = scale, (lambda x: at0 + lean * x), tilt
+        return lines[0]
+
     def own_copy(out: np.ndarray, i: int, at_x: float, want: float | None) -> np.ndarray | None:
         """The new digit copied from where this line already has it: its own
         pixels, moved along the line, whatever font was fitted."""
@@ -1521,6 +1601,14 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             at = (centre if centre is not None else old_cx) - ink_cx(r)
             if len(rows):
                 base_y = band[0] + rows[-1] + 1 - ink_bottom(r)
+        row = figures() if _kind(ch) == "digit" and _kind(old_text[i]) == "digit" else None
+        if row is not None:
+            scale, baseline, tilt = row
+            q = calibrated(ch)
+            q = q.with_(size_px=q.size_px * scale, h_scale=q.h_scale / scale, rotation_deg=tilt)
+            r = render(ch, q)
+            x_ = centre if centre is not None else old_cx
+            at, base_y = x_ - ink_cx(r), baseline(x_)
         weight = weights.get(_kind(old_text[i]))
         if weight is not None:
             # thin or light print: the new glyph takes the line's stroke width and density
@@ -1529,7 +1617,7 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             r = replace(r, coverage=_match_weight(r.coverage, *weight))
         if _kind(ch) == "digit":
             r = replace(r, coverage=np.clip(r.coverage * digit_gain(), 0, 1))
-        if weight is not None:
+        if weight is not None and row is None:
             ax, ay = int(round(at - r.origin[0])), int(round(base_y - r.origin[1]))
             out = inkpen.draw_alpha(out, r.coverage, ax, ay, p.color)
             continue
