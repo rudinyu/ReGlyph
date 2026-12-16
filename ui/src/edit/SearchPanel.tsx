@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
-import type { Changes, FindMatch, ReplaceOutcome } from "../rpc/protocol.gen";
+import type { Changes, FindMatch, OcrFindMatch, ReplaceOutcome } from "../rpc/protocol.gen";
 import { t } from "../i18n";
 import { FallbackFontSelect } from "./FallbackFontSelect";
+import { ImageMatches, useImageSearch } from "./ImageMatches";
 import { setPreferredFallbackFont, usePreferredFallbackFont } from "./fallbackFontPreference";
 
 interface Props {
   info: DocumentInfo;
   page: number;
+  revs: Record<number, number>;
   onMatches: (m: FindMatch[]) => void;
+  onImageMatches: (m: OcrFindMatch[]) => void;
+  /** Open a match in an image: its line is edited there. */
+  onOpenImage: (m: OcrFindMatch, script: string) => void;
   onGoTo: (page: number) => void;
   onApplied: (c: Changes) => void;
   onClose: () => void;
@@ -18,17 +23,20 @@ interface Props {
 /**
  * Find and replace in native PDF text (plan section 12), with a batch preview:
  * every match is checked first and only those that pass are replaced, together,
- * as one undo step.
+ * as one undo step. Text in images is found too (``ImageMatches``), and edited
+ * one line at a time.
  */
 type SearchArgs = { query: string; case_sensitive: boolean; pages: number[] | null; regex: boolean;
                     replacement: string | null };
 
-export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose }: Props) {
+export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpenImage, onGoTo, onApplied, onClose }: Props) {
   const [query, setQuery] = useState("");
   const [replacement, setReplacement] = useState("");
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [regex, setRegex] = useState(false);
   const [thisPage, setThisPage] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
+  const images = useImageSearch(info, page, revs, onImageMatches);
   const [matches, setMatches] = useState<FindMatch[] | null>(null);
   const [truncated, setTruncated] = useState(false);
   const [checks, setChecks] = useState<ReplaceOutcome[] | null>(null);
@@ -64,10 +72,13 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
     if (!query) return;
     setBusy(true); setChecks(null); setNote("");
     try {
-      const found = await search(regex && replacement !== "");
+      const found = info.kind === "pdf" ? await search(regex && replacement !== "") : [];
       if (found.length) onGoTo(found[0].selection.page);
+      const { query: q, case_sensitive, regex: rx, pages } = searchArgs(false);
+      const pictured = await images.search({ query: q, case_sensitive, regex: rx, uncertain: uncertain && !rx, pages });
+      if (!found.length && pictured.length) onGoTo(pictured[0].page);
     } catch (e) {
-      setMatches(null); onMatches([]);
+      setMatches(null); onMatches([]); images.clear();
       setNote(e instanceof Error ? e.message : String(e));
     } finally { setBusy(false); }
   }
@@ -141,8 +152,10 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
         <label><input type="checkbox" checked={thisPage} onChange={(e) => setThisPage(e.target.checked)} />
           {" "}{t("thisPageOnly")}</label>
         <label><input type="checkbox" checked={regex}
-          onChange={(e) => { setRegex(e.target.checked); setMatches(null); setChecks(null); onMatches([]); }} />
+          onChange={(e) => { setRegex(e.target.checked); setMatches(null); setChecks(null); onMatches([]); images.clear(); }} />
           {" "}{t("regex")}</label>
+        {!regex && <label title={t("imageUncertainHint")}><input type="checkbox" checked={uncertain}
+          onChange={(e) => setUncertain(e.target.checked)} />{" "}{t("imageUncertainOption")}</label>}
         {regex && <p className="muted">{t("regexHint")}</p>}
         <div className="row">
           <button onClick={() => void find()} disabled={!query || busy}>{t("find")}</button>
@@ -152,7 +165,6 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
         </div>
         {needsFallbackChoice && <FallbackFontSelect text={replacement} preferredFont={preferredFont}
           onChange={changePreferredFont} disabled={busy} />}
-        <p className="muted">{t("searchNativeOnly")}</p>
       </div>
       {note && <p className="muted">{note}</p>}
       {matches && (
@@ -178,6 +190,7 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
           </ol>
         </>
       )}
+      <ImageMatches search={images} onOpen={onOpenImage} />
     </aside>
   );
 }

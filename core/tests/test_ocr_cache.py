@@ -82,6 +82,9 @@ def test_a_cancelled_result_is_dropped_when_the_page_changed_meanwhile(server, t
         page_rev = {0: 1}
         token = "t"
 
+        def page_state(self, page):
+            return f"edits {self.page_rev[page]}"
+
     pool = _Pool()
     server._ocr = lambda: pool
     d = _doc(str(tmp_path / "a.pdf"))

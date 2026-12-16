@@ -610,3 +610,12 @@ def render_tile(spec: TileSpec, cache_dir: str) -> dict
 Render a tile or whole-page thumbnail and write it atomically.
 
 Calls: `_doc`, `encode_png`
+
+## core/src/reglyph_core/text/ocr_search.py
+
+Search within one recognised line: the same normalisation as native text, blanks ignored, and on request the other possible readings of doubtful characters. Traditional and Simplified are never converted.
+
+- `find_spans`: where the query is, left to right, not overlapping.
+- `span_rect`: the box of a match; a share of the line's box when characters have none of their own.
+
+Source: [core/src/reglyph_core/text/ocr_search.py](../../../core/src/reglyph_core/text/ocr_search.py)

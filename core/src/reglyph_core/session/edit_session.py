@@ -833,6 +833,49 @@ class EditSession:
                 best = d, i
         return best[1] if best else None
 
+    def native_in(self, pno: int, quad, x: float, y: float) -> tuple[float, float] | None:
+        """A point (user space) on the page's own text inside a recognised line,
+        the nearest to (x, y): the line was read from text that is drawn, not
+        from a picture, and is edited there. None when there is none."""
+        with self._open():
+            pts = [self._to_mu(pno, *p) for p in quad]
+            line = pymupdf.Rect(min(p[0] for p in pts), min(p[1] for p in pts),
+                                max(p[0] for p in pts), max(p[1] for p in pts))
+            xm, ym = self._to_mu(pno, x, y)
+            best = None
+            for g in self.editor.page_model(pno).glyphs:
+                c = pymupdf.Point((g.bbox[0] + g.bbox[2]) / 2, (g.bbox[1] + g.bbox[3]) / 2)
+                if g.painted and not g.char.isspace() and line.contains(c):
+                    d = (c.x - xm) ** 2 + (c.y - ym) ** 2
+                    if best is None or d < best[0]:
+                        best = d, c
+            if best is None:
+                return None
+            r = self._rect_to_user(pno, (best[1].x, best[1].y, best[1].x, best[1].y))
+            return r[0], r[1]
+
+    def picture_lines(self, pno: int, quads) -> list[int]:
+        """Which recognised lines of a native page (by their quads, user space)
+        are text of a picture: inside one, and not the page's own text."""
+        with self._open():
+            rects = [pymupdf.Rect(i["bbox"]) for i in self.doc[pno].get_image_info()]
+            out = []
+            for k, quad in enumerate(quads):
+                pts = [self._to_mu(pno, *p) for p in quad]
+                c = pymupdf.Point(sum(p[0] for p in pts) / 4, sum(p[1] for p in pts) / 4)
+                if any(r.contains(c) for r in rects) and self.native_in(pno, quad, 0, 0) is None:
+                    out.append(k)
+            return out
+
+    def page_state(self, pno: int) -> str:
+        """Names what the page shows now: "" for the original, else a hash of the
+        edits in force on it. The same edits give the same name in any session."""
+        edits = [[r.engine, r.op, r.start, r.end, r.end_op, r.old_text, r.new_text, r.layout, r.preferred_font,
+                  r.raster, r.target, r.style] for r in self.records if r.page == pno and r.enabled]
+        if not edits:
+            return ""
+        return hashlib.sha1(json.dumps(edits, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+
     def _locked_hit(self, pno: int, m, xm: float, ym: float) -> Selection | None:
         """The visible character under the point that cannot be edited, as a
         selection that says why; the rest of the page is not affected."""

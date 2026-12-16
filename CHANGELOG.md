@@ -2,6 +2,13 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Find also searches the text in images: scans, pictures on ordinary pages, and image files. Pages read before are searched at once; the others are read when asked (up to three without asking), the page on screen first, each adding its matches as it is done, and reading can be stopped. A match shows how certain the reading is; clicking its page number opens the line for editing. Blanks are ignored, Traditional and Simplified are not mixed, and "Also match doubtful characters" compares other possible readings too. "Replace all" still changes only the document's own text. What was read stays on this computer, in ReGlyph's cache folder (`ocr`).
+- A click up to two line heights beside a piece of text, on a page with pictures, still ended in "There is no picture here to edit" (0.1.29 fixed it only up to 4 pt). It selects that text now.
+- After undo, redo or opening a document again with the same edits, a page that was recognised before is not read again.
+- The highlighted word in the search results could not be read in dark mode.
+
 ## 0.1.29
 
 - Text that a PDF draws in several parts (one for each character, or "@" and "999.10" apart) is found, selected, replaced and boxed as one piece, when the parts look alike and go on from each other. Only the changed text is joined; everything else stays where it was. Parts of another font, size or colour, under another clip, in other marked content, or a word space or more apart are still separate. A project with such an edit needs this version or later (project format 4).
