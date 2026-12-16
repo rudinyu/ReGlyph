@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.25
 
 - New digits in an image (2,269.43 to 4,555.43) could stand up to a pixel higher or lower than each other and than the digits beside them: each was placed by the rows of the digit it replaced, counted in whole pixels, and a small tilt of the OCR box or the fit was followed though the print is level. Their height, baseline and tilt are now read from all the digits of the line together, to a fraction of a pixel.
 
