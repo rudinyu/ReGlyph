@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.29
 
 - Text that a PDF draws in several parts (one for each character, or "@" and "999.10" apart) is found, selected, replaced and boxed as one piece, when the parts look alike and go on from each other. Only the changed text is joined; everything else stays where it was. Parts of another font, size or colour, under another clip, in other marked content, or a word space or more apart are still separate. A project with such an edit needs this version or later (project format 4).
 - An amount that cannot grow to the right grows to the left, and what stands right before it makes room: changing @999.10 to @2222.10 at the edge of the page was refused because the @ was in the way. An amount alone on its line with only a sign beside it (@, #, ±, any currency sign such as ¥, €, ₩ or NT$, a code such as USD or 新臺幣, brackets, 元) keeps its right side by default, as an amount without one did. In images, an amount at the right edge grows to the left too.
