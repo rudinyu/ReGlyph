@@ -129,7 +129,9 @@ def cmd_find(args) -> int:
         else:
             for m in matches:
                 sel = m.selection
-                ctx = m.context[:sel.start] + "[" + m.context[sel.start:sel.end] + "]" + m.context[sel.end:]
+                a = m.context_start
+                b = a + len(sel.text)
+                ctx = m.context[:a] + "[" + m.context[a:b] + "]" + m.context[b:]
                 print(f"p.{sel.page + 1}\t{ctx}")
             print(f"{len(matches)} match{'es' if len(matches) != 1 else ''}" + (" (more not shown)" if truncated else ""),
                   file=sys.stderr)

@@ -192,8 +192,10 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onCommi
           <FallbackFontSelect text={check.text} preferredFont={preferredFont}
             onChange={setPreferredFallbackFont} disabled={busy} />
         )}
-        {check?.status === "ok" && check.pushed_pt > 0 && (
-          <div className="row small muted">{t("pushesText", { pt: check.pushed_pt.toFixed(1) })}</div>
+        {check?.status === "ok" && check.pushed_pt !== 0 && (
+          <div className="row small muted">
+            {t(check.pushed_pt > 0 ? "pushesText" : "pushesTextBefore", { pt: Math.abs(check.pushed_pt).toFixed(1) })}
+          </div>
         )}
         {(move.x !== 0 || move.y !== 0) && (
           <div className="row small muted">{t("movedText")}{" "}

@@ -50,6 +50,7 @@
  "dragScale": "Drag the corner to resize the text",
  "dragMove": "Drag to move the text",
  "pushesText": "Not enough room: the text after it moves on by {pt} pt.",
+ "pushesTextBefore": "Not enough room: the text before it moves back by {pt} pt.",
  "movedText": "The text has been moved.",
  "moveBack": "Move back",
  "allowOverflow": "Allow overlapping the next text",

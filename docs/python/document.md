@@ -181,11 +181,17 @@ def text_ops(streams: list[bytes]) -> tuple[list[TextOp], list[str]]
 
 欄位：`ops`、`stream_xrefs`、`glyphs`、`by_op`、`span_of`、`problem`
 
+### `class Run`
+
+相鄰、畫法相同且前後相接的運算子，讀起來是一段文字。
+
+欄位：`ops`、`glyphs`、`starts`
+
 ### `class Anchor`
 
-以（頁、運算子、字形範圍、預期文字）定位。
+以（頁、運算子、字形範圍、預期文字）定位；文字跨運算子時，`end_op` 是最後一個運算子，`end` 沿著 Run 的字形往下數。
 
-欄位：`page`、`op`、`start`、`end`、`text`
+欄位：`page`、`op`、`start`、`end`、`text`、`end_op`
 
 ### `class EditOutcome`
 
@@ -342,6 +348,22 @@ def op_text(self, pno: int, op: int) -> str
 某運算子畫出的文字。
 
 呼叫：`self.page_model`
+
+#### `PdfEditor.runs`
+
+```python
+def runs(self, pno: int) -> list[Run]
+```
+
+本頁可編輯的文字，依繪製順序；前後相接的運算子合為一段。
+
+#### `PdfEditor._merge`
+
+```python
+def _merge(self, pno: int, m: PageModel, a: Anchor) -> tuple[bytes, Anchor]
+```
+
+把跨運算子的選取字形全部移到第一個運算子，位置不變；每個運算子的前進量也不變，其他文字不受影響。
 
 #### `PdfEditor._own_glyphs`
 

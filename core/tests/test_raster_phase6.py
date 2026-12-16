@@ -945,3 +945,32 @@ def test_a_han_character_in_two_pieces_is_not_taken_for_tight_digits():
     runs = [[10, 18], [20, 28], [30, 38], [50, 57], [59, 67]]
     boxes = [(10, 0, 18, 1), (20, 0, 28, 1), (30, 0, 38, 1), (50, 0, 67, 1)]
     assert _merge_broken(runs, boxes) == [[10, 18], [20, 28], [30, 38], [50, 67]]
+
+
+def test_amount_at_the_right_edge_grows_left(client, tmp_path):
+    """@999.10 at the edge of the picture: @2222.10 keeps its end and the @ moves."""
+    p = RenderParams(FaceRef(str(SANS)), 30, color=(20, 20, 20), blur_sigma=0.4)
+    r = render("@999.10", p)
+    at = (694 - r.advance, 100.0)
+    img = composite(np.full((200, 700, 3), 250, np.uint8), r, p, at)
+    png = write_png(tmp_path / "edge.png", img)
+    doc = ok(client.call("session.open", path=str(png)))["doc_id"]
+    line = ocr_line(client, doc)
+    assert "999.10" in line["text"]
+    args = dict(doc_id=doc, page=0, line=line, text=line["text"].replace("999.10", "2222.10"),
+                fonts=["SourceHanSansTC-Regular"], timeout=180)
+    pv = ok(client.call("raster.preview", **args))
+    assert pv["status"] == "ok"
+    res = ok(client.call("raster.commit", **args))
+    assert res["status"] == "ok"
+    assert res["changes"]["history"]["edits"][0]["layout"] == "align_right"
+    out = tmp_path / "out.png"
+    ok(client.call("session.save_as", doc_id=doc, path=str(out), timeout=120))
+
+    def ends(a):
+        xs = np.nonzero((a[..., 1] < 130).any(0))[0]
+        return int(xs[0]), int(xs[-1])
+
+    (a0, a1), (b0, b1) = ends(img), ends(cv2.imread(str(out)))
+    assert abs(a1 - b1) <= 1 and 12 <= a0 - b0 <= 22
+    assert "2222.10" in norm(ocr_line(client, doc)["text"])

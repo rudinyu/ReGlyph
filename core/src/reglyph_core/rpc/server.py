@@ -564,7 +564,7 @@ class Server:
         except SessionError as e:
             raise _failure(e) from e
         ctx.check()
-        return P.FindResult(matches=[P.FindMatch(selection=P.Selection(**_sel_dict(m.selection)), context=m.context,
+        return P.FindResult(matches=[P.FindMatch(selection=P.Selection(**_sel_dict(m.selection)), context=m.context, context_start=m.context_start,
                                                  replacement=m.replacement)
                                      for m in matches], truncated=truncated)
 

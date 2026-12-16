@@ -161,12 +161,14 @@ export function SearchPanel({ info, page, onMatches, onGoTo, onApplied, onClose 
           <ol className="matches">
             {matches.map((m, i) => {
               const s = m.selection;
+              const at = m.context_start ?? 0;
+              const to = at + s.end - s.start;
               const c = checks?.[i];
               return (
                 <li key={`${s.page}_${s.op}_${s.start}`}>
                   <button className="link" onClick={() => onGoTo(s.page)}>{t("pageN", { n: s.page + 1 })}</button>
-                  <span className="ctx">{m.context.slice(Math.max(0, s.start - 12), s.start)}
-                    <mark>{m.context.slice(s.start, s.end)}</mark>{m.context.slice(s.end, s.end + 12)}</span>
+                  <span className="ctx">{m.context.slice(Math.max(0, at - 12), at)}
+                    <mark>{m.context.slice(at, to)}</mark>{m.context.slice(to, to + 12)}</span>
                   {regex && m.replacement != null && <span className="ctx">→ {m.replacement}</span>}
                   {c && <span className={`badge ${c.status === "ok" ? "ok" : "warn"}`}
                     title={c.detail}>{t(`status_${c.status}` as const)}</span>}

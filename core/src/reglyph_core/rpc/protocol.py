@@ -195,6 +195,8 @@ class Selection(Model):
     default_layout: LayoutName = "align_left"
     direction: list[float] = Field(default_factory=lambda: [1.0, 0.0], min_length=2, max_length=2,
                                    description="user space: the way the text runs, [0, -1] for vertical text")
+    end_op: int | None = Field(None, description="the last operator, when several draw the text; end counts on "
+                                                 "through their glyphs")
 
 
 class SelectParams(Model):
@@ -245,7 +247,7 @@ class TextStyle(Model):
                                        description="break the text into lines (or columns) no longer than this (PDF points)")
     dx_pt: float = Field(0.0, ge=-20000, le=20000, description="move the text to the right, as seen on the screen")
     dy_pt: float = Field(0.0, ge=-20000, le=20000, description="... and down")
-    push: bool = Field(False, description="without enough room, move the text that follows on the line along")
+    push: bool = Field(False, description="without enough room, move the text beside it on the line along")
 
 
 class EditParams(Model):
@@ -277,7 +279,7 @@ class EditCheck(Model):
     overflow_axis: Literal["x", "y"] = Field("x", description="y: it reaches into the lines above or below")
     room_pt: float = Field(0, description="free width beside the old text, where the new text grows to")
     lines: int = Field(1, description="lines the new text takes")
-    pushed_pt: float = Field(0, description="how far the text after it on the line moves to make room")
+    pushed_pt: float = Field(0, description="how far the text after it on the line moves to make room; negative: the text before it moves back")
 
 
 class PreviewResult(EditCheck):
@@ -365,6 +367,7 @@ class FindParams(Model):
 class FindMatch(Model):
     selection: Selection
     context: str
+    context_start: int = Field(0, description="where in context the match is")
     replacement: str | None = Field(None, description="the replacement template expanded for this match")
 
 

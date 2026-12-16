@@ -50,6 +50,7 @@
  "dragScale": "拖动角落以缩放文字",
  "dragMove": "拖动以移动文字",
  "pushesText": "空间不足，后面的文字会让开 {pt} pt。",
+ "pushesTextBefore": "空间不足，前面的文字会往前让开 {pt} pt。",
  "movedText": "文字已移到新位置。",
  "moveBack": "移回原位",
  "allowOverflow": "允许盖到后面的文字",
