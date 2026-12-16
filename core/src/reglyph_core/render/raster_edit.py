@@ -47,6 +47,7 @@ result is identical (seeded grain), so replaying an edit reproduces it.
 
 from __future__ import annotations
 
+import itertools
 import math
 import unicodedata
 import zlib
@@ -630,7 +631,13 @@ def _han_ink_weight(gray: np.ndarray, strokes: np.ndarray, boxes, text: str, ban
 
 
 def _clean_paper(crop: np.ndarray, ink: np.ndarray, line_region: np.ndarray, spread: float | None = None) -> bool:
-    away = (cv2.dilate(ink, np.ones((5, 5), np.uint8)) == 0) & (line_region > 0)
+    clear = cv2.dilate(ink, np.ones((5, 5), np.uint8)) == 0
+    away = clear & (line_region > 0)
+    if away.sum() < 20 and line_region.any():
+        # small print fills its line: judge by the paper right around it
+        ys = np.nonzero(line_region.any(axis=1))[0]
+        n = 2 * max(2, int(0.4 * len(ys))) + 1
+        away = clear & (cv2.dilate(line_region, np.ones((n, n), np.uint8)) > 0)
     # a coloured stamp or highlight is not paper texture: a copy leaves it behind
     return away.sum() >= 20 and float(_ink_gray(crop)[away].std()) <= (spread or COPY_PAPER_STD)
 
@@ -982,6 +989,7 @@ def _fit_matches(ink, line_region, geo: LineGeometry, old_text: str, idx: list[i
 
 # Ink width of a character relative to a digit's: a comma or full stop is a
 # speck beside the digits, a Han character or full-width sign fills two cells.
+_WIDE = "@"  # about two digits wide in most faces, one in fixed-pitch ones
 _NARROW = set(".,:;'`|!，。．、：；")
 
 
@@ -995,6 +1003,53 @@ def _ink_weight_of(ch: str) -> float:
     return 1.0
 
 
+def _box_spread(steps: list[float]) -> float:
+    """How far characters cut by their ink may lie from their OCR boxes, as a
+    share of the line height. In small print the boxes are coarse, and digits
+    that come out evenly spaced (``steps``, pixels) say more than they do."""
+    even = len(steps) >= 3 and max(steps) - min(steps) <= 1.5
+    return 0.5 if even else SPLIT_BOX_SPREAD
+
+
+def _extent_rows(ink: np.ndarray, cols: tuple[float, float]) -> int:
+    """Height of the ink in some columns."""
+    rows = np.nonzero(ink[:, int(cols[0]):int(math.ceil(cols[1]))].any(axis=1))[0]
+    return int(rows[-1] - rows[0] + 1) if len(rows) else 0
+
+
+def _merge_broken(runs: list[list[int]], boxes) -> list[list[int]]:
+    """More ink runs than characters: some glyphs are in pieces (hairlines, a
+    Han character in two halves). The closest pieces are joined; where other
+    pairs are about as close (digits set tight), the OCR boxes decide."""
+    n = len(boxes)
+    while len(runs) > n + 3:
+        k = int(np.argmin([b[0] - a[1] for a, b in zip(runs, runs[1:])]))
+        runs = [*runs[:k], [runs[k][0], runs[k + 1][1]], *runs[k + 2:]]
+    if len(runs) <= n:
+        return runs
+    gaps = [b[0] - a[1] for a, b in zip(runs, runs[1:])]
+    extra = len(runs) - n
+    limit = sorted(gaps)[extra - 1] + 1
+
+    def joined(pairs) -> list[list[int]]:
+        out = [list(runs[0])]
+        for m, r in enumerate(runs[1:]):
+            if m in pairs:
+                out[-1][1] = r[1]
+            else:
+                out.append(list(r))
+        return out
+
+    def misfit(cand) -> float:
+        d = np.array([(r[0] + r[1] - b[0] - b[2]) / 2 for r, b in zip(cand, boxes)])
+        return float(np.abs(d - np.median(d)).sum())
+
+    near = [m for m, g in enumerate(gaps) if g <= limit]
+    if math.comb(len(near), extra) > 500:
+        near = sorted(near, key=lambda m: gaps[m])[:extra]
+    return min((joined(set(c)) for c in itertools.combinations(near, extra)), key=misfit)
+
+
 def _split_touching(runs: list[list[int]], token: str, colsum: np.ndarray,
                     mids: list[float], line_h: float) -> list[list[int]] | None:
     """More characters than ink runs: some glyphs touch (a comma against the
@@ -1004,8 +1059,20 @@ def _split_touching(runs: list[list[int]], token: str, colsum: np.ndarray,
     widest (a Han character is wider than "2,"). Each such run is then cut at its thinnest column near where the characters' widths put the
     boundaries. None when that cannot be done, or when the result contradicts
     the OCR boxes: the caller then goes by the fitted line."""
-    n, m = len(token), len(runs)
-    w = [_ink_weight_of(c) for c in token]
+    found = []
+    for wide in (1.8, 1.0) if any(c in _WIDE for c in token) else (1.0,):
+        w = [wide if c in _WIDE else _ink_weight_of(c) for c in token]
+        res = _split_by_widths(runs, w, colsum, mids, line_h)
+        if res is not None:
+            found.append(res)
+    return min(found, key=lambda v: v[0])[1] if found else None
+
+
+def _split_by_widths(runs: list[list[int]], w: list[float], colsum: np.ndarray, mids: list[float],
+                     line_h: float) -> tuple[float, list[list[int]]] | None:
+    """``_split_touching`` for characters of relative widths ``w``: how badly
+    the runs fit them, and the extents."""
+    n, m = len(w), len(runs)
     widths = [float(b - a) for a, b in runs]
     unit = sum(widths) / sum(w)
     pre = [0.0]
@@ -1054,10 +1121,14 @@ def _split_touching(runs: list[list[int]], token: str, colsum: np.ndarray,
             return None
         out.extend([x, y] for x, y in zip(edges, edges[1:]))
     # boxes can all be off one way, not one character against the others
-    off = np.array([(a + b) / 2 - x for (a, b), x in zip(out, mids)])
-    if np.abs(off - np.median(off)).max() > SPLIT_BOX_SPREAD * line_h:
+    centre = [(a + b) / 2 for a, b in out]
+    steps = [centre[k + 1] - centre[k] for k in range(n - 1) if w[k] == w[k + 1] == 1.0]
+    off = np.array(centre) - np.array(mids)
+    if np.abs(off - np.median(off)).max() > _box_spread(steps) * line_h:
         return None
-    return out
+    # of two ways to share out the ink, the one that spaces the digits evenly
+    uneven = (max(steps) - min(steps)) / unit if steps else 0.0
+    return best[m][n] + uneven, out
 
 
 def _token_boxes(ink: np.ndarray, boxes, text: str, changed: list[int], band: tuple[int, int],
@@ -1106,9 +1177,8 @@ def _token_boxes(ink: np.ndarray, boxes, text: str, changed: list[int], band: tu
                     runs.append([start, x])
                     start = None
             n = j - i
-            while runs and len(runs) > n:  # a glyph broken in two (hairlines): merge the closest pair
-                k = int(np.argmin([runs[m + 1][0] - runs[m][1] for m in range(len(runs) - 1)]))
-                runs[k:k + 2] = [[runs[k][0], runs[k + 1][1]]]
+            if len(runs) > n:
+                runs = _merge_broken(runs, boxes[i:j])
             if runs and len(runs) < n:  # glyphs touching: split the runs that hold several characters
                 runs = _split_touching(runs, text[i:j], colsum,
                                        [(b[0] + b[2]) / 2 for b in boxes[i:j]], line_h)
@@ -1770,9 +1840,6 @@ def _relay(pixels, crop, ink, line_region, geo: LineGeometry, old_text: str, new
     if not seg:
         return None
     mid = {k: (l_ + r_) / 2 for k, (l_, r_) in seg.items()}
-    drift = np.array([mid[k] - (boxes[k][0] + boxes[k][2]) / 2 for k in seg])
-    if np.abs(drift - np.median(drift)).max() > SPLIT_BOX_SPREAD * line_h:
-        return None
 
     # the line's own spacing: a digit's advance, and each mark's advance and
     # where its ink sits in it
@@ -1782,6 +1849,10 @@ def _relay(pixels, crop, ink, line_region, geo: LineGeometry, old_text: str, new
     steps = [mid[k + 1] - mid[k] for k in seg if digit(k) and digit(k + 1)]
     if not steps:
         return None
+    drift = np.array([mid[k] - (boxes[k][0] + boxes[k][2]) / 2 for k in seg])
+    if np.abs(drift - np.median(drift)).max() > _box_spread(steps) * line_h:
+        return None
+    even = _box_spread(steps) > SPLIT_BOX_SPREAD
     pitch = float(np.median(steps))
     if not 0.2 * line_h < pitch < line_h or max(abs(v - pitch) for v in steps) > 0.3 * pitch:
         return None
@@ -1823,9 +1894,19 @@ def _relay(pixels, crop, ink, line_region, geo: LineGeometry, old_text: str, new
         return RasterOutcome("overflow", f"the new text needs {over:.0f} px more than the free space", float(over)), None
 
     q = geo.quad
-    slope = (q[1][1] - q[0][1]) / ((q[1][0] - q[0][0]) or 1.0)
+    # the fit's tilt (``_level``), not the OCR box's: a box leans when a
+    # character at one end hangs below the line, as an @ does
+    slope = -math.tan(math.radians(p.rotation_deg))
     rules = cv2.dilate(inpaint.rules(ink, line_h), np.ones((3, 3), np.uint8))
     text = cv2.bitwise_and(cv2.bitwise_and(ink, line_region), cv2.bitwise_not(rules))
+    # hairlines too pale for the ink mask (the top stroke of a small 元) move along
+    tone = _ink_gray(crop).astype(np.float32)
+    ground = tone[(cv2.dilate(ink, np.ones((5, 5), np.uint8)) == 0)]
+    pale = np.zeros_like(text)
+    if len(ground):
+        level = float(np.median(ground))
+        grain = float(np.median(np.abs(ground - level)))  # the pale strokes are in there too: no plain deviation
+        pale[(tone < level - max(24.0, 6 * grain)) & (line_region > 0) & (rules == 0)] = 255
 
     def cut(i: int) -> int:
         """The column between characters ``i - 1`` and ``i``."""
@@ -1840,11 +1921,14 @@ def _relay(pixels, crop, ink, line_region, geo: LineGeometry, old_text: str, new
     def parts(i: int) -> bool:
         """Whether the line can be cut before character ``i``: at a blank, or
         where only a comma or point touches. Digits that run into each other
-        would be cut through."""
+        would be cut through, unless they are evenly spaced, which says where
+        one ends, and only a thin bridge joins them."""
         if i <= 0 or i >= len(old_text) or old_text[i] in ".," or old_text[i - 1] in ".,":
             return True
         x_ = cut(i)
-        return not (text[:, max(0, x_ - 1):x_ + 2] > 0).any(axis=0).all()
+        across = (text[:, max(0, x_ - 1):x_ + 2] > 0).sum(axis=0)
+        bridge = 0.3 * float(np.median([_extent_rows(text, seg[k]) for k in seg if digit(k)])) if even else 0.0
+        return len(across) > 0 and float(across.min()) <= bridge
 
     shown: dict[str, int] = {}  # a place in the line to copy each figure from
     for k in seg:
@@ -1854,6 +1938,7 @@ def _relay(pixels, crop, ink, line_region, geo: LineGeometry, old_text: str, new
         return None
 
     left, right = cut(a), cut(end)
+    text = cv2.bitwise_or(text, pale)
     if (text[:, left:right] > 0).any() and not ignore_stamp:
         hit = np.zeros((H, W), np.uint8)
         hit[band[0]:band[1], left:right] = 255
@@ -1873,7 +1958,8 @@ def _relay(pixels, crop, ink, line_region, geo: LineGeometry, old_text: str, new
     if not before and a:
         region[:, :left] = 0
     seed = zlib.crc32(f"{geo.quad}|{old_text}|{new_text}".encode())
-    out = _erase_with_context(pixels, crop, region, ink, line_h, seed, keep, off, ink_threshold, ink_inverted)
+    out = _erase_with_context(pixels, crop, region, cv2.bitwise_or(ink, gone), line_h, seed, keep, off, ink_threshold,
+                              ink_inverted)
     out = out.astype(np.float32)
     paper = np.maximum(np.asarray(_paper(crop, ink, line_region), np.float32), 1.0)
     veil = np.ones((H, W, 3), np.float32)  # how much light each text pixel lets through
@@ -2001,6 +2087,36 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
     o, pix = _apply(255 - pixels, geo, old_text, new_text, p, origin, mode, allow_overflow, use_bank, dry_run,
                     span, donors, ignore_stamp, digit_faces)
     return o, (255 - pix if pix is not None else None)
+
+
+def _clear_of_kept(keep: np.ndarray, boxes, redraw_old: set[int], new_text: str, new, p: RenderParams, x: float,
+                   redraw_new: set[int], line_h: float) -> float:
+    """How far to move redrawn text, its pen starting at ``x``, so that it does
+    not lie on the kept character before it (or, where the start of the line is
+    redrawn, the one after it)."""
+    if not redraw_old or not redraw_new:
+        return 0.0
+    cols = np.nonzero(keep.any(axis=0))[0]
+    gap = max(1.0, 0.06 * line_h)
+
+    def ink(i: int) -> tuple[float, float] | None:
+        r = render(new_text[i], p)
+        on = np.nonzero((r.coverage > 0.25).any(axis=0))[0]
+        if not len(on):
+            return None
+        left = _pen((x, 0.0), new.char_x[i], p.rotation_deg)[0] - r.origin[0]
+        return left + on[0], left + on[-1] + 1
+
+    first, last = min(redraw_new), max(redraw_new)
+    if first > 0:
+        b = boxes[min(redraw_old)]
+        before, at = cols[cols < (b[0] + b[2]) / 2], ink(first)
+        return max(0.0, float(before.max()) + 1 + gap - at[0]) if len(before) and at else 0.0
+    if last < len(new_text) - 1:
+        b = boxes[max(redraw_old)]
+        after, at = cols[cols > (b[0] + b[2]) / 2], ink(last)
+        return min(0.0, float(after.min()) - gap - at[1]) if len(after) and at else 0.0
+    return 0.0
 
 
 def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams,
@@ -2151,7 +2267,7 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
     if not ignore_stamp and _under_stamp(crop, region if span else line_region, _line_ink_color(crop, ink, line_region),
                     _paper(crop, ink, line_region)):
         return RasterOutcome("stamp", "the text to change lies under a stamp or seal"), None
-    keep = None
+    keep, push = None, 0.0
     if span and len(geo.chars) == len(old_text):
         # the unchanged characters' ink (by pieces) is never erased, even where
         # the fitted cells reach into it
@@ -2165,6 +2281,15 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
         soft = cv2.bitwise_and(cv2.dilate(keep, np.ones((3, 3), np.uint8)), cv2.bitwise_not(own))
         keep = cv2.bitwise_or(keep, soft)
         region = cv2.bitwise_and(region, cv2.bitwise_not(keep))
+        if not shifts and len(old_text) != len(new_text):
+            # the shift lines up the middles of the old and the fitted text: a
+            # fit wider than the print would start on the character before it
+            push = _clear_of_kept(keep, boxes_, redraw_old, new_text, new, q2, pl.origin[0] + shift, redraw_new,
+                                  line_h)
+            over = pl.origin[0] + shift + push + pl.width - rx - max(0.0, free_right)
+            if push > 0.5 and over > 0.5 and not allow_overflow:
+                return RasterOutcome("overflow", f"the new text needs {over:.0f} px more than the free space",
+                                     float(over)), None
     seed = zlib.crc32(f"{geo.quad}|{old_text}|{new_text}".encode())
     try:
         interrupt.check()
@@ -2188,7 +2313,7 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
     qd = q2.with_(blur_sigma=seen) if 0 < seen < q2.blur_sigma else q2
     inkpen = Ink(crop, ink, cv2.dilate(line_region, np.ones((int(line_h) | 1, int(line_h) | 1), np.uint8)), seed + 1,
                  blur=qd.blur_sigma, strokes=strokes)
-    start = (pl.origin[0] + shift, pl.origin[1])
+    start = (pl.origin[0] + shift + push, pl.origin[1])
     ys_weight = np.nonzero(line_region.any(axis=1))[0]
     band_weight = ((int(ys_weight.min()), int(ys_weight.max()) + 1) if len(ys_weight)
                    else (0, crop.shape[0]))

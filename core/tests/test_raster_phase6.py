@@ -872,3 +872,76 @@ def test_new_digits_take_the_face_that_draws_the_lines_own_digits_best():
         assert o.status == "ok", o
         err.append(float(np.abs(out.astype(np.float32) - ideal).sum()))
     assert err[1] < 0.6 * err[0], err
+
+
+def _at_amount(size: int, fit: str, scale: float = 1.0, noise: float = 0.0):
+    """@9999.99 -> @10000.00, fitted with another face ``scale`` times as wide,
+    in an OCR box that leans because the @ hangs below the line."""
+    from reglyph_core.render.raster_edit import LineGeometry, apply
+
+    old, new = "@9999.99", "@10000.00"
+    p = RenderParams(FaceRef(str(SANS)), size, color=(20, 20, 20), blur_sigma=0.4)
+    r = render(old, p)
+    x0, y = size * 3.0, size * 3.0
+    img = np.full((size * 6, size * 14, 3), 252, np.uint8)
+    if noise:  # grain too strong for the line to be moved as it is
+        img = np.clip(img - 20 + np.random.default_rng(0).normal(0, noise, img.shape), 0, 255).astype(np.uint8)
+    img = composite(img, r, p, (x0, y))
+    ends = [x0 + v for v in (*r.char_x[:len(old)], r.advance)]
+    top, bottom, lean = y - 0.85 * size, y + 0.2 * size, 0.1 * size
+    chars = tuple((c, (ends[i], top, ends[i + 1], bottom), 0.99) for i, c in enumerate(old))
+    quad = ((x0, top), (ends[-1], top - lean), (ends[-1], bottom - lean), (x0, bottom))
+    q = p.with_(face=FaceRef(str(FONTS / fit)))
+    q = q.with_(h_scale=scale * r.advance / render(old, q).advance)
+    o, out = apply(img, LineGeometry(quad, chars), old, new, q, (x0, y), "align_left", span=True)
+    assert o.status == "ok", o
+    return img, out, ends, y
+
+
+@pytest.mark.parametrize("size", [14, 20, 36])
+def test_an_amount_after_an_at_sign_does_not_run_into_it(size):
+    img, out, ends, y = _at_amount(size, "SourceHanSansTC-Bold.otf")
+    at = slice(int(ends[0]), int(ends[1]) - 1)
+    assert np.abs(img[:, at].astype(int) - out[:, at]).max() <= 3  # the @ is the print itself
+    ink = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY) < 150
+    # the digits stand on one line, whatever the OCR box says
+    pitch = ends[2] - ends[1]
+    cells = [(ends[k] + pitch if k > 4 else ends[k], ends[k + 1] + pitch if k > 4 else ends[k + 1])
+             for k in range(1, 8)]
+    feet = [np.nonzero(ink[:, int(a) + 1:int(b)].any(axis=1))[0][-1] for a, b in cells]
+    assert max(feet) - min(feet) <= 1 and abs(feet[0] - y) <= 2, feet
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.3])
+def test_a_redrawn_amount_starts_after_the_at_sign(scale):
+    """Too grainy to move: redrawn by a fit wider than the print, which used to
+    be centred on the old digits and so began on top of the @."""
+    img, out, ends, _ = _at_amount(24, "SourceHanSansTC-Bold.otf", scale, noise=14.0)
+    at = slice(int(ends[0]), int(ends[1]) - 1)
+    a, b = (cv2.cvtColor(v[:, at], cv2.COLOR_BGR2GRAY) < 120 for v in (img, out))
+    assert int((a != b).sum()) <= 2
+
+
+def test_an_at_sign_touching_the_digits_is_told_apart():
+    from reglyph_core.render.raster_edit import _token_boxes
+
+    for wide, pitch in ((18, 10), (10, 10)):  # proportional and fixed-pitch faces
+        ink = np.zeros((30, 120), np.uint8)
+        edges = [10, 10 + wide, *(10 + wide + pitch * k for k in range(1, 5))]
+        for a, b in zip(edges, edges[1:]):
+            ink[8:24, a:b - 1] = 255
+            ink[15:17, b - 1:b] = 255  # a thin bridge to the next one
+        ink[15:17, edges[-1] - 1:] = 0
+        boxes = [(float(a), 8.0, float(b), 24.0) for a, b in zip(edges, edges[1:])]
+        seg = _token_boxes(ink, boxes, "@9999", [1], (0, 30), 20.0)
+        assert seg is not None
+        for k, (a, b) in enumerate(zip(edges, edges[1:])):
+            assert abs(seg[k][0] - a) <= 1 and abs(seg[k][1] - b) <= 1, (wide, k, seg)
+
+
+def test_a_han_character_in_two_pieces_is_not_taken_for_tight_digits():
+    from reglyph_core.render.raster_edit import _merge_broken
+
+    runs = [[10, 18], [20, 28], [30, 38], [50, 57], [59, 67]]
+    boxes = [(10, 0, 18, 1), (20, 0, 28, 1), (30, 0, 38, 1), (50, 0, 67, 1)]
+    assert _merge_broken(runs, boxes) == [[10, 18], [20, 28], [30, 38], [50, 67]]
