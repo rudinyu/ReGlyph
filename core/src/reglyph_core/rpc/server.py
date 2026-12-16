@@ -514,7 +514,7 @@ class Server:
         d, s = self._session(p.doc_id)
         ctx.check()
         r = s.preview(_to_sel(p.selection), p.text, p.layout, p.scale, self.preview_dir, p.allow_overflow,
-                      p.preferred_font)
+                      p.preferred_font, p.style.model_dump() if p.style else None)
         ctx.check()
         self._prune_previews()
         rect = r.pop("rect", None)
@@ -527,7 +527,8 @@ class Server:
                              "this document is digitally signed; editing invalidates the signature")
         if s.is_signed:
             s.signature_warning_acknowledged = True
-        res, rep = s.commit(_to_sel(p.selection), p.text, p.layout, p.allow_overflow, p.preferred_font)
+        res, rep = s.commit(_to_sel(p.selection), p.text, p.layout, p.allow_overflow, p.preferred_font,
+                            p.style.model_dump() if p.style else None)
         return P.CommitResult(**res if "edit_id" in res else dict(res, edit_id=None),
                               changes=self._changes(d, s, rep.page_revs))
 
@@ -1448,6 +1449,7 @@ def _to_sel(m: P.Selection):
 
     d = m.model_dump()
     d["rect"] = tuple(d["rect"])
+    d["direction"] = tuple(d["direction"])
     return Selection(**d)
 
 

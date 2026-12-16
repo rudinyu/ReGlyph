@@ -519,7 +519,7 @@ export function App() {
           ? <DocumentView key={info.doc_id} ref={view} info={info} mode={mode} epoch={epoch}
               onPageChange={onPageChange} onZoom={setZoom} revs={revs} onPick={onPick}
               overlayFor={(pg) => selection && selection.page === pg ? (
-                <EditPopover key={`${selection.page}_${selection.op}_${selection.start}_${revs[pg] ?? 0}`}
+                <EditPopover key={`${selection.page}_${selection.op}_${selection.start}_${selection.end}_${revs[pg] ?? 0}`}
                   info={info} selection={selection} zoom={zoom}
                   covers={covers && covers.page === pg ? covers.list : []}
                   scale={quantiseScale(zoom * (window.devicePixelRatio || 1))}

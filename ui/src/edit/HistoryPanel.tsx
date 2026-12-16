@@ -1,3 +1,4 @@
+import { styleLabel } from "./textStyle";
 import type { History } from "../rpc/protocol.gen";
 import { t } from "../i18n";
 
@@ -42,6 +43,7 @@ export function HistoryPanel({ history, onToggle, onUndo, onRedo, onGoTo }: Prop
               <span className="change"><del>{e.old_text}</del> → <ins>{e.new_text}</ins></span>
             )}
             {e.enabled && e.status !== "ok" && <span className="badge" title={e.status}>{t("statusConflictShort")}</span>}
+            {e.style && <span className="badge ok" title={t("sizedText")}>{styleLabel(e.style)}</span>}
             {e.allow_overflow && <span className="badge warn" title={t("allowOverflow")}>↔</span>}
           </li>
         ))}

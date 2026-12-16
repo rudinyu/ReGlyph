@@ -18,10 +18,20 @@ type Rect = { left: number; top: number; right: number; bottom: number };
 
 /** Where a popover of ``size`` goes for an ``anchor`` box (page coordinates):
  *  under it, or above it when there is no room below; shifted so it stays in
- *  the visible ``view`` (screen rects of the page and the scrolling view). */
-export function popoverPlace(anchor: Box, size: { w: number; h: number }, page: Rect, view: Rect, margin = 8) {
+ *  the visible ``view`` (screen rects of the page and the scrolling view).
+ *  ``beside``: next to it where there is room, for vertical text, which changes below. */
+export function popoverPlace(anchor: Box, size: { w: number; h: number }, page: Rect, view: Rect, margin = 8,
+                             beside = false) {
   const minLeft = view.left - page.left + margin;
   const maxLeft = view.right - page.left - margin - size.w;
+  if (beside) {
+    const right = anchor.left + anchor.width + 10, before = anchor.left - 10 - size.w;
+    const side = right <= maxLeft ? right : before >= minLeft ? before : null;
+    if (side !== null) {
+      const lowest = view.bottom - page.top - margin - size.h;
+      return { left: side, top: Math.max(view.top - page.top + margin, Math.min(anchor.top, lowest)) };
+    }
+  }
   let left = Math.max(0, anchor.left);
   if (left > maxLeft) left = maxLeft;
   if (left < minLeft) left = minLeft;
@@ -35,7 +45,7 @@ export function popoverPlace(anchor: Box, size: { w: number; h: number }, page: 
  *  inside the visible part of the scrolling view: shifted left when it would
  *  run past the right edge, so nothing is cut off. Re-measured when its
  *  content changes size. */
-export function useInView(anchor: { left: number; top: number; width: number; height: number }) {
+export function useInView(anchor: { left: number; top: number; width: number; height: number }, beside = false) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: Math.max(0, anchor.left), top: anchor.top + anchor.height + 6 });
   const place = useCallback(() => {
@@ -44,9 +54,9 @@ export function useInView(anchor: { left: number; top: number; width: number; he
     const view = el?.closest(".scroller") as HTMLElement | null;
     if (!el || !parent || !view) return;
     const { left, top } = popoverPlace(anchor, { w: el.offsetWidth, h: el.offsetHeight },
-                                       parent.getBoundingClientRect(), view.getBoundingClientRect());
+                                       parent.getBoundingClientRect(), view.getBoundingClientRect(), 8, beside);
     setPos((old) => (old.left === left && old.top === top ? old : { left, top }));
-  }, [anchor.left, anchor.top, anchor.width, anchor.height]);
+  }, [anchor.left, anchor.top, anchor.width, anchor.height, beside]);
   useLayoutEffect(() => {
     place();
     const el = ref.current;
