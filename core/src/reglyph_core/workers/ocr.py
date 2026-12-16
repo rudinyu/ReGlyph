@@ -14,8 +14,10 @@ import os
 import time
 from dataclasses import dataclass
 
+from . import file_state
+
 _pipeline = None
-_docs: dict[str, object] = {}
+_docs: dict[tuple, object] = {}  # file_state -> open document
 
 
 @dataclass(frozen=True)
@@ -62,10 +64,11 @@ def warm() -> dict:
 def _doc(path: str):
     import pymupdf
 
-    d = _docs.pop(path, None) or pymupdf.open(path)
+    key = file_state(path)
+    d = _docs.pop(key, None) or pymupdf.open(path)
     while len(_docs) >= 2:
         _docs.pop(next(iter(_docs))).close()
-    _docs[path] = d
+    _docs[key] = d
     return d
 
 
@@ -82,10 +85,10 @@ def _line_at(quads, pt, slack_px: float = 6.0):
 
 
 @lru_cache(maxsize=8)
-def _native_width(path: str) -> int:
+def _native_width(state: tuple) -> int:
     import pymupdf
 
-    return pymupdf.Pixmap(path).width
+    return pymupdf.Pixmap(state[0]).width
 
 
 def _scale(doc, page, job: OcrJob) -> float:
@@ -96,7 +99,7 @@ def _scale(doc, page, job: OcrJob) -> float:
         # it (the page *is* the image), so the width comes from the file; the
         # 300-dpi fallback once rendered such images upscaled ~3x, and OCR read
         # them differently (lost spaces, isolated characters, leading marks).
-        scale = _native_width(job.path) / page.rect.width if page.rect.width else 1.0
+        scale = _native_width(file_state(job.path)) / page.rect.width if page.rect.width else 1.0
         return min(max(scale, 0.25), 6.0)
     return 300 / 72
 

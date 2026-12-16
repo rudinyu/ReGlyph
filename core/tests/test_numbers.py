@@ -20,6 +20,11 @@ from reglyph_core.text.numbers import find_number, parse_input, reformat
     ("+3.5", "-1", "-1.0"),
     ("2026", "2027", "2027"),
     ("$5", "1,250", "$1,250"),
+    ("99009.900990099", "297029.70", "297029.70"),  # digits of a division are no format to keep
+    ("99009.900990099", "5", "5"),
+    ("99,009.900990099", "297029.7", "297,029.7"),
+    ("1.250", "3.50", "3.50"),                      # a typed final zero is meant
+    ("1.250", "3.5", "3.500"),
 ])
 def test_reformat(original, typed, expected):
     assert reformat(original, typed) == expected

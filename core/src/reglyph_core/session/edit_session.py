@@ -35,6 +35,7 @@ from .xmp import add_edit_record
 
 PROJECT_FORMAT = 1
 PROJECT_FORMAT_STYLED = 2  # has PDF text at another size or in a text box
+PROJECT_FORMAT_MOVED = 3  # has image text that was moved or resized (0.1.26 reads 2, but knows no such edit)
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 # A project holds a small manifest and one line per edit. Reading is capped, whatever the
 # archive declares: a few kilobytes of deflate can inflate to gigabytes.
@@ -409,12 +410,36 @@ class EditSession:
 
         geo = LineGeometry(tuple(tuple(p) for p in rec_raster["quad"]),
                            tuple((c, tuple(b), conf) for c, b, conf in rec_raster["chars"]))
+        if rec_raster.get("transform"):
+            from ..render.raster_move import Transform, apply_moved
+
+            return apply_moved(
+                im.pixels, geo, old_text, new_text, params_from_dict(rec_raster["params"]),
+                tuple(rec_raster["origin"]), layout, Transform.of(rec_raster["transform"]), allow_overflow, dry_run,
+                rec_raster.get("ignore_stamp", False), rec_raster.get("inverted", False),
+                use_bank=rec_raster.get("bank", True), span=rec_raster.get("span", False),
+                donors=rec_raster.get("donors"),
+                digit_faces=[FaceRef(f, i) for f, i in rec_raster.get("digit_faces", ()) if os.path.exists(f)])
         return apply(im.pixels, geo, old_text, new_text, params_from_dict(rec_raster["params"]),
                      tuple(rec_raster["origin"]), layout, allow_overflow, rec_raster.get("bank", True), dry_run,
                      rec_raster.get("span", False),  # edits recorded before span editing replay as before
                      donors=rec_raster.get("donors"), ignore_stamp=rec_raster.get("ignore_stamp", False),
                      digit_faces=[FaceRef(f, i) for f, i in rec_raster.get("digit_faces", ()) if os.path.exists(f)],
                      inverted=rec_raster.get("inverted", False))
+
+    def raster_transform(self, pno: int, style: dict | None, xref: int = 0) -> dict | None:
+        """The size and move of ``style`` (as seen on the screen, pt) in the pixels
+        of the page's image; None when it changes nothing."""
+        from ..render.raster_move import Transform
+
+        s = TextStyle.of(style)
+        with self._open():
+            page = self.doc[pno]
+            # screen -> the page without /Rotate -> the image's pixels, directions only
+            m = pymupdf.Matrix(page.derotation_matrix) * self.page_image(pno, xref=xref).to_pixel
+        w, h = (s.width, s.height) if abs(m.a) >= abs(m.b) else (s.height, s.width)
+        t = Transform(w, h, s.dx_pt * m.a + s.dy_pt * m.c, s.dx_pt * m.b + s.dy_pt * m.d)
+        return None if t.plain else asdict(t)
 
     def raster_preview(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str,
                        allow_overflow: bool, out_dir: Path, cancelled=None, draft: bool = False) -> dict:
@@ -445,7 +470,7 @@ class EditSession:
             return res
 
     def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str,
-                      allow_overflow: bool) -> tuple[dict, ApplyReport]:
+                      allow_overflow: bool, style: dict | None = None) -> tuple[dict, ApplyReport]:
         rec_raster = _plain(rec_raster)
         with self._open():
             im = self.page_image(pno, xref=rec_raster.get("xref", 0))
@@ -461,7 +486,8 @@ class EditSession:
             if layer is not None:
                 rec_raster = dict(rec_raster, text_layer=layer)
             rec = EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, len(old_text), old_text, new_text, layout,
-                             allow_overflow, True, "text", "raster", _plain(rec_raster))
+                             allow_overflow, True, "text", "raster", _plain(rec_raster),
+                             style=style if rec_raster.get("transform") else None)
             cmd = _Cmd("add", None, rec)
             self._do(cmd)
             self._undo.append(cmd)
@@ -1393,6 +1419,15 @@ class EditSession:
                 pts = [pymupdf.Point(*pt) * to_page for pt in r.raster["quad"]]
                 bands.append(Band(r.page, min(p.x for p in pts), min(p.y for p in pts),
                                   max(p.x for p in pts), max(p.y for p in pts)))
+                if r.raster.get("transform"):  # where the line is now
+                    t, q = r.raster["transform"], r.raster["quad"]
+                    ax, ay = min(x for x, _ in q), max(y for _, y in q)
+                    pts = [pymupdf.Point(ax + (x - ax) * t["width"] + t["dx"], ay + (y - ay) * t["height"] + t["dy"])
+                           * to_page for x, y in q]
+                    grown = max(1.0, len(r.new_text) / max(1, len(r.old_text)))
+                    x0, x1 = min(p.x for p in pts), max(p.x for p in pts)
+                    bands.append(Band(r.page, x0, min(p.y for p in pts), x0 + (x1 - x0) * grown,
+                                      max(p.y for p in pts)))
                 tl = r.raster.get("text_layer")
                 if tl and self.layer_statuses.get(r.id) == "ok":
                     texts.append(TextCheck(r.page, tl["old"], tl["new"]))
@@ -1474,7 +1509,9 @@ class EditSession:
         # an older version would drop a size or box it does not know and write the
         # text another way: it must refuse the project instead
         sized = any(r.style or (r.engine == "pdf_text" and "\n" in r.new_text) for r in self.records)
-        manifest = {"format_version": PROJECT_FORMAT_STYLED if sized else PROJECT_FORMAT, "app": f"ReGlyph {__version__}", "saved": _now(),
+        moved = any(r.raster and r.raster.get("transform") for r in self.records)
+        manifest = {"format_version": (PROJECT_FORMAT_MOVED if moved else
+                                       PROJECT_FORMAT_STYLED if sized else PROJECT_FORMAT), "app": f"ReGlyph {__version__}", "saved": _now(),
                     "source_path": project_source_ref(self.source, path.parent),
                     "source_sha256": self.source_sha256,
                     "signature_warning_acknowledged": self.signature_warning_acknowledged}
@@ -1504,7 +1541,7 @@ class EditSession:
             raise SessionError("unsupported", f"not a ReGlyph project: {type(e).__name__}: {e}") from e
         if not isinstance(manifest, dict):
             raise SessionError("unsupported", "not a ReGlyph project: the manifest is not an object")
-        if manifest.get("format_version") not in (PROJECT_FORMAT, PROJECT_FORMAT_STYLED):
+        if manifest.get("format_version") not in (PROJECT_FORMAT, PROJECT_FORMAT_STYLED, PROJECT_FORMAT_MOVED):
             raise SessionError("unsupported", f"project format {manifest.get('format_version')} is not supported")
         # The hash is what proves the project belongs to the file it names: a missing,
         # empty or malformed one must never read as "matches" (an empty prefix matches
@@ -1523,6 +1560,10 @@ class EditSession:
                 row = json.loads(ln)
                 records.append(EditRecord(**{k: v for k, v in row.items() if k in fields}))
                 TextStyle.of(records[-1].style)  # refuses sizes no edit can have
+                if isinstance(records[-1].raster, dict) and records[-1].raster.get("transform"):
+                    from ..render.raster_move import Transform
+
+                    Transform.of(records[-1].raster["transform"])
             except (ValueError, RecursionError, TypeError, AttributeError) as e:
                 raise SessionError("unsupported", f"not a ReGlyph project: edit record {n} is malformed "
                                                   f"({type(e).__name__})") from e

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
 import type { Changes, FontMatchResult, OcrLine, RasterPreviewResult, RenderFitResult, Selection } from "../rpc/protocol.gen";
@@ -9,6 +9,8 @@ import { previewUrl } from "../canvas/tiles";
 import { t } from "../i18n";
 import { useInView, userRectToCss } from "./geometry";
 import { FallbackFontSelect } from "./FallbackFontSelect";
+import { TextObject } from "./TextObject";
+import { clampPercent, MAX_PERCENT, MIN_PERCENT, lengthRatio, objectOnScreen, scaledPercent, textStyle, type Move } from "./textStyle";
 import { describeRasterReason, rasterFailure, type Reason } from "./rasterErrors";
 
 interface Props {
@@ -80,11 +82,23 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   }, [info.doc_id, page, line]);
   // the user's own font for the new characters; for this line only (null: automatic)
   const [font, setFont] = useState<string | null>(null);
+  // the line as an object: moved and resized with the pixels it has
+  const [widthPct, setWidthPct] = useState("100");
+  const [heightPct, setHeightPct] = useState("100");
+  const [move, setMove] = useState<Move>({ x: 0, y: 0 });
+  const style = useMemo(() => textStyle(widthPct, heightPct, null, move), [widthPct, heightPct, move]);
+  const sizeAtDrag = useRef({ width: "100", height: "100" });
+  const onScale = (factor: number, start: boolean) => {
+    if (start) sizeAtDrag.current = { width: widthPct, height: heightPct };
+    setWidthPct(scaledPercent(sizeAtDrag.current.width, factor));
+    setHeightPct(scaledPercent(sizeAtDrag.current.height, factor));
+  };
+  const changed = text !== line.text || style !== null;
   const composing = useRef(false);
   const fontNames = typeof fonts === "object" ? fonts.candidates.slice(0, 3).map((c) => c.postscript_name) : [];
   useEffect(() => {
-    if (composing.current || text === line.text || typeof fonts !== "object" || !fonts.candidates.length) {
-      if (text === line.text) setEdit(null);
+    if (composing.current || !changed || typeof fonts !== "object" || !fonts.candidates.length) {
+      if (!changed) setEdit(null);
       return;
     }
     // A quick draft first, then (if the text stays the same) the full-quality
@@ -94,7 +108,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
     let full: ReturnType<typeof setTimeout> | undefined;
     const preview = (draft: boolean) =>
       call("raster.preview", { doc_id: info.doc_id, page, line, text, layout, allow_overflow: allowOverflow,
-                               ignore_stamp: ignoreStamp, fonts: fontNames, font: font ?? "", draft }, { signal: abort.signal });
+                               ignore_stamp: ignoreStamp, fonts: fontNames, font: font ?? "", style, draft }, { signal: abort.signal });
     const failed = (e: unknown) => {
       const f = rasterFailure(e);
       if (!f) return;  // cancelled
@@ -116,14 +130,14 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
         .catch(failed);
     }, 250);
     return () => { clearTimeout(timer); clearTimeout(full); abort.abort(); };
-  }, [text, layout, allowOverflow, ignoreStamp, fonts, font]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [text, layout, allowOverflow, ignoreStamp, fonts, font, style]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function apply(acknowledge = false) {
     setBusy(true);
     try {
       const r = await call("raster.commit", { doc_id: info.doc_id, page, line, text, layout,
                                               allow_overflow: allowOverflow, ignore_stamp: ignoreStamp,
-                                              fonts: fontNames, font: font ?? "",
+                                              fonts: fontNames, font: font ?? "", style,
                                               acknowledge_signature: acknowledge });
       if (r.status === "ok") onCommitted?.(r.changes, r.detail);
       else setEdit({ status: r.status as RasterPreviewResult["status"], detail: r.detail, overflow_px: r.overflow_px,
@@ -149,12 +163,15 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
     else if (e.key === "Escape") { e.preventDefault(); onClose(); }
   };
   const editOk = typeof edit === "object" && edit !== null && edit.status === "ok";
-  const canApply = !busy && !refusal && text !== line.text && (editOk ||
+  const canApply = !busy && !refusal && changed && text !== "" && (editOk ||
     (typeof edit === "object" && edit !== null && edit.status === "overflow" && allowOverflow));
   const editBox = typeof edit === "object" && edit?.file && edit.rect ? userRectToCss(info, page, edit.rect, zoom) : null;
 
   const box = userRectToCss(info, page, quadRect(line.quad), zoom);
-  const pop = useInView(box);
+  const grown = layout === "align_left" ? lengthRatio(line.text, text) : 1;  // the frame follows the new text
+  const shown = objectOnScreen("align_left", "right", { ...box, width: box.width * grown }, widthPct, heightPct, null, move, zoom);
+  const low = Math.max(shown.top + shown.height, style && editBox ? editBox.top + editBox.height : 0);
+  const pop = useInView({ ...box, top: shown.top, height: low - shown.top });
   const flagged = line.chars.filter((c) => c.flags.length);
   const cross = line.chars.filter((c) => c.flags.includes("cross_script"));
   const copy = async () => {
@@ -169,7 +186,9 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
       {!editBox && fitBox && showFit && typeof fit === "object" && fit && (
         <img className="edit-preview" src={previewUrl(fit.file)} alt="" draggable={false} style={fitBox} />
       )}
-      <div className="ocr-line" style={box} />
+      {style !== null && <div className="ocr-line" style={box} />}
+      <TextObject shown={shown} layout="align_left" end="right" zoom={zoom} move={move} onMove={setMove} onScale={onScale}
+        disabled={refusal !== null || !onCommitted} />
       {flagged.map((c, i) => (
         <div key={i} className={`ocr-flag ${c.flags.includes("cross_script") ? "cross" : ""}`}
           style={userRectToCss(info, page, quadRect(c.quad), zoom)} title={c.alternatives.join(" ")} />
@@ -256,6 +275,18 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             {editOk && typeof edit === "object" && edit && edit.banked > 0 &&
               <span className="muted">{t("rasterBanked", { n: edit.banked })}</span>}
           </div>
+          {!refusal && (
+            <div className="row small sizes">
+              <label>{t("textWidth")}{" "}
+                <input type="number" min={MIN_PERCENT} max={MAX_PERCENT} step={5} value={widthPct}
+                  onChange={(e) => setWidthPct(e.target.value)} onBlur={() => setWidthPct(clampPercent(widthPct))} />%</label>
+              <label>{t("textHeight")}{" "}
+                <input type="number" min={MIN_PERCENT} max={MAX_PERCENT} step={5} value={heightPct}
+                  onChange={(e) => setHeightPct(e.target.value)} onBlur={() => setHeightPct(clampPercent(heightPct))} />%</label>
+              {(move.x !== 0 || move.y !== 0) && (
+                <button onClick={() => setMove({ x: 0, y: 0 })}>{t("moveBack")}</button>)}
+            </div>
+          )}
           {refusal && <div className="row small status overflow" role="status">{t(refusal.key, refusal.vars)}</div>}
           <FallbackFontSelect text={text} preferredFont={font} onChange={setFont} disabled={busy || refusal !== null}
             label={t("rasterFont")} />

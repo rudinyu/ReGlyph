@@ -75,6 +75,7 @@ class RasterOutcome:
     overflow_px: float = 0.0
     bbox: tuple[int, int, int, int] | None = None  # changed area, image pixels
     banked: int = 0  # characters copied from the image
+    anchor: tuple[float, float] | None = None  # of a moved line: what it was resized from, in the original
 
 
 def params_to_dict(p: RenderParams) -> dict:
@@ -1108,8 +1109,11 @@ def _split_by_widths(runs: list[list[int]], w: list[float], colsum: np.ndarray, 
         total, cuts, lo = pre[c1] - pre[c0], [], a
         for c in range(c0 + 1, c1):
             want = a + (b - a) * (pre[c] - pre[c0]) / total
-            # searched within the two characters it parts, however long the run
-            win = max(1, int(0.4 * (b - a) / total * min(w[c - 1], w[c]) + 0.5))
+            # searched within the two characters it parts, however long the run;
+            # digits alone stand at a fixed pitch, so their cuts hardly move (a
+            # hollow 0 is as thin in the middle as between two digits)
+            loose = 0.4 if any(v != 1.0 for v in w[c0:c1]) else 0.15
+            win = max(1, int(loose * (b - a) / total * min(w[c - 1], w[c]) + 0.5))
             l, h = max(lo + 2, int(want) - win), min(b - 2, int(want) + win + 1)
             if h <= l:
                 return None
@@ -2089,8 +2093,27 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
     return o, (255 - pix if pix is not None else None)
 
 
+def _ink_start(ink: np.ndarray, boxes, text: str, i: int, band: tuple[int, int], line_h: float) -> float | None:
+    """The column where the ink of character ``i`` begins, when blank columns
+    part it from what is before it."""
+    if i >= len(text) or text[i].isspace():
+        return None
+    clean = cv2.bitwise_and(ink, cv2.bitwise_not(cv2.dilate(inpaint.rules(ink, line_h), np.ones((3, 3), np.uint8))))
+    on = (clean[band[0]:band[1]] > 0).any(axis=0)
+    b = boxes[i]
+    x = int(np.clip((b[0] + b[2]) / 2, 0, len(on) - 1))
+    near = [c for c in range(max(0, x - int(0.4 * line_h)), min(len(on), x + int(0.4 * line_h) + 1)) if on[c]]
+    if not near:
+        return None
+    x = min(near, key=lambda c: abs(c - x))
+    while x > 0 and on[x - 1]:
+        x -= 1
+    # further off than a character: it runs into the ones before it
+    return float(x) if abs(x - b[0]) <= 0.5 * line_h else None
+
+
 def _clear_of_kept(keep: np.ndarray, boxes, redraw_old: set[int], new_text: str, new, p: RenderParams, x: float,
-                   redraw_new: set[int], line_h: float) -> float:
+                   redraw_new: set[int], line_h: float, starts_at: float | None = None) -> float:
     """How far to move redrawn text, its pen starting at ``x``, so that it does
     not lie on the kept character before it (or, where the start of the line is
     redrawn, the one after it)."""
@@ -2108,15 +2131,22 @@ def _clear_of_kept(keep: np.ndarray, boxes, redraw_old: set[int], new_text: str,
         return left + on[0], left + on[-1] + 1
 
     first, last = min(redraw_new), max(redraw_new)
+    if starts_at is not None and (at := ink(first)):
+        # the start stays: where the old text's ink began (lining up the middles
+        # of a long number and a short one would carry the short one off)
+        x += starts_at - at[0]
+        moved = starts_at - at[0]
+    else:
+        moved = 0.0
     if first > 0:
         b = boxes[min(redraw_old)]
         before, at = cols[cols < (b[0] + b[2]) / 2], ink(first)
-        return max(0.0, float(before.max()) + 1 + gap - at[0]) if len(before) and at else 0.0
+        return moved + (max(0.0, float(before.max()) + 1 + gap - at[0]) if len(before) and at else 0.0)
     if last < len(new_text) - 1:
         b = boxes[max(redraw_old)]
         after, at = cols[cols > (b[0] + b[2]) / 2], ink(last)
-        return min(0.0, float(after.min()) - gap - at[1]) if len(after) and at else 0.0
-    return 0.0
+        return moved + (min(0.0, float(after.min()) - gap - at[1]) if len(after) and at else 0.0)
+    return moved
 
 
 def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams,
@@ -2285,7 +2315,8 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
             # the shift lines up the middles of the old and the fitted text: a
             # fit wider than the print would start on the character before it
             push = _clear_of_kept(keep, boxes_, redraw_old, new_text, new, q2, pl.origin[0] + shift, redraw_new,
-                                  line_h)
+                                  line_h, _ink_start(ink, boxes_, old_text, min(redraw_old, default=0), band, line_h)
+                                  if mode == "align_left" else None)
             over = pl.origin[0] + shift + push + pl.width - rx - max(0.0, free_right)
             if push > 0.5 and over > 0.5 and not allow_overflow:
                 return RasterOutcome("overflow", f"the new text needs {over:.0f} px more than the free space",

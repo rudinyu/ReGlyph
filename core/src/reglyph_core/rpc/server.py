@@ -978,6 +978,13 @@ class Server:
             return P.RasterCheck(editable=False, reason=reason)
         return P.RasterCheck(editable=True)
 
+    @staticmethod
+    def _with_transform(s, p: P.RasterEditParams, base: dict) -> dict:
+        if p.style is None:
+            return base
+        t = s.raster_transform(p.page, p.style.model_dump(), base.get("xref", 0))
+        return dict(base, transform=t) if t else base
+
     def rpc_raster_preview(self, p: P.RasterPreviewParams, ctx: RequestContext):
         d, (s, base, _ranked, _bbox, _scale) = self._raster_args(p, ctx)
         ctx.check()
@@ -985,6 +992,7 @@ class Server:
             base = self._with_donors(d, s, p.page, p.line, p.text, base, ctx)
         if p.ignore_stamp:
             base = dict(base, ignore_stamp=True)
+        base = self._with_transform(s, p, base)
         try:
             r = s.raster_preview(p.page, base, p.line.text, p.text, p.layout, p.allow_overflow, self.preview_dir,
                                  cancelled=ctx.cancelled, draft=p.draft)
@@ -1005,7 +1013,9 @@ class Server:
             base = self._with_donors(d, s, p.page, p.line, p.text, base, ctx)
         if p.ignore_stamp:
             base = dict(base, ignore_stamp=True)
-        res, rep = s.raster_commit(p.page, base, p.line.text, p.text, p.layout, p.allow_overflow)
+        base = self._with_transform(s, p, base)
+        res, rep = s.raster_commit(p.page, base, p.line.text, p.text, p.layout, p.allow_overflow,
+                                   p.style.model_dump() if p.style else None)
         return P.RasterCommitResult(status=res["status"], detail=res.get("detail", ""),
                                     edit_id=res.get("edit_id"), overflow_px=res.get("overflow_px", 0.0),
                                     changes=self._changes(d, s, rep.page_revs))

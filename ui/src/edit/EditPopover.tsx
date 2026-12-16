@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
 import type { Changes, Cover, PreviewResult, Selection, TextStyle } from "../rpc/protocol.gen";
@@ -7,7 +7,8 @@ type LayoutName = Selection["default_layout"];
 import { previewUrl } from "../canvas/tiles";
 import { t } from "../i18n";
 import { useInView, userRectToCss } from "./geometry";
-import { boxFromDrag, boxOnScreen, clampPercent, handles, isVertical, MAX_PERCENT, MIN_PERCENT, runsTo, textStyle, type Move, type Side } from "./textStyle";
+import { clampPercent, isVertical, MAX_PERCENT, MIN_PERCENT, objectOnScreen, runsTo, scaledPercent, textStyle, type Move } from "./textStyle";
+import { TextObject } from "./TextObject";
 import { FallbackFontSelect } from "./FallbackFontSelect";
 import { setPreferredFallbackFont, usePreferredFallbackFont } from "./fallbackFontPreference";
 import { CoverPreviewImage, CoverRows } from "./CoverRows";
@@ -40,8 +41,7 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onCommi
   const [coverPreview, setCoverPreview] = useState<Parameters<typeof CoverRows>[0]["preview"]>(null);
   const preferredFont = usePreferredFallbackFont();
   const composing = useRef(false);
-  const moveFrom = useRef<{ x: number; y: number; move: Move; dragged: boolean } | null>(null);
-  const dragFrom = useRef<{ x: number; y: number; length: number } | null>(null);
+  const sizeAtDrag = useRef({ width: "100", height: "100" });
   const input = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const [widthPct, setWidthPct] = useState("100");
   const [heightPct, setHeightPct] = useState("100");
@@ -53,6 +53,11 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onCommi
   const [move, setMove] = useState<Move>({ x: 0, y: 0 }); // dragged away from its place, pt on the screen
   const style = useMemo<TextStyle | null>(() => textStyle(widthPct, heightPct, boxWidth, move),
                                           [widthPct, heightPct, boxWidth, move]);
+  const onScale = (factor: number, start: boolean) => {
+    if (start) sizeAtDrag.current = { width: widthPct, height: heightPct };
+    setWidthPct(scaledPercent(sizeAtDrag.current.width, factor));
+    setHeightPct(scaledPercent(sizeAtDrag.current.height, factor));
+  };
   const changed = text !== selection.text || style !== null;
 
   useEffect(() => { input.current?.focus({ preventScroll: true }); input.current?.select(); }, []);
@@ -103,9 +108,7 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onCommi
 
   const box = userRectToCss(info, selection.page, selection.rect, zoom);
   const prev = check?.file && check.rect ? userRectToCss(info, selection.page, check.rect, zoom) : null;
-  const shownLength = boxWidth === null ? (column ? box.height : box.width) : boxWidth * zoom;
-  const placed = boxOnScreen(layout, end, box, shownLength);
-  const shown = { ...placed, left: placed.left + move.x * zoom, top: placed.top + move.y * zoom };
+  const shown = objectOnScreen(layout, end, box, widthPct, heightPct, boxWidth === null ? null : boxWidth * zoom, move, zoom);
   // the box with its handle, taller text and further lines stay in sight: the popover goes around them
   const around = [shown, ...(prev && style ? [prev] : [])];
   const top = Math.min(...around.map((r) => r.top));
@@ -118,45 +121,6 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onCommi
                    (check.status === "overflow" && allowOverflow));
 
 
-  // Dragging a side of the box sets its width (and turns wrapping on).
-  const drag = (side: Side) => ({
-    onPointerDown: (e: PointerEvent<HTMLDivElement>) => {
-      e.preventDefault(); e.stopPropagation();
-      e.currentTarget.setPointerCapture(e.pointerId);
-      dragFrom.current = { x: e.clientX, y: e.clientY, length: shownLength };
-    },
-    onPointerMove: (e: PointerEvent<HTMLDivElement>) => {
-      const from = dragFrom.current;
-      if (from) setBoxWidth(boxFromDrag(from.length, e.clientX - from.x, e.clientY - from.y, side, layout, zoom));
-    },
-    onPointerUp: () => { if (dragFrom.current) swallowClick(); dragFrom.current = null; },
-    onPointerCancel: () => { dragFrom.current = null; },
-    onClick: (e: { stopPropagation: () => void }) => e.stopPropagation(),
-  });
-  // Dragging the box itself moves the text. A click without a drag goes to the
-  // page: it selects the word, or the line at the third.
-  const endMove = () => {
-    if (moveFrom.current?.dragged) swallowClick();
-    moveFrom.current = null;
-  };
-  const moveBox = {
-    onPointerDown: (e: PointerEvent<HTMLDivElement>) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      e.currentTarget.setPointerCapture(e.pointerId);
-      moveFrom.current = { x: e.clientX, y: e.clientY, move, dragged: false };
-    },
-    onPointerMove: (e: PointerEvent<HTMLDivElement>) => {
-      const from = moveFrom.current;
-      if (!from) return;
-      const dx = e.clientX - from.x, dy = e.clientY - from.y;
-      if (!from.dragged && Math.hypot(dx, dy) < 4) return;
-      from.dragged = true;
-      setMove({ x: from.move.x + dx / zoom, y: from.move.y + dy / zoom });
-    },
-    onPointerUp: endMove,
-    onPointerCancel: () => { moveFrom.current = null; },
-  };
   const field = {
     value: text, "aria-label": t("editTitle"), spellCheck: false, onKeyDown: onKey,
     onCompositionStart: () => { composing.current = true; },
@@ -169,10 +133,8 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onCommi
           style={{ left: prev.left, top: prev.top, width: prev.width, height: prev.height }} />
       )}
       <CoverPreviewImage info={info} page={selection.page} preview={coverPreview} zoom={zoom} />
-      <div className="edit-highlight movable" style={shown} title={t("dragMove")} {...moveBox}>
-        {handles(layout, end).map((side) =>
-          <div key={side} className={`edit-handle ${side}`} title={t("dragBox")} {...drag(side)} />)}
-      </div>
+      <TextObject shown={shown} layout={layout} end={end} zoom={zoom} move={move} onMove={setMove} onScale={onScale}
+        onBox={setBoxWidth} />
       <div className="edit-popover" ref={pop.ref} style={pop.style}
         onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t("editTitle")}>
         <div className="row">
@@ -251,14 +213,6 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onCommi
       </div>
     </>
   );
-}
-
-/** A drag ends with a click wherever the pointer is; the page would take it for
- *  a click beside the text and close the editor. */
-function swallowClick() {
-  const stop = (e: Event) => e.stopPropagation();
-  window.addEventListener("click", stop, { capture: true, once: true });
-  setTimeout(() => window.removeEventListener("click", stop, { capture: true }), 0);
 }
 
 function statusText(c: PreviewResult | null, column: boolean): string {

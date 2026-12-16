@@ -2,6 +2,13 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- A long number can be made short: changing 99009.900990099 to 297029.70 in a PDF wrote 297029.700000000, because the number of decimals was always kept. Decimals that are no format (more than four), or a final zero that was typed, are now taken as typed. 98765.4 in place of 12,345.67 still becomes 98,765.40.
+- Text in images is an object too: drag it to move it, drag its corner or type a percentage to resize it, also while changing it. Its own pixels are moved, and the paper is repaired where it was. A longer text only needs room at its new place. PDF text has the same corner handle.
+- Shorter numbers in images start where the old one did; they drifted towards its middle, onto what was before them. Digits that touch are cut at their fixed spacing, so a copied 0 no longer comes out as half of one.
+- A file saved again under the same name and opened again could show, and be recognised as, its earlier content.
+
 ## 0.1.26
 
 - Closing the window with unsaved edits, and confirming, left the app running without a window: its icon stayed in the Dock and opened nothing until it was forced to quit. It quits now.

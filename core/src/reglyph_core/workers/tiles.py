@@ -12,7 +12,9 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-_docs: dict[str, object] = {}  # path -> open pymupdf.Document, least recent first
+from . import file_state
+
+_docs: dict[tuple, object] = {}  # file_state -> open pymupdf.Document, least recent first
 
 
 @dataclass(frozen=True)
@@ -40,12 +42,13 @@ MAX_OPEN_DOCS = 4  # per worker; older documents are closed first
 def _doc(path: str):
     import pymupdf
 
-    d = _docs.pop(path, None)
+    key = file_state(path)
+    d = _docs.pop(key, None)
     if d is None:
         d = pymupdf.open(path)
         while len(_docs) >= MAX_OPEN_DOCS:
             _docs.pop(next(iter(_docs))).close()
-    _docs[path] = d  # re-insert: dict order is the recency order
+    _docs[key] = d  # re-insert: dict order is the recency order
     return d
 
 

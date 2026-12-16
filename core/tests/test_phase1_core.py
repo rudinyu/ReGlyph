@@ -200,8 +200,9 @@ def test_worker_closes_least_recent_documents(tmp_path):
     for p in paths:
         tiles.warm(p)
     tiles.warm(paths[2])  # recently used again
-    assert list(tiles._docs)[-1] == paths[2] and len(tiles._docs) == tiles.MAX_OPEN_DOCS
-    assert paths[0] not in tiles._docs and paths[1] not in tiles._docs
+    kept = [k[0] for k in tiles._docs]
+    assert kept[-1] == paths[2] and len(tiles._docs) == tiles.MAX_OPEN_DOCS
+    assert paths[0] not in kept and paths[1] not in kept
     for d in tiles._docs.values():
         d.close()
     tiles._docs.clear()

@@ -48,6 +48,11 @@ button.link { background: none; border: none; color: inherit; text-decoration: u
 .edit-handle.top { top: -6px; }
 .edit-handle.bottom { top: auto; bottom: -6px; }
 .edit-handle.top::after, .edit-handle.bottom::after { left: calc(50% - 6px); top: 2px; width: 12px; height: 6px; }
+.edit-corner { position: absolute; width: 11px; height: 11px; border: 2px solid #4a7dff; background: #fff; border-radius: 2px; box-sizing: border-box; touch-action: none; z-index: 2; }
+.edit-corner.tr { right: -7px; top: -7px; cursor: nesw-resize; }
+.edit-corner.tl { left: -7px; top: -7px; cursor: nwse-resize; }
+.edit-corner.br { right: -7px; bottom: -7px; cursor: nwse-resize; }
+.edit-corner.bl { left: -7px; bottom: -7px; cursor: nesw-resize; }
 .edit-popover textarea { flex: 1; min-width: 0; padding: 4px 6px; font: inherit; font-size: 14px; resize: vertical; }
 .edit-popover .sizes { flex-wrap: wrap; }
 .edit-popover .sizes input[type=number] { width: 56px; }

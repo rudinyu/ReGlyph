@@ -56,6 +56,43 @@ export function boxOnScreen(layout: LayoutName, end: Side, box: Box, length: num
                          : { ...box, left: box.left + shift, width: length };
 }
 
+/** Where the text is at another size and place: its baseline (the middle of a
+ *  vertical column) stays, and so does the end the placement keeps. ``length``:
+ *  of its text box (px), when it has one. */
+export function objectOnScreen(layout: LayoutName, end: Side, box: Box, widthPct: string, heightPct: string,
+                               length: number | null, move: Move, zoom: number): Box {
+  const w = Number(clampPercent(widthPct)) / 100, h = Number(clampPercent(heightPct)) / 100;
+  const column = isVertical(end);
+  const b = boxOnScreen(layout, end, box, length ?? (column ? box.height * h : box.width * w));
+  const across = column ? { left: b.left + (box.width * (1 - w)) / 2, width: box.width * w }
+                        : { top: b.top + box.height * 0.8 * (1 - h), height: box.height * h };
+  const r = { ...b, ...across };
+  return { ...r, left: r.left + move.x * zoom, top: r.top + move.y * zoom };
+}
+
+const cells = (s: string) => [...s].reduce((n, c) => n + (c.codePointAt(0)! >= 0x2e80 ? 2 : /[.,:;'|!]/.test(c) ? 0.6 : 1), 0);
+
+/** About how long ``text`` is, against the ``old`` one, in the same type. */
+export const lengthRatio = (old: string, text: string) => (cells(old) && cells(text) ? cells(text) / cells(old) : 1);
+
+/** The corner to resize by: at the end that moves. */
+export function corner(layout: LayoutName, end: Side): "tl" | "tr" | "bl" | "br" {
+  const moves = handles(layout, end).at(-1);
+  return moves === "left" ? "tl" : moves === "top" ? "tr" : moves === "bottom" ? "br" : "tr";
+}
+
+/** Factor to resize by after dragging the corner by (dx, dy) px, from a text
+ *  ``length`` px long. Both directions change alike. */
+export function scaleFromDrag(length: number, dx: number, dy: number, layout: LayoutName, end: Side): number {
+  const side = handles(layout, end).at(-1)!;
+  const out = { right: dx, left: -dx, bottom: dy, top: -dy }[side] * (layout === "align_center" ? 2 : 1);
+  return Math.max(0.05, (length + out) / Math.max(1, length));
+}
+
+/** A percentage resized by ``factor``, as the field shows it. */
+export const scaledPercent = (pct: string, factor: number) =>
+  clampPercent(String(Math.round(Number(clampPercent(pct)) * factor)));
+
 /** Box length (pt) after dragging one of its sides by (dx, dy) px. A centred
  *  box grows on both sides. */
 export function boxFromDrag(startPx: number, dx: number, dy: number, side: Side, layout: LayoutName, zoom: number) {

@@ -47,6 +47,7 @@
  "statusOverflowLength": "{pt} pt longer than the free space in the column.",
  "statusOverflowColumns": "Reaches {pt} pt into the text beside it.",
  "dragBox": "Drag to resize the text box",
+ "dragScale": "Drag the corner to resize the text",
  "dragMove": "Drag to move the text",
  "pushesText": "Not enough room: the text after it moves on by {pt} pt.",
  "movedText": "The text has been moved.",

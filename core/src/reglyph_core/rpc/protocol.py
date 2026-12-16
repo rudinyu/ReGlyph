@@ -634,6 +634,7 @@ class RasterEditParams(Model):
                                                   "(the check is a guess): edit anyway")
     font: str = Field("", description="installed PostScript name the user chose for the new glyphs; "
                                       "empty = automatic")
+    style: TextStyle | None = Field(None, description="move or resize the line (box_width_pt and push: PDF text only)")
 
 
 class RasterCheckParams(Model):

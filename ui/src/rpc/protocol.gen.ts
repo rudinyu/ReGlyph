@@ -489,6 +489,8 @@ export interface RasterCommitParams {
   ignore_stamp?: boolean;
   /** installed PostScript name the user chose for the new glyphs; empty = automatic */
   font?: string;
+  /** move or resize the line (box_width_pt and push: PDF text only) */
+  style?: TextStyleInput | null;
   acknowledge_signature?: boolean;
 }
 
@@ -515,6 +517,8 @@ export interface RasterPreviewParams {
   ignore_stamp?: boolean;
   /** installed PostScript name the user chose for the new glyphs; empty = automatic */
   font?: string;
+  /** move or resize the line (box_width_pt and push: PDF text only) */
+  style?: TextStyleInput | null;
   /** quicker, slightly rougher background repair while typing (commits are always full quality) */
   draft?: boolean;
 }
