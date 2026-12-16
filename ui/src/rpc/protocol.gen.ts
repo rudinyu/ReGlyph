@@ -170,7 +170,7 @@ export interface EditInfo {
   enabled: boolean;
   kind: "text" | "number" | "image" | "shape" | "line" | "annotation";
   status: string;
-  engine: "pdf_text" | "raster" | "send_behind";
+  engine: "pdf_text" | "raster" | "outline" | "send_behind";
   /** send_behind of a shape or line: its colour, RGB 0..1 */
   colour: number[] | null;
   style: TextStyleOutput | null;
@@ -502,7 +502,7 @@ export interface RankedFont {
 }
 
 export interface RasterCheck {
-  /** the image the line is in can be edited (a scan, an image document, or a picture of a native page that can be edited in place) */
+  /** the line can be edited: the image it is in (a scan, an image document, or a picture of a native page), or the shapes it is drawn with */
   editable: boolean;
   /** why not, as the core words it (raster.preview fails with the same reason) */
   reason: string;

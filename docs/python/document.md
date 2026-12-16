@@ -1820,3 +1820,15 @@ def _write_picture(doc: pymupdf.Document, im: PageImage) -> None
 把修改後的圖片存回它自己的影像物件：改到的像素轉成圖片的色彩空間與位元數，其他樣本完全照舊；什麼都沒改（編輯關閉）時放回原物件。透明圖片：結果若是圖片本身顏色的某個不透明度（舊字抹成底下的內容、新筆畫是 logo 的顏色），只改軟遮罩，圖片在那裡仍透明，縮小顯示時（MuPDF 分開縮放顏色與遮罩）也不會出現抹掉的字的輪廓；其他改到的像素變成不透明。JPEG 也無損寫回，讓另存後的檢查看到沒改的像素完全相同。
 
 呼叫：`_put_stored`、`_to_native`、`_rewrite`、`_pack`
+
+## core/src/reglyph_core/document/pdf/outline_text.py
+
+編輯「用圖形畫的文字」（轉成外框、沒有字型與字元的文字）。找出一行的圖形、與 OCR 讀出的字配對，再改寫路徑。
+
+- `read_paints`：頁面內容串流畫出的每個路徑。
+- `find_line`：一行的圖形，每個字一組；無法配對時丟出 `OutlineError`。
+- `fit_face`：外框尺寸最接近的字型，以及字級、字寬、基線與字距。
+- `edit_line`：改成新文字所需的修改；空間不足時回報 `overflow`。
+- `write`：套用修改，得到新的內容串流。
+
+原始碼：[core/src/reglyph_core/document/pdf/outline_text.py](../../core/src/reglyph_core/document/pdf/outline_text.py)

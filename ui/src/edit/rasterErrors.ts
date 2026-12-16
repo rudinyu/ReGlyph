@@ -12,6 +12,7 @@ export interface Reason {
 // The core's own wording (core/src/reglyph_core/rpc/server.py and document/raster.py).
 const NO_IMAGE_TEXT = "this page has no image text to edit";
 const NO_CHARS = "the line has no recognised characters";
+const SHAPES_REFUSED = "this text is drawn as shapes that cannot be edited: ";
 const PICTURE_REFUSED = "this picture cannot be edited in place: ";
 
 const PICTURE_RULES: [RegExp, Key, ((m: RegExpMatchArray) => Record<string, string>)?][] = [
@@ -29,6 +30,11 @@ const PICTURE_RULES: [RegExp, Key, ((m: RegExpMatchArray) => Record<string, stri
 export function describeRasterReason(message: string): Reason {
   if (message === NO_IMAGE_TEXT) return { key: "rasterNoImage" };
   if (message === NO_CHARS) return { key: "rasterNoChars" };
+  if (message.startsWith(SHAPES_REFUSED)) {
+    const why = message.slice(SHAPES_REFUSED.length);
+    return why.startsWith("the characters of this line cannot be told apart")
+      ? { key: "shapesNotApart" } : { key: "shapesOther", vars: { reason: why } };
+  }
   if (message.startsWith(PICTURE_REFUSED)) {
     const why = message.slice(PICTURE_REFUSED.length);
     for (const [re, key, vars] of PICTURE_RULES) {

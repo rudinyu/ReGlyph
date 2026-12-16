@@ -1820,3 +1820,15 @@ def _write_picture(doc: pymupdf.Document, im: PageImage) -> None
 Store an edited picture in its own image object: the changed pixels converted to its colour space and bits per component, every other sample exactly as it was; with nothing changed (edits turned off), the original objects. Transparent pictures: where the result is the picture's own colour at some opacity (text erased to what lies under it, new strokes in the logo's colour) only the soft mask changes, so the picture stays transparent there and a scaled-down rendering (MuPDF scales colour and mask apart) shows no outline of what was erased; other changed pixels become opaque. JPEGs are written back losslessly too, so the check after Save As finds untouched pixels unchanged.
 
 Calls: `_put_stored`, `_to_native`, `_rewrite`, `_pack`
+
+## core/src/reglyph_core/document/pdf/outline_text.py
+
+Edits text drawn as shapes (converted to outlines: no font, no characters). Finds the shapes of a line, pairs them with the characters OCR read, and rewrites the paths.
+
+- `read_paints`: every path the page's content streams paint.
+- `find_line`: the shapes of a line, grouped by character; raises `OutlineError` when they cannot be paired.
+- `fit_face`: the font whose outlines measure most like the line, with size, width, baseline and spacing.
+- `edit_line`: the changes that write a new text; `overflow` when there is no room.
+- `write`: applies them and returns the new content streams.
+
+Source: [core/src/reglyph_core/document/pdf/outline_text.py](../../../core/src/reglyph_core/document/pdf/outline_text.py)
