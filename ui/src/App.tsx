@@ -436,7 +436,9 @@ export function App() {
       ev.preventDefault();
       if (await ask(t("unsavedClose"), { title: t("unsavedTitle"), kind: "warning" })) {
         await discardRecovery();
-        await win.destroy();
+        // not win.destroy(): the shell would still count the edits as unsaved, refuse to
+        // quit and ask a window that is gone, leaving an app without one
+        await exitApp();
       }
     });
     return () => { void sub.then((u) => u()); };

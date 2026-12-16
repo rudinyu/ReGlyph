@@ -93,9 +93,19 @@ fn set_unsaved(state: tauri::State<'_, Unsaved>, unsaved: bool) {
     state.0.store(unsaved, Ordering::SeqCst);
 }
 
+/// Whether to ask before quitting. Only a window can ask: without one the app
+/// would stay behind as a Dock icon that opens nothing.
+fn must_ask(unsaved: bool, windows: usize) -> bool {
+    unsaved && windows > 0
+}
+
+fn asks_first(app: &AppHandle) -> bool {
+    must_ask(app.state::<Unsaved>().0.load(Ordering::SeqCst), app.webview_windows().len())
+}
+
 /// Quit, unless there are unsaved edits: then the UI asks first.
 fn request_quit(app: &AppHandle) {
-    if app.state::<Unsaved>().0.load(Ordering::SeqCst) {
+    if asks_first(app) {
         let _ = app.emit("app://quit-requested", ());
     } else {
         app.exit(0);
@@ -316,9 +326,7 @@ fn main() {
         .expect("error while building ReGlyph")
         .run(|app, event| match event {
             // Cmd+Q, the app menu, AppleScript `quit`: keep unsaved edits unless the UI confirms.
-            tauri::RunEvent::ExitRequested { api, code: None, .. }
-                if app.state::<Unsaved>().0.load(Ordering::SeqCst) =>
-            {
+            tauri::RunEvent::ExitRequested { api, code: None, .. } if asks_first(app) => {
                 api.prevent_exit();
                 let _ = app.emit("app://quit-requested", ());
             }
@@ -344,6 +352,13 @@ mod tests {
 
     fn uri(s: &str) -> Uri {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn asks_about_unsaved_edits_only_while_a_window_can() {
+        assert!(must_ask(true, 1));
+        assert!(!must_ask(false, 1));
+        assert!(!must_ask(true, 0)); // the last window is gone: quit, do not linger without one
     }
 
     #[test]

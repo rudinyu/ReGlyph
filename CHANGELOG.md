@@ -2,8 +2,9 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.26
 
+- Closing the window with unsaved edits, and confirming, left the app running without a window: its icon stayed in the Dock and opened nothing until it was forced to quit. It quits now.
 - PDF text can be made wider, narrower, taller or lower (20 to 500 %), and set in a text box: drag the side of the selection or tick Wrap, and the text breaks into lines of that width, with the line distance of the text around it. Shift+Enter starts a new line. Chinese punctuation does not start a line and numbers are not cut. Text outside the selection does not move, and an edit that would run into the lines above or below is refused unless overlapping is allowed. A project with such edits needs this version or later.
 - Vertical text in a PDF can be selected and edited: real vertical fonts, which could not even be clicked, and text turned by 90 degrees, whose free space was measured the wrong way. Longer text grows down the column; in a text box it goes on in the next column to the left. Characters the PDF's font lacks are added in a vertical font, with upright punctuation forms. Width and height are the ones seen on the screen. Pages that place each vertical character on its own are still edited one character at a time.
 - Longer text in a PDF makes its own room: when it does not fit, the text that follows closely on the same line or column moves on, by exactly as much as was added. The next column of a table stays where it is, and the edit is refused when there is no room even so. The selected text can also be dragged to another place on the page.
