@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import time
+import unicodedata
 import uuid
 import zipfile
 from contextlib import contextmanager
@@ -29,13 +30,39 @@ from pathlib import Path
 import pymupdf
 
 from .. import __version__
-from ..document.pdf.editor import Anchor, EditOutcome, EditStatus, Frame, Layout, PdfEditor, TextStyle
+from ..document.pdf.editor import (
+    OVERFLOW_TOLERANCE_PT,
+    Anchor,
+    EditOutcome,
+    EditStatus,
+    Frame,
+    Layout,
+    PdfEditor,
+    TextStyle,
+)
 from ..text.numbers import find_number, parse_format, reformat
 from .xmp import add_edit_record
+
+AMOUNT_SIGNS = "@＠#＃+＋-－−–±~～≈=＝*＊×<>＜＞≤≥△▲▽▼([{（［｛【「"  # and every currency sign
+AMOUNT_CODE = re.compile(r"[A-Z]{1,3}|新?[臺台]幣|人民[幣币]|[港美日歐欧]元?[幣币]?")
+
+
+def is_amount_sign(before: str, after: str) -> bool:
+    """Whether all there is beside a number is a sign of the kind amounts carry:
+    "@", "¥", "NT$", "CN¥", "USD", "≈ $", a bracket, 元 or % after it. A bullet, a
+    colon or words are not: what follows those starts where it starts."""
+    def signs(s: str) -> str:
+        return "".join(c for c in s if not (c.isspace() or c in AMOUNT_SIGNS or unicodedata.category(c) == "Sc"))
+
+    code = signs(before)
+    tail = "".join(c for c in after if not (c.isspace() or c in ")]}）］｝】」%％‰*＊-－元圓圆円整正"))
+    return not tail and (not code or AMOUNT_CODE.fullmatch(code) is not None) and len(before.split()) <= 3
+
 
 PROJECT_FORMAT = 1
 PROJECT_FORMAT_STYLED = 2  # has PDF text at another size or in a text box
 PROJECT_FORMAT_MOVED = 3  # has image text that was moved or resized (0.1.26 reads 2, but knows no such edit)
+PROJECT_FORMAT_RUNS = 4  # has an edit of text over several operators
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 # A project holds a small manifest and one line per edit. Reading is capped, whatever the
 # archive declares: a few kilobytes of deflate can inflate to gigabytes.
@@ -109,10 +136,11 @@ class EditRecord:
     # old_text and new_text both hold the text it hid
     target: dict | None = None
     style: dict | None = None  # PDF text drawn at another size or in a text box (editor.TextStyle)
+    end_op: int | None = None  # the last operator of PDF text that several draw (editor.Anchor)
 
     @property
     def anchor(self) -> Anchor:
-        return Anchor(self.page, self.op, self.start, self.end, self.old_text)
+        return Anchor(self.page, self.op, self.start, self.end, self.old_text, self.end_op)
 
 
 @dataclass
@@ -131,6 +159,11 @@ class Selection:
     reason: str = ""
     default_layout: str = Layout.ALIGN_LEFT.value
     direction: tuple[float, float] = (1.0, 0.0)  # user space: the way the text runs (down for vertical text)
+    end_op: int | None = None  # the last operator, when several draw the text (editor.Anchor)
+
+    @property
+    def anchor(self) -> Anchor:
+        return Anchor(self.page, self.op, self.start, self.end, self.text, self.end_op)
 
 
 @dataclass
@@ -144,8 +177,9 @@ class _Cmd:
 @dataclass
 class Match:
     selection: Selection
-    context: str  # the operator's text, for showing the hit in a list
+    context: str  # the text around it, for showing the hit in a list
     replacement: str | None = None  # a regex search's replacement template, expanded for this match
+    context_start: int = 0  # where in ``context`` the hit is
 
 
 @dataclass
@@ -441,6 +475,14 @@ class EditSession:
         t = Transform(w, h, s.dx_pt * m.a + s.dy_pt * m.c, s.dx_pt * m.b + s.dy_pt * m.d)
         return None if t.plain else asdict(t)
 
+    @staticmethod
+    def _may_grow_left(rec_raster: dict, old_text: str, layout: str) -> bool:
+        """An amount in an image that has no room on its right (it ends at the
+        edge) may keep its right end and take the room on its left instead.
+        Words may not: they would no longer start where the lines around them do."""
+        return (layout == Layout.ALIGN_LEFT.value and not rec_raster.get("transform")
+                and any(c.isdigit() for c in old_text))
+
     def raster_preview(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str,
                        allow_overflow: bool, out_dir: Path, cancelled=None, draft: bool = False) -> dict:
         import cv2
@@ -454,6 +496,10 @@ class EditSession:
         with self._open(), interrupt.scope(cancelled, draft):
             im = self.page_image(pno, xref=xref)
             o, pix = self._raster_apply(im, rec_raster, old_text, new_text, layout, allow_overflow)
+            if o.status == "overflow" and self._may_grow_left(rec_raster, old_text, layout):
+                left, shown = self._raster_apply(im, rec_raster, old_text, new_text, Layout.ALIGN_RIGHT.value, False)
+                if left.status == "ok":
+                    o, pix, layout = left, shown, Layout.ALIGN_RIGHT.value
             res = {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1),
                    "banked": o.banked}
             if pix is None:
@@ -474,11 +520,20 @@ class EditSession:
         rec_raster = _plain(rec_raster)
         with self._open():
             im = self.page_image(pno, xref=rec_raster.get("xref", 0))
-            done = self.raster_cache.get(self._next_key(pno, rec_raster, old_text, new_text, layout))
             overflow = 0.0
-            if done is None or done[1] != "ok":
+            o = None
+            for lay in (layout, Layout.ALIGN_RIGHT.value):
+                if o is not None and not (o.status == "overflow" and self._may_grow_left(rec_raster, old_text, layout)):
+                    break
+                done = self.raster_cache.get(self._next_key(pno, rec_raster, old_text, new_text, lay))
+                if done is not None and done[1] == "ok":
+                    layout, o = lay, None
+                    break
                 # not previewed as it is now: check it first (nothing is kept on failure)
-                o, _ = self._raster_apply(im, rec_raster, old_text, new_text, layout, allow_overflow, dry_run=True)
+                tried, _ = self._raster_apply(im, rec_raster, old_text, new_text, lay, allow_overflow, dry_run=True)
+                if o is None or tried.status == "ok":
+                    o, layout = tried, lay
+            if o is not None:
                 if o.status != "ok":
                     return {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1)}, ApplyReport()
                 overflow = o.overflow_px
@@ -660,13 +715,12 @@ class EditSession:
             self._scan_pages[pno] = hit
         return hit
 
-    def _hidden_reason(self, pno: int, op: int, start: int, end: int) -> str:
-        """Why the glyphs [start, end) of an operator are not edited as text, or
+    def _hidden_reason(self, pno: int, glyphs) -> str:
+        """Why these glyphs of a page are not edited as text, or
         "" when they may be: some of them are invisible (render mode 3) and lie
         over an image. That is the OCR text layer of a searchable scan; editing
         it alone would make search and copy disagree with what the page shows.
         Invisible text over nothing is edited as usual."""
-        glyphs = self.editor.page_model(pno).by_op.get(op, [])[start:end]
         hidden = [g for g in glyphs if not g.painted]
         if not hidden:
             return ""
@@ -679,7 +733,7 @@ class EditSession:
         return HIDDEN_ON_SCAN if self.page_is_scan(pno) else HIDDEN_ON_MIXED
 
     def _refuse_hidden(self, sel: Selection) -> dict | None:
-        why = self._hidden_reason(sel.page, sel.op, sel.start, sel.end) if sel.op >= 0 else ""
+        why = self._hidden_reason(sel.page, self.editor.glyphs_of(sel.anchor)) if sel.op >= 0 else ""
         if not why:
             return None
         return {"status": EditStatus.UNSUPPORTED.value, "detail": why, "text": sel.text, "width_delta_pt": 0.0,
@@ -704,33 +758,42 @@ class EditSession:
                                  True, False, m.problem)
             found = self.editor.glyph_at(pno, xm, ym)
             if found is None:
-                return self._locked_hit(pno, m, xm, ym)
+                locked = self._locked_hit(pno, m, xm, ym)
+                near = None if locked else self._near_glyph(pno, m, xm, ym)
+                if near is None:
+                    return locked
+                found = m, near
             _, gi = found
             g = m.glyphs[gi]
-            text = self.editor.op_text(pno, g.op)
-            start, end, kind = self._expand(text, g.index, mode)
+            run = self.editor.run_of(pno, g.op)
+            text = run.text
+            start, end, kind = self._expand(text, run.starts[g.op] + g.index, mode)
             if start == end:
                 return None
-            glyphs = m.by_op[g.op][start:end]
+            glyphs = run.glyphs[start:end]
+            at = self.editor.anchor_in(pno, run, start, end)
             rect = (min(q.bbox[0] for q in glyphs), min(q.bbox[1] for q in glyphs),
                     max(q.bbox[2] for q in glyphs), max(q.bbox[3] for q in glyphs))
             codec = self.editor.codec_for(pno, m.ops[g.op])
             from ..document.pdf.editor import SUBSET_TAG
             sel_text = text[start:end]
             layout = Layout.ALIGN_LEFT
-            if kind == "number" and sel_text.strip() == text.strip():
+            if kind == "number" and is_amount_sign(text[:start], text[end:]):
+                # an amount on its own, with or without a sign: digits are added on the
+                # left, as in a column of figures, and the sign makes room
                 layout = Layout.ALIGN_DECIMAL if "." in sel_text else Layout.ALIGN_RIGHT
-            hidden = self._hidden_reason(pno, g.op, start, end)
+            hidden = self._hidden_reason(pno, glyphs)
             if hidden == HIDDEN_ON_SCAN:
                 return None  # a searchable scan: the line is edited as an image (ocr.at)
-            return Selection(pno, g.op, start, end, sel_text, kind, self._rect_to_user(pno, rect),
+            return Selection(pno, at.op, at.start, at.end, sel_text, kind, self._rect_to_user(pno, rect),
                              SUBSET_TAG.sub("", codec.base_font), m.ops[g.op].state.size,
-                             codec.program_kind != "", not hidden, hidden, layout.value, _direction(g))
+                             codec.program_kind != "", not hidden, hidden, layout.value, _direction(g), at.end_op)
 
     def text_objects(self, pno: int) -> list[tuple[tuple[float, float, float, float], bool]]:
         """The visible pieces of text of a page, each with its box (user space)
         and whether it can be edited: one for each text operator that draws
-        something, without the blanks around it. A scan has none: its text is
+        something, or run of operators that go on from each other, without the
+        blanks around it. A scan has none: its text is
         recognised instead."""
         if self.is_image:
             return []
@@ -744,16 +807,31 @@ class EditSession:
             for g, *_ in m.locked:
                 if g.op >= 0:
                     locked.setdefault(g.op, []).append(g)
+            pieces = [] if m.problem else [(r.ops[0], r.glyphs, True) for r in self.editor.runs(pno)]
+            pieces += [(k, glyphs, False) for k, glyphs in locked.items() if k not in m.by_op]
             out = []
-            for op in m.ops:
-                editable = op.ordinal in m.by_op
-                inked = [g for g in (m.by_op if editable else locked).get(op.ordinal, [])
-                         if g.painted and not g.char.isspace()]
+            for _, glyphs, editable in sorted(pieces, key=lambda p: p[0]):
+                inked = [g for g in glyphs if g.painted and not g.char.isspace()]
                 if inked:
                     box = (min(g.bbox[0] for g in inked), min(g.bbox[1] for g in inked),
                            max(g.bbox[2] for g in inked), max(g.bbox[3] for g in inked))
                     out.append((self._rect_to_user(pno, box), editable))
             return out
+
+    def _near_glyph(self, pno: int, m, xm: float, ym: float) -> int | None:
+        """The glyph a click just misses: beside it by less than a third of its
+        size, where no picture is (a click there means the picture's text)."""
+        if any(pymupdf.Rect(i["bbox"]).contains(pymupdf.Point(xm, ym)) for i in self.doc[pno].get_image_info()):
+            return None
+        best = None
+        for i, g in enumerate(m.glyphs):
+            if not g.painted or g.char.isspace():
+                continue
+            x0, y0, x1, y1 = g.bbox
+            d = max(x0 - xm, xm - x1, y0 - ym, ym - y1)
+            if d <= 0.33 * min(12.0, y1 - y0) and (best is None or d < best[0]):
+                best = d, i
+        return best[1] if best else None
 
     def _locked_hit(self, pno: int, m, xm: float, ym: float) -> Selection | None:
         """The visible character under the point that cannot be edited, as a
@@ -817,6 +895,28 @@ class EditSession:
                 return formatted, "number"
         return new_text, "text"
 
+    def _place(self, sel: Selection, text: str, lay: Layout, allow_overflow: bool, preferred_font: str | None,
+               style: dict | None) -> tuple[EditOutcome, Layout]:
+        """Check an edit, and the layout it is made with: a number that cannot
+        grow to the right (it ends at the edge of the page or of its column)
+        grows to the left instead, as figures in a column do. Text with a number
+        in it does so only into free space, not by moving the text before it, and
+        words not at all: they would no longer start where the lines around them do."""
+        asked = TextStyle.of(style)
+
+        def check(layout: Layout) -> EditOutcome:
+            return self.editor.replace(sel.anchor, text, layout, allow_overflow, dry_run=True,
+                                       preferred_font=preferred_font, style=asked)
+
+        out = check(lay)
+        if lay == Layout.ALIGN_LEFT and asked.push and not asked.moved and asked.box_width_pt is None \
+                and any(c.isdigit() for c in sel.text) and out.overflow_axis == "x" and out.overflow_pt > OVERFLOW_TOLERANCE_PT:
+            other = check(Layout.ALIGN_RIGHT)
+            if other.status == EditStatus.OK and other.overflow_pt <= OVERFLOW_TOLERANCE_PT \
+                    and (not other.pushed_pt or sel.kind == "number"):
+                return other, Layout.ALIGN_RIGHT
+        return out, lay
+
     def preview(self, sel: Selection, new_text: str, layout: str | None, scale: float, out_dir: Path,
                 allow_overflow: bool = False, preferred_font: str | None = None,
                 style: dict | None = None) -> dict:
@@ -830,9 +930,8 @@ class EditSession:
             pno = sel.page
             xrefs = self.doc[pno].get_contents()
             saved = {x: self.doc.xref_stream(x) for x in xrefs}
-            anchor = Anchor(pno, sel.op, sel.start, sel.end, sel.text)
-            dry = self.editor.replace(anchor, text, lay, allow_overflow, dry_run=True,
-                                      preferred_font=preferred_font, style=TextStyle.of(style))
+            anchor = sel.anchor
+            dry, lay = self._place(sel, text, lay, allow_overflow, preferred_font, style)
             result = self._outcome_dict(dry, text)
             if dry.status != EditStatus.OK and not (dry.status == EditStatus.OVERFLOW and allow_overflow):
                 return result
@@ -876,9 +975,8 @@ class EditSession:
             refused = self._refuse_hidden(sel)
             if refused is not None:
                 return dict(refused, text=text), ApplyReport()
-            anchor = Anchor(sel.page, sel.op, sel.start, sel.end, sel.text)
-            dry = self.editor.replace(anchor, text, lay, allow_overflow, dry_run=True,
-                                      preferred_font=preferred_font, style=TextStyle.of(style))
+            wanted = lay
+            dry, lay = self._place(sel, text, lay, allow_overflow, preferred_font, style)
             if dry.status != EditStatus.OK:
                 return self._outcome_dict(dry, text), ApplyReport()
             # Editing text that an earlier edit produced: amend that edit.
@@ -886,20 +984,22 @@ class EditSession:
             # text they were chosen for, so that edit stays and this one goes on top of it.
             asked = TextStyle.of(style)
             if asked.plain:
-                style = {"push": True} if dry.pushed_pt else None
+                style = {"push": True} if dry.pushed_pt or lay != wanted else None
             prev = next((r for r in reversed(self.records) if r.enabled and r.page == sel.page and r.op == sel.op
-                         and r.start == sel.start and r.new_text == sel.text), None)
+                         and sel.end_op is None and r.start == sel.start and r.new_text == sel.text), None)
             if (prev is not None and "\n" not in prev.new_text + text
                     and TextStyle.of(prev.style).plain and asked.plain):
                 # applied to the original text, where it may need room it has here
                 style = {"push": True} if asked.push or prev.style else None
+                if wanted == Layout.ALIGN_LEFT and prev.style and prev.layout == Layout.ALIGN_RIGHT.value:
+                    lay = Layout.ALIGN_RIGHT  # there was no room to the right of the original
                 new = replace(prev, new_text=text, layout=lay.value, allow_overflow=allow_overflow, style=style,
                               preferred_font=preferred_font, timestamp=_now())
                 cmd = _Cmd("replace", prev, new)
             else:
                 new = EditRecord(uuid.uuid4().hex[:12], _now(), sel.page, sel.op, sel.start, sel.end,
                                  sel.text, text, lay.value, allow_overflow, True, kind,
-                                 preferred_font=preferred_font, style=style)
+                                 preferred_font=preferred_font, style=style, end_op=sel.end_op)
                 cmd = _Cmd("add", None, new)
             self._do(cmd)
             self._undo.append(cmd)
@@ -1075,8 +1175,9 @@ class EditSession:
     def find(self, query: str, case_sensitive: bool = False, pages: list[int] | None = None,
              limit: int = 2000, cancelled=None, regex: bool = False,
              replacement: str | None = None) -> tuple[list[Match], bool]:
-        """Native text only (plan section 12). A match lies inside one text-show
-        operator; text split across operators is not found (same limit as editing).
+        """Native text only (plan section 12). A match lies inside one run of
+        text-show operators that go on from each other (``editor.Run``); text that
+        is further apart is not found as one (same limit as editing).
 
         With ``regex`` the query is a regular expression (``text.pattern``);
         matches of no characters are skipped. A ``replacement`` template is then
@@ -1104,7 +1205,7 @@ class EditSession:
 
         out: list[Match] = []
         with self._open():
-            # the operators to search, in page order: (page, model, op, its text)
+            # the runs to search, in page order: (page, model, run, its text)
             todo = []
             for pno in (pages if pages is not None else range(self.doc.page_count)):
                 if cancelled and cancelled():
@@ -1112,7 +1213,7 @@ class EditSession:
                 m = self.editor.page_model(pno)
                 if m.problem:
                     continue
-                todo += [(pno, m, op, self.editor.op_text(pno, op.ordinal)) for op in m.ops if op.ordinal in m.by_op]
+                todo += [(pno, m, run, run.text) for run in self.editor.runs(pno)]
             if regex:
                 # in a child process with a time limit: a pattern that backtracks
                 # without end must not freeze the core
@@ -1138,16 +1239,19 @@ class EditSession:
                         hits.append((i, k, k + len(q), None))
                         k = norm.find(q, k + max(1, len(q)))
             for i, a, b, new in hits:
-                pno, m, op, text = todo[i]
-                glyphs = m.by_op[op.ordinal][a:b]
+                pno, m, run, text = todo[i]
+                glyphs = run.glyphs[a:b]
+                at = self.editor.anchor_in(pno, run, a, b)
+                op = m.ops[at.op]
                 rect = (min(g.bbox[0] for g in glyphs), min(g.bbox[1] for g in glyphs),
                         max(g.bbox[2] for g in glyphs), max(g.bbox[3] for g in glyphs))
                 codec = self.editor.codec_for(pno, op)
-                hidden = self._hidden_reason(pno, op.ordinal, a, b)
-                sel = Selection(pno, op.ordinal, a, b, text[a:b], "text",
+                hidden = self._hidden_reason(pno, glyphs)
+                sel = Selection(pno, at.op, at.start, at.end, text[a:b], "text",
                                 self._rect_to_user(pno, rect), SUBSET_TAG.sub("", codec.base_font),
-                                op.state.size, codec.program_kind != "", not hidden, hidden)
-                out.append(Match(sel, text, new))
+                                op.state.size, codec.program_kind != "", not hidden, hidden,
+                                end_op=at.end_op)
+                out.append(Match(sel, text, new, a))
                 if len(out) >= limit:
                     return out, True
         return out, truncated
@@ -1168,9 +1272,12 @@ class EditSession:
 
         results, ok = [], []
         with self._open():
-            # later matches in the same operator first, so earlier anchors stay valid when checking
-            order = sorted(range(len(selections)), key=lambda k: (selections[k].page, selections[k].op,
-                                                                  -selections[k].start))
+            # from the end of the page: an edit moves only the anchors after it (a match
+            # may reach into the operator the next one starts in)
+            def place(k: int):
+                return selections[k].page, -selections[k].op, -selections[k].start
+
+            order = sorted(range(len(selections)), key=place)
             checks: dict[int, dict] = {}
             for k in order:
                 sel = selections[k]
@@ -1179,7 +1286,7 @@ class EditSession:
                     checks[k] = dict(refused, text=new_for(k))
                     continue
                 lay = Layout(layout or sel.default_layout)
-                o = self.editor.replace(Anchor(sel.page, sel.op, sel.start, sel.end, sel.text), new_for(k), lay,
+                o = self.editor.replace(sel.anchor, new_for(k), lay,
                                         allow_overflow, dry_run=True, preferred_font=preferred_font)
                 checks[k] = self._outcome_dict(o, new_for(k))
                 if o.status == EditStatus.OK:
@@ -1188,17 +1295,17 @@ class EditSession:
             if dry_run or not ok:
                 return results, ApplyReport()
             recs = []
-            for k in sorted(ok, key=lambda k: (selections[k].page, selections[k].op, -selections[k].start)):
+            for k in sorted(ok, key=place):
                 sel = selections[k]
                 recs.append(EditRecord(uuid.uuid4().hex[:12], _now(), sel.page, sel.op, sel.start, sel.end,
                                        sel.text, new_for(k), (layout or sel.default_layout), allow_overflow, True,
-                                       "text", preferred_font=preferred_font))
+                                       "text", preferred_font=preferred_font, end_op=sel.end_op))
             cmd = _Cmd("batch", None, None, recs)
             self._do(cmd)
             self._undo.append(cmd)
             self._redo.clear()
             report = self._replay({r.page for r in recs})
-            for k, r in zip(sorted(ok, key=lambda k: (selections[k].page, selections[k].op, -selections[k].start)),
+            for k, r in zip(sorted(ok, key=place),
                             recs):
                 results[k]["status"] = report.statuses.get(r.id, results[k]["status"])
                 results[k]["edit_id"] = r.id
@@ -1551,7 +1658,8 @@ class EditSession:
         # text another way: it must refuse the project instead
         sized = any(r.style or (r.engine == "pdf_text" and "\n" in r.new_text) for r in self.records)
         moved = any(r.raster and r.raster.get("transform") for r in self.records)
-        manifest = {"format_version": (PROJECT_FORMAT_MOVED if moved else
+        runs = any(r.end_op is not None for r in self.records)
+        manifest = {"format_version": (PROJECT_FORMAT_RUNS if runs else PROJECT_FORMAT_MOVED if moved else
                                        PROJECT_FORMAT_STYLED if sized else PROJECT_FORMAT), "app": f"ReGlyph {__version__}", "saved": _now(),
                     "source_path": project_source_ref(self.source, path.parent),
                     "source_sha256": self.source_sha256,
@@ -1582,7 +1690,8 @@ class EditSession:
             raise SessionError("unsupported", f"not a ReGlyph project: {type(e).__name__}: {e}") from e
         if not isinstance(manifest, dict):
             raise SessionError("unsupported", "not a ReGlyph project: the manifest is not an object")
-        if manifest.get("format_version") not in (PROJECT_FORMAT, PROJECT_FORMAT_STYLED, PROJECT_FORMAT_MOVED):
+        if manifest.get("format_version") not in (PROJECT_FORMAT, PROJECT_FORMAT_STYLED, PROJECT_FORMAT_MOVED,
+                                                  PROJECT_FORMAT_RUNS):
             raise SessionError("unsupported", f"project format {manifest.get('format_version')} is not supported")
         # The hash is what proves the project belongs to the file it names: a missing,
         # empty or malformed one must never read as "matches" (an empty prefix matches
@@ -1601,6 +1710,8 @@ class EditSession:
                 row = json.loads(ln)
                 records.append(EditRecord(**{k: v for k, v in row.items() if k in fields}))
                 TextStyle.of(records[-1].style)  # refuses sizes no edit can have
+                if type(records[-1].end_op) not in (int, type(None)):
+                    raise TypeError("end_op is not a number")
                 if isinstance(records[-1].raster, dict) and records[-1].raster.get("transform"):
                     from ..render.raster_move import Transform
 

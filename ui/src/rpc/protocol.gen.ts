@@ -76,7 +76,7 @@ export interface CommitResult {
   room_pt: number;
   /** lines the new text takes */
   lines: number;
-  /** how far the text after it on the line moves to make room */
+  /** how far the text after it on the line moves to make room; negative: the text before it moves back */
   pushed_pt: number;
   edit_id: string | null;
   changes: Changes;
@@ -192,6 +192,8 @@ export interface ExportReport {
 export interface FindMatch {
   selection: SelectionOutput;
   context: string;
+  /** where in context the match is */
+  context_start: number;
   /** the replacement template expanded for this match */
   replacement: string | null;
 }
@@ -423,7 +425,7 @@ export interface PreviewResult {
   room_pt: number;
   /** lines the new text takes */
   lines: number;
-  /** how far the text after it on the line moves to make room */
+  /** how far the text after it on the line moves to make room; negative: the text before it moves back */
   pushed_pt: number;
   file: string | null;
   /** PDF user space area the image covers */
@@ -632,6 +634,8 @@ export interface SelectionInput {
   default_layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box";
   /** user space: the way the text runs, [0, -1] for vertical text */
   direction?: number[];
+  /** the last operator, when several draw the text; end counts on through their glyphs */
+  end_op?: number | null;
 }
 
 export interface SelectionOutput {
@@ -651,6 +655,8 @@ export interface SelectionOutput {
   default_layout: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box";
   /** user space: the way the text runs, [0, -1] for vertical text */
   direction: number[];
+  /** the last operator, when several draw the text; end counts on through their glyphs */
+  end_op: number | null;
 }
 
 export type Selection = SelectionOutput;
@@ -721,7 +727,7 @@ export interface TextStyleInput {
   dx_pt?: number;
   /** ... and down */
   dy_pt?: number;
-  /** without enough room, move the text that follows on the line along */
+  /** without enough room, move the text beside it on the line along */
   push?: boolean;
 }
 
@@ -736,7 +742,7 @@ export interface TextStyleOutput {
   dx_pt: number;
   /** ... and down */
   dy_pt: number;
-  /** without enough room, move the text that follows on the line along */
+  /** without enough room, move the text beside it on the line along */
   push: boolean;
 }
 

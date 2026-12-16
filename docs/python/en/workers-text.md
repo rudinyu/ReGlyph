@@ -91,7 +91,7 @@ Calls: `parse_format`, `parse_input`, `apply_format`
 
 ## core/src/reglyph_core/text/pattern.py
 
-Regular-expression search and replacement templates: a pattern is matched on the normalised text (full-width brackets in the pattern are literals, not groups, escaped or not; `^` and `$` anchor to the text of one text-show operator); `\1`, `\g<n>`, `\g<name>` in a replacement are filled from the original text.
+Regular-expression search and replacement templates: a pattern is matched on the normalised text (full-width brackets in the pattern are literals, not groups, escaped or not; `^` and `$` anchor to one run of text (`editor.Run`)); `\1`, `\g<n>`, `\g<name>` in a replacement are filled from the original text.
 
 Source: [core/src/reglyph_core/text/pattern.py](../../../core/src/reglyph_core/text/pattern.py)
 

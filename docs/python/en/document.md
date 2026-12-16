@@ -181,11 +181,17 @@ Parsed form of one page.
 
 Fields: `ops`, `stream_xrefs`, `glyphs`, `by_op`, `span_of`, `problem`
 
+### `class Run`
+
+Neighbouring operators that draw alike and go on from each other: one piece of text.
+
+Fields: `ops`, `glyphs`, `starts`
+
 ### `class Anchor`
 
-Locates text by (page, operator, glyph range, expected text).
+Locates text by (page, operator, glyph range, expected text); for text over several operators `end_op` is the last one, and `end` counts on through the glyphs of the run.
 
-Fields: `page`, `op`, `start`, `end`, `text`
+Fields: `page`, `op`, `start`, `end`, `text`, `end_op`
 
 ### `class EditOutcome`
 
@@ -342,6 +348,22 @@ def op_text(self, pno: int, op: int) -> str
 Text drawn by an operator.
 
 Calls: `self.page_model`
+
+#### `PdfEditor.runs`
+
+```python
+def runs(self, pno: int) -> list[Run]
+```
+
+The editable text of a page in drawing order, operators that go on from each other taken together.
+
+#### `PdfEditor._merge`
+
+```python
+def _merge(self, pno: int, m: PageModel, a: Anchor) -> tuple[bytes, Anchor]
+```
+
+Moves the selected glyphs of several operators into the first, each where it was; every operator moves the pen as far as before, so nothing else moves.
 
 #### `PdfEditor._own_glyphs`
 

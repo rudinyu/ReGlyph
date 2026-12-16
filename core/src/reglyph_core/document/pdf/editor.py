@@ -34,6 +34,14 @@ old, or in a text box of a given width (``_replace_styled``). The operator is
 then split as it is for a fallback font, with one ``TJ`` per line of the box:
 ``Tf`` and ``Tz`` set the size, ``Ts`` the line, and kerning brings the pen
 back, so the text matrix is never touched and what follows does not move.
+
+Many PDFs draw one word or number with several operators (one for each glyph,
+or "@" and "999.10" apart). Neighbouring operators that draw alike and go on
+from each other form a ``Run``, and a selection may cover several of them
+(``Anchor.end_op``). Such an edit first moves the selected glyphs into the
+first of these operators, kerned to where they were (``_merge``); the others
+keep their place in the stream and their pen movement, so nothing else moves
+and the operators are counted as before. From there it is an ordinary edit.
 """
 
 from __future__ import annotations
@@ -41,7 +49,7 @@ from __future__ import annotations
 import re
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 
@@ -79,7 +87,7 @@ class TextStyle:
     box_width_pt: float | None = None  # break the text into lines no wider than this
     dx_pt: float = 0.0  # moved to the right and down, as seen on the screen
     dy_pt: float = 0.0
-    push: bool = False  # without room, move the text that follows on the line along
+    push: bool = False  # without room, move the text beside it on the line along
 
     @property
     def plain(self) -> bool:
@@ -187,6 +195,32 @@ class Frame:
         return (-0.5, 0.5) if self.wmode else (-0.8, 0.22)
 
 
+# what may lie between two operators of a run, in em
+RUN_MAX_OVERLAP = 0.15  # a kerned pair ("AV")
+RUN_MIN_GAP, RUN_MAX_GAP = 0.1, 0.25  # bounds of half a space: a wider gap is a word space
+RUN_HAN_GAP = 0.3  # between full-width characters, which have no word spaces
+RUN_BLANK_GAP = 1.0  # beside a blank that is in the text
+RUN_BASELINE = 0.05
+
+
+@dataclass
+class Run:
+    """Neighbouring operators that read as one piece of text."""
+
+    ops: list[int] = field(default_factory=list)  # those without glyphs too (emptied by an edit)
+    glyphs: list[GlyphInfo] = field(default_factory=list)
+    starts: dict[int, int] = field(default_factory=dict)  # operator -> index of its first glyph here
+
+    @property
+    def text(self) -> str:
+        return "".join(g.char for g in self.glyphs)
+
+    def add(self, op: int, glyphs: list[GlyphInfo]) -> None:
+        self.ops.append(op)
+        self.starts[op] = len(self.glyphs)
+        self.glyphs += glyphs
+
+
 @dataclass
 class PageModel:
     ops: list[TextOp]
@@ -198,6 +232,8 @@ class PageModel:
     # what is drawn but cannot be edited: (glyph, font name, size, why). ``op`` is the
     # operator, or -1 for text that is not in the page's own streams
     locked: list[tuple[GlyphInfo, str, float, str]] = field(default_factory=list)
+    runs: list[Run] | None = None  # made when first asked for (``PdfEditor.runs``)
+    run_of: dict[int, Run] = field(default_factory=dict)  # operator -> its run
 
 
 @dataclass(frozen=True)
@@ -207,6 +243,9 @@ class Anchor:
     start: int  # glyph index within the operator
     end: int  # exclusive
     text: str  # text expected at [start, end)
+    # the last operator, when the text goes on past ``op``; ``end`` then counts on
+    # through the glyphs of the run
+    end_op: int | None = None
 
 
 @dataclass
@@ -223,7 +262,8 @@ class EditOutcome:
     overflow_axis: str = "x"  # "y": it is the lines above or below that are in the way
     room_pt: float = 0.0  # free width beside the old text, on the side(s) the new text grows to
     lines: int = 1
-    pushed_pt: float = 0.0  # how far the text after it on the line was moved to make room
+    # how far the text after it on the line was moved to make room; negative: the text before it, back
+    pushed_pt: float = 0.0
 
 
 NOT_PAGE_TEXT = "this text belongs to a comment, a form field or an embedded object, not to the page's own text"
@@ -296,10 +336,10 @@ def _num_of(tok) -> float | None:
 class _Push:
     """Text to move along its line to make room (``PdfEditor._push``)."""
 
-    by: float  # pt
+    by: float  # pt, negative: back along the line (the text before the edit)
     end: float  # where the moved text ends then
     over: float  # ... and how far that is into something else
-    tail: bool  # the rest of the edited operator moves
+    rest: bool  # the rest of the edited operator on that side moves
     ops: list[TextOp]  # other operators that move, the last in the stream first
 
 
@@ -339,6 +379,7 @@ class PdfEditor:
         self._pages: OrderedDict[int, PageModel] = OrderedDict()  # least recently used first
         self._original: dict[int, bytes] = {}  # stream xref -> bytes before any edit
         self._extra: dict[int, set[int]] = {}  # page -> other streams (forms) its edits changed
+        self._fonts: dict[int, dict[str, int]] = {}  # page -> its font resources, until it changes
         self._prepared: set[int] = set()  # pages whose forms were made part of them
         self._keys: dict[int, dict] = {}  # page -> {(xref, key): value before any edit}
         self.joined_runs = 0  # one-glyph runs joined when the document was opened
@@ -354,7 +395,9 @@ class PdfEditor:
         if pno in self._prepared:
             return
         self._prepared.add(pno)
-        if inline_forms(self.doc, pno) and any(f[2] == "Type3" for f in self.doc[pno].get_fonts(full=True)):
+        inlined = inline_forms(self.doc, pno)
+        self._fonts.pop(pno, None)
+        if inlined and any(f[2] == "Type3" for f in self.doc[pno].get_fonts(full=True)):
             self.joined_runs += self._join_runs(pno)
 
     # ------------------------------------------------------------ one-glyph runs
@@ -471,7 +514,9 @@ class PdfEditor:
     # ------------------------------------------------------------ model
 
     def _codec(self, page: pymupdf.Page, resource: str) -> FontCodec:
-        fonts = {f[4]: f[0] for f in page.get_fonts(full=True)}
+        fonts = self._fonts.get(page.number)
+        if fonts is None:
+            fonts = self._fonts[page.number] = {f[4]: f[0] for f in page.get_fonts(full=True)}
         if resource not in fonts:
             raise UnsupportedFont(f"font resource /{resource} not found")
         key = (fonts[resource], resource)
@@ -618,6 +663,7 @@ class PdfEditor:
 
     def invalidate(self, pno: int) -> None:
         self._pages.pop(pno, None)
+        self._fonts.pop(pno, None)
 
     # ------------------------------------------------------------ hit test
 
@@ -635,6 +681,226 @@ class PdfEditor:
 
     def op_text(self, pno: int, op: int) -> str:
         return "".join(g.char for g in self.page_model(pno).by_op.get(op, []))
+
+    # ------------------------------------------------------------ text over several operators
+
+    def runs(self, pno: int) -> list[Run]:
+        """The editable text of a page in drawing order, operators that go on
+        from each other taken together."""
+        m = self.page_model(pno)
+        if m.runs is not None:
+            return m.runs
+        size_of = {id(g): s[2] for g, s in zip(m.glyphs, m.span_of)}
+        runs: list[Run] = []
+        last: TextOp | None = None  # the last operator with glyphs in the current run
+        for op in m.ops:
+            glyphs = m.by_op.get(op.ordinal)
+            if glyphs is None:  # its characters cannot be told: nothing goes on past it
+                last = None
+                continue
+            goes_on = last is not None and self._alike(last, op)
+            if goes_on and glyphs:
+                goes_on = self._follows(pno, op, runs[-1].glyphs[-1], glyphs[0], size_of)
+            if not goes_on:
+                runs.append(Run())
+            runs[-1].add(op.ordinal, glyphs)
+            last = op if glyphs else last if goes_on else None
+        m.runs = runs
+        m.run_of = {k: r for r in runs for k in r.ops}
+        return runs
+
+    @staticmethod
+    def _alike(a: TextOp, b: TextOp) -> bool:
+        """Whether a glyph of ``b`` can be drawn by ``a``: the same state, and
+        nothing drawn in between that it would come to lie under."""
+        return (a.operator in ("Tj", "TJ") and b.operator in ("Tj", "TJ") and a.stream_index == b.stream_index
+                and a.state == b.state and a.state.size > 0 and a.state.h_scale > 0
+                and a.painted == b.painted and a.look.render < 4 and a.look.same(b.look))
+
+    def _follows(self, pno: int, op: TextOp, a: GlyphInfo, b: GlyphInfo, size_of: dict[int, float]) -> bool:
+        """Whether glyph ``b`` goes on from glyph ``a`` as the next of a word does."""
+        frame = Frame.of(a)
+        if frame is None or not frame.same(b) or a.painted != b.painted:
+            return False
+        ra, rb, em = frame.rect(a.bbox), frame.rect(b.bbox), frame.em(a)
+        if em <= 0 or abs(frame.base(a) - frame.base(b)) > RUN_BASELINE * em:
+            return False
+        codec, st = self.codec_for(pno, op), op.state
+        unit = self._unit_pt(codec, a, frame, size_of[id(a)])
+        sign = -1 if frame.wmode else 1
+        gap = rb[0] - ra[2] - sign * st.char_spacing * 1000 / st.size * unit
+        em = 1000 * unit  # along the line
+        if gap < -RUN_MAX_OVERLAP * em or rb[0] - ra[0] < 0.3 * (ra[2] - ra[0]):  # drawn again (fake bold)
+            return False
+        if a.char.isspace() or b.char.isspace():
+            return gap <= RUN_BLANK_GAP * em
+        if is_full_width(a.char) and is_full_width(b.char):
+            return gap <= RUN_HAN_GAP * em
+        blank = codec.code_for(" ")
+        space = codec.width(blank) / 1000 if blank is not None and not frame.wmode else 0.25
+        return gap <= min(max(space / 2, RUN_MIN_GAP), RUN_MAX_GAP) * em
+
+    @staticmethod
+    def _unit_pt(codec: FontCodec, g: GlyphInfo, frame: Frame, size: float) -> float:
+        """Points on the page for one TJ unit. ``size``: of the glyph's span."""
+        if frame.wmode:
+            r = frame.rect(g.bbox)
+            return (r[2] - r[0]) / codec.vertical(g.code)[0]
+        return size / 1000
+
+    def run_of(self, pno: int, op: int) -> Run | None:
+        self.runs(pno)
+        return self.page_model(pno).run_of.get(op)
+
+    def glyphs_of(self, a: Anchor) -> list[GlyphInfo]:
+        """The glyphs at an anchor, as the page is now."""
+        if a.end_op is None:
+            return self.page_model(a.page).by_op.get(a.op, [])[a.start:a.end]
+        run = self.run_of(a.page, a.op)
+        k = run.starts[a.op] if run else 0
+        return run.glyphs[k + a.start:k + a.end] if run else []
+
+    @staticmethod
+    def anchor_in(pno: int, run: Run, start: int, end: int) -> Anchor:
+        """The anchor of the glyphs [start, end) of a run; one operator if they are in one."""
+        sel = run.glyphs[start:end]
+        first, last = sel[0], sel[-1]
+        return Anchor(pno, first.op, first.index, first.index + len(sel), "".join(g.char for g in sel),
+                      last.op if last.op != first.op else None)
+
+    def _resolve_run(self, a: Anchor) -> Anchor | None:
+        """``resolve`` for text over several operators."""
+        run = self.run_of(a.page, a.op)
+        if run is not None:
+            k = run.starts[a.op] + a.start
+            if run.text[k:k + len(a.text)] == a.text:
+                return self.anchor_in(a.page, run, k, k + len(a.text))
+        runs = self.runs(a.page)
+        near = [[run]] if run is not None else []
+        near += [[r for r in runs if r.ops[-1] >= a.op - reach and r.ops[0] <= a.op + reach] for reach in (4, 16, 64)]
+        for some in near:
+            found = [(r, i) for r in some for t in (r.text,) for i in range(len(t)) if t.startswith(a.text, i)]
+            if found:
+                return self.anchor_in(a.page, found[0][0], found[0][1], found[0][1] + len(a.text)) \
+                    if len(found) == 1 else None
+        return None
+
+    def _advance(self, codec: FontCodec, op: TextOp, code: int, vertical: bool) -> float:
+        """How far a glyph moves the pen along the text, in TJ units."""
+        st, sign = op.state, -1 if vertical else 1
+        w = codec.vertical(code)[0] if vertical else codec.width(code)
+        w += sign * st.char_spacing * 1000 / st.size
+        return w + sign * st.word_spacing * 1000 / st.size if codec.is_word_space(code) else w
+
+    def _merge(self, pno: int, m: PageModel, a: Anchor) -> tuple[bytes, Anchor]:
+        """The content stream with the selected glyphs all in the operator
+        ``a.op``, each where it was, and their anchor there. Every operator still
+        moves the pen as far as before, so the others do not notice."""
+        sel = self.glyphs_of(a)
+        op = m.ops[a.op]
+        codec = self.codec_for(pno, op)
+        frame = Frame.of(sel[0])
+        size = next(s[2] for g, s in zip(m.glyphs, m.span_of) if g is sel[0])
+        unit = self._unit_pt(codec, sel[0], frame, size)
+        # a TJ number moves the pen back along horizontal text, and on in vertical text
+        sign = -1 if frame.wmode else 1
+        data = self.doc.xref_stream(m.stream_xrefs[op.stream_index]) or b""
+
+        def advance(code: int) -> float:
+            return self._advance(codec, op, code, bool(frame.wmode))
+
+        def kern(back: float) -> list[bytes]:
+            return [_fmt_kern(sign * back)] if abs(back) > 1e-3 else []
+
+        patches = []
+        by_op: dict[int, list[GlyphInfo]] = {}
+        for g in sel:
+            by_op.setdefault(g.op, []).append(g)
+        for k, glyphs in by_op.items():
+            other = m.ops[k]
+            items = [("k", float(t.value), mi) if t.kind == "num" else ("g", c, mi)
+                     for mi, t in enumerate(other.members)
+                     for c in ((None,) if t.kind == "num" else codec.codes(t.value))]
+            g_pos = [i for i, it in enumerate(items) if it[0] == "g"]
+            first, last = g_pos[glyphs[0].index], g_pos[glyphs[-1].index]
+            moves = sum(-sign * v if kd == "k" else advance(v) for kd, v, _ in items[first:last + 1])
+            head, tail = self._around(data, other, codec, items, first, last)
+            if k != a.op:
+                middle = kern(-moves)
+            else:
+                like = other.members[items[first][2]]
+                middle, string, pen = [], [], 0.0
+                for i, g in enumerate(sel):
+                    string.append(g.code)
+                    step = advance(g.code)
+                    if i + 1 < len(sel):
+                        drawn = (frame.rect(sel[i + 1].bbox)[0] - frame.rect(g.bbox)[0]) / unit
+                        back = kern(step - drawn) if abs(step - drawn) > 0.5 else []
+                        step = drawn if back else step
+                    else:
+                        back = []
+                    pen += step
+                    if back:
+                        middle += [encode_string_token(like, codec.encode(string)), *back]
+                        string = []
+                middle += [encode_string_token(like, codec.encode(string)), *kern(pen - moves)]
+            patches.append((other.operand_span[0], other.operator_span[1],
+                            b"[" + b" ".join(head + middle + tail) + b"] TJ"))
+        for start, end, new in sorted(patches, reverse=True):
+            data = data[:start] + new + data[end:]
+        return data, Anchor(pno, a.op, a.start, a.start + len(sel), a.text)
+
+    def _merged_model(self, m: PageModel, si: int, data: bytes, a: Anchor, merged: Anchor) -> PageModel:
+        """The page as it would be after ``_merge``, without changing it."""
+        sel = {id(g) for g in self.glyphs_of(a)}
+        ops, _ = text_ops([data if i == si else self.doc.xref_stream(x) or b"" for i, x in enumerate(m.stream_xrefs)])
+        glyphs, by_op = [], {k: [] for k in m.by_op}
+        for g in m.glyphs:
+            k = merged.op if id(g) in sel else g.op
+            g = replace(g, op=k, index=len(by_op[k]))
+            glyphs.append(g)
+            by_op[k].append(g)
+        return PageModel(ops, m.stream_xrefs, glyphs, by_op, m.span_of, None, m.locked)
+
+    def _replace_run(self, anchor: Anchor, new_text: str, layout: Layout, allow_overflow: bool, dry_run: bool,
+                     preferred_font: str | None, style: TextStyle | None) -> EditOutcome:
+        """``replace`` for text over several operators."""
+        pno = anchor.page
+        m = self.page_model(pno)
+        if m.problem:
+            return EditOutcome(EditStatus.UNSUPPORTED, m.problem)
+        a = self._resolve_run(anchor)
+        if a is None:
+            return EditOutcome(EditStatus.CONFLICT, f"text {anchor.text!r} is no longer at its place")
+        if a.end_op is None:
+            return self.replace(a, new_text, layout, allow_overflow, dry_run, preferred_font, style)
+        si = m.ops[a.op].stream_index
+        data, merged = self._merge(pno, m, a)
+        out = self._replace_op(merged, new_text, layout, allow_overflow, True, preferred_font, style,
+                               self._merged_model(m, si, data, a, merged))
+        if dry_run or out.status != EditStatus.OK:
+            return out
+        xref = m.stream_xrefs[si]
+        self._save_original(xref)
+        before = self.doc.xref_stream(xref) or b""
+        done = False
+        try:
+            self.doc.update_stream(xref, data)
+            self.invalidate(pno)
+            now = self.page_model(pno)
+            em = Frame().em(m.by_op[a.op][a.start])
+            if now.problem or len(now.glyphs) != len(m.glyphs) or any(
+                    g.code != h.code or max(abs(g.origin[0] - h.origin[0]), abs(g.origin[1] - h.origin[1]))
+                    > max(0.02, (RUN_BASELINE + 0.02) * em if h.op == a.op else 0.0)
+                    for g, h in zip(m.glyphs, now.glyphs)):
+                return EditOutcome(EditStatus.UNSUPPORTED, "the parts of this text cannot be joined")
+            out = self._replace_op(merged, new_text, layout, allow_overflow, False, preferred_font, style, now)
+            done = out.status == EditStatus.OK
+            return out
+        finally:
+            if not done:
+                self.doc.update_stream(xref, before)
+                self.invalidate(pno)
 
     # ------------------------------------------------------------ the original's look
 
@@ -706,6 +972,8 @@ class PdfEditor:
 
     def resolve(self, anchor: Anchor) -> Anchor | None:
         """Find the anchored text again (replay after other edits changed the operator)."""
+        if anchor.end_op is not None:
+            return None if self.page_model(anchor.page).problem else self._resolve_run(anchor)
         m = self.page_model(anchor.page)
         if m.problem or not m.ops:
             return None
@@ -743,6 +1011,14 @@ class PdfEditor:
         changing the document. ``style`` sets the new text's size and box; a
         line break in ``new_text`` starts a new line.
         """
+        with self.lock:
+            act = self._replace_run if anchor.end_op is not None else self._replace_op
+            return act(anchor, new_text, layout, allow_overflow, dry_run, preferred_font, style)
+
+    def _replace_op(self, anchor: Anchor, new_text: str, layout: Layout, allow_overflow: bool, dry_run: bool,
+                    preferred_font: str | None, style: TextStyle | None, model: PageModel | None = None) -> EditOutcome:
+        """``replace`` for text in one operator. ``model``: the page with the
+        parts of the text joined (``_merge``)."""
         style = style or TextStyle()
         # line breaks are not characters of the font: kept apart from the text
         paragraphs = new_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
@@ -750,10 +1026,10 @@ class PdfEditor:
         styled = not style.plain or len(paragraphs) > 1
         with self.lock:
             pno = anchor.page
-            m = self.page_model(pno)
+            m = model or self.page_model(pno)
             if m.problem:
                 return EditOutcome(EditStatus.UNSUPPORTED, m.problem)
-            resolved = self.resolve(anchor)
+            resolved = anchor if model else self.resolve(anchor)
             if resolved is None:
                 return EditOutcome(EditStatus.CONFLICT, f"text {anchor.text!r} is no longer at its place")
             a = resolved
@@ -826,6 +1102,12 @@ class PdfEditor:
                 return fb_widths[ch] * k + st.char_spacing * 1000 / st.size
 
             old_w = sum(adv(c) for c in old_codes) - sign * inner_kerns
+            old_advs = [adv(c) for c in old_codes]
+            if model:  # joined parts may stand well apart: count what is between them
+                n = -1
+                for kd, v, _ in items[first:last + 1]:
+                    n += kd == "g"
+                    old_advs[n] -= sign * v if kd == "k" else 0.0
             new_w = sum(fb_adv(ch) for ch in new_text) if fb_face else sum(adv(c) for c in new_codes)
             delta = new_w - old_w
 
@@ -842,7 +1124,7 @@ class PdfEditor:
                 advs = [fb_adv(ch) for ch in new_text] if fb_face else [adv(c) for c in new_codes]
                 return self._replace_styled(
                     pno, m, op, a, codec, items, first, last, new_text, paragraphs, new_codes, advs, fill,
-                    frame, old_w, unit_pt, [adv(c) for c in old_codes], style, layout, fb_face, fb_widths, match,
+                    frame, old_w, unit_pt, old_advs, style, layout, fb_face, fb_widths, match,
                     substituted, allow_overflow, dry_run)
 
             if styled or vertical:
@@ -857,11 +1139,11 @@ class PdfEditor:
             elif layout == Layout.ALIGN_CENTER:
                 pre = post = delta / 2
             elif layout == Layout.ALIGN_DECIMAL:
-                def upto_dot(codes, text, width=None):
-                    i = text.find(".") if "." in text else len(text)
-                    return sum(width(ch) for ch in text[:i]) if width else sum(adv(c) for c in codes[:i])
-                new_dot = upto_dot(None, new_text, fb_adv) if fb_face else upto_dot(new_codes, new_text)
-                pre = new_dot - upto_dot(old_codes, a.text)
+                def upto_dot(advs, text):
+                    return sum(advs[:text.find(".")] if "." in text else advs)
+                new_dot = upto_dot([fb_adv(ch) for ch in new_text] if fb_face else [adv(c) for c in new_codes],
+                                   new_text)
+                pre = new_dot - upto_dot(old_advs, a.text)
                 post = delta - pre
             elif layout == Layout.FIT_BOX:
                 if delta > 0 and n_new >= 2:
@@ -882,7 +1164,7 @@ class PdfEditor:
             free_left, free_right = self._free_space(m, a, sx0, sx1, frame)
             over = max(0.0, grow_right - free_right, grow_left - free_left)
             room = _room(layout, free_left, free_right)
-            if style.push and grow_right - free_right > OVERFLOW_TOLERANCE_PT and turned is not None \
+            if style.push and over > OVERFLOW_TOLERANCE_PT and turned is not None \
                     and op.operator in ("Tj", "TJ"):
                 pushed = write_styled()
                 if pushed.pushed_pt:
@@ -985,14 +1267,18 @@ class PdfEditor:
         free_left, free_right = self._free_space(m, a, sx0, sx1, frame)
         page = frame.rect(self._page_box(pno))
         grow_right, grow_left = rects[0][2] - sx1, sx0 - rects[0][0]
-        push: _Push | None = None
+        after: _Push | None = None
+        before: _Push | None = None
         if style.moved:  # whatever is at the new place counts, its own line too
             on_line = 0.0
-        elif style.push and grow_right - free_right > OVERFLOW_TOLERANCE_PT and (
-                push := self._push(pno, m, a, frame, sx1, grow_right)):
-            on_line = max(push.over, grow_left - free_left)
         else:
-            on_line = max(grow_right - free_right, grow_left - free_left)
+            if style.push and grow_right - free_right > OVERFLOW_TOLERANCE_PT:
+                after = self._push(pno, m, a, frame, sx1, grow_right)
+            if style.push and grow_left - free_left > OVERFLOW_TOLERANCE_PT:
+                before = self._push(pno, m, a, frame, sx0, grow_left, before=True)
+            on_line = max(after.over if after else grow_right - free_right,
+                          before.over if before else grow_left - free_left)
+        pushes = [p for p in (after, before) if p]
         over_x = max(0.0, on_line, *(max(r[2] - page[2], page[0] - r[0]) for r in rects))
         over_y = max(0.0, rects[-1][3] - page[3], page[1] - rects[0][1],
                      self._overlap_y(m, sel, rects, (sx0, base + near * em_pt, sx1, base + far * em_pt), frame,
@@ -1001,9 +1287,9 @@ class PdfEditor:
         delta_pt = (max(sizes) - old_w) * unit_pt
         # with descenders, and a fallback font's lower and higher glyphs
         high, low = ((0.6, 0.6) if frame.wmode else (1.2, 0.35))
-        changed = frame.page((min(sx0, *(r[0] for r in rects)) - 0.1 * em_pt,
+        changed = frame.page((min(sx0, *(r[0] for r in rects), before.end if before else sx0) - 0.1 * em_pt,
                               min(min(b[1] for b in boxes), base + dt - high * em_pt * cross),
-                              max(sx1, *(r[2] for r in rects), push.end if push else sx1) + 0.1 * em_pt,
+                              max(sx1, *(r[2] for r in rects), after.end if after else sx1) + 0.1 * em_pt,
                               max(max(b[3] for b in boxes),
                                   base + dt + (len(lines) - 1) * lead_pt + low * em_pt * cross)))
         before_codes = [int(v) for kd, v, mi in items[:first] if mi == items[first][2] and kd == "g"]
@@ -1013,7 +1299,7 @@ class PdfEditor:
                           anchor=Anchor(pno, a.op + split, 0, j0 - i0, text[i0:j0]), rect_mu=changed,
                           fallback_font=face.postscript_name if face else "", substituted=substituted,
                           room_pt=_room(layout, free_left, free_right), lines=len(lines),
-                          pushed_pt=push.by if push else 0.0)
+                          pushed_pt=pushes[0].by if pushes else 0.0)
         if over > OVERFLOW_TOLERANCE_PT and not allow_overflow:
             out.status = EditStatus.OVERFLOW
             out.anchor = out.rect_mu = None
@@ -1048,10 +1334,12 @@ class PdfEditor:
         elif fill:
             self._fill_widths(codec, fill)
         own_at = (op.stream_index, op.operand_span[0])
-        if push:  # from the end of the stream, so that the places of the others stay right
-            for other in push.ops:
-                if (other.stream_index, other.operand_span[0]) > own_at:
-                    self._shift_op(pno, m, other, frame, push.by)
+        # from the end of the stream, so that the places of the others stay right
+        shifts = sorted(((other, p.by) for p in pushes for other in p.ops), reverse=True,
+                        key=lambda v: (v[0].stream_index, v[0].operand_span[0]))
+        for other, by in shifts:
+            if (other.stream_index, other.operand_span[0]) > own_at:
+                self._shift_op(pno, m, other, frame, by)
         scale = match.scale if face is not None else 1.0
         like = op.members[items[first][2]]
 
@@ -1069,6 +1357,9 @@ class PdfEditor:
         self._save_original(xref)
         data = self.doc.xref_stream(xref) or b""
         head, tail = self._around(data, op, codec, items, first, last)
+        if head and before and before.rest:
+            k = before.by / unit_pt * (1 if frame.wmode else -1)
+            head = [_fmt_kern(k), *head, _fmt_kern(-k)]
         parts: list[bytes] = [b"[" + b" ".join(head) + b"] TJ"] if head else []
         # Tf sizes both directions and Tz the horizontal one of the font, which is
         # along the line except in vertical writing
@@ -1090,7 +1381,7 @@ class PdfEditor:
 
         lead = lead_pt / em_pt * st.size  # text space
         drop = dt / em_pt * st.size
-        tail_by = push.by / unit_pt if push and push.tail else 0.0
+        tail_by = after.by / unit_pt if after and after.rest else 0.0
         pen = 0.0
         for n, ((i, j), x) in enumerate(zip(lines, starts)):
             if not frame.wmode:
@@ -1131,10 +1422,9 @@ class PdfEditor:
             back = [_fmt_kern(-tail_by if frame.wmode else tail_by)] if tail_by else []
             parts.append(b"[" + b" ".join(tail + back) + b"] TJ")
         self.doc.update_stream(xref, data[:op.operand_span[0]] + b" ".join(parts) + data[op.operator_span[1]:])
-        if push:
-            for other in push.ops:
-                if (other.stream_index, other.operand_span[0]) < own_at:
-                    self._shift_op(pno, m, other, frame, push.by)
+        for other, by in shifts:
+            if (other.stream_index, other.operand_span[0]) < own_at:
+                self._shift_op(pno, m, other, frame, by)
         self.invalidate(pno)
         return out
 
@@ -1148,26 +1438,37 @@ class PdfEditor:
         (a, b) = frame.u
         return x * a + y * b, -x * b + y * a
 
-    def _push(self, pno: int, m: PageModel, a: Anchor, frame: Frame, end: float, by: float) -> _Push | None:
-        """Move what follows the selection on its line by ``by`` (pt). Only text
-        that goes on from it, less than an em apart: the next column of a table
-        stays. None when nothing follows closely, or it cannot be moved by itself."""
+    def _push(self, pno: int, m: PageModel, a: Anchor, frame: Frame, edge: float, by: float,
+              before: bool = False) -> _Push | None:
+        """Move what follows the selection on its line by ``by`` (pt), or with
+        ``before`` what it follows, the other way. Only text that goes on from
+        it, less than an em apart: the next column of a table stays. ``edge``:
+        the selection's end (or start). None when nothing is that close, or it
+        cannot be moved by itself."""
         sel = m.by_op[a.op][a.start:a.end]
         base, em = frame.base(sel[0]), frame.em(sel[0])
         near, far = base + frame.band[0] * em, base + frame.band[1] * em
-        before = {(a.op, i) for i in range(a.end)}
+        own = range(a.start, len(m.by_op[a.op])) if before else range(a.end)
+        stays = {(a.op, i) for i in own}
+
+        def away(b) -> tuple[float, float]:
+            """Where a box starts and ends, counted away from the selection."""
+            return (-b[2], -b[0]) if before else (b[0], b[2])
+
+        edge = -edge if before else edge
         line, blocks = [], []
         for g in m.glyphs:
-            if (g.op, g.index) in before or g.char.isspace():
+            if (g.op, g.index) in stays or g.char.isspace():
                 continue
             b = frame.rect(g.bbox)
+            s0, s1 = away(b)
             if frame.same(g) and abs(frame.base(g) - base) <= 0.3 * em:
-                if b[0] >= end - 0.1:
-                    line.append((b[0], b[2], g))
-            elif b[0] >= end - 0.1 and b[1] < far and b[3] > near:
-                blocks.append(b[0])
+                if s0 >= edge - 0.1:
+                    line.append((s0, s1, g))
+            elif s0 >= edge - 0.1 and b[1] < far and b[3] > near:
+                blocks.append(s0)
         line.sort(key=lambda v: (v[0], v[1]))
-        ops, last = set(), end
+        ops, last = set(), edge
         for s0, s1, g in line:
             if s0 - last >= em and g.op not in ops:
                 break
@@ -1175,17 +1476,26 @@ class PdfEditor:
             last = max(last, s1)
         if not ops:
             return None
+        # blanks drawn on their own between these go along, or copied text would have
+        # them in the wrong place
+        for k, glyphs in m.by_op.items():
+            if k not in ops and k != a.op and glyphs and m.ops[k].operator in ("Tj", "TJ") and all(
+                    g.char.isspace() and frame.same(g) and abs(frame.base(g) - base) <= 0.3 * em
+                    and edge - 0.1 <= away(frame.rect(g.bbox))[0] < last for g in glyphs):
+                ops.add(k)
         for k in ops - {a.op}:  # an operator moves whole
             if m.ops[k].operator not in ("Tj", "TJ"):
                 return None
             for g in m.by_op[k]:
                 if not g.char.isspace() and (not frame.same(g) or abs(frame.base(g) - base) > 0.3 * em
-                                             or frame.rect(g.bbox)[0] < end - 0.1):
+                                             or away(frame.rect(g.bbox))[0] < edge - 0.1):
                     return None
-        stop = min([s0 for s0, _, g in line if g.op not in ops] + blocks + [frame.rect(self._page_box(pno))[2]])
+        stop = min([s0 for s0, _, g in line if g.op not in ops] + blocks
+                   + [away(frame.rect(self._page_box(pno)))[1]])
         others = sorted((m.ops[k] for k in ops - {a.op}), key=lambda o: (o.stream_index, o.operand_span[0]),
                         reverse=True)
-        return _Push(by, last + by, max(0.0, last + by - stop), a.op in ops, others)
+        end = last + by
+        return _Push(-by if before else by, -end if before else end, max(0.0, end - stop), a.op in ops, others)
 
     def _shift_op(self, pno: int, m: PageModel, op: TextOp, frame: Frame, by: float) -> None:
         """Draw one operator's text ``by`` pt further along; the pen ends where it did."""

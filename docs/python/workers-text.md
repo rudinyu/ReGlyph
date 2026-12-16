@@ -91,7 +91,7 @@ def reformat(original: str, typed: str) -> str | None
 
 ## core/src/reglyph_core/text/pattern.py
 
-規則運算式搜尋與取代範本：在正規化後的文字上比對（樣式中的全形括號不論是否跳脫都是字面字元，不是群組；`^` 與 `$` 錨定在單一文字顯示運算子的文字）；取代文字中的 `\1`、`\g<n>`、`\g<name>` 以原始文字填入。
+規則運算式搜尋與取代範本：在正規化後的文字上比對（樣式中的全形括號不論是否跳脫都是字面字元，不是群組；`^` 與 `$` 錨定在一段相連的文字（`editor.Run`））；取代文字中的 `\1`、`\g<n>`、`\g<name>` 以原始文字填入。
 
 原始碼：[core/src/reglyph_core/text/pattern.py](../../core/src/reglyph_core/text/pattern.py)
 

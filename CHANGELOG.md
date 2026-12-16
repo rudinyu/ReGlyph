@@ -2,6 +2,15 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Text that a PDF draws in several parts (one for each character, or "@" and "999.10" apart) is found, selected, replaced and boxed as one piece, when the parts look alike and go on from each other. Only the changed text is joined; everything else stays where it was. Parts of another font, size or colour, under another clip, in other marked content, or a word space or more apart are still separate. A project with such an edit needs this version or later (project format 4).
+- An amount that cannot grow to the right grows to the left, and what stands right before it makes room: changing @999.10 to @2222.10 at the edge of the page was refused because the @ was in the way. An amount alone on its line with only a sign beside it (@, #, ±, any currency sign such as ¥, €, ₩ or NT$, a code such as USD or 新臺幣, brackets, 元) keeps its right side by default, as an amount without one did. In images, an amount at the right edge grows to the left too.
+- "Keep end" and "Centre" also move the text before the edit when there is no room, not only the text after it.
+- A click that just misses a piece of text selects it. On pages with pictures it was read by OCR instead, and the edit refused with "There is no picture here to edit".
+- Pages that place every character on its own are read and edited faster: their fonts were listed again for each one.
+- Blanks drawn on their own move along with text that makes room, so copied text keeps them in the right place.
+
 ## 0.1.28
 
 - Fake-bold text (filled and outlined, as Word and WPS write headings) that was resized or wrapped made its whole page uneditable, also after saving and opening the copy: "text on this page is drawn in a way ReGlyph cannot edit yet". Its parts were counted twice. Since 0.1.26.
