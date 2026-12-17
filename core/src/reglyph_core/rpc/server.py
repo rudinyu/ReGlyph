@@ -1279,6 +1279,30 @@ class Server:
         return P.OcrStatus(available=m is not None, models=m.id if m else "",
                            providers=m.rec_providers if m else [], warm=warm)
 
+    def _read_page(self, path: str, page: int) -> cf.Future:
+        """Read a whole page part by part: the next part is queued when the last one
+        is done, so a click made meanwhile has its turn in between."""
+        out: cf.Future = cf.Future()
+
+        def work() -> None:
+            try:
+                pool, res = self._ocr(), None
+                for quads in pool.submit(ocr_worker.find_lines, ocr_worker.OcrJob(path, page, None, None)).result() or [()]:
+                    part = pool.submit(ocr_worker.run, ocr_worker.OcrJob(path, page, None, None, quads=quads)).result()
+                    if res is None:
+                        res = part
+                        continue
+                    after = max((ln["reading_order"] for ln in res["lines"]), default=-1) + 1
+                    res["lines"] += [dict(ln, reading_order=ln["reading_order"] + after) for ln in part["lines"]]
+                    res["render_ms"] += part["render_ms"]
+                    res["ocr_ms"] += part["ocr_ms"]
+                out.set_result(res)
+            except BaseException as e:  # noqa: BLE001  whoever waits gets it, as from the pool
+                out.set_exception(e)
+
+        threading.Thread(target=work, name="ocr-page", daemon=True).start()
+        return out
+
     def _ocr_page_to(self, d: _Doc, path: str, page: int, cache: Path, ctx: RequestContext) -> dict:
         """OCR a whole page of ``path`` and keep the result in ``cache``.
 
@@ -1288,11 +1312,10 @@ class Server:
         waited for, not read twice: each letter typed cancels the last preview
         and asks again, which queued the page once per letter, until the shell
         gave up with "core timeout"."""
-        pool = self._ocr()
         with self._ocr_lock:
             fut = self._ocr_pages.get(cache)
             if fut is None or fut.done():
-                fut = pool.submit(ocr_worker.run, ocr_worker.OcrJob(path, page, None, None))
+                fut = self._read_page(path, page)
                 self._ocr_pages = {k: f for k, f in self._ocr_pages.items() if not f.done()} | {cache: fut}
         rev, session = d.rev(page), d.session
         try:
@@ -1315,6 +1338,21 @@ class Server:
         for ln in res["lines"]:
             d.script.add(ln["text"])
         return res
+
+    def rpc_ocr_boxes(self, p: P.OcrPageParams, ctx: RequestContext):
+        from ..ocr.models import find_models
+
+        d = self._doc(p.doc_id)
+        if p.page >= len(d.pages):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        models = find_models()
+        if models is None:
+            raise RpcFailure(ErrorCode.UNSUPPORTED, "OCR models are not installed")
+        hit = self._read_ocr_cache(self._ocr_cache_path(d, p.page, models.id))
+        if hit is not None:
+            return P.OcrBoxesResult(quads=[ln["quad"] for ln in hit["lines"]])
+        return P.OcrBoxesResult(quads=self._ocr_click(
+            ctx, ocr_worker.boxes, ocr_worker.OcrJob(d.render_path, p.page, None, None)))
 
     def rpc_ocr_page(self, p: P.OcrPageParams, ctx: RequestContext):
         from ..ocr.models import find_models

@@ -66,7 +66,7 @@ def _doc(path: str) -> _Doc:
 
 def test_a_cancelled_page_is_still_kept_when_it_arrives(server, tmp_path):
     pool = _Pool()
-    server._ocr = lambda: pool
+    server._read_page = lambda *args: pool.future
     d = _doc(str(tmp_path / "a.pdf"))
     cache = server._ocr_cache_path(d, 0, "m")
     with pytest.raises(RpcFailure):
@@ -80,9 +80,7 @@ def test_a_page_being_read_is_not_queued_again(server, tmp_path):
     """Typing cancels the last preview and asks again: the page was read once per letter."""
     pool = _Pool()
     asked = []
-    submit = pool.submit
-    pool.submit = lambda fn, *args: asked.append(args) or submit(fn, *args)
-    server._ocr = lambda: pool
+    server._read_page = lambda *args: asked.append(args) or pool.future
     d = _doc(str(tmp_path / "a.pdf"))
     cache = server._ocr_cache_path(d, 0, "m")
     for _ in range(4):
@@ -112,7 +110,7 @@ def test_a_cancelled_result_is_dropped_when_the_page_changed_meanwhile(server, t
             return f"edits {self.page_rev[page]}"
 
     pool = _Pool()
-    server._ocr = lambda: pool
+    server._read_page = lambda *args: pool.future
     d = _doc(str(tmp_path / "a.pdf"))
     d.session = Session()
     cache = server._ocr_cache_path(d, 0, "m")

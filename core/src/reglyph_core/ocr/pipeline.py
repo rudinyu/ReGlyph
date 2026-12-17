@@ -653,6 +653,19 @@ class OcrPipeline:
         boxes = boxes_from_prob(prob, self.params, w / prob.shape[1], h / prob.shape[0])
         return reading_order(trim_overlaps(drop_overlapping(boxes)))
 
+    @staticmethod
+    def line_boxes(img: np.ndarray, quads: list[np.ndarray]) -> list[Quad]:
+        """Where the text of the detected lines stands, without reading it: split at
+        column gaps and fitted to the ink as ``recognize_quads`` does. A piece may
+        differ from a line read later (the text decides whether two belong together)."""
+        out = []
+        for q in quads:
+            c = crop_quad(img, q)
+            for u0, u1 in column_gaps(c)[0] if c.shape[0] < 1.5 * c.shape[1] else [(0.0, 1.0)]:
+                piece = np.array(sub_quad(q, u0, u1, 0.0, 1.0), np.float32)
+                out.append(sub_quad(piece, *ink_extent(crop_quad(img, piece))))
+        return out
+
     def recognize_quads(self, img: np.ndarray, quads: list[np.ndarray], batch: int = 8) -> list[OcrLine]:
         # neighbouring table cells detected as one line: split at column gaps
         pieces: list[tuple[int, float, float, float]] = []  # (detected line, u0, u1, gap before it)

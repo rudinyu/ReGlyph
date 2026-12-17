@@ -130,6 +130,65 @@ def test_click_without_page_cache_recognises_only_that_line(client, tmp_path):
     assert blank["reason"] == "no_text" and blank["line"] is None
 
 
+def test_a_page_read_in_parts_reads_the_same_and_lets_a_click_in(tmp_path, monkeypatch):
+    from reglyph_core.rpc import protocol as P
+    from reglyph_core.rpc.server import RequestContext, Server
+    from reglyph_core.workers import ocr as worker
+
+    pdf = _scanned_pdf(tmp_path)
+    whole = worker.run(worker.OcrJob(str(pdf), 0, None, None))["lines"]
+    monkeypatch.setattr(worker, "PART_LINES", 1)
+    parts = worker.find_lines(worker.OcrJob(str(pdf), 0, None, None))
+    assert len(parts) > 1
+
+    order = []
+    one = cf.ThreadPoolExecutor(1)  # one worker, as in the app
+
+    class Pool:
+        def submit(self, fn, *args):
+            def job():
+                order.append("click" if fn is print else fn.__name__)
+                return fn(*args) if fn is not print else None
+
+            if fn is worker.run and len(order) == 1:  # the first part: the user clicks while it runs
+                fut = one.submit(job)
+                one.submit(order.append, "click")
+                return fut
+            return one.submit(job)
+
+    monkeypatch.setenv("REGLYPH_FONT_SCAN", "0")
+    s = Server(cache_dir=tmp_path / "cache" / "tiles", workers=1)
+    s._ocr = Pool
+    try:
+        res = s._read_page(str(pdf), 0).result(timeout=120)
+        assert [(ln["text"], ln["quad"], ln["reading_order"]) for ln in res["lines"]] == \
+            [(ln["text"], ln["quad"], ln["reading_order"]) for ln in whole]
+        assert order.index("click") < len(order) - 1  # before the rest of the page
+        ctx = RequestContext(s, None)
+        doc = s.rpc_session_open(P.OpenParams(path=str(pdf)), ctx).doc_id
+        assert len(s.rpc_ocr_page(P.OcrPageParams(doc_id=doc, page=0), ctx).lines) == len(whole)
+    finally:
+        s.pool.shutdown(wait=False, cancel_futures=True)
+        s.requests.shutdown(wait=False)
+        one.shutdown()
+
+
+def test_the_boxes_come_before_the_text(client, tmp_path):
+    doc = ok(client.call("session.open", path=str(_scanned_pdf(tmp_path))))["doc_id"]
+    first = ok(client.call("ocr.boxes", doc_id=doc, page=0, timeout=120))["quads"]
+    lines = ok(client.call("ocr.page", doc_id=doc, page=0, timeout=120))["lines"]
+    assert len(first) == len(lines)
+    assert all(quad_iou(a, ln["quad"]) > 0.9 for a, ln in zip(first, lines))
+    assert ok(client.call("ocr.boxes", doc_id=doc, page=0))["quads"] == [ln["quad"] for ln in lines]
+
+
+def test_every_model_takes_denormal_numbers_as_zero():
+    """Without it a page took more than five minutes on an Intel CPU."""
+    pipe = OcrPipeline(find_models())
+    for sess in (pipe.det.sess, pipe.rec.sess):
+        assert sess.get_session_options().get_session_config_entry("session.set_denormal_as_zero") == "1"
+
+
 def test_a_click_off_the_text_never_reads_the_whole_page(tmp_path, monkeypatch):
     """It took 35 to 40 s on the CPU, and again for each click, even with the page read before."""
     from reglyph_core.rpc import protocol as P
