@@ -364,6 +364,7 @@ class OutlineOutcome:
     rect: tuple[float, float, float, float] | None = None  # user space: what changed
     face: Face | None = None
     fit_error: float = 0.0
+    width_delta_pt: float = 0.0  # how much longer the new text is
 
 
 @dataclass
@@ -569,7 +570,7 @@ def edit_line(line: Line, new_text: str, layout: str, faces: list[Face], obstacl
                 over = max(over, new[2] - b[0])
             elif b[2] <= x0 + 0.05 * h:
                 over = max(over, b[2] - new[0])
-    out = OutlineOutcome("ok", copied=copied, face=fit.face, fit_error=fit.error)
+    out = OutlineOutcome("ok", copied=copied, face=fit.face, fit_error=fit.error, width_delta_pt=delta)
     page = pymupdf.Rect(obstacles.page) * line.frame
     over = max(over, new[2] - page.x1, page.x0 - new[0], new[3] - page.y1, page.y0 - new[1])
     if over > 0.5:

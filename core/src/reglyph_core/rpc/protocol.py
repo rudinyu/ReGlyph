@@ -248,6 +248,8 @@ class TextStyle(Model):
     dx_pt: float = Field(0.0, ge=-20000, le=20000, description="move the text to the right, as seen on the screen")
     dy_pt: float = Field(0.0, ge=-20000, le=20000, description="... and down")
     push: bool = Field(False, description="without enough room, move the text beside it on the line along")
+    align: Literal["align_left", "align_center", "align_right"] | None = Field(
+        None, description="with box_width_pt: the side of the box its lines stand at; null: the side that stays")
 
 
 class EditParams(Model):
@@ -255,7 +257,12 @@ class EditParams(Model):
     selection: Selection
     text: str = Field(description="line breaks start a new line")
     style: TextStyle | None = Field(None, description="another size or a text box; PDF text only")
-    layout: LayoutName | None = Field(None, description="what stays in place; null: chosen by the room there is")
+    layout: LayoutName | None = Field(None, description="both at once, for callers that do not tell grow and align "
+                                                        "apart: what stays in place")
+    grow: Literal["left", "right"] | None = Field(None, description="the way the box gets longer when the text needs "
+                                                                    "more room; null: the side with room")
+    align: LayoutName | None = Field(None, description="the side of the box the text stands at when it is shorter than "
+                                                       "the box; null: automatic")
     allow_overflow: bool = False
     preferred_font: str | None = Field(None, description="preferred installed fallback face (PostScript name)")
 
@@ -676,7 +683,12 @@ class RasterEditParams(Model):
     page: int = Field(ge=0)
     line: OcrLine = Field(description="the recognised line being replaced")
     text: str = Field(description="new text for the whole line")
-    layout: LayoutName | None = Field(None, description="what stays in place; null: chosen by the room there is")
+    layout: LayoutName | None = Field(None, description="both at once, for callers that do not tell grow and align "
+                                                        "apart: what stays in place")
+    grow: Literal["left", "right"] | None = Field(None, description="the way the box gets longer when the text needs "
+                                                                    "more room; null: the side with room")
+    align: LayoutName | None = Field(None, description="the side of the box the text stands at when it is shorter than "
+                                                       "the box; null: automatic")
     allow_overflow: bool = False
     fonts: list[str] = Field(default_factory=list, description="font candidates; empty = match first")
     ignore_stamp: bool = Field(False, description="the user judged that no stamp or seal covers the text "

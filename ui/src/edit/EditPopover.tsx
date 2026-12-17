@@ -3,12 +3,11 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
 import type { Changes, Cover, PreviewResult, Selection, TextStyle } from "../rpc/protocol.gen";
 
-type LayoutName = Selection["default_layout"];
 import { previewUrl } from "../canvas/tiles";
 import { t } from "../i18n";
 import { useInView, userRectToCss } from "./geometry";
 import { clampPercent, isVertical, MAX_PERCENT, MIN_PERCENT, objectOnScreen, runsTo, scaledPercent, textStyle, type Move } from "./textStyle";
-import { GrowControl } from "./GrowControl";
+import { AlignControl, boxAlign, boxLength, GrowControl, type Align, type Grow } from "./GrowControl";
 import { MoveRow } from "./MoveRow";
 import { TextObject, useOtherText } from "./TextObject";
 import { FallbackFontSelect } from "./FallbackFontSelect";
@@ -37,7 +36,8 @@ const PREVIEW_DELAY_MS = 120;
  */
 export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole, onCommitted, onClose, onError }: Props) {
   const [text, setText] = useState(selection.text);
-  const [layout, setLayout] = useState<LayoutName | null>(null); // null: the side with room
+  const [grow, setGrow] = useState<Grow>(null); // which way the box gets longer; null: the side with room
+  const [align, setAlign] = useState<Align>(null); // where the text stands in a box wider than it
   const [dragging, setDragging] = useState(false);
   const [allowOverflow, setAllowOverflow] = useState(false);
   const [check, setCheck] = useState<PreviewResult | null>(null);
@@ -55,8 +55,10 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
                                                            : selection.rect[3] - selection.rect[1];
   const [boxWidth, setBoxWidth] = useState<number | null>(null); // pt; null: one line, no box
   const [move, setMove] = useState<Move>({ x: 0, y: 0 }); // dragged away from its place, pt on the screen
-  const style = useMemo<TextStyle | null>(() => textStyle(widthPct, heightPct, boxWidth, move),
-                                          [widthPct, heightPct, boxWidth, move]);
+  const style = useMemo<TextStyle | null>(() => {
+    const s = textStyle(widthPct, heightPct, boxWidth, move);
+    return s && boxWidth !== null ? { ...s, align: boxAlign(align) } : s;
+  }, [widthPct, heightPct, boxWidth, move, align]);
   const onScale = (factor: number, start: boolean) => {
     if (start) sizeAtDrag.current = { width: widthPct, height: heightPct };
     setWidthPct(scaledPercent(sizeAtDrag.current.width, factor));
@@ -72,7 +74,7 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
     if (!changed) { setCheck(null); return; }
     const abort = new AbortController();
     const timer = setTimeout(() => {
-      call("edit.preview", { doc_id: info.doc_id, selection, text, layout, allow_overflow: allowOverflow, scale,
+      call("edit.preview", { doc_id: info.doc_id, selection, text, grow, align, allow_overflow: allowOverflow, scale,
                              preferred_font: preferredFont, style: { ...style, push: true } },
            { signal: abort.signal })
         .then((r) => { if (!abort.signal.aborted) setCheck(r); })
@@ -81,12 +83,12 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
         });
     }, PREVIEW_DELAY_MS);
     return () => { clearTimeout(timer); abort.abort(); };
-  }, [text, layout, allowOverflow, preferredFont, selection, info.doc_id, scale, style, changed]);
+  }, [text, grow, align, allowOverflow, preferredFont, selection, info.doc_id, scale, style, changed]);
 
   async function commit(acknowledge = false) {
     setBusy(true);
     try {
-      const r = await call("edit.commit", { doc_id: info.doc_id, selection, text, layout,
+      const r = await call("edit.commit", { doc_id: info.doc_id, selection, text, grow, align,
                                             allow_overflow: allowOverflow, acknowledge_signature: acknowledge,
                                             preferred_font: preferredFont, style: { ...style, push: true } });
       if (r.status === "ok") onCommitted(r.changes);
@@ -112,12 +114,13 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
 
   const box = userRectToCss(info, selection.page, selection.rect, zoom);
   const prev = check?.file && check.rect ? userRectToCss(info, selection.page, check.rect, zoom) : null;
-  const used = layout ?? check?.layout ?? "align_left";
+  const used = check?.layout ?? (grow === "left" ? "align_right" : "align_left");
   const others = useOtherText(info, selection.page, selection.rect, zoom);
   // the frame follows the new text: its length is known from the last check
   const now = oldLength * Number(clampPercent(column ? heightPct : widthPct)) / 100;
   // (while it is resized the frame follows the pointer, not the check that comes after)
-  const newLength = check?.status === "ok" && now === oldLength ? Math.max(1, oldLength + check.width_delta_pt) : now;
+  const newLength = check?.status === "ok" && now === oldLength ? boxLength(oldLength, oldLength + check.width_delta_pt) : now;
+  const longer = check !== null && check.width_delta_pt > 0.05;
   const shown = objectOnScreen(used, end, box, widthPct, heightPct, (boxWidth ?? newLength) * zoom, move, zoom);
   // the box with its handle, taller text and further lines stay in sight: the popover goes around them
   const around = [shown, ...(prev && style ? [prev] : [])];
@@ -160,7 +163,10 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
           <button onClick={onClose}>{t("cancel")}</button>
         </div>
         <div className="row small">
-          <GrowControl value={layout} used={text !== selection.text ? check?.layout ?? null : null} column={column} onChange={setLayout} />
+          <GrowControl value={grow} used={longer ? check?.layout ?? null : null} column={column} onChange={setGrow} />
+        </div>
+        <div className="row small">
+          <AlignControl value={align} boxed={boxWidth !== null} onChange={setAlign} />
         </div>
         <div className="row small">
           {onWhole && <button className="nowrap" onClick={onWhole} title={t("wholeTextHint")}>{t("wholeText")}</button>}

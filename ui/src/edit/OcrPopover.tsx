@@ -1,14 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
-import type { Changes, FontMatchResult, OcrLine, RasterPreviewResult, RenderFitResult, Selection } from "../rpc/protocol.gen";
+import type { Changes, FontMatchResult, OcrLine, RasterPreviewResult, RenderFitResult } from "../rpc/protocol.gen";
 
-type LayoutName = Selection["default_layout"];
 import { previewUrl } from "../canvas/tiles";
 import { t } from "../i18n";
 import { useInView, userRectToCss } from "./geometry";
 import { FallbackFontSelect } from "./FallbackFontSelect";
-import { GrowControl } from "./GrowControl";
+import { AlignControl, boxLength, GrowControl, type Align, type Grow } from "./GrowControl";
 import { MoveRow } from "./MoveRow";
 import { TextObject, useOtherText } from "./TextObject";
 import { clampPercent, MAX_PERCENT, MIN_PERCENT, lengthRatio, objectOnScreen, scaledPercent, textStyle, type Move } from "./textStyle";
@@ -64,7 +63,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   }, [info.doc_id, page, line]);
   // Editing the line (phase 6): the first preview fits font, size and colour (a few seconds).
   const [text, setText] = useState(line.text);
-  const [layout, setLayout] = useState<LayoutName | null>(null); // null: the side with room
+  const [grow, setGrow] = useState<Grow>(null); // which way the line gets longer; null: the side with room
+  const [align, setAlign] = useState<Align>(null); // where a shorter text stands
   const [dragging, setDragging] = useState(false);
   const [allowOverflow, setAllowOverflow] = useState(false);
   const [ignoreStamp, setIgnoreStamp] = useState(false);  // the user judged there is no stamp here
@@ -109,7 +109,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
     const abort = new AbortController();
     let full: ReturnType<typeof setTimeout> | undefined;
     const preview = (draft: boolean) =>
-      call("raster.preview", { doc_id: info.doc_id, page, line, text, layout, allow_overflow: allowOverflow,
+      call("raster.preview", { doc_id: info.doc_id, page, line, text, grow, align, allow_overflow: allowOverflow,
                                ignore_stamp: ignoreStamp, fonts: fontNames, font: font ?? "", style, draft }, { signal: abort.signal });
     const failed = (e: unknown) => {
       const f = rasterFailure(e);
@@ -132,12 +132,12 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
         .catch(failed);
     }, 250);
     return () => { clearTimeout(timer); clearTimeout(full); abort.abort(); };
-  }, [text, layout, allowOverflow, ignoreStamp, fonts, font, style]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [text, grow, align, allowOverflow, ignoreStamp, fonts, font, style]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function apply(acknowledge = false) {
     setBusy(true);
     try {
-      const r = await call("raster.commit", { doc_id: info.doc_id, page, line, text, layout,
+      const r = await call("raster.commit", { doc_id: info.doc_id, page, line, text, grow, align,
                                               allow_overflow: allowOverflow, ignore_stamp: ignoreStamp,
                                               fonts: fontNames, font: font ?? "", style,
                                               acknowledge_signature: acknowledge });
@@ -170,8 +170,10 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   const editBox = typeof edit === "object" && edit?.file && edit.rect ? userRectToCss(info, page, edit.rect, zoom) : null;
 
   const box = userRectToCss(info, page, quadRect(line.quad), zoom);
-  const used = layout ?? (typeof edit === "object" && edit?.layout ? edit.layout : "align_left");
-  const grown = used === "align_left" || used === "align_right" ? lengthRatio(line.text, text) : 1;  // the frame follows
+  const last = typeof edit === "object" && edit?.layout ? edit.layout : null;
+  const used = last ?? (grow === "left" ? "align_right" : "align_left");
+  const ratio = lengthRatio(line.text, text);
+  const grown = used === "align_left" || used === "align_right" ? boxLength(1, ratio) : 1;  // the frame follows
   const others = useOtherText(info, page, quadRect(line.quad), zoom);
   const shift = used === "align_right" ? box.width * (1 - grown) : 0;  // it grows to the left
   const shown = objectOnScreen("align_left", "right", { ...box, left: box.left + shift, width: box.width * grown }, widthPct, heightPct, null, move, zoom);
@@ -271,8 +273,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             <button className="primary" disabled={!canApply} onClick={() => void apply()}>{t("apply")}</button>
           </div>
           <div className="row small">
-            <GrowControl value={layout} used={text !== line.text && typeof edit === "object" && edit?.layout ? edit.layout : null}
-              disabled={refusal !== null} onChange={setLayout} />
+            <GrowControl value={grow} used={ratio > 1 ? last : null} disabled={refusal !== null} onChange={setGrow} />
+            <AlignControl value={align} disabled={refusal !== null} onChange={setAlign} />
             {edit === "busy" && <span className="muted">{t("rasterFitting")}</span>}
             {editOk && typeof edit === "object" && edit && edit.banked > 0 &&
               <span className="muted">{t("rasterBanked", { n: edit.banked })}</span>}

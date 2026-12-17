@@ -522,7 +522,7 @@ class Server:
     def rpc_edit_preview(self, p: P.PreviewParams, ctx: RequestContext):
         d, s = self._session(p.doc_id)
         ctx.check()
-        r = s.preview(_to_sel(p.selection), p.text, p.layout, p.scale, self.preview_dir, p.allow_overflow,
+        r = s.preview(_to_sel(p.selection), p.text, _place(p), p.scale, self.preview_dir, p.allow_overflow,
                       p.preferred_font, p.style.model_dump() if p.style else None)
         ctx.check()
         self._prune_previews()
@@ -536,7 +536,7 @@ class Server:
                              "this document is digitally signed; editing invalidates the signature")
         if s.is_signed:
             s.signature_warning_acknowledged = True
-        res, rep = s.commit(_to_sel(p.selection), p.text, p.layout, p.allow_overflow, p.preferred_font,
+        res, rep = s.commit(_to_sel(p.selection), p.text, _place(p), p.allow_overflow, p.preferred_font,
                             p.style.model_dump() if p.style else None)
         return P.CommitResult(**res if "edit_id" in res else dict(res, edit_id=None),
                               changes=self._changes(d, s, rep.page_revs))
@@ -1048,7 +1048,7 @@ class Server:
         if shapes is not None:
             _d, s, rec = shapes
             try:
-                r = s.outline_preview(p.page, rec, p.line.text, p.text, p.layout, p.allow_overflow,
+                r = s.outline_preview(p.page, rec, p.line.text, p.text, _place(p), p.allow_overflow,
                                       p.style.model_dump() if p.style else None, self.preview_dir)
             except SessionError as e:
                 raise self._outline_failure(e) from e
@@ -1063,7 +1063,7 @@ class Server:
             base = dict(base, ignore_stamp=True)
         base = self._with_transform(s, p, base)
         try:
-            r = s.raster_preview(p.page, base, p.line.text, p.text, p.layout, p.allow_overflow, self.preview_dir,
+            r = s.raster_preview(p.page, base, p.line.text, p.text, _place(p), p.allow_overflow, self.preview_dir,
                                  cancelled=ctx.cancelled, draft=p.draft)
         except InterruptedError:
             raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
@@ -1084,7 +1084,7 @@ class Server:
             s.signature_warning_acknowledged = True
         if shapes is not None:
             try:
-                res, rep = s.outline_commit(p.page, rec, p.line.text, p.text, p.layout, p.allow_overflow,
+                res, rep = s.outline_commit(p.page, rec, p.line.text, p.text, _place(p), p.allow_overflow,
                                             p.style.model_dump() if p.style else None)
             except SessionError as e:
                 raise self._outline_failure(e) from e
@@ -1095,7 +1095,7 @@ class Server:
         if p.ignore_stamp:
             base = dict(base, ignore_stamp=True)
         base = self._with_transform(s, p, base)
-        res, rep = s.raster_commit(p.page, base, p.line.text, p.text, p.layout, p.allow_overflow,
+        res, rep = s.raster_commit(p.page, base, p.line.text, p.text, _place(p), p.allow_overflow,
                                    p.style.model_dump() if p.style else None)
         return P.RasterCommitResult(status=res["status"], detail=res.get("detail", ""),
                                     edit_id=res.get("edit_id"), overflow_px=res.get("overflow_px", 0.0),
@@ -1652,6 +1652,12 @@ def _sel_dict(sel) -> dict:
     out = asdict(sel)
     out["rect"] = list(out["rect"])
     return out
+
+
+def _place(p):
+    from ..session.placing import Place
+
+    return Place(p.layout, p.grow, p.align)
 
 
 def _to_sel(m: P.Selection):

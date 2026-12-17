@@ -88,6 +88,9 @@ class TextStyle:
     dx_pt: float = 0.0  # moved to the right and down, as seen on the screen
     dy_pt: float = 0.0
     push: bool = False  # without room, move the text beside it on the line along
+    # the side of its box the text's lines stand at ("align_left", "align_center",
+    # "align_right"); None: the side the layout keeps. Only with ``box_width_pt``
+    align: str | None = None
 
     @property
     def plain(self) -> bool:
@@ -112,7 +115,10 @@ class TextStyle:
                 raise ValueError("the size or place of the text is out of range")
         if not isinstance(push, bool):
             raise ValueError("push is neither true nor false")
-        return cls(float(w), float(h), None if box is None else float(box), float(dx), float(dy), push)
+        align = d.get("align")
+        if align not in (None, "align_left", "align_center", "align_right"):
+            raise ValueError("the text has an unknown alignment")
+        return cls(float(w), float(h), None if box is None else float(box), float(dx), float(dy), push, align)
 
 
 class EditStatus(str, Enum):
@@ -1272,6 +1278,11 @@ class PdfEditor:
             starts = [upto(a.text, old_advs) - upto(text, widths)]
         else:
             starts = [0.0] * len(lines)
+        if box is not None and style.align is not None:
+            # the layout says where the box is, ``align`` where the lines are in it
+            left = {Layout.ALIGN_RIGHT: old_w - box, Layout.ALIGN_CENTER: (old_w - box) / 2}.get(layout, 0.0)
+            part = {"align_right": 1.0, "align_center": 0.5}.get(style.align, 0.0)
+            starts = [left + (box - w) * part for w in sizes]
 
         # ------------------------------------------------ is there room
         sx0, sx1 = min(b[0] for b in boxes), max(b[2] for b in boxes)

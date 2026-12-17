@@ -7,7 +7,7 @@ describe("text size and box", () => {
     expect(textStyle("100", "100", null)).toBeNull();
     expect(textStyle("", "abc", null)).toBeNull();
     expect(textStyle("120", "90", 200)).toEqual({ width: 1.2, height: 0.9, box_width_pt: 200, dx_pt: 0, dy_pt: 0,
-                                                     push: true });
+                                                     push: true, align: null });
     expect(textStyle("100", "100", null, { x: 5, y: 0 })?.dx_pt).toBe(5);
   });
   it("keeps percentages in the range the core accepts", () => {
