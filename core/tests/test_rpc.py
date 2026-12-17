@@ -178,3 +178,27 @@ def test_malformed_requests_get_an_error_and_the_core_keeps_serving(client, name
                 "id is an object", "id is a list", "id is a float", "id is a boolean"):
         assert answers and answers[-1]["error"]["code"] in (ErrorCode.PARSE, ErrorCode.INVALID_REQUEST)
 
+
+
+def test_slow_requests_are_timed_without_saying_what_they_were_about(tmp_path, monkeypatch, capfd):
+    import time
+
+    from reglyph_core.rpc import protocol as P
+    from reglyph_core.rpc import server as srv
+
+    monkeypatch.setenv("REGLYPH_FONT_SCAN", "0")
+    s = srv.Server(cache_dir=tmp_path / "cache" / "tiles", workers=1)
+    try:
+        ctx = srv.RequestContext(s, None)
+
+        def handler(p, c):
+            time.sleep(0.12)
+            raise srv.RpcFailure(P.ErrorCode.NOT_FOUND, "secret.pdf")
+
+        s._timed("session.open", time.perf_counter() - 0.2, None, handler, P.OpenParams(path="secret.pdf"), ctx)
+        s._timed("ping", time.perf_counter(), None, lambda p, c: P.Ok(), P.Empty(), ctx)
+    finally:
+        s.pool.shutdown(wait=False, cancel_futures=True)
+        s.requests.shutdown(wait=False)
+    lines = [ln for ln in capfd.readouterr().err.splitlines() if ln.startswith("[time]")]
+    assert len(lines) == 1 and " session.open 1" in lines[0] and "waited 2" in lines[0] and "secret" not in lines[0]
