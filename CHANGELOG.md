@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.31
 
 - Changing 2,269.43 to 30,000.00 in an image could write 30,000,00: the comma was read as a point (2.269.43), and then copied wherever a point was needed. Separators that do not fit their amount are now put right and marked as a correction, when the reading was unsure; the point that is copied is the one read with the most certainty; and a comma or point that may be the other is not copied at all. Pages recognised before are read again.
 - Two settings that used to be one: which way the box of a text gets longer ("Grows left", "Automatic", "Grows right"), and where the text stands in its box ("Keep start", "Keep center", "Keep end", decimal point, fit). A longer text follows the first, a shorter one the second, and a text box with line breaks both: it can grow to the left with its lines at the left. The frame keeps its length for a shorter text. A project with such a text box needs this version or later (project format 6).
