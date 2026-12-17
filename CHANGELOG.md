@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.33
 
 - The interface language can be chosen in the toolbar (Auto, 繁體中文, 简体中文, English) and takes effect at once, menus included; it is remembered. Auto follows the system, as before.
 - In Chinese, the reasons why something cannot be edited, saved or checked were shown in English; they are now in Traditional or Simplified Chinese, and so are the Yes / No buttons of ReGlyph's questions. Simplified Chinese is drawn with a Simplified font. The system's open and save dialogs on macOS follow the system language.
