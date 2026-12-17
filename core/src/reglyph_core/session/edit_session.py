@@ -41,6 +41,7 @@ from ..document.pdf.editor import (
     TextStyle,
 )
 from ..text.numbers import find_number, parse_format, reformat
+from .placing import Place
 from .xmp import add_edit_record
 
 AMOUNT_SIGNS = "@＠#＃+＋-－−–±~～≈=＝*＊×<>＜＞≤≥△▲▽▼([{（［｛【「"  # and every currency sign
@@ -64,6 +65,7 @@ PROJECT_FORMAT_STYLED = 2  # has PDF text at another size or in a text box
 PROJECT_FORMAT_MOVED = 3  # has image text that was moved or resized (0.1.26 reads 2, but knows no such edit)
 PROJECT_FORMAT_RUNS = 4  # has an edit of text over several operators
 PROJECT_FORMAT_OUTLINE = 5  # has an edit of text drawn as shapes
+PROJECT_FORMAT_ALIGN = 6  # has a text box whose lines stand at another side than the one it keeps
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 # A project holds a small manifest and one line per edit. Reading is capped, whatever the
 # archive declares: a few kilobytes of deflate can inflate to gigabytes.
@@ -451,20 +453,28 @@ class EditSession:
         out, patches = ot.edit_line(line, new_text, layout, faces, around, allow_overflow, **kwargs)
         return out, xrefs, streams, patches
 
-    def _outline_place(self, pno: int, rec: dict, old_text: str, new_text: str, layout: str | None, allow_overflow: bool,
+    def _outline_place(self, pno: int, rec: dict, old_text: str, new_text: str, layout: Place | str | None, allow_overflow: bool,
                        style: dict | None):
         """``_outline_edit`` as a preview or commit makes it, and its layout: an
         amount without room on its right grows to the left."""
         from ..document.pdf.outline_text import OutlineError
 
-        asked, layout = layout, layout or Layout.ALIGN_LEFT.value
+        place = Place.of(layout)
+
+        def made(lay: str, overflow: bool):
+            return self._outline_edit(self.editor, pno, rec, new_text, lay, overflow, style)
+
         try:
-            found = self._outline_edit(self.editor, pno, rec, new_text, layout, allow_overflow, style)
-            if found[0].status == "overflow" and self._may_grow_left(rec, old_text, asked):
-                other = self._outline_edit(self.editor, pno, rec, new_text, Layout.ALIGN_RIGHT.value, False, style)
-                if other[0].status == "ok":
-                    return other, Layout.ALIGN_RIGHT.value
-            return found, layout
+            first = made(Layout.ALIGN_LEFT.value, allow_overflow)
+            ways = self._ways(place, first[0].width_delta_pt > 0.05, old_text, bool(TextStyle.of(style).moved))
+            found = None
+            for lay in ways:
+                tried = first if lay == Layout.ALIGN_LEFT.value else made(lay, allow_overflow)
+                if found is None:
+                    found = tried, lay
+                if tried[0].status == "ok" and (len(ways) == 1 or tried[0].overflow_pt <= 0.5):
+                    return tried, lay
+            return found
         except OutlineError as e:
             raise SessionError("no_shapes", str(e)) from e
 
@@ -495,7 +505,7 @@ class EditSession:
                 return f"the page's content cannot be read: {e}"
         return ""
 
-    def outline_preview(self, pno: int, rec: dict, old_text: str, new_text: str, layout: str | None, allow_overflow: bool,
+    def outline_preview(self, pno: int, rec: dict, old_text: str, new_text: str, layout: Place | str | None, allow_overflow: bool,
                         style: dict | None, out_dir: Path, scale: float = 4.0) -> dict:
         rec = _plain(rec)
         with self._open():
@@ -526,7 +536,7 @@ class EditSession:
             res.update(file=str(f), rect=self._rect_to_user(pno, area), w=pix.width, h=pix.height)
             return res
 
-    def outline_commit(self, pno: int, rec: dict, old_text: str, new_text: str, layout: str | None, allow_overflow: bool,
+    def outline_commit(self, pno: int, rec: dict, old_text: str, new_text: str, layout: Place | str | None, allow_overflow: bool,
                        style: dict | None) -> tuple[dict, ApplyReport]:
         rec = _plain(rec)
         with self._open():
@@ -613,16 +623,28 @@ class EditSession:
         return None if t.plain else asdict(t)
 
     @staticmethod
-    def _may_grow_left(rec_raster: dict, old_text: str, layout: str | None) -> bool:
-        """Without a layout (automatic), an amount in an image that has no room on
-        its right may keep its right end and take the room on its left instead.
-        Words may not: they would no longer start where the lines around them do."""
-        return (layout is None and not rec_raster.get("transform")
-                and any(c.isdigit() for c in old_text))
+    def _ways(place: Place, longer: bool, old_text: str, moved: bool) -> list[str]:
+        """The layouts to try for text in an image or drawn as shapes. Left to
+        itself, only an amount may take the room on its left: words would no
+        longer start where the lines around them do."""
+        ways = place.candidates(longer)
+        if moved or (place.align is None and not any(c.isdigit() for c in old_text)):
+            ways = ways[:1]
+        return ways
 
-    def raster_preview(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str | None,
+    def _raster_ways(self, rec_raster: dict, old_text: str, new_text: str, layout: Place | str | None) -> list[str]:
+        from ..render.raster_edit import params_from_dict
+        from ..render.text_renderer import render
+
+        place = Place.of(layout)
+        if place.layout is not None:
+            return [place.layout]
+        p = params_from_dict(rec_raster["params"])
+        longer = render(new_text, p).advance > render(old_text, p).advance + 0.5
+        return self._ways(place, longer, old_text, bool(rec_raster.get("transform")))
+
+    def raster_preview(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: Place | str | None,
                        allow_overflow: bool, out_dir: Path, cancelled=None, draft: bool = False) -> dict:
-        asked, layout = layout, layout or Layout.ALIGN_LEFT.value
         import cv2
 
         # the same plain values the record will hold, so the preview is
@@ -633,11 +655,15 @@ class EditSession:
         xref = rec_raster.get("xref", 0)
         with self._open(), interrupt.scope(cancelled, draft):
             im = self.page_image(pno, xref=xref)
+            ways = self._raster_ways(rec_raster, old_text, new_text, layout)
+            layout = ways[0]
             o, pix = self._raster_apply(im, rec_raster, old_text, new_text, layout, allow_overflow)
-            if o.status == "overflow" and self._may_grow_left(rec_raster, old_text, asked):
-                left, shown = self._raster_apply(im, rec_raster, old_text, new_text, Layout.ALIGN_RIGHT.value, False)
-                if left.status == "ok":
-                    o, pix, layout = left, shown, Layout.ALIGN_RIGHT.value
+            for lay in ways[1:]:
+                if o.status != "overflow":
+                    break
+                other, shown = self._raster_apply(im, rec_raster, old_text, new_text, lay, False)
+                if other.status == "ok":
+                    o, pix, layout = other, shown, lay
             res = {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1),
                    "banked": o.banked, "layout": layout}
             if pix is None:
@@ -653,16 +679,17 @@ class EditSession:
             res.update(file=str(f), rect=self.px_rect_to_user(pno, o.bbox, xref), w=x1 - x0, h=y1 - y0)
             return res
 
-    def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str | None,
+    def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: Place | str | None,
                       allow_overflow: bool, style: dict | None = None) -> tuple[dict, ApplyReport]:
         rec_raster = _plain(rec_raster)
-        asked, layout = layout, layout or Layout.ALIGN_LEFT.value
         with self._open():
             im = self.page_image(pno, xref=rec_raster.get("xref", 0))
             overflow = 0.0
             o = None
-            for lay in (layout, Layout.ALIGN_RIGHT.value):
-                if o is not None and not (o.status == "overflow" and self._may_grow_left(rec_raster, old_text, asked)):
+            ways = self._raster_ways(rec_raster, old_text, new_text, layout)
+            layout = ways[0]
+            for lay in ways:
+                if o is not None and o.status != "overflow":
                     break
                 done = self.raster_cache.get(self._next_key(pno, rec_raster, old_text, new_text, lay))
                 if done is not None and done[1] == "ok":
@@ -1077,26 +1104,33 @@ class EditSession:
                 return formatted, "number"
         return new_text, "text"
 
-    def _place(self, sel: Selection, text: str, layout: str | None, allow_overflow: bool, preferred_font: str | None,
-               style: dict | None) -> tuple[EditOutcome, Layout]:
+    def _place(self, sel: Selection, text: str, layout: Place | str | None, allow_overflow: bool,
+               preferred_font: str | None, style: dict | None) -> tuple[EditOutcome, Layout]:
         """Check an edit, and the layout it is made with: the one asked for, or
-        without one (automatic) the side that has room.
+        what the box and the alignment asked for come to (``placing.Place``).
 
-        Only numbers choose: words start where the lines around them do. A
-        number in a column of figures keeps its right end, if that moves nothing
-        but a sign before it ("@", "¥"). Any other grows to the right when no
-        text, rule, cell or picture is in the way there, else to the left. Other
-        text is moved only when neither side is free: what follows first, then
-        what comes before."""
+        Left to itself, only a number chooses: words start where the lines around
+        them do. A number in a column of figures keeps its right end, if that
+        moves nothing but a sign before it ("@", "¥"). Any other grows to the
+        right when no text, rule, cell or picture is in the way there, else to
+        the left. Other text is moved only when neither side is free: what
+        follows first, then what comes before."""
+        place = Place.of(layout)
         asked = TextStyle.of(style)
 
         def check(lay: Layout) -> EditOutcome:
             return self.editor.replace(sel.anchor, text, lay, allow_overflow, dry_run=True,
                                        preferred_font=preferred_font, style=asked)
 
-        if layout is not None:
-            return check(Layout(layout)), Layout(layout)
+        if place.layout is not None:
+            return check(Layout(place.layout)), Layout(place.layout)
+        if asked.box_width_pt is not None or asked.moved:
+            return check(Layout(place.box)), Layout(place.box)
         first = check(Layout.ALIGN_LEFT)
+        if not place.automatic and first.status in (EditStatus.OK, EditStatus.OVERFLOW):
+            longer = first.width_delta_pt > OVERFLOW_TOLERANCE_PT / 10
+            if longer or place.align is not None:
+                return self._first_that_fits(sel, check, place.candidates(longer))
         if asked.moved or asked.box_width_pt is not None or not any(c.isdigit() for c in sel.text) \
                 or first.status not in (EditStatus.OK, EditStatus.OVERFLOW):
             return first, Layout.ALIGN_LEFT
@@ -1125,6 +1159,19 @@ class EditSession:
         if alone or left and sel.kind == "number" and not right:
             return other, keep_end
         return first, Layout.ALIGN_LEFT
+
+    def _first_that_fits(self, sel: Selection, check, layouts: list[str]) -> tuple[EditOutcome, Layout]:
+        tried = None
+        glyphs = self.editor.glyphs_of(sel.anchor)
+        frame = (Frame.of(glyphs[0]) if glyphs else None) or Frame()
+        for lay in map(Layout, layouts):
+            out = check(lay)
+            if tried is None:
+                tried = out, lay
+            if len(layouts) == 1 or (out.status == EditStatus.OK and out.overflow_pt <= OVERFLOW_TOLERANCE_PT
+                                     and not self._crosses(sel.page, glyphs, frame, out)):
+                return out, lay
+        return tried
 
     def _crosses(self, pno: int, glyphs, frame: Frame, out: EditOutcome) -> bool:
         """Whether an edit carries text over an edge drawn on the page beside it:
@@ -1167,7 +1214,7 @@ class EditSession:
             starts += abs(e[0] - mine[0]) <= near
         return stops > 0 and stops >= starts
 
-    def preview(self, sel: Selection, new_text: str, layout: str | None, scale: float, out_dir: Path,
+    def preview(self, sel: Selection, new_text: str, layout: Place | str | None, scale: float, out_dir: Path,
                 allow_overflow: bool = False, preferred_font: str | None = None,
                 style: dict | None = None) -> dict:
         """Render the selection's line area with the edit applied, without keeping it."""
@@ -1215,7 +1262,7 @@ class EditSession:
                 "substituted": o.substituted, "overflow_axis": o.overflow_axis,
                 "room_pt": round(o.room_pt, 3), "lines": o.lines, "pushed_pt": round(o.pushed_pt, 3)}
 
-    def commit(self, sel: Selection, new_text: str, layout: str | None = None,
+    def commit(self, sel: Selection, new_text: str, layout: Place | str | None = None,
                allow_overflow: bool = False, preferred_font: str | None = None,
                style: dict | None = None) -> tuple[dict, ApplyReport]:
         text, kind = self._prepare(sel, new_text)
@@ -1223,6 +1270,8 @@ class EditSession:
             refused = self._refuse_hidden(sel)
             if refused is not None:
                 return dict(refused, text=text), ApplyReport()
+            if style and style.get("align") == Place.of(layout).box:
+                style = dict(style, align=None)  # nothing to tell apart
             # Editing text that an earlier edit produced: amend that edit.
             # Not when either changes the size or the place: those are relative to the
             # text they were chosen for, so that edit stays and this one goes on top of it.
@@ -1233,7 +1282,7 @@ class EditSession:
                                      or not asked.plain):
                 prev = None
             dry, lay = self._place(sel, text, layout, allow_overflow, preferred_font, style)
-            if prev is not None and layout is None and lay.value != prev.layout:
+            if prev is not None and Place.of(layout).automatic and lay.value != prev.layout:
                 # it goes on the way it was made, as long as there is room
                 same, _ = self._place(sel, text, prev.layout, allow_overflow, preferred_font, style)
                 if same.status == EditStatus.OK and same.overflow_pt <= OVERFLOW_TOLERANCE_PT:
@@ -1930,7 +1979,8 @@ class EditSession:
         moved = any(r.raster and r.raster.get("transform") for r in self.records)
         runs = any(r.end_op is not None for r in self.records)
         shapes = any(r.engine == "outline" for r in self.records)
-        manifest = {"format_version": (PROJECT_FORMAT_OUTLINE if shapes else PROJECT_FORMAT_RUNS if runs else PROJECT_FORMAT_MOVED if moved else
+        aligned = any((r.style or {}).get("align") for r in self.records)
+        manifest = {"format_version": (PROJECT_FORMAT_ALIGN if aligned else PROJECT_FORMAT_OUTLINE if shapes else PROJECT_FORMAT_RUNS if runs else PROJECT_FORMAT_MOVED if moved else
                                        PROJECT_FORMAT_STYLED if sized else PROJECT_FORMAT), "app": f"ReGlyph {__version__}", "saved": _now(),
                     "source_path": project_source_ref(self.source, path.parent),
                     "source_sha256": self.source_sha256,
@@ -1962,7 +2012,8 @@ class EditSession:
         if not isinstance(manifest, dict):
             raise SessionError("unsupported", "not a ReGlyph project: the manifest is not an object")
         if manifest.get("format_version") not in (PROJECT_FORMAT, PROJECT_FORMAT_STYLED, PROJECT_FORMAT_MOVED,
-                                                  PROJECT_FORMAT_RUNS, PROJECT_FORMAT_OUTLINE):
+                                                  PROJECT_FORMAT_RUNS, PROJECT_FORMAT_OUTLINE,
+                                                  PROJECT_FORMAT_ALIGN):
             raise SessionError("unsupported", f"project format {manifest.get('format_version')} is not supported")
         # The hash is what proves the project belongs to the file it names: a missing,
         # empty or malformed one must never read as "matches" (an empty prefix matches

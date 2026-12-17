@@ -470,3 +470,76 @@ def test_more_signs_make_room_on_the_left(sess, sign):
     assert r["status"] == "ok" and line(s.doc, 100).endswith("2222.10")
     assert max(c[1] for c in new) == pytest.approx(old[-1][1], abs=0.05)
     assert min(c[1] for c in new) == pytest.approx(old[0][1] - HELV.text_length("2", 12), abs=0.05)
+
+
+# ---------------------------------------------------------------- the box and the text in it
+
+
+@pytest.mark.parametrize("grow,align,longer,want", [
+    (None, None, True, ["align_left", "align_right"]), (None, None, False, ["align_left"]),
+    ("left", None, True, ["align_right"]), ("right", "align_right", True, ["align_left"]),  # two things, not one
+    ("left", "align_left", True, ["align_right"]), ("left", "align_left", False, ["align_left"]),
+    ("right", "align_right", False, ["align_right"]), (None, "align_right", True, ["align_right", "align_left"]),
+    (None, "align_center", True, ["align_center"]), ("left", "fit_box", True, ["fit_box"]),
+])
+def test_direction_and_alignment_are_told_apart(grow, align, longer, want):
+    from reglyph_core.session.placing import Place
+
+    assert Place(None, grow, align).candidates(longer) == want
+
+
+def ends(s, y=100):
+    row = [c for c in chars(s.doc) if abs(c[2] - y) < 1 and c[0] != " "]
+    return round(min(c[1] for c in row), 1), round(max(c[1] + HELV.text_length(c[0], 12) for c in row), 1)
+
+
+@pytest.mark.parametrize("grow", [None, "left", "right"])
+@pytest.mark.parametrize("align", [None, "align_left", "align_center", "align_right"])
+def test_a_shorter_text_stands_where_it_is_aligned_whatever_the_direction(sess, grow, align):
+    from reglyph_core.session.placing import Place
+
+    s = sess("BT /helv 12 Tf 150 200 Td (123456) Tj ET")
+    x0, x1 = ends(s)
+    r, _ = s.commit(one(s, "123456"), "999", Place(None, grow, align), style=PUSH)
+    a, b = ends(s)
+    assert r["status"] == "ok"
+    if align == "align_right":
+        assert b == pytest.approx(x1, abs=0.11)
+    elif align == "align_center":
+        assert (a + b) / 2 == pytest.approx((x0 + x1) / 2, abs=0.11)
+    else:
+        assert a == pytest.approx(x0, abs=0.11)
+
+
+@pytest.mark.parametrize("align", [None, "align_left", "align_right"])
+def test_a_longer_text_goes_the_way_asked_for_whatever_the_alignment(sess, align):
+    from reglyph_core.session.placing import Place
+
+    for grow, side in (("left", 1), ("right", 0)):
+        s = sess("BT /helv 12 Tf 150 200 Td (123) Tj ET")
+        before = ends(s)
+        s.commit(one(s, "123"), "123456", Place(None, grow, align), style=PUSH)
+        assert ends(s)[side] == pytest.approx(before[side], abs=0.11)
+
+
+def test_lines_of_a_text_box_stand_at_any_side_of_a_box_that_grows_to_either(sess, tmp_path):
+    from reglyph_core.session.placing import Place
+
+    width = 100.0
+    for grow in ("left", "right"):
+        for align in ("align_left", "align_center", "align_right"):
+            s = sess("BT /helv 12 Tf 150 200 Td (one two) Tj ET")
+            x0, x1 = ends(s)
+            left = x1 - width if grow == "left" else x0
+            r, _ = s.commit(one(s, "one two"), "one two three four five", Place(None, grow, None),
+                            style={"box_width_pt": width, "align": align})
+            assert r["status"] == "ok" and r["lines"] == 2
+            for y in (100, 100 + 12 * 1.3):
+                a, b = ends(s, y)
+                got = {"align_left": a - left, "align_right": left + width - b,
+                       "align_center": (a + b) / 2 - left - width / 2}[align]
+                assert got == pytest.approx(0, abs=0.2), (grow, align, y)
+    p = s.save_project(tmp_path / "p")  # "right" and "align_right": older versions would draw it otherwise
+    with zipfile.ZipFile(p) as z:
+        assert json.loads(z.read("manifest.json"))["format_version"] == 6
+    assert EditSession.read_project(Path(p))[1][0].style["align"] == "align_right"

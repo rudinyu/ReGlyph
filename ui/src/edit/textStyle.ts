@@ -22,7 +22,7 @@ export function textStyle(widthPct: string, heightPct: string, boxWidth: number 
   const width = Number(clampPercent(widthPct)) / 100;
   const height = Number(clampPercent(heightPct)) / 100;
   if (width === 1 && height === 1 && boxWidth === null && !move.x && !move.y) return null;
-  return { width, height, box_width_pt: boxWidth, dx_pt: move.x, dy_pt: move.y, push: true };
+  return { width, height, box_width_pt: boxWidth, dx_pt: move.x, dy_pt: move.y, push: true, align: null };
 }
 
 type Box = { left: number; top: number; width: number; height: number };
