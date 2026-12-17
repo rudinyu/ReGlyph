@@ -23,6 +23,8 @@ interface Props {
   /** An edit of this line was applied (phase 6). */
   onCommitted?: (changes: Changes, note: string) => void;  // note: the hidden text layer was not updated
   onError?: (message: string) => void;
+  /** Put a formula in place of the picture the line is in. */
+  onFormula?: () => void;
 }
 
 function quadRect(q: number[][]): number[] {
@@ -38,7 +40,7 @@ const say = (r: Reason) =>
  * sure about, or that belong to the other Chinese script, are marked and
  * their candidates listed; nothing is replaced automatically.
  */
-export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitted, onError }: Props) {
+export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitted, onError, onFormula }: Props) {
   const [copied, setCopied] = useState(false);
   const [fonts, setFonts] = useState<FontMatchResult | "busy" | "error">("busy");
   const [fit, setFit] = useState<RenderFitResult | "busy" | "error" | null>(null);
@@ -207,6 +209,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
         onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t("ocrTitle")}>
         <div className="row small meta-row">
           <strong>{t("ocrTitle")}</strong>
+          {onFormula && <button onClick={onFormula} title={t("toFormulaHint")}>{t("toFormula")}</button>}
           <span className="meta">{t("ocrConfidence", { pct: Math.round(line.confidence * 100) })}
             {script !== "und" && <> · {t(script === "zh-Hant" ? "scriptHant" : "scriptHans")}</>}</span>
         </div>

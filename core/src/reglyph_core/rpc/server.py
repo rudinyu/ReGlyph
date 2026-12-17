@@ -33,6 +33,7 @@ from .. import __version__
 from ..document.opener import content_key, probe
 from ..session.edit_session import EditSession, SessionError
 from ..text.script import CROSS_SCRIPT_MAX_CONF, FLAG, ScriptTally, counterparts, detect, suspect_chars
+from ..plugins import Plugins
 from ..workers import ocr as ocr_worker
 from ..fonts.index import FontIndex
 from ..workers.tile_cache import TileCache
@@ -165,6 +166,7 @@ class Server:
         self.cache = TileCache(root, cache_limit_bytes, protect=lambda: {d.key for d in self.docs.values()})
         self.cache.sweep_tmp()
         self.fonts = FontIndex(root.parent / "fonts.sqlite")
+        self.plugins = Plugins(root.parent / "plugins.json")
         self._fonts_state = {"building": False, "last_ms": 0, "error": ""}
         self._fonts_lock = threading.Lock()
         if os.environ.get("REGLYPH_FONT_SCAN", "1") != "0":
@@ -468,7 +470,7 @@ class Server:
             if d.session is None:
                 try:
                     d.session = EditSession(Path(d.path), self.work_dir, font_index=self.fonts,
-                                            recovery_path=self._recovery_path(d))
+                                            recovery_path=self._recovery_path(d), plugins=self.plugins)
                 except SessionError as e:
                     raise _failure(e) from e
         return d, d.session
@@ -623,6 +625,25 @@ class Server:
         ctx.check()
         self._prune_previews()
         return P.InsertPreviewResult(**{k: list(v) if isinstance(v, tuple) else v for k, v in r.items()})
+
+    def rpc_insert_formula_for_picture(self, p: P.PictureFormulaParams, ctx: RequestContext):
+        _d, s = self._insert_page(p)
+        try:
+            return P.PictureFormula(**s.formula_for_picture(p.page, p.line.quad, p.line.text))
+        except SessionError as e:
+            raise _failure(e) from e
+
+    def rpc_plugins_list(self, p: P.Empty, ctx: RequestContext):
+        return P.PluginList(plugins=[P.Plugin(**x) for x in self.plugins.listing()])
+
+    def rpc_plugins_set_enabled(self, p: P.PluginToggleParams, ctx: RequestContext):
+        try:
+            self.plugins.set_enabled(p.name, p.enabled)
+        except KeyError as e:
+            raise RpcFailure(ErrorCode.NOT_FOUND, f"unknown plugin {p.name}") from e
+        except OSError as e:
+            raise RpcFailure(ErrorCode.INTERNAL, f"the setting could not be kept: {e}") from e
+        return self.rpc_plugins_list(P.Empty(), ctx)
 
     def rpc_insert_commit(self, p: P.InsertCommitParams, ctx: RequestContext):
         d, s = self._insert_page(p)

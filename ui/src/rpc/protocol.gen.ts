@@ -31,6 +31,10 @@ export interface AddedBoxInput {
   color?: number[];
   /** points: longer lines are broken; null = one line */
   width?: number | null;
+  /** the text is a formula: written the simple way, LaTeX (math), or mhchem (chem) */
+  formula?: "" | "simple" | "math" | "chem";
+  /** the picture this stands in place of (opaque) */
+  hide?: number | null;
 }
 
 /** Where and how a text added to a page stands (upright as the page is seen). */
@@ -46,6 +50,10 @@ export interface AddedBoxOutput {
   color: number[];
   /** points: longer lines are broken; null = one line */
   width: number | null;
+  /** the text is a formula: written the simple way, LaTeX (math), or mhchem (chem) */
+  formula: "" | "simple" | "math" | "chem";
+  /** the picture this stands in place of (opaque) */
+  hide: number | null;
 }
 
 export type AddedBox = AddedBoxOutput;
@@ -334,7 +342,7 @@ export interface InsertCommitParams {
 }
 
 export interface InsertCommitResult {
-  status: "ok" | "missing_glyph" | "seal" | "conflict";
+  status: "ok" | "missing_glyph" | "seal" | "conflict" | "formula" | "no_plugin";
   detail: string;
   /** as it is written */
   text: string;
@@ -342,6 +350,8 @@ export interface InsertCommitResult {
   font: string;
   missing: string[];
   lines: number;
+  /** a formula as LaTeX */
+  latex: string;
   edit_id: string | null;
   changes: Changes;
 }
@@ -368,7 +378,7 @@ export interface InsertPreviewParams {
 }
 
 export interface InsertPreviewResult {
-  status: "ok" | "missing_glyph" | "seal" | "conflict";
+  status: "ok" | "missing_glyph" | "seal" | "conflict" | "formula" | "no_plugin";
   detail: string;
   /** as it is written */
   text: string;
@@ -376,6 +386,8 @@ export interface InsertPreviewResult {
   font: string;
   missing: string[];
   lines: number;
+  /** a formula as LaTeX */
+  latex: string;
   file: string | null;
   /** PDF user space area the image covers */
   rect: number[] | null;
@@ -383,6 +395,10 @@ export interface InsertPreviewResult {
   h: number | null;
   /** PDF user space: the text itself */
   text_rect: number[] | null;
+  /** part of it lies beyond the edge of the page */
+  off_page: boolean;
+  /** the formula alone, enlarged */
+  formula_file: string | null;
 }
 
 export interface InsertSuggestParams {
@@ -557,6 +573,41 @@ export interface PageSize {
 
 export interface PathResult {
   path: string;
+}
+
+export interface PictureFormula {
+  /** a draft of the formula, to be checked by the user */
+  text: string;
+  box: AddedBoxOutput;
+  /** PDF user space: the picture */
+  rect: number[];
+}
+
+export interface PictureFormulaParams {
+  doc_id: string;
+  page: number;
+  /** what was read in the picture */
+  line: OcrLineInput;
+}
+
+export interface Plugin {
+  name: string;
+  enabled: boolean;
+  /** it can be used, or could be when turned on */
+  available: boolean;
+  version: string;
+  license: string;
+  /** why it cannot be used */
+  reason: string;
+}
+
+export interface PluginList {
+  plugins: Plugin[];
+}
+
+export interface PluginToggleParams {
+  name: string;
+  enabled: boolean;
 }
 
 export interface Pong {
@@ -1051,6 +1102,12 @@ export interface Methods {
   "insert.preview": { params: InsertPreviewParams; result: InsertPreviewResult };
   /** add a text, or change an added one */
   "insert.commit": { params: InsertCommitParams; result: InsertCommitResult };
+  /** a formula in place of a picture of one */
+  "insert.formula_for_picture": { params: PictureFormulaParams; result: PictureFormula };
+  /** the optional parts and whether they are on */
+  "plugins.list": { params: Empty; result: PluginList };
+  /** turn a plugin on or off */
+  "plugins.set_enabled": { params: PluginToggleParams; result: PluginList };
   /** find native text (normalised matching) */
   "edit.find": { params: FindParams; result: FindResult };
   /** check or apply a batch replace */

@@ -11,7 +11,7 @@ import {
   call, core, ErrorCode, exitApp, launchConfig, onCoreFailed, onCoreRestarted, RpcError, setMenuLocale, setUnsaved,
   takeOpenRequests, updates, type DocumentInfo,
 } from "./rpc/client";
-import type { AddedText, Changes, Cover, FindMatch, History, OcrFindMatch, OcrLine, Selection } from "./rpc/protocol.gen";
+import type { AddedText, Changes, Plugin, Cover, FindMatch, History, OcrFindMatch, OcrLine, Selection } from "./rpc/protocol.gen";
 import { CoverPopover } from "./edit/CoverRows";
 import { TextBoxes } from "./edit/TextBoxes";
 import { AddTextPopover, type Adding, type AddTextHandle } from "./edit/AddTextPopover";
@@ -19,6 +19,7 @@ import { EditPopover } from "./edit/EditPopover";
 import { FontsPanel } from "./edit/FontsPanel";
 import { HistoryPanel } from "./edit/HistoryPanel";
 import { OcrPopover } from "./edit/OcrPopover";
+import { PluginsPanel } from "./edit/PluginsPanel";
 import { SearchPanel } from "./edit/SearchPanel";
 import { userRectToCss, viewToUser } from "./edit/geometry";
 import { runBench } from "./bench";
@@ -98,6 +99,10 @@ export function App() {
   const [placing, setPlacing] = useState(false);
   const addText = useRef<AddTextHandle>(null);
   const addingKey = useRef(0);
+  // the optional parts of the core: whether formulas can be set
+  const [formulas, setFormulas] = useState(false);
+  const [showPlugins, setShowPlugins] = useState(false);
+  const notePlugins = useCallback((list: Plugin[]) => setFormulas(list.some((p) => p.name === "formula" && p.enabled && p.available)), []);
   // the blanks of the page on screen to fill in (user space), in reading order
   const [fields, setFields] = useState<{ key: string; rects: number[][] }>({ key: "", rects: [] });
   // "doc_id:page" -> the page is a scan; each page judged by itself (a PDF can mix both)
@@ -217,11 +222,30 @@ export function App() {
   }, [discardRecovery]);
 
   const showError = useCallback((m: string) => setBanner({ kind: "error", text: t("error", { msg: m }) }), []);
-  const openAdding = useCallback((pg: number, x: number, y: number, existing?: AddedText) => {
+  const openAdding = useCallback((pg: number, x: number, y: number, existing?: AddedText, draft?: Adding["draft"]) => {
     setOcr(null); setSelection(null); setCovers(null); setPlacing(false); setBanner(null);
     addingKey.current += 1;  // a new box each time, also straight after another
-    setAdding({ key: addingKey.current, page: pg, x, y, existing });
+    setAdding({ key: addingKey.current, page: pg, x, y, existing, draft });
   }, []);
+
+  useEffect(() => {
+    const ask = () => void call("plugins.list", {}).then((r) => notePlugins(r.plugins)).catch(() => undefined);
+    ask();
+    const sub = onCoreRestarted(ask);
+    return () => { void sub.then((u) => u()); };
+  }, [notePlugins]);
+
+  // A picture of one formula -> that formula, drafted from what was read in it.
+  const toFormula = useCallback(async (pg: number, line: OcrLine) => {
+    const d = current.current.info;
+    if (!d) return;
+    try {
+      const r = await call("insert.formula_for_picture", { doc_id: d.doc_id, page: pg, line });
+      openAdding(pg, r.box.x, r.box.y, undefined, r);
+    } catch (e) {
+      showError(errorText(e));
+    }
+  }, [openAdding, showError]);
 
   const clickAbort = useRef<AbortController | null>(null);
   // ``blank``: what a click on nothing does (a PDF takes text there; an image file does not yet)
@@ -610,6 +634,7 @@ export function App() {
         {info && (
           <button onClick={() => setShowFonts((v) => !v)} aria-pressed={showFonts}>{t("docFonts")}</button>
         )}
+        <button onClick={() => setShowPlugins((v) => !v)} aria-pressed={showPlugins}>{t("plugins")}</button>
         {info && (
           <button onClick={() => setShowHistory((v) => !v)} aria-pressed={showHistory}>{t("showHistory")}</button>
         )}
@@ -636,7 +661,7 @@ export function App() {
                   <div key={r.join("_")} className="fill-in" style={userRectToCss(info, pg, r, zoom)} />
                 ))}
                 {adding && adding.page === pg && (
-                  <AddTextPopover key={adding.key} handle={addText} info={info} adding={adding} zoom={zoom}
+                  <AddTextPopover key={adding.key} formulas={formulas} handle={addText} info={info} adding={adding} zoom={zoom}
                     scale={quantiseScale(zoom * (window.devicePixelRatio || 1))}
                     onCommitted={applyChanges} onNext={nextBlank} onClose={() => setAdding(null)} onError={showError} />
                 )}
@@ -675,6 +700,8 @@ export function App() {
                   {ocr && ocr.page === pg && (
                     <OcrPopover key={`${pg}_${ocr.line.reading_order}_${ocr.line.text}`} info={info} page={pg}
                       line={ocr.line} script={ocr.script} zoom={zoom} onClose={() => setOcr(null)}
+                      onFormula={formulas && info.kind === "pdf" && !scanPages[`${info.doc_id}:${pg}`]
+                        ? () => void toFormula(pg, ocr.line) : undefined}
                       onCommitted={(c, note) => {
                         applyChanges(c); setOcr(null);
                         // the boxes stay (reading the page again takes long without a GPU), not what they said
@@ -700,7 +727,8 @@ export function App() {
           <FontsPanel info={info} revision={history.edits.length} onClose={() => setShowFonts(false)}
             onGoTo={(pg) => view.current?.scrollToPage(pg)} />
         )}
-        {info && showHistory && !searching && !showFonts && (
+        {showPlugins && <PluginsPanel onChange={notePlugins} onClose={() => setShowPlugins(false)} onError={showError} />}
+        {info && showHistory && !searching && !showFonts && !showPlugins && (
           <HistoryPanel history={history} onUndo={undo} onRedo={redo}
             onGoTo={(pg) => view.current?.scrollToPage(pg)}
             onToggle={(id, enabled) => void historyCall(() => call("edit.set_enabled", { doc_id: info.doc_id, edit_id: id, enabled }))} />
