@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Small print in images (lines under about 32 pixels high: screenshots, scans at 150 dpi) is changed more cleanly. New digits came out blurred, sometimes over remains of the old ones, or in another typeface, because strokes one or two pixels wide cannot be told apart, measured or erased well. Such a line is now edited enlarged three times and read back at its own pixels; what the edit does not touch keeps its exact pixels, and larger print is drawn as before. At about 12 pixels, blurred print can still show small faults. Edits in existing projects are drawn as they were.
+
 ## 0.1.31
 
 - Changing 2,269.43 to 30,000.00 in an image could write 30,000,00: the comma was read as a point (2.269.43), and then copied wherever a point was needed. Separators that do not fit their amount are now put right and marked as a correction, when the reading was unsure; the point that is copied is the one read with the most certainty; and a comma or point that may be the other is not copied at all. Pages recognised before are read again.

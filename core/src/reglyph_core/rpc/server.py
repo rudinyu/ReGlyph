@@ -837,7 +837,7 @@ class Server:
         geo["chars"] = [[c, [b[0] + x0, b[1] + y0, b[2] + x0, b[3] + y0], conf]
                         for (c, b), (_, _, conf) in zip(chars, geo["chars"])]
         base = dict(geo, params=params_to_dict(best.params), origin=[best.origin[0] + x0, best.origin[1] + y0],
-                    bank=True, span=True)  # span: only the changed characters are redrawn
+                    bank=True, span=True, fine=True)  # span: only the changed characters are redrawn
         if inverted:
             base["inverted"] = True
         if not chosen:  # the line is fitted as a whole; its digits may be nearer to another candidate

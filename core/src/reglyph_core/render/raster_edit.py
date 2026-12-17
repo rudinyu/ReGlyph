@@ -52,6 +52,7 @@ import math
 import re
 import unicodedata
 import zlib
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 
 import cv2
@@ -515,6 +516,23 @@ def _kind_region(shape, line_region: np.ndarray, boxes, text: str, kind: str,
     return area > 0 if area.any() else line_region > 0
 
 
+# how much the picture being edited was enlarged (``_apply_enlarged``)
+_enlarged: ContextVar[int] = ContextVar("enlarged", default=1)
+
+
+def _measures_strokes(line_h: float) -> bool:
+    """Whether strokes are wide enough to measure, as printed: enlarging a
+    picture adds pixels, not detail, and soft edges then pass for width."""
+    return line_h / _enlarged.get() >= WEIGHT_MIN_LINE_PX
+
+
+def _margin(size: int) -> np.ndarray:
+    """A square to widen strokes by, to take their soft edges in. Edges are as
+    many of the picture's own pixels wide as ever when it is enlarged."""
+    k = 2 if _enlarged.get() > 1 else 1
+    return np.ones((k * (size - 1) + 1,) * 2, np.uint8)
+
+
 def _ink_weight(gray: np.ndarray, measure_region: np.ndarray, strokes: np.ndarray, bg_lum: float,
                 ink_lum: float, rendered: np.ndarray, line_h: float) -> tuple[float, float]:
     """Estimate source-to-render stroke width and density for a glyph kind.
@@ -536,7 +554,7 @@ def _ink_weight(gray: np.ndarray, measure_region: np.ndarray, strokes: np.ndarra
 
     coverage = np.clip(rendered.astype(np.float32) / 255.0, 0.0, 1.0)
     darkness = np.clip(polarity * (gray.astype(np.float32) - bg_lum) / contrast, 0.0, 1.0)
-    if line_h >= WEIGHT_MIN_LINE_PX:
+    if _measures_strokes(line_h):
         drawn = (coverage > 0.5) & area
         if int(drawn.sum()) < 30:
             return 1.0, 1.0
@@ -593,7 +611,7 @@ def _ink_weight_samples(samples, bg_lum: float, ink_lum: float, line_h: float) -
         rendered_strength = float(coverage[drawn].mean())
         if source_strength <= 0 or rendered_strength <= 0:
             continue
-        if line_h >= WEIGHT_MIN_LINE_PX:
+        if _measures_strokes(line_h):
             source_width, rendered_width = _stroke_width(source), _stroke_width(drawn)
             if source_width <= 0 or rendered_width <= 0:
                 continue
@@ -1363,7 +1381,7 @@ def _ownership(ink: np.ndarray, boxes, text: str, changed: set[int], band: tuple
             cols = np.broadcast_to(changed_col, (H, W))
             region[mask & cols] = 255
             keep[mask & ~cols] = 255
-    region = cv2.dilate(region, np.ones((3, 3), np.uint8))
+    region = cv2.dilate(region, _margin(3))
     region = cv2.bitwise_and(region, cv2.bitwise_not(keep))
     return region, keep
 
@@ -1973,7 +1991,12 @@ def _relay(pixels, crop, ink, line_region, geo: LineGeometry, old_text: str, new
     gone[:, left:right] = text[:, left:right]
     if after:
         gone[:, right:] = text[:, right:]
-    soft = np.ones((5, 5), np.uint8)  # strokes with their soft edges
+    if _enlarged.get() > 1:
+        # the tail of a comma hangs out of the line's box: follow the stroke there
+        beyond = cv2.bitwise_and(cv2.bitwise_and(ink, cv2.bitwise_not(rules)), cv2.bitwise_not(line_region))
+        for _ in range(int(0.15 * line_h)):
+            gone = cv2.bitwise_or(gone, cv2.bitwise_and(cv2.dilate(gone, np.ones((3, 3), np.uint8)), beyond))
+    soft = _margin(5)  # strokes with their soft edges
     keep = cv2.bitwise_and(ink, cv2.bitwise_not(gone))
     region = cv2.bitwise_and(cv2.dilate(gone, soft), cv2.bitwise_not(keep))
     if not after and c:
@@ -2091,7 +2114,7 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
           origin: tuple[float, float], mode: str, allow_overflow: bool = False, use_bank: bool = True,
           dry_run: bool = False, span: bool = False,
           donors: dict | None = None, ignore_stamp: bool = False,
-          inverted: bool = False, digit_faces=None) -> tuple[RasterOutcome, np.ndarray | None]:
+          inverted: bool = False, digit_faces=None, fine: bool = False) -> tuple[RasterOutcome, np.ndarray | None]:
     """Edit ``pixels`` (BGR, whole page image). Returns the outcome and, unless
     ``dry_run``, the new pixels (a copy; the input is not modified). ``span``:
     touch only the characters that change or move (see the module notes).
@@ -2100,7 +2123,12 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
     so it works on the negative, and the result is turned back; ``p`` and
     ``donors`` are then of the negative too (``inverse.light_text``).
     ``digit_faces``: other faces (``FaceRef``) new digits may be drawn in when
-    one of them reproduces the line's own digits better than ``p``'s."""
+    one of them reproduces the line's own digits better than ``p``'s.
+    ``fine``: small print is edited enlarged (``_apply_enlarged``); edits
+    recorded before that replay without it."""
+    if fine and not dry_run and _line_height(geo) < WEIGHT_MIN_LINE_PX:
+        return _apply_enlarged(pixels, geo, old_text, new_text, p, origin, mode, allow_overflow, use_bank, span,
+                               donors, ignore_stamp, inverted, digit_faces)
     if not inverted:
         return _apply(pixels, geo, old_text, new_text, p, origin, mode, allow_overflow, use_bank, dry_run, span,
                       donors, ignore_stamp, digit_faces)
@@ -2110,6 +2138,62 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
     o, pix = _apply(255 - pixels, geo, old_text, new_text, p, origin, mode, allow_overflow, use_bank, dry_run,
                     span, donors, ignore_stamp, digit_faces)
     return o, (255 - pix if pix is not None else None)
+
+
+def _line_height(geo: LineGeometry) -> float:
+    q = np.array(geo.quad, np.float32)
+    return float(max(np.linalg.norm(q[0] - q[3]), np.linalg.norm(q[1] - q[2])))
+
+
+ENLARGE = 3  # odd: the middle of every pixel is then the middle of a pixel of the enlarged picture
+
+
+def _apply_enlarged(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams, origin,
+                    mode: str, allow_overflow: bool, use_bank: bool, span: bool, donors, ignore_stamp: bool,
+                    inverted: bool, digit_faces) -> tuple[RasterOutcome, np.ndarray | None]:
+    """Small print: a stroke is one or two pixels wide there, too few to tell
+    characters apart, to measure their weight or to erase them cleanly. The
+    rows around the line are enlarged with a filter that keeps every pixel's
+    value at its middle, edited as larger print is, and read back at those
+    middles; what the edit did not touch keeps its exact pixels."""
+    q = np.array(geo.quad, np.float32)
+    if seal_content(pixels, tuple(q.mean(axis=0)), q):  # judged with the whole picture around it
+        return RasterOutcome("seal_text", "this text is part of a seal; seals are not edited"), None
+    k, h = ENLARGE, _line_height(geo)
+    top = max(0, int(q[:, 1].min() - 8 * h))
+    end = min(pixels.shape[0], int(math.ceil(q[:, 1].max() + 8 * h)))
+    src = pixels[top:end]
+    big = cv2.resize(src, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
+
+    def up(x: float, y: float) -> tuple[float, float]:
+        return x * k, (y - top) * k
+
+    chars = tuple((c, (*up(b[0], b[1]), *up(b[2], b[3])), conf) for c, b, conf in geo.chars)
+    token = _enlarged.set(k)
+    try:
+        o, done = apply(big, LineGeometry(tuple(up(*c) for c in geo.quad), chars), old_text, new_text,
+                        p.with_(size_px=p.size_px * k, tracking_px=p.tracking_px * k,
+                                blur_sigma=math.hypot(p.blur_sigma, PIXEL_BLUR) * k),
+                        up(*origin), mode, allow_overflow, use_bank, False, span, donors, ignore_stamp, inverted,
+                        digit_faces)
+    finally:
+        _enlarged.reset(token)
+    if o.status not in ("ok", "overflow", "stamp"):
+        # the soft edges of enlarged print can pass for a patchy ground
+        return apply(pixels, geo, old_text, new_text, p, origin, mode, allow_overflow, use_bank, False, span, donors,
+                     ignore_stamp, inverted, digit_faces)
+    box = o.bbox and (int(o.bbox[0] // k), int(o.bbox[1] // k) + top, int(-(-o.bbox[2] // k)), int(-(-o.bbox[3] // k)) + top)
+    o = replace(o, overflow_px=o.overflow_px / k, bbox=box)
+    if done is None:
+        return o, None
+    mid = (slice(k // 2, None, k), slice(k // 2, None, k))
+    change = done[mid].astype(np.int16) - big[mid].astype(np.int16)
+    out = pixels.copy()
+    out[top:end] = np.clip(src.astype(np.int16) + change, 0, 255).astype(np.uint8)
+    return o, out
+
+
+PIXEL_BLUR = 0.35  # softness (pixels) that enlarging adds to an edge one pixel sharp
 
 
 def _ink_start(ink: np.ndarray, boxes, text: str, i: int, band: tuple[int, int], line_h: float) -> float | None:
@@ -2312,7 +2396,7 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
             cv2.fillPoly(region, [np.round(np.array([top0, top1, bot1, bot0])).astype(np.int32)], 255)
     else:
         region = line_region
-    region = cv2.dilate(region, np.ones((3, 3), np.uint8))
+    region = cv2.dilate(region, _margin(3))
     if not ignore_stamp and _under_stamp(crop, region if span else line_region, _line_ink_color(crop, ink, line_region),
                     _paper(crop, ink, line_region)):
         return RasterOutcome("stamp", "the text to change lies under a stamp or seal"), None
