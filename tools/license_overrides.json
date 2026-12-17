@@ -10,8 +10,6 @@
   {"ecosystem": "font", "name": "noto-serif-cjk-tc", "version": "2.003", "license": "OFL-1.1",
    "purl": "pkg:github/notofonts/noto-cjk@Serif2.003", "license_files": ["fonts/bundled/LICENSE-NotoCJK.txt"]},
   {"ecosystem": "font", "name": "noto-sans-cjk-tc", "version": "2.004", "license": "OFL-1.1",
-   "purl": "pkg:github/notofonts/noto-cjk@Sans2.004", "license_files": ["fonts/bundled/LICENSE-NotoCJK.txt"]},
-  {"ecosystem": "font", "name": "stix-two-math", "version": "2.11", "license": "OFL-1.1",
-   "purl": "pkg:github/stipub/stixfonts", "license_files": ["core/src/reglyph_core/plugins/formula/LICENSE-STIXTwo.txt"]}
+   "purl": "pkg:github/notofonts/noto-cjk@Sans2.004", "license_files": ["fonts/bundled/LICENSE-NotoCJK.txt"]}
  ]
 }

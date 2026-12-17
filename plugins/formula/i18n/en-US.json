@@ -1,0 +1,18 @@
+{
+ "texts": {
+  "simple": "Formula",
+  "math": "LaTeX",
+  "chem": "Chemistry",
+  "simplePlaceholder": "The simple way, such as (-b ± sqrt(b^2-4ac))/(2a)",
+  "mathPlaceholder": "LaTeX, such as E=\\frac{1}{2}mv^2",
+  "chemPlaceholder": "A formula, such as 2H2 + O2 -> 2H2O",
+  "keys": "Formula symbols",
+  "use1": "Click a blank place on the page, or press {addText} and click anywhere.",
+  "use2": "In the box choose {simple} (the simple way), {math} or {chem}.",
+  "use3": "Type it; the buttons below hold symbols.",
+  "use4": "Check the enlarged preview, then press {apply}.",
+  "usePicture": "To replace a picture of a formula, click the picture and press {toFormula}, then check the draft. Only formulas of one line can be read.",
+  "words": "\"speed\" = \"distance\"/\"time\""
+ },
+ "messages": {}
+}

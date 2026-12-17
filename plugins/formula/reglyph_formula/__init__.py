@@ -12,9 +12,9 @@ from __future__ import annotations
 import re
 import threading
 import xml.etree.ElementTree as ET
-from importlib.metadata import version
 
-from .. import Drawing, FormulaError
+from reglyph_core.plugins import Drawing, FormulaError
+
 from . import chem, simple
 
 MAX_SOURCE = 2000
@@ -41,7 +41,7 @@ def _make_font():
     from ziafont.svgpath import Cubic, Lineto, Moveto, Point, Quad
     from ziamath.mathfont import MathFont
 
-    from ...fonts.index import bundled_font_dir
+    from reglyph_core.fonts.index import bundled_font_dir
 
     class Font(MathFont):
         _other = None
@@ -143,15 +143,11 @@ def _plain_text(e: ET.Element, caret: bool) -> str:
 
 
 class FormulaPlugin:
-    name = "formula"
-    license = "MIT, OFL-1.1"
-
     def __init__(self):
         import ziamath
         from ziamath.tex import tex2mml
 
         ziamath.config.svg2 = False  # plain paths
-        self.version = "ziamath " + version("ziamath")
         self._tex2mml = tex2mml
         self._font = _make_font()
         self._lock = threading.Lock()  # the engine keeps state in its font

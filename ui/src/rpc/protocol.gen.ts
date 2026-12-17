@@ -592,6 +592,7 @@ export interface PictureFormulaParams {
 
 export interface Plugin {
   name: string;
+  installed: boolean;
   enabled: boolean;
   /** it can be used, or could be when turned on */
   available: boolean;
@@ -599,15 +600,64 @@ export interface Plugin {
   license: string;
   /** why it cannot be used */
   reason: string;
+  /** the file to install it from, as it is named on the download page */
+  file: string;
+  /** None when it is not installed */
+  ui: PluginUi | null;
+  /** by language, en-US at least */
+  languages: Record<string, PluginLanguage>;
+}
+
+export interface PluginExample {
+  notation: string;
+  text: string;
+  result: string;
+}
+
+export interface PluginInstallParams {
+  /** a .rgplugin file */
+  path: string;
+}
+
+export interface PluginKey {
+  label: string;
+  /** what the button types; | is where the caret goes */
+  types: string;
+}
+
+export interface PluginLanguage {
+  texts: Record<string, string>;
+  /** the plugin's English messages and their translations */
+  messages: Record<string, string>;
 }
 
 export interface PluginList {
   plugins: Plugin[];
 }
 
+export interface PluginNotation {
+  /** also the key of its name in the plugin's texts */
+  id: string;
+  keys: PluginKey[][];
+}
+
+export interface PluginParams {
+  name: string;
+}
+
 export interface PluginToggleParams {
   name: string;
   enabled: boolean;
+}
+
+/** What a plugin adds to the interface. The app draws it, with its own controls. */
+export interface PluginUi {
+  notations: PluginNotation[];
+  /** keys of the steps that say how to use it */
+  usage: string[];
+  /** key of what is said after the examples */
+  after: string;
+  examples: PluginExample[];
 }
 
 export interface Pong {
@@ -1106,6 +1156,10 @@ export interface Methods {
   "insert.formula_for_picture": { params: PictureFormulaParams; result: PictureFormula };
   /** the optional parts and whether they are on */
   "plugins.list": { params: Empty; result: PluginList };
+  /** install a plugin from its file */
+  "plugins.install": { params: PluginInstallParams; result: PluginList };
+  /** remove a plugin */
+  "plugins.remove": { params: PluginParams; result: PluginList };
   /** turn a plugin on or off */
   "plugins.set_enabled": { params: PluginToggleParams; result: PluginList };
   /** find native text (normalised matching) */

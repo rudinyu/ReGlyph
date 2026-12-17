@@ -40,7 +40,8 @@ if [ "$(uname -s)" = Darwin ]; then
     rsync -a --delete packaging/dist/reglyph-core/ "$APP/Contents/Resources/reglyph-core/"
     codesign --force --options runtime --timestamp --sign "${APPLE_SIGNING_IDENTITY:--}" "$APP"
   fi
-  python3 packaging/smoke_sidecar.py "$APP/Contents/Resources/reglyph-core"
+  uv run --project core --locked python tools/build_plugin.py formula packaging/dist/plugins
+  python3 packaging/smoke_sidecar.py "$APP/Contents/Resources/reglyph-core" packaging/dist/plugins/ReGlyph-formula-*.rgplugin
   if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
     # No Developer ID: seal the bundle with an ad-hoc signature so it runs locally.
     # (Notarization needs a real identity; see docs/packaging.md.)

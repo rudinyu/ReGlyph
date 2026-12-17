@@ -36,8 +36,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*-windows-x64-portable.zip' --dir zip
-          sha256sum zip/*.zip
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*-windows-x64-portable.zip' --pattern '*.rgplugin' --dir zip
+          sha256sum zip/*
       - uses: actions/upload-artifact@v4
         with:
           name: release-zip
@@ -63,9 +63,10 @@ jobs:
       - name: Unzip
         shell: pwsh
         run: Expand-Archive -Path (Get-Item zip/*.zip) -DestinationPath portable
-      - name: Use the built core - PDF and image edits, OCR, Save As, CLI
+      - name: Use the built core - PDF and image edits, formula plugin, OCR, Save As, CLI
         timeout-minutes: 10
-        run: python packaging/smoke_sidecar.py portable/ReGlyph/reglyph-core
+        shell: bash
+        run: python packaging/smoke_sidecar.py portable/ReGlyph/reglyph-core zip/*.rgplugin
       - name: Start the app; its startup check must let it reach the core
         timeout-minutes: 3
         shell: pwsh

@@ -435,49 +435,49 @@ wheels = [
 
 [[package]]
 name = "reglyph-core"
-version = "0.1.33"
+version = "0.1.34"
 source = { editable = "." }
 dependencies = [
     { name = "fonttools" },
     { name = "freetype-py" },
-    { name = "latex2mathml" },
     { name = "numpy" },
     { name = "onnxruntime" },
     { name = "opencv-python-headless" },
     { name = "pydantic" },
     { name = "pymupdf" },
     { name = "uharfbuzz" },
-    { name = "ziamath" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "latex2mathml" },
     { name = "opencc" },
     { name = "pypdfium2" },
     { name = "pytest" },
     { name = "reportlab" },
+    { name = "ziamath" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "fonttools", specifier = ">=4.55" },
     { name = "freetype-py", specifier = ">=2.5" },
-    { name = "latex2mathml", specifier = "==3.81.1" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "onnxruntime", specifier = "==1.32.0" },
     { name = "opencv-python-headless", specifier = "==5.1.0.95" },
     { name = "pydantic", specifier = ">=2.10,<3" },
     { name = "pymupdf", specifier = ">=1.26" },
     { name = "uharfbuzz", specifier = ">=0.40" },
-    { name = "ziamath", specifier = "==0.13" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "latex2mathml", specifier = "==3.81.1" },
     { name = "opencc", specifier = "==1.4.2" },
     { name = "pypdfium2", specifier = ">=4.30" },
     { name = "pytest", specifier = ">=8" },
     { name = "reportlab", specifier = ">=4.2" },
+    { name = "ziamath", specifier = "==0.13" },
 ]
 
 [[package]]

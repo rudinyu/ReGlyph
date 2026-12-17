@@ -1,0 +1,12 @@
+{
+ "name": "formula",
+ "version": "1.0.0",
+ "api": 1,
+ "module": "reglyph_formula",
+ "license": "AGPL-3.0-or-later, MIT, OFL-1.1",
+ "packages": [
+  "ziamath",
+  "ziafont",
+  "latex2mathml"
+ ]
+}

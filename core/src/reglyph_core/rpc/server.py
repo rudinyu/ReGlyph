@@ -33,7 +33,7 @@ from .. import __version__
 from ..document.opener import content_key, probe
 from ..session.edit_session import EditSession, SessionError
 from ..text.script import CROSS_SCRIPT_MAX_CONF, FLAG, ScriptTally, counterparts, detect, suspect_chars
-from ..plugins import Plugins
+from ..plugins import PluginError, Plugins
 from ..workers import ocr as ocr_worker
 from ..fonts.index import FontIndex
 from ..workers.tile_cache import TileCache
@@ -62,6 +62,15 @@ def default_cache_dir() -> Path:
     else:
         base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
     return base / "ReGlyph" / "tiles"
+
+
+def default_data_dir() -> Path:
+    """Where what the user installed is kept, which no clean-up of caches takes away."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "ReGlyph"
+    if os.name == "nt":
+        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "ReGlyph"
+    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "ReGlyph"
 
 
 def default_ocr_cache_bytes() -> int:
@@ -167,7 +176,9 @@ class Server:
         self.cache = TileCache(root, cache_limit_bytes, protect=lambda: {d.key for d in self.docs.values()})
         self.cache.sweep_tmp()
         self.fonts = FontIndex(root.parent / "fonts.sqlite")
-        self.plugins = Plugins(root.parent / "plugins.json")
+        # beside the caches only when those were put somewhere else: a cache may be emptied
+        own = cache_dir is not None or os.environ.get("REGLYPH_CACHE_DIR")
+        self.plugins = Plugins(root.parent / "plugins" if own else default_data_dir() / "plugins")
         self._fonts_state = {"building": False, "last_ms": 0, "error": ""}
         self._fonts_lock = threading.Lock()
         if os.environ.get("REGLYPH_FONT_SCAN", "1") != "0":
@@ -652,6 +663,22 @@ class Server:
 
     def rpc_plugins_list(self, p: P.Empty, ctx: RequestContext):
         return P.PluginList(plugins=[P.Plugin(**x) for x in self.plugins.listing()])
+
+    def rpc_plugins_install(self, p: P.PluginInstallParams, ctx: RequestContext):
+        try:
+            self.plugins.install(Path(p.path).expanduser())
+        except PluginError as e:
+            raise RpcFailure(ErrorCode.REFUSED, str(e)) from e
+        return self.rpc_plugins_list(P.Empty(), ctx)
+
+    def rpc_plugins_remove(self, p: P.PluginParams, ctx: RequestContext):
+        try:
+            self.plugins.remove(p.name)
+        except KeyError as e:
+            raise RpcFailure(ErrorCode.NOT_FOUND, f"unknown plugin {p.name}") from e
+        except PluginError as e:
+            raise RpcFailure(ErrorCode.REFUSED, str(e)) from e
+        return self.rpc_plugins_list(P.Empty(), ctx)
 
     def rpc_plugins_set_enabled(self, p: P.PluginToggleParams, ctx: RequestContext):
         try:
