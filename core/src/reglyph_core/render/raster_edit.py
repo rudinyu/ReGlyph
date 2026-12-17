@@ -2169,12 +2169,13 @@ def _apply_enlarged(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_te
         return x * k, (y - top) * k
 
     chars = tuple((c, (*up(b[0], b[1]), *up(b[2], b[3])), conf) for c, b, conf in geo.chars)
+    lent = {c: _donor_enlarged(d, k) for c, d in donors.items()} if donors else donors
     token = _enlarged.set(k)
     try:
         o, done = apply(big, LineGeometry(tuple(up(*c) for c in geo.quad), chars), old_text, new_text,
                         p.with_(size_px=p.size_px * k, tracking_px=p.tracking_px * k,
                                 blur_sigma=math.hypot(p.blur_sigma, PIXEL_BLUR) * k),
-                        up(*origin), mode, allow_overflow, use_bank, False, span, donors, ignore_stamp, inverted,
+                        up(*origin), mode, allow_overflow, use_bank, False, span, lent, ignore_stamp, inverted,
                         digit_faces)
     finally:
         _enlarged.reset(token)
@@ -2191,6 +2192,16 @@ def _apply_enlarged(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_te
     out = pixels.copy()
     out[top:end] = np.clip(src.astype(np.int16) + change, 0, 255).astype(np.uint8)
     return o, out
+
+
+def _donor_enlarged(d: dict, k: int) -> dict:
+    """A glyph borrowed from another line, as it is in the enlarged picture."""
+    import base64
+
+    a = cv2.imdecode(np.frombuffer(base64.b64decode(d["png"]), np.uint8), cv2.IMREAD_GRAYSCALE)
+    a = cv2.resize(a, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
+    _, png = cv2.imencode(".png", a)
+    return dict(d, png=base64.b64encode(png.tobytes()).decode(), line_h=d["line_h"] * k, ink_h=d["ink_h"] * k)
 
 
 PIXEL_BLUR = 0.35  # softness (pixels) that enlarging adds to an edge one pixel sharp

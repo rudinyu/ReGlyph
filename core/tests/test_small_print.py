@@ -92,3 +92,15 @@ def test_larger_print_and_older_edits_are_drawn_as_before(monkeypatch):
     monkeypatch.setattr(raster_edit, "_apply_enlarged", never)
     assert edit(44, "2,581.07", True)[1].status == "ok"
     assert edit(16, "2,581.07", False)[1].status == "ok"
+
+
+def test_a_digit_of_another_line_is_still_copied():
+    """The line has no 0; the one of another line is the print's own."""
+    donor_img, donor_geo, _, _ = printed("10.50", 16)
+    donors = raster_edit.donor_glyphs(donor_img, [(donor_geo.quad, donor_geo.chars)], {"0"})
+    assert donors["0"]["line_h"] < raster_edit.WEIGHT_MIN_LINE_PX
+    img, geo, p, at = printed("2,269.43", 16)
+    o, out = apply(img, geo, "2,269.43", "2,269.40", p.with_(size_px=17), at, "align_left", True, use_bank=False,
+                   span=True, fine=True, donors=donors)
+    assert o.status == "ok" and o.banked == 1
+    assert error(out, printed("2,269.40", 16)[0]) < 0.2
