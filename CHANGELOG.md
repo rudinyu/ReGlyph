@@ -11,6 +11,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - Typing new characters in a substitute font no longer shows other characters, or none, in the previews after the first; and with some large Chinese fonts each new character took about 6 seconds, now a fraction of one.
 - Clicks and previews on PDF pages with a /Rotate setting are at the right place.
 - The log on this computer (`core.log`, never sent anywhere) notes how long slow actions took: only what kind of action, no text and no file names.
+- On Windows, after a few edits in a row an edit could end with an error, because an older working copy was still open.
 - A picture in a Word document is no longer refused because of the blank Word puts where it stands.
 
 ## 0.1.33
