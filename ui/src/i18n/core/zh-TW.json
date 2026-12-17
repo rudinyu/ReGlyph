@@ -19,7 +19,6 @@
  "the installed {font} lacks them too": "本機安裝的 {font} 也沒有這些字",
  "{font} has no glyph for {chars}": "{font} 沒有這些字：{chars}",
  "the licence of {font} does not allow embedding it (fsType {type})": "{font} 的授權不允許嵌入（fsType {type}）",
- "this page inherits its resources; adding a font is not supported yet": "這一頁的資源繼承自上層，目前還不支援加入字型",
  "text shown with the {op} operator cannot be resized or wrapped": "以 {op} 運算子顯示的文字無法調整大小或換行",
  "there is no text to resize or wrap": "沒有可以調整大小或換行的文字",
  "mirrored text cannot be resized or wrapped": "鏡像的文字無法調整大小或換行",
@@ -143,5 +142,8 @@
  "core timeout": "核心逾時沒有回應",
  "core crashed {n} times within a minute": "核心在一分鐘內停止了 {n} 次",
  "no update to install": "沒有可以安裝的更新",
- "a backslash in the replacement must start \\1, \\g<name> or \\\\": "取代文字中的反斜線只能用於 \\1、\\g<名稱> 或 \\\\"
+ "a backslash in the replacement must start \\1, \\g<name> or \\\\": "取代文字中的反斜線只能用於 \\1、\\g<名稱> 或 \\\\",
+ "text can be added to PDF pages only, not to image files yet": "目前只能在 PDF 頁面上新增文字，圖片檔還不支援",
+ "there is no text to add": "沒有要新增的文字",
+ "no fonts are installed to draw the text with": "沒有可以用來寫這些文字的字型"
 }

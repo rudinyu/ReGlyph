@@ -48,7 +48,7 @@ _PREVIEW_FILE = re.compile(r"preview_[0-9a-f]{12}\.png")
 _OCR_FILE = re.compile(r"[0-9a-f]{20}\.(json|tmp)")
 # Bump when the cached OCR result holds different fields for the same reading (2: the
 # pipeline's lexicon and restored-punctuation flags and their alternatives are kept).
-_OCR_CACHE_FORMAT = 2
+_OCR_CACHE_FORMAT = 3  # 3: places on pages with /Rotate
 _SURROGATE = re.compile("[\ud800-\udfff]")
 
 
@@ -111,6 +111,8 @@ class _Doc:
     session: EditSession | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     image_pages: dict[int, bool] = field(default_factory=dict)  # page -> one image, no text layer
+    look_fonts: dict[int, list[str]] = field(default_factory=dict)  # page -> fonts given to text added beside its lines
+    fields: dict[tuple, dict] = field(default_factory=dict)  # (page, its state) -> workers.ocr.blanks
     ocr_search: dict[int, str] = field(default_factory=dict)  # page -> "scan" | "pictures" | "" (``_searched_by_ocr``)
     script: ScriptTally = field(default_factory=ScriptTally)  # from OCR results (plan section 5)
 
@@ -480,6 +482,9 @@ class Server:
     def rpc_edit_select(self, p: P.SelectParams, ctx: RequestContext):
         d, s = self._session(p.doc_id)
         try:
+            added = s.added_at(p.page, p.x, p.y)
+            if added is not None:
+                return P.SelectResult(selection=None, added=P.AddedText(**added))
             sel = s.select(p.page, p.x, p.y, p.mode)
             covers = s.covers_at(p.page, p.x, p.y)
         except SessionError as e:
@@ -494,6 +499,146 @@ class Server:
         except SessionError as e:
             raise _failure(e) from e
         return P.TextObjects(objects=[P.TextObject(rect=list(r), editable=ok) for r, ok in found])
+
+    # ------------------------------------------------------------ added text (ADR 0009)
+
+    def _page_fields(self, d: _Doc, s: EditSession, page: int, ctx: RequestContext) -> dict:
+        """The blanks and seals of a page (``workers.ocr.blanks``), found once for each state of it."""
+        from ..ocr.models import find_models
+
+        if d.kind != "pdf":
+            raise RpcFailure(ErrorCode.UNSUPPORTED, "text can be added to PDF pages only, not to image files yet")
+        key = (page, s.page_state(page))
+        hit = d.fields.get(key)
+        if hit is None:
+            job = ocr_worker.OcrJob(d.render_path, page, None, None)
+            if not self._image_page(d, page):
+                texts = [list(t["rect"]) for t in s.text_looks(page)]
+                fut = self.pool.submit(ocr_worker.blanks, job, texts)
+                hit = self._wait(fut, ctx)
+            elif find_models() is None:
+                hit = {"fields": [], "seals": [], "texts": []}
+            else:
+                hit = self._ocr_click(ctx, ocr_worker.blanks, job)
+            while len(d.fields) >= 64:
+                d.fields.pop(next(iter(d.fields)))
+            d.fields[key] = hit
+        return hit
+
+    def _insert_page(self, p) -> tuple[_Doc, EditSession]:
+        d, s = self._session(p.doc_id)
+        if p.page >= len(d.pages):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        return d, s
+
+    def rpc_insert_fields(self, p: P.TextObjectsParams, ctx: RequestContext):
+        d, s = self._insert_page(p)
+        blanks = [(f["kind"], _bounds(f["quad"])) for f in self._page_fields(d, s, p.page, ctx)["fields"]]
+        filled = [a["rect"] for a in s.added_on(p.page)]
+        return P.InsertFields(fields=[P.InsertField(kind=k, rect=b) for k, b in blanks if not any(
+            min(a[2], b[2]) > max(a[0], b[0]) and b[1] <= (a[1] + a[3]) / 2 <= b[3] for a in filled)])
+
+    def rpc_insert_suggest(self, p: P.InsertSuggestParams, ctx: RequestContext):
+        d, s = self._insert_page(p)
+        found = self._page_fields(d, s, p.page, ctx)
+        _w, _h, to_user, to_view = d.pages[p.page]
+
+        def seen(rect) -> list[float]:  # as the page is seen: points, y down
+            return _bounds([_apply(to_view, *q) for q in ((rect[0], rect[1]), (rect[2], rect[3]))])
+
+        x, y = _apply(to_view, p.x, p.y)
+        near = [dict(t, seen=seen(t["rect"])) for t in s.text_looks(p.page)]
+        if not near:
+            near = [{"rect": r, "seen": seen(r)} for r in (_bounds(q) for q in found["texts"] or [])]
+        at = suggest_place((x, y), [(f["kind"], seen(_bounds(f["quad"]))) for f in found["fields"]], near,
+                           lambda t: _apply(to_view, *t["base"])[1] if "base" in t else None)
+        side = at["beside"] or {}
+        look = {"font": side.get("font", ""), "size": at["size"], "color": side.get("color", [0.0, 0.0, 0.0])}
+        if p.look and side and "font" not in side:
+            look.update(self._look_of(d, p.page, side["rect"], ctx) or {})
+            look["font"] = look["font"] or next(iter(d.look_fonts.get(p.page, ())), "")
+            at = suggest_place((x, y), [(f["kind"], seen(_bounds(f["quad"]))) for f in found["fields"]], near,
+                               lambda t: None, look["size"])
+        ux, uy = _apply(to_user, at["x"], at["y"])
+        field = at["field"]
+        return P.InsertSuggestion(
+            box=P.AddedBox(x=round(ux, 2), y=round(uy, 2), size=round(look["size"] * 2) / 2 or 1, font=look["font"],
+                           color=look["color"]),
+            field=_bounds([_apply(to_user, *q) for q in ((field[0], field[1]), (field[2], field[3]))]) if field else None,
+            seal=self._on_seal(d, p.page, [p.x, p.y, p.x, p.y], ctx))
+
+    def _look_of(self, d: _Doc, page: int, rect, ctx: RequestContext) -> dict | None:
+        """Font, size and colour of the line of a scan at ``rect``, as far as they can be told."""
+        import cv2
+        import numpy as np
+
+        line = self.rpc_ocr_at(P.OcrAtParams(doc_id=d.doc_id, page=page, x=(rect[0] + rect[2]) / 2,
+                                             y=(rect[1] + rect[3]) / 2), ctx).line
+        if line is None or not line.chars:
+            return None
+        out: dict = {}
+        img, _clip, _chars, _scale = self._line_crop(d, page, line)
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        t, _ = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        core = gray <= np.percentile(gray[gray <= t], 30) if (gray <= t).any() else None
+        if core is not None:
+            b, g, r = (float(v) / 255 for v in np.median(img[core], axis=0))
+            # the grey of scanned black print is the scanner's: new print is black
+            out["color"] = [0.0, 0.0, 0.0] if max(r, g, b) - min(r, g, b) < 0.12 else [round(v, 3) for v in (r, g, b)]
+        try:
+            m = self.rpc_fonts_match(P.FontMatchParams(doc_id=d.doc_id, page=page, line=line), ctx)
+        except RpcFailure as e:
+            if e.code == ErrorCode.CANCELLED:
+                raise
+            return out
+        # the lines of a page match now this copy of a face, now that: stay with the first
+        usable = [c.postscript_name for c in m.candidates if c.embeddable]
+        before = d.look_fonts.setdefault(page, [])
+        font = next((f for f in before if f in usable), None) or next(iter(usable), None)
+        if font is not None:
+            out["font"] = font
+            if font not in before:
+                before.append(font)
+            if 4 <= m.size_pt <= 200:
+                out["size"] = m.size_pt
+        return out
+
+    def _on_seal(self, d: _Doc, page: int, rect, ctx: RequestContext) -> bool:
+        """Whether a text at ``rect`` (or a point) would stand on a seal: what a seal
+        says is never changed (ADR 0004)."""
+        _w, _h, _to_user, to_view = d.pages[page]
+        quad = [[rect[0], rect[3]], [rect[2], rect[3]], [rect[2], rect[1]], [rect[0], rect[1]]]
+        xs = {rect[0], (rect[0] + rect[2]) / 2, rect[2]}
+        jobs = [ocr_worker.OcrJob(d.render_path, page, None, None, _apply(to_view, x, (rect[1] + rect[3]) / 2)) for x in xs]
+        futs = [self.pool.submit(ocr_worker.seal_check, j, quad if rect[2] > rect[0] else None) for j in jobs]
+        return any([self._wait(f, ctx) for f in futs])
+
+    def rpc_insert_preview(self, p: P.InsertPreviewParams, ctx: RequestContext):
+        d, s = self._insert_page(p)
+        ctx.check()
+        try:
+            r = s.insert_preview(p.page, p.box.model_dump(), p.text, p.scale, self.preview_dir, p.edit_id)
+        except SessionError as e:
+            raise _failure(e) from e
+        ctx.check()
+        self._prune_previews()
+        return P.InsertPreviewResult(**{k: list(v) if isinstance(v, tuple) else v for k, v in r.items()})
+
+    def rpc_insert_commit(self, p: P.InsertCommitParams, ctx: RequestContext):
+        d, s = self._insert_page(p)
+        if s.is_signed and not (p.acknowledge_signature or s.signature_warning_acknowledged):
+            raise RpcFailure(ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED,
+                             "this document is digitally signed; editing invalidates the signature")
+        try:
+            dry = s.insert_preview(p.page, p.box.model_dump(), p.text, 1.0, self.preview_dir, p.edit_id)
+            if dry.get("text_rect") and self._on_seal(d, p.page, dry["text_rect"], ctx):
+                return P.InsertCommitResult(status="seal", changes=self._changes(d, s, {}))
+            if s.is_signed:
+                s.signature_warning_acknowledged = True
+            res, rep = s.insert_commit(p.page, p.box.model_dump(), p.text, p.edit_id)
+        except SessionError as e:
+            raise _failure(e) from e
+        return P.InsertCommitResult(**res, changes=self._changes(d, s, rep.page_revs))
 
     def rpc_edit_send_behind_preview(self, p: P.SendBehindPreviewParams, ctx: RequestContext):
         d, s = self._session(p.doc_id)
@@ -1657,6 +1802,60 @@ def _piece_at(lines: list[dict], pt, row_slack: float = 0.25) -> dict | None:
         if dx <= 2 * h and dy <= h * row_slack and (best is None or (dy, dx) < best[0]):
             best = ((dy, dx), ln)
     return best[1] if best else None
+
+
+def _apply(m, x: float, y: float) -> tuple[float, float]:
+    a, b, c, d, e, f = m
+    return a * x + c * y + e, b * x + d * y + f
+
+
+def _bounds(points) -> list[float]:
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
+def suggest_place(pt, fields: list[tuple[str, list[float]]], texts: list[dict], baseline, size: float | None = None) -> dict:
+    """Where a text added at ``pt`` starts, and the text it stands beside. Places are as
+    the page is seen (points, y down); ``baseline(text)`` is that of a text, when it is known.
+
+    In a blank the text starts at its left end, just above the line or level with the
+    text beside it; level with the row clicked otherwise, and else at the point itself."""
+    x, y = pt
+
+    def apart(t) -> tuple[float, float]:
+        b = t["seen"]
+        h = b[3] - b[1]
+        up = max(b[1] - y, y - b[3], 0.0)
+        return (0.0 if up <= 0.4 * h else up), max(b[0] - x, x - b[2], 0.0)
+
+    field = next((f for f in sorted(fields, key=lambda f: f[0] != "rule")
+                  if f[1][0] <= x <= f[1][2] and f[1][1] - 0.2 * (f[1][3] - f[1][1]) <= y <= f[1][3] + 0.15 * (f[1][3] - f[1][1])),
+                 None)
+    # a colon or a comma found apart from its line says little about the font and the size
+    heights = sorted(t["seen"][3] - t["seen"][1] for t in texts)
+    words = [t for t in texts if t["seen"][2] - t["seen"][0] >= 1.5 * heights[len(heights) // 2]]
+    beside = min(words or texts, key=apart, default=None)
+    if size is None:
+        if beside is None:
+            size = 12.0
+        elif "size" in beside:
+            size = beside["size"]
+        else:  # Han characters fill about nine tenths of their size; a stray mark says nothing
+            usual = heights[len(heights) // 2]
+            own = beside["seen"][3] - beside["seen"][1]
+            close = apart(beside) <= (0.0, 4 * usual)
+            size = (own if close and 0.75 * usual <= own <= 2.5 * usual else usual) / 0.9
+    size = min(200.0, max(4.0, size))
+    level = None
+    if beside is not None and apart(beside)[0] == 0:
+        level = baseline(beside)
+        if level is None:
+            level = beside["seen"][3] - 0.08 * size
+    if field is not None:
+        kind, b = field
+        return {"x": b[0] + 0.25 * size, "y": b[3] - 0.16 * size if kind == "rule" or level is None else level,
+                "size": size, "field": b, "beside": beside}
+    return {"x": x, "y": level if level is not None else y + 0.35 * size, "size": size, "field": None, "beside": beside}
 
 
 def _contains(quad, pt) -> bool:

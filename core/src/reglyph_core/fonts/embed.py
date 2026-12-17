@@ -63,7 +63,8 @@ def _tag(chars: set[str], ps: str) -> str:
 def _load_full(face: FontFace):
     from fontTools.ttLib import TTFont
 
-    return TTFont(face.path, fontNumber=face.index, lazy=False)
+    # on demand: reading all the glyphs of a large Chinese font took 6 s for each new character
+    return TTFont(face.path, fontNumber=face.index, lazy=True)
 
 
 def _vertical_forms(font) -> dict[str, str]:
@@ -221,8 +222,8 @@ class FallbackFonts:
 
     def _write(self, fb: EmbeddedFallback, chars: set[str]) -> None:
         data, codes, widths, cff, m = _subset(fb.face, chars, fb.vertical)
-        doc = self.doc
-        if not fb.xrefs:
+        doc, known = self.doc, bool(fb.xrefs)
+        if not known:
             fb.xrefs = {k: doc.get_new_xref() for k in ("type0", "cid", "desc", "file", "tounicode")}
             for k in ("file", "tounicode"):
                 doc.update_object(fb.xrefs[k], "<<>>")
@@ -255,6 +256,27 @@ class FallbackFonts:
             f"/Encoding /Identity-{'V' if fb.vertical else 'H'} "
             f"/DescendantFonts [{x['cid']} 0 R] /ToUnicode {x['tounicode']} 0 R >>"))
         fb.chars, fb.codes, fb.widths = set(chars), codes, widths
+        if known:
+            # MuPDF keeps the font as it first read it: the new characters would be
+            # drawn as others, or not at all, in every preview after the first
+            pymupdf.TOOLS.store_shrink(100)
+
+    def _inherited_resources(self, page: pymupdf.Page) -> tuple[str, str]:
+        """Give the page the resources it inherits as its own, to add a font to."""
+        doc, node, seen = self.doc, page.xref, set()
+        while node not in seen:
+            seen.add(node)
+            kind, parent = doc.xref_get_key(node, "Parent")
+            if kind != "xref":
+                break
+            node = int(parent.split()[0])
+            t, v = doc.xref_get_key(node, "Resources")
+            if t in ("xref", "dict"):
+                # a copy: the dictionary above is that of other pages too
+                doc.xref_set_key(page.xref, "Resources", doc.xref_object(int(v.split()[0])) if t == "xref" else v)
+                return doc.xref_get_key(page.xref, "Resources")
+        doc.xref_set_key(page.xref, "Resources", "<<>>")
+        return doc.xref_get_key(page.xref, "Resources")
 
     def _add_resource(self, page: pymupdf.Page, font_xref: int) -> str:
         doc = self.doc
@@ -265,7 +287,7 @@ class FallbackFonts:
         name = f"RGF{i}"
         t, v = doc.xref_get_key(page.xref, "Resources")
         if t == "null":
-            raise FallbackError("this page inherits its resources; adding a font is not supported yet")
+            t, v = self._inherited_resources(page)
         res_xref = int(v.split()[0]) if t == "xref" else page.xref
         prefix = "" if t == "xref" else "Resources/"
         ft, fv = doc.xref_get_key(res_xref, prefix + "Font")

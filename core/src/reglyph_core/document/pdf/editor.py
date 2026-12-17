@@ -57,6 +57,7 @@ import pymupdf
 
 from ...fonts.shape import SizeMatch, class_from_strokes, is_full_width, match_size, reference_kind
 from ...text.wrap import wrap
+from .added_text import Layer
 from .content_stream import TextOp, encode_string_token, text_ops, tokenize
 from .forms import inline_forms
 from .font_codec import FontCodec, UnsupportedFont, descendant_font, load_codec
@@ -382,6 +383,7 @@ class PdfEditor:
         self.doc = doc
         self.fallback = fallback
         self.lock = threading.RLock()
+        self.added = Layer(doc)  # text added to the pages, drawn after their own content
         self._codecs: dict[tuple[int, str], FontCodec] = {}
         self._pages: OrderedDict[int, PageModel] = OrderedDict()  # least recently used first
         self._original: dict[int, bytes] = {}  # stream xref -> bytes before any edit
@@ -551,6 +553,10 @@ class PdfEditor:
             self._pages.move_to_end(pno)
             return m
         self.prepare(pno)
+        with self.added.off(pno):
+            return self._read_page(pno)
+
+    def _read_page(self, pno: int) -> PageModel:
         page = self.doc[pno]
         xrefs = page.get_contents()
         streams = [self.doc.xref_stream(x) or b"" for x in xrefs]
@@ -967,7 +973,7 @@ class PdfEditor:
         it: one of the page's content streams, or a form the page draws, which
         ``restore_page`` then puts back too."""
         self._save_original(xref)
-        if xref not in self.doc[pno].get_contents():
+        if xref not in self.contents(pno):
             self._extra.setdefault(pno, set()).add(xref)
 
     def keep_key(self, pno: int, xref: int, key: str) -> None:
@@ -979,7 +985,8 @@ class PdfEditor:
 
     def restore_page(self, pno: int) -> None:
         """Put the page's content streams, the forms its edits changed and the
-        keys they set back to what they were before any edit."""
+        keys they set back to what they were before any edit, without added text."""
+        self.added.remove(pno)
         self.prepare(pno)
         for xref in [*self.doc[pno].get_contents(), *sorted(self._extra.get(pno, ()))]:
             if xref in self._original:
@@ -988,8 +995,13 @@ class PdfEditor:
             self.doc.xref_set_key(xref, key, "null" if t == "null" else v)
         self.invalidate(pno)
 
+    def contents(self, pno: int) -> list[int]:
+        """The page's own content streams, without that of added text."""
+        added = self.added.streams(pno)
+        return [x for x in self.doc[pno].get_contents() if x not in added]
+
     def touched_pages(self) -> set[int]:
-        out = set(self._extra) | set(self._keys)
+        out = set(self._extra) | set(self._keys) | set(self.added.pages())
         for pno in range(self.doc.page_count):
             if any(x in self._original for x in self.doc[pno].get_contents()):
                 out.add(pno)

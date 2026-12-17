@@ -39,6 +39,8 @@ export function HistoryPanel({ history, onToggle, onUndo, onRedo, onGoTo }: Prop
                   style={{ background: `rgb(${e.colour.map((v) => Math.round(v * 255)).join(", ")})` }} />}
                 {" · "}<q>{e.old_text}</q>
               </span>
+            ) : e.engine === "insert" ? (
+              <span className="change">{t("added")} <ins>{e.new_text}</ins></span>
             ) : (
               <span className="change"><del>{e.old_text}</del> → <ins>{e.new_text}</ins></span>
             )}

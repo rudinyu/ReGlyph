@@ -114,6 +114,18 @@ def _ink(path: Path, band) -> int:
     return int((np.abs(img - np.array(band) * 255).max(axis=2) > 40).sum())
 
 
+def test_blanks_over_a_picture_do_not_stop_its_edit(client, tmp_path):
+    """Word puts a blank where a picture stands in the text; it shows nothing."""
+    for k, (over, editable) in enumerate(((" ", True), ("x", False))):
+        doc = pymupdf.open()
+        web_page(doc, logo_png())
+        doc[0].insert_text((LOGO_RECT.x0 + 30, LOGO_RECT.y1 - 8), over, fontsize=14)
+        doc.save(tmp_path / f"w{k}.pdf")
+        doc_id = ok(client.call("session.open", path=str(tmp_path / f"w{k}.pdf")))["doc_id"]
+        r = ok(client.call("raster.check", doc_id=doc_id, page=0, line=logo_line()))
+        assert r["editable"] is editable, r
+
+
 @needs_ocr
 @pytest.mark.parametrize("band, alpha", [(DARK, True), (LIGHT, True), (LIGHT, False)],
                          ids=["light_text_on_dark", "dark_text_on_light", "opaque_logo"])
