@@ -104,3 +104,17 @@ def test_a_digit_of_another_line_is_still_copied():
                    span=True, fine=True, donors=donors)
     assert o.status == "ok" and o.banked == 1
     assert error(out, printed("2,269.40", 16)[0]) < 0.2
+
+
+@pytest.mark.parametrize("size", [16, 18, 20, 24])
+@pytest.mark.parametrize("blur", [0.3, 0.6])
+def test_small_han_strokes_are_whole(size, blur):
+    """Read back from the enlarged picture without the softness of a pixel,
+    thin strokes came out broken, and 繳 was read as 缴."""
+    old, new = "負責人處理規格進度", "負責人繳納規格進度"
+    img, geo, p, at = printed(old, size, blur)
+    want = printed(new, size, blur)[0]
+    o, out = apply(img, geo, old, new, p, at, "align_left", True, span=True, fine=True)
+    assert o.status == "ok"
+    x0, x1 = int(geo.chars[3][1][0]), int(geo.chars[4][1][2]) + 1
+    assert error(out[:, x0:x1], want[:, x0:x1]) < 0.25
