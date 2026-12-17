@@ -109,6 +109,36 @@ def test_installing_removing_and_installing_again(package, tmp_path):
     assert p.get("formula").draw("x", "math").paths
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="makes symbolic links; the release check installs it on Windows")
+def test_it_needs_nothing_that_only_the_development_environment_has(package, tmp_path):
+    """Its packages are installed here too, but not in the packaged app."""
+    import subprocess
+
+    import pymupdf
+
+    own = json.loads(zipfile.ZipFile(package).read("plugin.json"))["packages"]
+    site = tmp_path / "site"
+    site.mkdir()
+    for f in Path(pymupdf.__file__).parents[1].iterdir():
+        if f.suffix != ".pth" and not f.name.startswith(tuple(own)):
+            (site / f.name).symlink_to(f)
+    code = f"""
+import importlib.util, sys
+from pathlib import Path
+from reglyph_core.plugins import Plugins
+assert not any(importlib.util.find_spec(m) for m in {own!r})
+p = Plugins(Path({str(tmp_path / "plugins")!r}))
+p.install(Path({str(package)!r}))
+e = p.get("formula")
+assert e, p.listing()[0]["reason"]
+for x in p.listing()[0]["ui"]["examples"]:
+    assert e.draw(x["text"].replace("{{words}}", "速度 = 距離/時間"), x["notation"]).paths
+"""
+    env = {"PYTHONPATH": f"{site}:{ROOT / 'core' / 'src'}", "PYTHONUTF8": "1"}
+    r = subprocess.run([sys.executable, "-S", "-c", code], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
 def _zip(**files) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:

@@ -25,7 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 KNOWN = ROOT / "core" / "src" / "reglyph_core" / "plugins" / "known.json"
-SKIP = ("__pycache__", ".dist-info", ".data")
+SKIP = ("__pycache__", ".data")
 
 
 def _locked() -> dict[str, str]:
@@ -64,7 +64,9 @@ def build(name: str) -> tuple[dict, bytes]:
         notes.append(f"{'=' * 72}\n{pkg} {d.version} - {lic}\n{d.metadata.get('Home-page') or ''}\n\n{text or lic + ' licence; no licence file is shipped with the package.'}\n")
         for f in d.files or []:
             path = f.as_posix()
-            if path.startswith("..") or any(s in path for s in SKIP):
+            # of the package's own records only METADATA, where it looks up its version: the
+            # others tell how it was installed here
+            if path.startswith("..") or any(s in path for s in SKIP) or (".dist-info/" in path and not path.endswith("/METADATA")):
                 continue
             files[path] = Path(f.locate()).read_bytes()
     files["LICENSES.txt"] = ("The formula plugin of ReGlyph: AGPL-3.0-or-later, see https://github.com/rudinyu/ReGlyph\n\n"
