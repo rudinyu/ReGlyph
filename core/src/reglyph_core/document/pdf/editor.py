@@ -234,6 +234,7 @@ class PageModel:
     locked: list[tuple[GlyphInfo, str, float, str]] = field(default_factory=list)
     runs: list[Run] | None = None  # made when first asked for (``PdfEditor.runs``)
     run_of: dict[int, Run] = field(default_factory=dict)  # operator -> its run
+    drawn: list[tuple[float, float, float, float]] | None = None  # boxes of shapes and pictures (``drawn``)
 
 
 @dataclass(frozen=True)
@@ -747,6 +748,24 @@ class PdfEditor:
             r = frame.rect(g.bbox)
             return (r[2] - r[0]) / codec.vertical(g.code)[0]
         return size / 1000
+
+    def drawn(self, pno: int) -> list[tuple[float, float, float, float]]:
+        """The boxes of the page's shapes, each subpath for itself, and pictures
+        (MuPDF page space): table rules, cells, logos."""
+        from .outline_text import OutlineError, bounds, read_paints
+
+        m = self.page_model(pno)
+        if m.drawn is None:
+            page = self.doc[pno]
+            out = [tuple(i["bbox"]) for i in page.get_image_info()]
+            try:
+                for p in read_paints([self.doc.xref_stream(x) or b"" for x in m.stream_xrefs]):
+                    to_page = pymupdf.Matrix(*p.look.ctm) * page.transformation_matrix
+                    out += [bounds(s.points, to_page) for s in p.shapes]
+            except (OutlineError, ValueError):
+                pass  # a drawing with too many shapes, or a damaged stream: only text counts
+            m.drawn = out
+        return m.drawn
 
     def run_of(self, pno: int, op: int) -> Run | None:
         self.runs(pno)

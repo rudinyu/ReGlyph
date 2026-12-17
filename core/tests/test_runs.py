@@ -361,19 +361,88 @@ def test_split_text_takes_missing_characters_from_an_installed_font(tmp_path):
         s.close()
 
 
-@pytest.mark.parametrize("text,layout", [("@999.10", "align_decimal"), ("$ 999", "align_right"), ("NT$999", "align_right"),
-                                         ("999.10", "align_decimal"), ("Total @999.10", "align_left"),
-                                         ("@999.10 each", "align_left")])
-def test_an_amount_with_a_sign_grows_to_the_left_by_default(sess, text, layout):
-    s = sess(f"BT /helv 12 Tf 150 200 Td ({text}) Tj ET")
-    x = chars(s.doc)[text.index("9")][1]
-    sel = s.select(0, x + 3, 203)
-    assert sel.default_layout == layout
-    old = chars(s.doc)[len(text) - 1]
-    r, _ = s.commit(sel, sel.text.replace("999", "2222"), None, style=PUSH)
-    assert r["status"] == "ok" and line(s.doc, 100) == text.replace("999", "2222")
-    if layout != "align_left":
-        assert chars(s.doc)[-1][1] == pytest.approx(old[1], abs=0.05)
+def amounts(*lines: tuple[str, float, float], extra: str = "") -> str:
+    """(text, right edge, height on the page) each on a line of its own, and other content."""
+    return extra + "\n".join(f"BT /helv 12 Tf {x - HELV.text_length(t, 12):.4f} {y} Td ({t}) Tj ET" for t, x, y in lines)
+
+
+def grow(s, text="@999.10", new="2222.10", layout=None):
+    """Change the number in ``text``; (layout used, right edge moved, first character moved, result)."""
+    old = chars(s.doc)
+    at = next(i for i in range(len(old)) if "".join(c for c, *_ in old[i:i + len(text)]) == text)
+    k = at + text.index("9")
+    sel = s.select(0, old[k][1] + 3, 300 - old[k][2] + 3)
+    r, _ = s.commit(sel, new, layout, style=PUSH)
+    if r["status"] != "ok":
+        return r["layout"], None, None, r
+    row = sorted(c[1] for c in chars(s.doc) if abs(c[2] - old[k][2]) < 1)
+    was = sorted(c[1] for c in old if abs(c[2] - old[k][2]) < 1)
+    return r["layout"], round(row[-1] - was[-1], 1), round(row[0] - was[0], 1), r
+
+
+DIGIT = round(HELV.text_length("2", 12), 1)
+RIGHT, LEFT, LEFT_DOT = ("align_left", DIGIT, 0.0), ("align_right", 0.0, -DIGIT), ("align_decimal", 0.0, -DIGIT)
+
+
+@pytest.mark.parametrize("extra,want", [
+    ("", RIGHT),  # nothing there
+    ("1 w 203 150 m 203 250 l S\n", LEFT_DOT),  # a table rule
+    ("0.5 w 100 190 103 20 re S\n", LEFT_DOT),  # the cell it is in
+    ("BT /helv 12 Tf 203 200 Td (x1) Tj ET\n", LEFT_DOT),  # text
+    ("1 w 203 150 m 203 190 l S 100 195 m 300 195 l S\n", RIGHT),  # rules that are not beside it
+    ("1 w 230 150 m 230 250 l S\n", RIGHT),  # far enough away
+], ids=["free", "rule", "cell", "text", "elsewhere", "far"])
+def test_an_amount_grows_to_the_side_with_room(sess, extra, want):
+    assert grow(sess(amounts(("@999.10", 200, 200), extra=extra)))[:3] == want
+
+
+def test_figures_in_a_column_keep_their_right_end(sess):
+    column = amounts(("@999.10", 200, 200), ("@12.50", 200, 180), ("1,250.00", 200, 220))
+    assert grow(sess(column))[:3] == LEFT_DOT
+    s = sess("BT /helv 12 Tf 150 200 Td (@999.10) Tj ET BT /helv 12 Tf 150 180 Td (12.50) Tj ET")
+    assert grow(s)[:3] == RIGHT  # set to the left: they start together
+
+
+@pytest.mark.parametrize("text", ["Total @999.10", "Total 999.10"])
+def test_text_on_the_left_is_not_moved_while_there_is_room_on_the_right(sess, text):
+    assert grow(sess(amounts((text, 200, 200), ("@12.50", 200, 180))), text)[:3] == RIGHT
+    rule = "1 w 203 150 m 203 250 l S\n"
+    used, right, first, r = grow(sess(amounts((text, 200, 200), extra=rule)), text)  # only then
+    assert (used, right, first) == LEFT_DOT and r["pushed_pt"] < 0
+
+
+def test_with_text_on_both_sides_what_follows_makes_room(sess):
+    around = "BT /helv 12 Tf 203 200 Td (x1) Tj ET BT /helv 12 Tf 110 200 Td (Total) Tj ET\n"
+    s = sess(amounts(("@999.10", 200, 200), extra=around))
+    assert grow(s)[0] == "align_decimal"  # "Total" stands apart: the @ has room
+    s = sess(amounts(("ab 999.10", 200, 200), extra="BT /helv 12 Tf 203 200 Td (x1) Tj ET\n"))
+    used, _, first, r = grow(s, "ab 999.10")
+    assert (used, first) == ("align_left", 0.0) and r["pushed_pt"] > 0
+
+
+def test_a_number_too_long_for_the_page_is_refused(sess):
+    s = sess(amounts(("@999.10", 200, 200)))
+    r = grow(s, new="9" * 70)[3]
+    assert r["status"] == "overflow" and not s.records
+
+
+@pytest.mark.parametrize("layout,want", [("align_left", RIGHT), ("align_right", LEFT)])
+def test_the_side_asked_for_is_used(sess, layout, want):
+    column = [("@999.10", 200, 200), ("@12.50", 200, 180)]
+    assert grow(sess(amounts(*column)), layout=layout)[:3] == want
+    edge = sess(amounts(("@999.10", 399, 200)))  # no way out to the other side
+    r = grow(edge, layout=layout)[3]
+    assert r["status"] == ("overflow" if layout == "align_left" else "ok")
+
+
+def test_another_side_the_second_time(sess):
+    s = sess(amounts(("@999.10", 200, 200)))
+    assert grow(s)[:3] == RIGHT
+    x = [c for c in chars(s.doc) if c[0] == "2"][0][1]
+    end = max(c[1] for c in chars(s.doc))
+    r, _ = s.commit(s.select(0, x + 3, 203), "33333.10", "align_right", style=PUSH)
+    assert r["status"] == "ok" and line(s.doc, 100) == "@33333.10"
+    assert max(c[1] for c in chars(s.doc)) == pytest.approx(end, abs=0.05)
 
 
 @pytest.mark.parametrize("before,after,yes", [
@@ -390,7 +459,9 @@ def test_signs_an_amount_may_carry(before, after, yes):
 
 @pytest.mark.parametrize("sign", ["\\245", "\\200", "\\243", "#", "CN\\245", "\\261"])  # ¥ € £ # CN¥ ±
 def test_more_signs_make_room_on_the_left(sess, sign):
-    s = sess(f"BT /helv 12 Tf 150 200 Td ({sign}) Tj (999.10) Tj ET")
+    shown = sign.replace("\\245", "¥").replace("\\200", "€").replace("\\243", "£").replace("\\261", "±")
+    width = HELV.text_length(shown + "999.10", 12)
+    s = sess(f"1 w 203 150 m 203 250 l S BT /helv 12 Tf {200 - width:.4f} 200 Td ({sign}) Tj (999.10) Tj ET")
     old = chars(s.doc)
     k = next(i for i, c in enumerate(old) if c[0] == "9")
     sel = s.select(0, old[k][1] + 3, 203)

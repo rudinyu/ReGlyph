@@ -2,6 +2,12 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Which way a longer number grows is chosen by the room there is, and can be set: "Grows left", "Automatic" or "Grows right" in the editor, which also says what Automatic does. Automatic keeps the right end of figures in a column; any other number grows to the right unless text, a table rule, the side of a cell or a picture is there, and then to the left. Text before the number is no longer moved while there is room on its right. 0.1.29 and 0.1.30 always moved "@999.10" to the left. A side that was chosen is kept: without room there the edit says so. The same goes for text in images and text drawn as shapes.
+- Moving text is easier. A grip above the selection, and a margin around it, can be grabbed; "Select all of it" selects the whole text in the dashed box instead of one word; the editor steps aside during a drag. Text lines up with other text it is nearly level with, shown by a line (not with Cmd or Ctrl held), Shift keeps it to one direction, and arrow keys move it by 0.5 pt, with Shift by 5 pt. How far it was moved can be typed.
+- The frame around the selection follows the new text as it gets longer or shorter.
+
 ## 0.1.30
 
 - Text that a page draws as shapes ("converted to outlines", as design programs and some printers write it) can be edited: it was refused with "There is no picture here to edit". Clicking it reads the line; characters the line already has are copies of its own shapes, others come from the installed font that measures most like it, in the same size and colour. Moving, resizing, undo, projects and the check after Save As work as for other text. Still refused, with the reason: shapes whose characters cannot be told apart, and shapes inside embedded objects. A project with such an edit needs this version or later (project format 5).
