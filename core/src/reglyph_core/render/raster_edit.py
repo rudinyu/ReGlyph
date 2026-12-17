@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import re
 import unicodedata
 import zlib
 from dataclasses import dataclass, replace
@@ -402,7 +403,17 @@ def _bank(crop, ink, geo: LineGeometry, old_text, p: RenderParams, origin, off, 
 
 DONOR_MIN_CONF = 0.85
 LINE_DONOR_MIN_CONF = 0.5  # the same line: the right typeface even when the reading is less certain
+SEPARATOR_MIN_CONF = 0.9  # a comma or point read with less may be the other, unless its amount says which it is
+AMOUNT = re.compile(r"(?<![0-9.,])[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?(?![0-9.,])")
 DONOR_MIN_SCALE = 0.7  # a donor this much smaller than needed turns to a blur when enlarged: draw the font
+
+
+def _sure_marks(text: str, confs) -> set[int]:
+    """The commas and points of a line that are surely what they were read as,
+    and so can be copied for it: read with certainty, or where an amount with
+    thousands has them (2,269.43). In 2.269.43 the first may be a comma."""
+    fits = {i for m in AMOUNT.finditer(text) for i in range(m.start(), m.end())}
+    return {i for i, (c, conf) in enumerate(zip(text, confs)) if c in ".," and (i in fits or conf >= SEPARATOR_MIN_CONF)}
 
 
 def _drop_neighbours(alpha: np.ndarray, strip: np.ndarray, window: tuple[int, int], paper: float, dark: float,
@@ -757,10 +768,13 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
         if lh < 8:
             continue
         ys = q[:, 1]
+        one_each = all(len(c) == 1 for c, _, _ in chars)
+        sure = _sure_marks("".join(c for c, _, _ in chars), [conf for _, _, conf in chars]) if one_each else set()
         seg = _ink_columns(pixels, q, chars, lh) if any(c in wanted for c, _, _ in chars) else None
         r0, r1 = int(max(0, ys.min() - 0.15 * lh)), int(min(H, ys.max() + 0.15 * lh))
         for k, (ch, box, conf) in enumerate(chars):
-            if ch not in wanted or conf < min_conf or (ch in found and found[ch][0] >= conf):
+            if ch not in wanted or (k not in sure if ch in ".," else conf < min_conf) \
+                    or (ch in found and found[ch][0] >= conf):
                 continue
             # a window out to the neighbours' centres (OCR boxes are approximate)
             left = (chars[k - 1][1][0] + chars[k - 1][1][2]) / 2 if k > 0 else box[0] - 0.4 * lh
@@ -1934,10 +1948,15 @@ def _relay(pixels, crop, ink, line_region, geo: LineGeometry, old_text: str, new
         bridge = 0.3 * float(np.median([_extent_rows(text, seg[k]) for k in seg if digit(k)])) if even else 0.0
         return len(across) > 0 and float(across.min()) <= bridge
 
+    sure = _sure_marks(old_text, [conf for _, _, conf in geo.chars])
     shown: dict[str, int] = {}  # a place in the line to copy each figure from
     for k in seg:
-        if _figure(old_text[k]) and parts(k) and parts(k + 1):
-            shown.setdefault(old_text[k], k)
+        ch, conf = old_text[k], geo.chars[k][2]
+        if ch in ".," and k not in sure:
+            continue  # a comma is easily read as a point: not one to copy
+        # the one read with the most certainty
+        if _figure(ch) and parts(k) and parts(k + 1) and (ch not in shown or conf > geo.chars[shown[ch]][2]):
+            shown[ch] = k
     if not parts(a) or not parts(end) or (middle and not any(ch.isdigit() for ch in shown)):
         return None
 

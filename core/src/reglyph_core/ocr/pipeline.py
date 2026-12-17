@@ -47,6 +47,7 @@ text is a version-2 feature).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -56,7 +57,7 @@ import numpy as np
 from . import seals
 from .ppocr_onnx import CTC_STRIDE, PUNCT_CLASSES, PpOcrDetector, PpOcrRecognizer, RecChar, RecResult
 
-PIPELINE_VERSION = 9  # bump when the same image can give different text (OCR caches are keyed by it)
+PIPELINE_VERSION = 10  # bump when the same image can give different text (OCR caches are keyed by it)
 COLUMN_GAP = 0.7  # blank run / ink height at which one detected line is two cells
 # ... unless a full-width mark beside it explains the blank: up to this (marks
 # at the left of their cell left 0.70-0.95 in the phase 10 dataset; a cell gap
@@ -163,6 +164,26 @@ def _comma_p(results: list[RecResult], f0: int, f1: int) -> float:
     return p
 
 
+SEPARATOR_SURE = 0.95  # a separator read with more confidence than this is left as it is
+_AMOUNT = re.compile(r"(?<![0-9.,])[0-9]{1,3}(?:[.,][0-9]{3})+[.,][0-9]{2}(?![0-9.,])")
+
+
+def _mixed_separators(text: str) -> list[tuple[int, str]]:
+    """Separators that do not fit the amount they are in, as (index, what it
+    should be). Groups of three digits and two digits at the end can only be
+    thousands and decimals: commas between the groups, a point before the last
+    two. An amount that uses the two the other way round all along
+    (1.234.567,89) is written so on purpose."""
+    out = []
+    for m in _AMOUNT.finditer(text):
+        at = [i for i in range(m.start(), m.end()) if text[i] in ".,"]
+        marks = "".join(text[i] for i in at)
+        if marks == "." * (len(marks) - 1) + ",":
+            continue
+        out += [(i, want) for i, want in zip(at, "," * (len(at) - 1) + ".") if text[i] != want]
+    return out
+
+
 def restore_commas(pairs: list[tuple[RecChar, tuple[str, ...] | None]], r: RecResult,
                    others: list[RecResult] = ()) -> list[tuple[RecChar, tuple[str, ...] | None]]:
     """Thousands separators in numbers, after ``restore_punct``.
@@ -172,7 +193,9 @@ def restore_commas(pairs: list[tuple[RecChar, tuple[str, ...] | None]], r: RecRe
     * A comma the greedy decode dropped (textured paper): between two digits
       of a number's integer part, at a thousands position, where the gap is
       wider than the digits' own pitch and the model saw a comma there. Put
-      back flagged, like restored punctuation."""
+      back flagged, like restored punctuation.
+    * A comma read as a point, or a point read as a comma (2.269.43 or
+      2,269,43 for 2,269.43): see ``_mixed_separators``."""
     out = list(pairs)
 
     def digit(k):
@@ -189,6 +212,12 @@ def restore_commas(pairs: list[tuple[RecChar, tuple[str, ...] | None]], r: RecRe
     if len(idx) != len(r.chars):
         return out
     starts = [f[0] for f in r.frames]
+    text = "".join(c.char for c in r.chars)
+    for i, right in _mixed_separators(text):
+        c = r.chars[i]
+        seen = _comma_p(results, *r.frames[i]) >= COMMA_MIN_P if right == "," else True
+        if seen and c.confidence < SEPARATOR_SURE:
+            out[idx[i]] = (RecChar(right, min(c.confidence, FLAGGED_MAX_CONF), c.x0, c.x1), (c.char,))
     inserts = []
     i = 0
     n = len(r.chars)
