@@ -599,6 +599,7 @@ class EditSession:
                 tuple(rec_raster["origin"]), layout, Transform.of(rec_raster["transform"]), allow_overflow, dry_run,
                 rec_raster.get("ignore_stamp", False), rec_raster.get("inverted", False),
                 use_bank=rec_raster.get("bank", True), span=rec_raster.get("span", False),
+                fine=rec_raster.get("fine", False),
                 donors=rec_raster.get("donors"),
                 digit_faces=[FaceRef(f, i) for f, i in rec_raster.get("digit_faces", ()) if os.path.exists(f)])
         return apply(im.pixels, geo, old_text, new_text, params_from_dict(rec_raster["params"]),
@@ -606,7 +607,7 @@ class EditSession:
                      rec_raster.get("span", False),  # edits recorded before span editing replay as before
                      donors=rec_raster.get("donors"), ignore_stamp=rec_raster.get("ignore_stamp", False),
                      digit_faces=[FaceRef(f, i) for f, i in rec_raster.get("digit_faces", ()) if os.path.exists(f)],
-                     inverted=rec_raster.get("inverted", False))
+                     inverted=rec_raster.get("inverted", False), fine=rec_raster.get("fine", False))
 
     def raster_transform(self, pno: int, style: dict | None, xref: int = 0) -> dict | None:
         """The size and move of ``style`` (as seen on the screen, pt) in the pixels
