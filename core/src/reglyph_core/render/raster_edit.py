@@ -870,6 +870,15 @@ DIGIT_GAIN_MAX = 1.8  # a new digit is darkened at most this much to match the l
 HAN_RENDER_BLUR_MAX = 0.25  # extra blur hides fine strokes in rendered Han at scan resolution
 
 
+def _han_blur(measured: float) -> float:
+    """How soft to draw a Han character, in the pixels being drawn. The
+    measure of small print is too high for fine strokes, so it is limited. In
+    an enlarged picture it is right, and strokes need at least the softness
+    one pixel of the original gives: without it thin ones come out broken."""
+    k = _enlarged.get()
+    return min(measured, HAN_RENDER_BLUR_MAX) if k == 1 else max(measured, PIXEL_BLUR * k)
+
+
 def _match_weight(coverage: np.ndarray, width_ratio: float, density: float,
                   match_width: bool = True) -> np.ndarray:
     """A rendering thinned or thickened to the line's stroke width (ratio of
@@ -2516,7 +2525,7 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
             banked += 1
             continue
         han = _kind(ch) == "han"
-        draw_params = qd.with_(blur_sigma=min(qd.blur_sigma, HAN_RENDER_BLUR_MAX)) if han else qd
+        draw_params = qd.with_(blur_sigma=_han_blur(qd.blur_sigma)) if han else qd
         r = render(ch, draw_params)
         if currency_alignment is not None and currency_alignment[0] == i:
             cols = np.nonzero(_solid(r.coverage).any(axis=0))[0]

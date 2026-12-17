@@ -4,7 +4,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## 0.1.32
 
-- Small print in images (lines under about 32 pixels high: screenshots, scans at 150 dpi) is changed more cleanly. New digits came out blurred, sometimes over remains of the old ones, or in another typeface, because strokes one or two pixels wide cannot be told apart, measured or erased well. Such a line is now edited enlarged three times and read back at its own pixels; what the edit does not touch keeps its exact pixels, and larger print is drawn as before. At about 12 pixels, blurred print can still show small faults. Edits in existing projects are drawn as they were.
+- Small print in images (lines under about 32 pixels high: screenshots, scans at 150 dpi) is changed more cleanly. New digits came out blurred, sometimes over remains of the old ones, or in another typeface, because strokes one or two pixels wide cannot be told apart, measured or erased well. Such a line is now edited enlarged three times and read back at its own pixels; what the edit does not touch keeps its exact pixels, and larger print is drawn as before. The same goes for Chinese text, whose new characters now have the softness of the print around them. At about 12 pixels, blurred print can still show small faults. Edits in existing projects are drawn as they were.
 
 ## 0.1.31
 
