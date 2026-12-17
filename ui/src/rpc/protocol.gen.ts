@@ -51,8 +51,12 @@ export interface CommitParams {
   text: string;
   /** another size or a text box; PDF text only */
   style?: TextStyleInput | null;
-  /** what stays in place; null: chosen by the room there is */
+  /** both at once, for callers that do not tell grow and align apart: what stays in place */
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
+  /** the way the box gets longer when the text needs more room; null: the side with room */
+  grow?: "left" | "right" | null;
+  /** the side of the box the text stands at when it is shorter than the box; null: automatic */
+  align?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   allow_overflow?: boolean;
   /** preferred installed fallback face (PostScript name) */
   preferred_font?: string | null;
@@ -442,8 +446,12 @@ export interface PreviewParams {
   text: string;
   /** another size or a text box; PDF text only */
   style?: TextStyleInput | null;
-  /** what stays in place; null: chosen by the room there is */
+  /** both at once, for callers that do not tell grow and align apart: what stays in place */
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
+  /** the way the box gets longer when the text needs more room; null: the side with room */
+  grow?: "left" | "right" | null;
+  /** the side of the box the text stands at when it is shorter than the box; null: automatic */
+  align?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   allow_overflow?: boolean;
   /** preferred installed fallback face (PostScript name) */
   preferred_font?: string | null;
@@ -528,8 +536,12 @@ export interface RasterCommitParams {
   line: OcrLineInput;
   /** new text for the whole line */
   text: string;
-  /** what stays in place; null: chosen by the room there is */
+  /** both at once, for callers that do not tell grow and align apart: what stays in place */
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
+  /** the way the box gets longer when the text needs more room; null: the side with room */
+  grow?: "left" | "right" | null;
+  /** the side of the box the text stands at when it is shorter than the box; null: automatic */
+  align?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   allow_overflow?: boolean;
   /** font candidates; empty = match first */
   fonts?: string[];
@@ -557,8 +569,12 @@ export interface RasterPreviewParams {
   line: OcrLineInput;
   /** new text for the whole line */
   text: string;
-  /** what stays in place; null: chosen by the room there is */
+  /** both at once, for callers that do not tell grow and align apart: what stays in place */
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
+  /** the way the box gets longer when the text needs more room; null: the side with room */
+  grow?: "left" | "right" | null;
+  /** the side of the box the text stands at when it is shorter than the box; null: automatic */
+  align?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   allow_overflow?: boolean;
   /** font candidates; empty = match first */
   fonts?: string[];
@@ -778,6 +794,8 @@ export interface TextStyleInput {
   dy_pt?: number;
   /** without enough room, move the text beside it on the line along */
   push?: boolean;
+  /** with box_width_pt: the side of the box its lines stand at; null: the side that stays */
+  align?: "align_left" | "align_center" | "align_right" | null;
 }
 
 export interface TextStyleOutput {
@@ -793,6 +811,8 @@ export interface TextStyleOutput {
   dy_pt: number;
   /** without enough room, move the text beside it on the line along */
   push: boolean;
+  /** with box_width_pt: the side of the box its lines stand at; null: the side that stays */
+  align: "align_left" | "align_center" | "align_right" | null;
 }
 
 export type TextStyle = TextStyleOutput;
