@@ -49,6 +49,7 @@ _PREVIEW_FILE = re.compile(r"preview_[0-9a-f]{12}\.png")
 _OCR_FILE = re.compile(r"[0-9a-f]{20}\.(json|tmp)")
 # Bump when the cached OCR result holds different fields for the same reading (2: the
 # pipeline's lexicon and restored-punctuation flags and their alternatives are kept).
+SLOW_S = 0.1  # requests that take longer are noted in the log
 _OCR_CACHE_FORMAT = 3  # 3: places on pages with /Rotate
 _SURROGATE = re.compile("[\ud800-\udfff]")
 
@@ -238,6 +239,8 @@ class Server:
 
     def serve(self, stream=None) -> None:
         stream = stream or sys.stdin
+        print(f"[time] {time.strftime('%Y-%m-%d %H:%M:%S')} ReGlyph {__version__} on {sys.platform}, "
+              f"{os.cpu_count()} CPUs", file=sys.stderr, flush=True)
         self.notify("core.ready", P.CoreReady(pid=os.getpid(), version=__version__,
                                               render_workers=self.n_workers))
         for line in stream:
@@ -291,9 +294,23 @@ class Server:
             ctx = RequestContext(self, mid)
             if mid is not None:
                 self._contexts[mid] = ctx
-            self.requests.submit(self._run, mid, handler, params, ctx)
+            self.requests.submit(self._timed, method.name, time.perf_counter(), mid, handler, params, ctx)
         else:  # tile
             self._run(mid, handler, params)
+
+    def _timed(self, name: str, asked: float, mid, handler, params, ctx: RequestContext) -> None:
+        """Run a request and note in the local log how long it took, so that nobody has to
+        time a slow computer by hand. Only the kind of request: no text, no file names."""
+        start = time.perf_counter()
+        try:
+            self._run(mid, handler, params, ctx)
+        finally:
+            end = time.perf_counter()
+            if end - asked >= SLOW_S:
+                waited = f", waited {(start - asked) * 1000:.0f} ms" if start - asked >= 0.05 else ""
+                gone = ", cancelled" if ctx._cancel.is_set() else ""
+                print(f"[time] {time.strftime('%H:%M:%S')} {name} {(end - start) * 1000:.0f} ms{waited}{gone}",
+                      file=sys.stderr, flush=True)
 
     def _run(self, mid, handler, params, ctx: RequestContext | None = None) -> None:
         try:
