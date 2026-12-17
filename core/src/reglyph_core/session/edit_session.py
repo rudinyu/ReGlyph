@@ -30,6 +30,7 @@ from pathlib import Path
 import pymupdf
 
 from .. import __version__
+from ..document.pdf.added_text import MAX_CHARS, AddedText, Drawn, draw, unmark
 from ..document.pdf.editor import (
     OVERFLOW_TOLERANCE_PT,
     Anchor,
@@ -66,6 +67,7 @@ PROJECT_FORMAT_MOVED = 3  # has image text that was moved or resized (0.1.26 rea
 PROJECT_FORMAT_RUNS = 4  # has an edit of text over several operators
 PROJECT_FORMAT_OUTLINE = 5  # has an edit of text drawn as shapes
 PROJECT_FORMAT_ALIGN = 6  # has a text box whose lines stand at another side than the one it keeps
+PROJECT_FORMAT_ADDED = 7  # has text added where there was none
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 # A project holds a small manifest and one line per edit. Reading is capped, whatever the
 # archive declares: a few kilobytes of deflate can inflate to gigabytes.
@@ -132,7 +134,7 @@ class EditRecord:
     allow_overflow: bool = False
     enabled: bool = True
     kind: str = "text"  # "text" | "number"; "image" | "shape" | "line" | "annotation" for send_behind
-    engine: str = "pdf_text"  # "pdf_text" | "raster" | "outline" | "send_behind"
+    engine: str = "pdf_text"  # "pdf_text" | "raster" | "outline" | "send_behind" | "insert"
     # raster edits: line geometry, fitted parameters, origin (image pixels); outline edits
     # (text drawn as shapes): the line's quad and characters (user space) and the faces to draw from
     raster: dict | None = None
@@ -142,6 +144,7 @@ class EditRecord:
     target: dict | None = None
     style: dict | None = None  # PDF text drawn at another size or in a text box (editor.TextStyle)
     end_op: int | None = None  # the last operator of PDF text that several draw (editor.Anchor)
+    box: dict | None = None  # insert: where and how the new text stands (added_text.AddedText)
 
     @property
     def anchor(self) -> Anchor:
@@ -376,6 +379,15 @@ class EditSession:
             for p in self.work_dir.glob(f"{self._prefix()}*"):
                 p.unlink(missing_ok=True)
 
+    @contextmanager
+    def _own_content(self, pno: int, doc=None):
+        """The page without the text added to it (``document.pdf.added_text``)."""
+        if self.is_image or (doc is not None and doc is not self.doc):
+            yield
+            return
+        with self.editor.added.off(pno):
+            yield
+
     # ------------------------------------------------------------ raster pages (phase 6)
 
     def page_image(self, pno: int, doc=None, cache=None, xref: int = 0):
@@ -388,7 +400,8 @@ class EditSession:
         key = (pno, xref) if xref else pno
         if key not in cache:
             try:
-                cache[key] = raster.load(doc, pno, str(self.source) if self.is_image else None, xref)
+                with self._own_content(pno, doc):
+                    cache[key] = raster.load(doc, pno, str(self.source) if self.is_image else None, xref)
             except raster.RasterError as e:
                 raise SessionError("unsupported", str(e)) from e
         return cache[key]
@@ -401,13 +414,15 @@ class EditSession:
         with self._open():
             pts = [self._to_mu(pno, x, y) for x, y in quad_user]
             try:
-                xref = raster.find_picture(self.doc, pno, pts, self._picture_pages)
+                with self._own_content(pno):
+                    xref = raster.find_picture(self.doc, pno, pts, self._picture_pages)
             except raster.RasterError as e:
                 raise SessionError("unsupported", str(e)) from e
             # text the page draws over the picture is the page's own, not its pixels
             xs, ys = [p[0] for p in pts], [p[1] for p in pts]
             line = pymupdf.Rect(min(xs), min(ys), max(xs), max(ys))
-            if any(g.painted and line.contains(pymupdf.Point((g.bbox[0] + g.bbox[2]) / 2, (g.bbox[1] + g.bbox[3]) / 2))
+            # (Word puts blanks where a picture stands in the text: they show nothing)
+            if any(g.painted and not g.char.isspace() and line.contains(pymupdf.Point((g.bbox[0] + g.bbox[2]) / 2, (g.bbox[1] + g.bbox[3]) / 2))
                    for g in self.editor.page_model(pno).glyphs):
                 raise SessionError("unsupported", "the text there is the page's own text, drawn over the picture")
             self.page_image(pno, xref=xref)  # loads it, or says why it cannot be
@@ -424,7 +439,7 @@ class EditSession:
         m = editor.page_model(pno)  # (its forms are part of the page from now on)
         doc = editor.doc
         page = doc[pno]
-        xrefs = page.get_contents()
+        xrefs = editor.contents(pno)
         streams = [doc.xref_stream(x) or b"" for x in xrefs]
         if len(set(xrefs)) != len(xrefs):
             raise ot.OutlineError("the page draws the same content twice")
@@ -497,7 +512,7 @@ class EditSession:
         with self._open():
             self.editor.page_model(pno)
             try:
-                streams = [self.doc.xref_stream(x) or b"" for x in self.doc[pno].get_contents()]
+                streams = [self.doc.xref_stream(x) or b"" for x in self.editor.contents(pno)]
                 ot.find_line(streams, rec["quad"], [(c, q) for c, q, _ in rec["chars"]])
             except ot.OutlineError as e:
                 return str(e)
@@ -968,7 +983,7 @@ class EditSession:
             if not 0 <= pno < self.doc.page_count:
                 raise SessionError("invalid_params", f"page {pno} out of range")
             if self.page_is_scan(pno):
-                return []
+                return [(tuple(a["rect"]), True) for a in self._added_on(pno)]
             m = self.editor.page_model(pno)
             locked: dict[int, list] = {}
             for g, *_ in m.locked:
@@ -983,6 +998,7 @@ class EditSession:
                     box = (min(g.bbox[0] for g in inked), min(g.bbox[1] for g in inked),
                            max(g.bbox[2] for g in inked), max(g.bbox[3] for g in inked))
                     out.append((self._rect_to_user(pno, box), editable))
+            out += [(tuple(a["rect"]), True) for a in self._added_on(pno)]
             return out
 
     def _near_glyph(self, pno: int, m, xm: float, ym: float) -> int | None:
@@ -1036,9 +1052,11 @@ class EditSession:
 
     def page_state(self, pno: int) -> str:
         """Names what the page shows now: "" for the original, else a hash of the
-        edits in force on it. The same edits give the same name in any session."""
+        edits in force on it, text added to it aside (the OCR does not read that).
+        The same edits give the same name in any session."""
         edits = [[r.engine, r.op, r.start, r.end, r.end_op, r.old_text, r.new_text, r.layout, r.preferred_font,
-                  r.raster, r.target, r.style] for r in self.records if r.page == pno and r.enabled]
+                  r.raster, r.target, r.style] for r in self.records
+                 if r.page == pno and r.enabled and r.engine != "insert"]
         if not edits:
             return ""
         return hashlib.sha1(json.dumps(edits, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
@@ -1225,7 +1243,7 @@ class EditSession:
             if refused is not None:
                 return dict(refused, text=text)
             pno = sel.page
-            xrefs = self.doc[pno].get_contents()
+            xrefs = self.editor.contents(pno)
             saved = {x: self.doc.xref_stream(x) for x in xrefs}
             anchor = sel.anchor
             dry, lay = self._place(sel, text, layout, allow_overflow, preferred_font, style)
@@ -1234,11 +1252,13 @@ class EditSession:
                 return result
             sel_mu = pymupdf.Rect(self._user_rect_to_mu(pno, sel.rect))
             area = sel_mu | pymupdf.Rect(dry.rect_mu)
-            area = pymupdf.Rect(area.x0 - 2, area.y0 - 2, area.x1 + 2, area.y1 + 2) & self.doc[pno].rect
+            page = self.doc[pno]
+            area = pymupdf.Rect(area.x0 - 2, area.y0 - 2, area.x1 + 2, area.y1 + 2) & (page.rect * page.derotation_matrix)
             try:
                 self.editor.replace(anchor, text, lay, allow_overflow=True, preferred_font=preferred_font,
                                     style=TextStyle.of(style))
-                pix = self.doc[pno].get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=area, alpha=False)
+                page = self.doc[pno]
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=area * page.rotation_matrix, alpha=False)
             finally:
                 for x, data in saved.items():
                     self.doc.update_stream(x, data)
@@ -1313,6 +1333,158 @@ class EditSession:
             out["status"] = report.statuses.get(new.id, out["status"])
             return out, report
 
+    # ------------------------------------------------------------ added text (ADR 0009)
+
+    def _added_on(self, pno: int) -> list[dict]:
+        """The texts added to a page and shown now, with their area (user space)."""
+        return [{"edit_id": r.id, "page": pno, "text": r.new_text, "box": r.box,
+                 "rect": list(self._rect_to_user(pno, self.areas[r.id]))}
+                for r in self.records if r.engine == "insert" and r.page == pno and r.enabled and r.id in self.areas]
+
+    def added_on(self, pno: int) -> list[dict]:
+        with self._open():
+            return self._added_on(pno)
+
+    def added_at(self, pno: int, x: float, y: float) -> dict | None:
+        """The added text under user-space point (x, y), the topmost first."""
+        if self.is_image:
+            return None
+        with self._open():
+            return next((a for a in reversed(self._added_on(pno))
+                         if a["rect"][0] <= x <= a["rect"][2] and a["rect"][1] <= y <= a["rect"][3]), None)
+
+    def text_looks(self, pno: int) -> list[dict]:
+        """The pieces of text of a native page: box of the letters (user space), baseline
+        start, font, size and colour, for a text added beside them."""
+        if self.is_image or self.page_is_scan(pno):
+            return []
+        with self._open():
+            m = self.editor.page_model(pno)
+            if m.problem:
+                return []
+            look = {id(g): s for g, s in zip(m.glyphs, m.span_of)}
+            out = []
+            for run in self.editor.runs(pno):
+                inked = [g for g in run.glyphs if g.painted and not g.char.isspace() and not g.wmode]
+                if not inked:
+                    continue
+                _si, font, size, color = look[id(inked[0])]
+                base = inked[0].origin
+                box = (min(g.bbox[0] for g in inked), base[1] - 0.8 * size, max(g.bbox[2] for g in inked), base[1] + 0.1 * size)
+                out.append({"rect": self._rect_to_user(pno, box), "font": font.split("+")[-1], "size": size,
+                            "color": [color[0]] * 3 if len(color) == 1 else list(color) if len(color) == 3 else [0.0] * 3,
+                            "base": self._rect_to_user(pno, (*base, *base))[:2]})
+            return out
+
+    @staticmethod
+    def _added_text(text: str) -> str:
+        """The characters to draw: blanks a font need not have become plain ones."""
+        text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\u3000", "  ")
+        text = "".join(" " if c.isspace() and c != "\n" else c for c in text if c == "\n" or c.isprintable() or c.isspace())
+        if len(text) > MAX_CHARS:
+            raise SessionError("invalid_params", f"an added text holds at most {MAX_CHARS} characters")
+        return text.rstrip()
+
+    def _added_check(self, pno: int, box: dict, text: str) -> tuple[AddedText, str]:
+        if self.is_image:
+            raise SessionError("unsupported", "text can be added to PDF pages only, not to image files yet")
+        if not 0 <= pno < self.doc.page_count:
+            raise SessionError("invalid_params", f"page {pno} out of range")
+        try:
+            at = AddedText.of(box)
+        except ValueError as e:
+            raise SessionError("invalid_params", str(e)) from e
+        if self.editor.fallback is None:
+            raise SessionError("unsupported", "no fonts are installed to draw the text with")
+        return at, self._added_text(text)
+
+    def _draw_added(self, editor: PdfEditor, pno: int, records) -> dict[str, Drawn]:
+        """Draw the page's added texts anew; what became of each."""
+        out = {}
+        for r in records:
+            try:
+                out[r.id] = draw(editor.doc[pno], editor.fallback, AddedText.of(r.box), r.new_text)
+            except ValueError:  # a damaged project
+                out[r.id] = Drawn(EditStatus.CONFLICT.value)
+        editor.added.set(pno, b"\n".join(d.data for d in out.values() if d.data))
+        return out
+
+    def _apply_added(self, editor: PdfEditor, pno: int) -> dict[str, str]:
+        recs = [r for r in self.records if r.page == pno and r.enabled and r.engine == "insert"]
+        if not recs:
+            return {}
+        if self.is_image or editor.fallback is None:
+            return {r.id: EditStatus.CONFLICT.value for r in recs}
+        drawn = self._draw_added(editor, pno, recs)
+        if editor is self.editor:
+            for k, d in drawn.items():
+                if d.area:
+                    self.areas[k] = d.area
+                else:
+                    self.areas.pop(k, None)
+        return {k: d.status for k, d in drawn.items()}
+
+    @staticmethod
+    def _drawn_dict(d: Drawn, text: str) -> dict:
+        return {"status": d.status, "detail": d.detail, "text": text, "font": d.font, "missing": list(d.missing),
+                "lines": d.lines}
+
+    def insert_preview(self, pno: int, box: dict, text: str, scale: float, out_dir: Path,
+                       edit_id: str | None = None) -> dict:
+        """Render the area of a text to add (or of ``edit_id`` changed), without keeping it."""
+        at, text = self._added_check(pno, box, text)
+        with self._open():
+            now = [r for r in self.records if r.page == pno and r.enabled and r.engine == "insert"]
+            new = EditRecord("preview", "", pno, -1, 0, 0, "", text, Layout.ALIGN_LEFT.value, engine="insert",
+                             box=at.plain())
+            try:
+                d = self._draw_added(self.editor, pno, [*(r for r in now if r.id != edit_id), new])["preview"]
+                res = self._drawn_dict(d, text)
+                if d.status != "ok":
+                    return res
+                page = self.doc[pno]
+                area = pymupdf.Rect(d.area)
+                if edit_id in self.areas:
+                    area |= pymupdf.Rect(self.areas[edit_id])
+                area = (area + (-2, -2, 2, 2)) & (page.rect * page.derotation_matrix)
+                if area.is_empty:
+                    return res
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=area * page.rotation_matrix, alpha=False)
+            finally:
+                self._draw_added(self.editor, pno, now)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
+            f.write_bytes(pix.tobytes("png"))
+            return dict(res, file=str(f), rect=self._rect_to_user(pno, area), w=pix.width, h=pix.height,
+                        text_rect=self._rect_to_user(pno, d.area))
+
+    def insert_commit(self, pno: int, box: dict, text: str, edit_id: str | None = None) -> tuple[dict, ApplyReport]:
+        """Add a text, or change the added text ``edit_id``."""
+        at, text = self._added_check(pno, box, text)
+        if not text.strip():
+            raise SessionError("invalid_params", "there is no text to add")
+        with self._open():
+            prev = None
+            if edit_id is not None:
+                prev = next((r for r in self.records if r.id == edit_id and r.engine == "insert" and r.page == pno), None)
+                if prev is None:
+                    raise SessionError("not_found", f"unknown edit {edit_id}")
+            d = draw(self.doc[pno], self.editor.fallback, at, text)
+            if d.status != "ok":
+                return self._drawn_dict(d, text), ApplyReport()
+            if prev is not None:
+                new = replace(prev, new_text=text, box=at.plain(), timestamp=_now(), enabled=True)
+                cmd = _Cmd("replace", prev, new)
+            else:
+                new = EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", text, Layout.ALIGN_LEFT.value,
+                                 engine="insert", box=at.plain())
+                cmd = _Cmd("add", None, new)
+            self._do(cmd)
+            self._undo.append(cmd)
+            self._redo.clear()
+            report = self._replay({pno})
+            return dict(self._drawn_dict(d, text), status=report.statuses.get(new.id, "ok"), edit_id=new.id), report
+
     # ------------------------------------------------------------ history
 
     def _do(self, cmd: _Cmd) -> None:
@@ -1370,7 +1542,8 @@ class EditSession:
         hit = self._cover_cache.get(pno)
         if hit is None or hit[0] != rev:
             self.editor.prepare(pno)
-            hit = (rev, zorder.find_covers(self.doc, pno))
+            with self._own_content(pno):
+                hit = (rev, zorder.find_covers(self.doc, pno))
             self._cover_cache[pno] = hit
         return hit[1]
 
@@ -1429,12 +1602,15 @@ class EditSession:
             saved: dict[int, bytes] = {}
             keys: dict[tuple[int, str], tuple[str, str]] = {}
             try:
-                o = zorder.send_behind(self.doc, pno, t, keep=lambda x: saved.setdefault(x, self.doc.xref_stream(x)),
-                                       keep_key=lambda x, k: keys.setdefault((x, k), self.doc.xref_get_key(x, k)))
+                with self._own_content(pno):
+                    o = zorder.send_behind(
+                        self.doc, pno, t, keep=lambda x: saved.setdefault(x, self.doc.xref_stream(x)),
+                        keep_key=lambda x, k: keys.setdefault((x, k), self.doc.xref_get_key(x, k)))
                 if o.status != "ok":
                     return {"status": o.status, "detail": o.detail}
-                area = (pymupdf.Rect(o.area) + (-2, -2, 2, 2)) & self.doc[pno].rect
-                pix = self.doc[pno].get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=area, alpha=False)
+                page = self.doc[pno]
+                area = (pymupdf.Rect(o.area) + (-2, -2, 2, 2)) & (page.rect * page.derotation_matrix)
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=area * page.rotation_matrix, alpha=False)
             finally:
                 for x, data in saved.items():
                     self.doc.update_stream(x, data)
@@ -1678,7 +1854,7 @@ class EditSession:
                         if editor is self.editor:
                             self.layer_statuses[r.id] = o.status.value
                     continue
-                if r.engine == "send_behind":
+                if r.engine in ("send_behind", "insert"):
                     continue  # done below
                 if r.engine == "outline":
                     statuses[r.id] = self._replay_outline(editor, pno, r)
@@ -1697,6 +1873,7 @@ class EditSession:
                     if xref in edited:
                         raster.write_back(editor.doc, pno, im)
             statuses.update(self._apply_send_behind(editor, pno))
+            statuses.update(self._apply_added(editor, pno))
         return statuses
 
     def _replay_outline(self, editor: PdfEditor, pno: int, r: EditRecord) -> str:
@@ -1843,6 +2020,7 @@ class EditSession:
                 d = pymupdf.open(str(tmp))
                 ed = PdfEditor(d, self._fallbacks(d))
                 statuses = self._apply_records(ed, {r.page for r in enabled}, images={})
+                unmark(d, ed.added.pages())
                 if xmp:
                     d.set_xml_metadata(add_edit_record(d.get_xml_metadata(), __version__, len(enabled), _now()))
                 d.save(str(tmp), incremental=True, encryption=pymupdf.PDF_ENCRYPT_KEEP)
@@ -1857,6 +2035,7 @@ class EditSession:
                 plain = tmp.with_name(tmp.name + ".plain")
                 self.doc.save(str(plain), garbage=0, deflate=False)
                 d = pymupdf.open(str(plain))
+                unmark(d, self.editor.added.pages())
                 if xmp:
                     d.set_xml_metadata(add_edit_record(d.get_xml_metadata(), __version__, len(enabled), _now()))
                 d.save(str(tmp), garbage=3, deflate=True)
@@ -1903,7 +2082,9 @@ class EditSession:
                 area = self.areas.get(r.id)
                 if area:
                     bands.append(Band(r.page, *area))
-                if r.engine not in ("send_behind", "outline"):  # drawings: they hold no characters
+                if r.engine == "insert":
+                    texts.append(TextCheck(r.page, "", r.new_text, True))
+                elif r.engine not in ("send_behind", "outline"):  # drawings: they hold no characters
                     boxed = "\n" in r.new_text or TextStyle.of(r.style).box_width_pt is not None
                     texts.append(TextCheck(r.page, r.old_text, r.new_text, boxed))
         return bands, texts, len(applied)
@@ -1981,7 +2162,8 @@ class EditSession:
         runs = any(r.end_op is not None for r in self.records)
         shapes = any(r.engine == "outline" for r in self.records)
         aligned = any((r.style or {}).get("align") for r in self.records)
-        manifest = {"format_version": (PROJECT_FORMAT_ALIGN if aligned else PROJECT_FORMAT_OUTLINE if shapes else PROJECT_FORMAT_RUNS if runs else PROJECT_FORMAT_MOVED if moved else
+        added = any(r.engine == "insert" for r in self.records)
+        manifest = {"format_version": (PROJECT_FORMAT_ADDED if added else PROJECT_FORMAT_ALIGN if aligned else PROJECT_FORMAT_OUTLINE if shapes else PROJECT_FORMAT_RUNS if runs else PROJECT_FORMAT_MOVED if moved else
                                        PROJECT_FORMAT_STYLED if sized else PROJECT_FORMAT), "app": f"ReGlyph {__version__}", "saved": _now(),
                     "source_path": project_source_ref(self.source, path.parent),
                     "source_sha256": self.source_sha256,
@@ -2014,7 +2196,7 @@ class EditSession:
             raise SessionError("unsupported", "not a ReGlyph project: the manifest is not an object")
         if manifest.get("format_version") not in (PROJECT_FORMAT, PROJECT_FORMAT_STYLED, PROJECT_FORMAT_MOVED,
                                                   PROJECT_FORMAT_RUNS, PROJECT_FORMAT_OUTLINE,
-                                                  PROJECT_FORMAT_ALIGN):
+                                                  PROJECT_FORMAT_ALIGN, PROJECT_FORMAT_ADDED):
             raise SessionError("unsupported", f"project format {manifest.get('format_version')} is not supported")
         # The hash is what proves the project belongs to the file it names: a missing,
         # empty or malformed one must never read as "matches" (an empty prefix matches
@@ -2033,6 +2215,8 @@ class EditSession:
                 row = json.loads(ln)
                 records.append(EditRecord(**{k: v for k, v in row.items() if k in fields}))
                 TextStyle.of(records[-1].style)  # refuses sizes no edit can have
+                if records[-1].engine == "insert":
+                    AddedText.of(records[-1].box)
                 if type(records[-1].end_op) not in (int, type(None)):
                     raise TypeError("end_op is not a number")
                 if isinstance(records[-1].raster, dict) and records[-1].raster.get("transform"):

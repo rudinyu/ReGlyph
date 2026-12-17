@@ -58,7 +58,8 @@ def probe(path: Path) -> dict:
         kind = "pdf" if doc.is_pdf and suffix in PDF_SUFFIXES else "image"
         pages = []
         for p in doc:
-            tm = pymupdf.Matrix(p.transformation_matrix)  # user -> MuPDF page space (a tuple for images)
+            # user space -> the page as it is seen, /Rotate included (a tuple for images)
+            tm = pymupdf.Matrix(p.transformation_matrix) * pymupdf.Matrix(p.rotation_matrix)
             inv = ~tm
             pages.append((round(p.rect.width, 3), round(p.rect.height, 3),
                           [round(v, 6) + 0.0 for v in (inv.a, inv.b, inv.c, inv.d, inv.e, inv.f)],

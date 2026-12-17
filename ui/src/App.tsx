@@ -11,9 +11,10 @@ import {
   call, core, ErrorCode, exitApp, launchConfig, onCoreFailed, onCoreRestarted, RpcError, setMenuLocale, setUnsaved,
   takeOpenRequests, updates, type DocumentInfo,
 } from "./rpc/client";
-import type { Changes, Cover, FindMatch, History, OcrFindMatch, OcrLine, Selection } from "./rpc/protocol.gen";
+import type { AddedText, Changes, Cover, FindMatch, History, OcrFindMatch, OcrLine, Selection } from "./rpc/protocol.gen";
 import { CoverPopover } from "./edit/CoverRows";
 import { TextBoxes } from "./edit/TextBoxes";
+import { AddTextPopover, type Adding, type AddTextHandle } from "./edit/AddTextPopover";
 import { EditPopover } from "./edit/EditPopover";
 import { FontsPanel } from "./edit/FontsPanel";
 import { HistoryPanel } from "./edit/HistoryPanel";
@@ -27,6 +28,7 @@ import { coreText, errorText, getLocale, LANGUAGES, setLanguage, t, useLanguage,
 const EXTENSIONS = ["pdf", "png", "jpg", "jpeg", "tif", "tiff", "webp", "bmp"];
 const PROJECT_EXT = "reglyph";
 const EMPTY_HISTORY: History = { edits: [], can_undo: false, can_redo: false };
+const NO_FIELDS: number[][] = [];
 const isMac = navigator.userAgent.includes("Mac");
 const MOD = isMac ? "⌘" : "Ctrl+";
 
@@ -91,6 +93,13 @@ export function App() {
   const [ocr, setOcr] = useState<{ page: number; line: OcrLine; script: string } | null>(null);
   // where the text of scanned pages stands: the lines, or boxes with no text until they are read
   const [ocrPages, setOcrPages] = useState<Record<number, Pick<OcrLine, "quad" | "text">[]>>({});
+  // text being added where there was none, and the tool that adds it wherever is clicked next
+  const [adding, setAdding] = useState<Adding | null>(null);
+  const [placing, setPlacing] = useState(false);
+  const addText = useRef<AddTextHandle>(null);
+  const addingKey = useRef(0);
+  // the blanks of the page on screen to fill in (user space), in reading order
+  const [fields, setFields] = useState<{ key: string; rects: number[][] }>({ key: "", rects: [] });
   // "doc_id:page" -> the page is a scan; each page judged by itself (a PDF can mix both)
   const [scanPages, setScanPages] = useState<Record<string, boolean>>({});
   const askedScan = useRef(new Set<string>());
@@ -125,7 +134,7 @@ export function App() {
         setBanner(null); setPage(0); setPageInput("1"); setMode({ kind: "fit-width" });
         setSelection(null); setCovers(null); setHistory(EMPTY_HISTORY); setRevs({}); setDirty(false);
         readAbort.current?.abort(); autoRead.current.clear();
-        setOcr(null); setOcrPages({});
+        setOcr(null); setOcrPages({}); setAdding(null); setPlacing(false);
         // Unsaved edits from a session that ended without saving (AppleScript quit, logout, crash)
         if (d.recovery_edits > 0) {
           const restore = await ask(t("recoverPrompt", { n: d.recovery_edits, name: d.name }),
@@ -202,13 +211,21 @@ export function App() {
     readAbort.current?.abort(); autoRead.current.clear();
     setInfo(null); setPath(null); setBanner(null); setDirty(false);
     setSelection(null); setCovers(null); setHistory(EMPTY_HISTORY); setRevs({});
-    setOcr(null); setOcrPages({}); setSearching(false); setHits([]);
+    setOcr(null); setOcrPages({}); setAdding(null); setPlacing(false); setSearching(false); setHits([]);
     setPage(0); setPageInput("1"); setMode({ kind: "fit-width" });
     void core.close(d.doc_id).catch(() => undefined);
   }, [discardRecovery]);
 
+  const showError = useCallback((m: string) => setBanner({ kind: "error", text: t("error", { msg: m }) }), []);
+  const openAdding = useCallback((pg: number, x: number, y: number, existing?: AddedText) => {
+    setOcr(null); setSelection(null); setCovers(null); setPlacing(false); setBanner(null);
+    addingKey.current += 1;  // a new box each time, also straight after another
+    setAdding({ key: addingKey.current, page: pg, x, y, existing });
+  }, []);
+
   const clickAbort = useRef<AbortController | null>(null);
-  const ocrAt = useCallback(async (d: DocumentInfo, pg: number, x: number, y: number) => {
+  // ``blank``: what a click on nothing does (a PDF takes text there; an image file does not yet)
+  const ocrAt = useCallback(async (d: DocumentInfo, pg: number, x: number, y: number, blank?: () => void) => {
     const abort = clickAbort.current = new AbortController();
     const r = await call("ocr.at", { doc_id: d.doc_id, page: pg, x, y }, { signal: abort.signal });
     if (abort.signal.aborted) return;  // clicked elsewhere meanwhile
@@ -221,6 +238,7 @@ export function App() {
       setOcr(null);
       if (r.reason === "models_missing") setBanner({ kind: "error", text: t("ocrModelsMissing") });
       else if (r.reason === "seal") setBanner({ kind: "info", text: t("ocrSeal") });
+      else if (blank) blank();
       else if (r.reason === "no_text") setBanner({ kind: "info", text: t("ocrNone") });
     }
   }, []);
@@ -230,21 +248,31 @@ export function App() {
     if (!d) return;
     clickAbort.current?.abort();  // only the last click counts; the one before would hold up the OCR
     const [x, y] = viewToUser(d, pg, xPt, yPt);
+    const { placing: anywhere, open } = clickState.current;
     try {
       if (d.kind !== "pdf") { await ocrAt(d, pg, x, y); return; }
+      if (addText.current && !(await addText.current.finish())) return;  // what was typed stays until it can be added
+      setAdding(null);
+      if (anywhere) { openAdding(pg, x, y); return; }
+      const inField = clickState.current.fields.some(([x0, y0, x1, y1]) => pg === clickState.current.page
+        && x >= x0 && x <= x1 && y >= y0 && y <= y1);
       const r = await call("edit.select", { doc_id: d.doc_id, page: pg, x, y, mode });
+      if (r.added) { openAdding(pg, x, y, r.added); return; }
+      if (inField) { openAdding(pg, x, y); return; }
       const sel = r.selection;
       const hidden = r.covers.length ? { page: pg, list: r.covers } : null;
       if (sel?.editable) { setOcr(null); setCovers(hidden); setSelection(sel); setWholeText(mode === "line"); return; }
       if (hidden) { setOcr(null); setSelection(null); setCovers(hidden); return; }  // text that is hidden, not editable
       if (sel) { setBanner({ kind: "info", text: t("notEditable", { reason: coreText(sel.reason) }) }); return; }
       setSelection(null); setCovers(null);
-      await ocrAt(d, pg, x, y);  // no native text here: maybe a scanned image (the core decides)
+      // no native text here: maybe a scanned image (the core decides). A click on nothing closes
+      // what was open, or else adds text there.
+      await ocrAt(d, pg, x, y, () => { if (!open) openAdding(pg, x, y); });
     } catch (e) {
       if (e instanceof RpcError && e.code === ErrorCode.CANCELLED) return;
       setBanner({ kind: "error", text: describe(e, d.name) });
     }
-  }, [ocrAt]);
+  }, [ocrAt, openAdding]);
 
   const recognizePage = useCallback(async (auto = false) => {
     const d = current.current.info;
@@ -283,6 +311,33 @@ export function App() {
     const timer = setTimeout(() => void recognizePage(true), 300);
     return () => clearTimeout(timer);
   }, [unread, showBoxes, recognizing, page, recognizePage]);
+
+  // The blanks of the page on screen, once it has stayed there for a moment. Those filled in are left out.
+  const rev = revs[page] ?? 0;
+  const fieldsKey = info?.kind === "pdf" ? `${info.doc_id}:${page}:${rev}` : "";
+  useEffect(() => {
+    if (!info || !fieldsKey) return;
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+      call("insert.fields", { doc_id: info.doc_id, page }, { signal: abort.signal })
+        .then((r) => {
+          if (!abort.signal.aborted) setFields({ key: fieldsKey, rects: r.fields.filter((f) => f.kind === "rule").map((f) => f.rect) });
+        })
+        .catch(() => undefined);  // only a help: text can be added without it
+    }, 400);
+    return () => { clearTimeout(timer); abort.abort(); };
+  }, [info, page, fieldsKey]);
+  const blanks = fields.key === fieldsKey || (fieldsKey && fields.key.startsWith(`${info?.doc_id}:${page}:`)) ? fields.rects : NO_FIELDS;
+  const clickState = useRef({ placing: false, open: false, page: 0, fields: NO_FIELDS });
+  clickState.current = { placing, open: !!(selection || ocr || covers || adding), page, fields: blanks };
+
+  const nextBlank = useCallback((from: { x: number; y: number }, back: boolean) => {
+    const { fields: all, page: pg } = clickState.current;
+    const here = all.findIndex(([x0, y0, x1, y1]) => from.x >= x0 - 1 && from.x <= x1 && from.y >= y0 - 2 && from.y <= y1);
+    const next = all[here < 0 ? (back ? all.length - 1 : 0) : here + (back ? -1 : 1)];
+    if (next) openAdding(pg, (next[0] + next[2]) / 2, (next[1] + next[3]) / 2);
+    else setAdding(null);
+  }, [openAdding]);
 
   const historyCall = useCallback(async (fn: () => Promise<Changes>) => {
     try { applyChanges(await fn()); setSelection(null); setCovers(null); }
@@ -440,7 +495,7 @@ export function App() {
   // Keyboard shortcuts.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { setOcr(null); return; }  // the edit popover handles its own Esc
+      if (e.key === "Escape") { setOcr(null); setPlacing(false); return; }  // the edit popover handles its own Esc
       const mod = isMac ? e.metaKey : e.ctrlKey;
       if (!mod) return;
       const k = e.key.toLowerCase();
@@ -545,6 +600,9 @@ export function App() {
             title={t(boxesNeedOcr ? "textBoxesOcr" : showBoxes ? "textBoxesHide" : "textBoxesHint")}>
             {t("textBoxes")}</button>
         )}
+        {info?.kind === "pdf" && (
+          <button onClick={() => setPlacing((v) => !v)} aria-pressed={placing} title={t("addTextHint")}>{t("addText")}</button>
+        )}
         {info && (
           <button onClick={() => setSearching((v) => !v)} aria-pressed={searching} title={`${t("search")} (${MOD}F)`}>
             {t("search")}</button>
@@ -568,12 +626,20 @@ export function App() {
         </div>
       )}
       {info?.is_signed && <div className="banner warn" role="status">{t("signedWarning")}</div>}
-      <div className="workspace">
+      <div className={`workspace ${placing ? "placing" : ""}`}>
         {info
           ? <DocumentView key={info.doc_id} ref={view} info={info} mode={mode} epoch={epoch}
               onPageChange={onPageChange} onZoom={setZoom} revs={revs} onPick={onPick}
               overlayFor={(pg) => <>
                 {showBoxes && info.kind === "pdf" && <TextBoxes info={info} page={pg} rev={revs[pg] ?? 0} zoom={zoom} />}
+                {showBoxes && pg === page && blanks.map((r) => (
+                  <div key={r.join("_")} className="fill-in" style={userRectToCss(info, pg, r, zoom)} />
+                ))}
+                {adding && adding.page === pg && (
+                  <AddTextPopover key={adding.key} handle={addText} info={info} adding={adding} zoom={zoom}
+                    scale={quantiseScale(zoom * (window.devicePixelRatio || 1))}
+                    onCommitted={applyChanges} onNext={nextBlank} onClose={() => setAdding(null)} onError={showError} />
+                )}
                 {selection && selection.page === pg ? (
                 <EditPopover key={`${selection.page}_${selection.op}_${selection.start}_${selection.end}_${revs[pg] ?? 0}`}
                   info={info} selection={selection} zoom={zoom}

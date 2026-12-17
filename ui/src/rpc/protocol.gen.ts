@@ -18,6 +18,47 @@ export const ErrorCode = {
   REFUSED: -32008,
 } as const;
 
+/** Where and how a text added to a page stands (upright as the page is seen). */
+export interface AddedBoxInput {
+  /** PDF user space: start of the first line's baseline */
+  x: number;
+  y: number;
+  /** points */
+  size: number;
+  /** installed PostScript name; empty = chosen for the text */
+  font?: string;
+  /** RGB 0..1 */
+  color?: number[];
+  /** points: longer lines are broken; null = one line */
+  width?: number | null;
+}
+
+/** Where and how a text added to a page stands (upright as the page is seen). */
+export interface AddedBoxOutput {
+  /** PDF user space: start of the first line's baseline */
+  x: number;
+  y: number;
+  /** points */
+  size: number;
+  /** installed PostScript name; empty = chosen for the text */
+  font: string;
+  /** RGB 0..1 */
+  color: number[];
+  /** points: longer lines are broken; null = one line */
+  width: number | null;
+}
+
+export type AddedBox = AddedBoxOutput;
+
+export interface AddedText {
+  edit_id: string;
+  page: number;
+  text: string;
+  box: AddedBoxOutput;
+  /** PDF user space */
+  rect: number[];
+}
+
 export interface BenchReportParams {
   path: string;
   report: Record<string, unknown>;
@@ -177,7 +218,7 @@ export interface EditInfo {
   enabled: boolean;
   kind: "text" | "number" | "image" | "shape" | "line" | "annotation";
   status: string;
-  engine: "pdf_text" | "raster" | "outline" | "send_behind";
+  engine: "pdf_text" | "raster" | "outline" | "send_behind" | "insert";
   /** send_behind of a shape or line: its colour, RGB 0..1 */
   colour: number[] | null;
   style: TextStyleOutput | null;
@@ -281,6 +322,85 @@ export interface History {
   edits: EditInfo[];
   can_undo: boolean;
   can_redo: boolean;
+}
+
+export interface InsertCommitParams {
+  doc_id: string;
+  page: number;
+  box: AddedBoxInput;
+  text: string;
+  edit_id?: string | null;
+  acknowledge_signature?: boolean;
+}
+
+export interface InsertCommitResult {
+  status: "ok" | "missing_glyph" | "seal" | "conflict";
+  detail: string;
+  /** as it is written */
+  text: string;
+  /** the installed font used */
+  font: string;
+  missing: string[];
+  lines: number;
+  edit_id: string | null;
+  changes: Changes;
+}
+
+export interface InsertField {
+  /** rule: the blank above a ruled line; gap: between two texts on a row */
+  kind: "rule" | "gap";
+  /** PDF user space */
+  rect: number[];
+}
+
+export interface InsertFields {
+  fields: InsertField[];
+}
+
+export interface InsertPreviewParams {
+  doc_id: string;
+  page: number;
+  box: AddedBoxInput;
+  text: string;
+  scale?: number;
+  /** the added text being changed */
+  edit_id?: string | null;
+}
+
+export interface InsertPreviewResult {
+  status: "ok" | "missing_glyph" | "seal" | "conflict";
+  detail: string;
+  /** as it is written */
+  text: string;
+  /** the installed font used */
+  font: string;
+  missing: string[];
+  lines: number;
+  file: string | null;
+  /** PDF user space area the image covers */
+  rect: number[] | null;
+  w: number | null;
+  h: number | null;
+  /** PDF user space: the text itself */
+  text_rect: number[] | null;
+}
+
+export interface InsertSuggestParams {
+  doc_id: string;
+  page: number;
+  /** PDF user space */
+  x: number;
+  y: number;
+  /** on a scan, also read the text beside it to match font, size and colour (takes a moment) */
+  look?: boolean;
+}
+
+export interface InsertSuggestion {
+  box: AddedBoxOutput;
+  /** the blank the point lies in (user space) */
+  field: number[] | null;
+  /** the point lies in a seal: no text can be added there */
+  seal: boolean;
 }
 
 export interface LogParams {
@@ -683,6 +803,8 @@ export interface SelectParams {
 
 export interface SelectResult {
   selection: SelectionOutput | null;
+  /** a text added in ReGlyph under the point (then no selection) */
+  added: AddedText | null;
   /** drawings hiding the text under the point (also without a selection) */
   covers: Cover[];
 }
@@ -921,6 +1043,14 @@ export interface Methods {
   "edit.set_enabled": { params: ToggleParams; result: Changes };
   /** list of edits */
   "edit.history": { params: DocParams; result: History };
+  /** the places of a page to fill in */
+  "insert.fields": { params: TextObjectsParams; result: InsertFields };
+  /** how a text added at a point would stand */
+  "insert.suggest": { params: InsertSuggestParams; result: InsertSuggestion };
+  /** render an added text without keeping it */
+  "insert.preview": { params: InsertPreviewParams; result: InsertPreviewResult };
+  /** add a text, or change an added one */
+  "insert.commit": { params: InsertCommitParams; result: InsertCommitResult };
   /** find native text (normalised matching) */
   "edit.find": { params: FindParams; result: FindResult };
   /** check or apply a batch replace */

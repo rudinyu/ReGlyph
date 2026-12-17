@@ -19,7 +19,6 @@
  "the installed {font} lacks them too": "本机安装的 {font} 也没有这些字",
  "{font} has no glyph for {chars}": "{font} 没有这些字：{chars}",
  "the licence of {font} does not allow embedding it (fsType {type})": "{font} 的授权不允许嵌入（fsType {type}）",
- "this page inherits its resources; adding a font is not supported yet": "这一页的资源继承自上层，目前还不支持添加字体",
  "text shown with the {op} operator cannot be resized or wrapped": "以 {op} 运算符显示的文字无法调整大小或换行",
  "there is no text to resize or wrap": "没有可以调整大小或换行的文字",
  "mirrored text cannot be resized or wrapped": "镜像的文字无法调整大小或换行",
@@ -143,5 +142,8 @@
  "core timeout": "核心超时没有响应",
  "core crashed {n} times within a minute": "核心在一分钟内停止了 {n} 次",
  "no update to install": "没有可以安装的更新",
- "a backslash in the replacement must start \\1, \\g<name> or \\\\": "替换文字中的反斜杠只能用于 \\1、\\g<名称> 或 \\\\"
+ "a backslash in the replacement must start \\1, \\g<name> or \\\\": "替换文字中的反斜杠只能用于 \\1、\\g<名称> 或 \\\\",
+ "text can be added to PDF pages only, not to image files yet": "目前只能在 PDF 页面上添加文字，图片文件还不支持",
+ "there is no text to add": "没有要添加的文字",
+ "no fonts are installed to draw the text with": "没有可以用来写这些文字的字体"
 }

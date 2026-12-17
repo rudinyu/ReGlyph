@@ -74,6 +74,17 @@ def _doc(path: str):
     return d
 
 
+def _page(job: OcrJob):
+    """The document and the page to read, without text the user added in ReGlyph:
+    that is edited as text, and the rest reads the same with or without it."""
+    from ..document.pdf.added_text import strip_marked
+
+    doc = _doc(job.path)
+    if doc.is_pdf:
+        strip_marked(doc, job.page)
+    return doc, doc[job.page]
+
+
 def _line_at(quads, pt, slack_px: float = 6.0):
     """The detected line containing pt (or the nearest one within ``slack_px``)."""
     import cv2
@@ -160,8 +171,7 @@ def find_lines(job: OcrJob) -> list[tuple]:
     """Where the text lines of a page are, in parts to be read one after the other
     (``OcrJob.quads``), so that a click does not wait for the whole page. Lines
     side by side stay in one part: they can belong together (合　　計)."""
-    doc = _doc(job.path)
-    page = doc[job.page]
+    doc, page = _page(job)
     img = _prepared(job, page, _scale(doc, page, job), page.rect)
     parts, part, bottom = [], [], 0.0
     for q in _detected(img):
@@ -173,11 +183,42 @@ def find_lines(job: OcrJob) -> list[tuple]:
     return [*parts, tuple(part)] if part else parts
 
 
+def blanks(job: OcrJob, texts: list | None = None) -> dict:
+    """The places of a page to fill in (``ocr.blanks``) and its seals: ``texts`` are the
+    boxes of a native page's text (user space); without them the text is found in the image."""
+    import cv2
+    import pymupdf
+
+    from ..ocr import blanks as finder
+    from ..ocr import seals
+
+    doc, page = _page(job)
+    scale = _scale(doc, page, job)
+    user = _to_user(page, scale, page.rect)
+    img = _image(page, scale, page.rect)
+    if texts is None:
+        lines = _pipe().line_boxes(_prepared(job, page, scale, page.rect), _detected(_prepared(job, page, scale, page.rect)))
+        around = [(min(p[0] for p in q), min(p[1] for p in q), max(p[0] for p in q), max(p[1] for p in q)) for q in lines]
+    else:
+        m = (pymupdf.Matrix(page.transformation_matrix) * pymupdf.Matrix(page.rotation_matrix)
+             * pymupdf.Matrix(scale, scale))
+        around = [tuple((pymupdf.Rect(t) * m).normalize()) for t in texts]
+    stamps = [s.box for s, _ in seals.find(img)]
+    found = finder.find(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), around, 1.0, stamps)
+
+    def quad(b):
+        return user([(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])])
+
+    return {"fields": [{"kind": b.kind, "quad": quad(b.box)} for b in found], "seals": [quad(b) for b in stamps],
+            "texts": [quad(t) for t in around] if texts is None else None}
+
+
 def _to_user(page, scale: float, clip):
     """Turns a quad in image pixels into PDF user space."""
     import pymupdf
 
-    inv = ~pymupdf.Matrix(page.transformation_matrix)
+    # (MuPDF's page space is that of the page before /Rotate; the image shows it turned)
+    inv = ~(pymupdf.Matrix(page.transformation_matrix) * pymupdf.Matrix(page.rotation_matrix))
 
     def point(p):
         q = pymupdf.Point(clip.x0 + p[0] / scale, clip.y0 + p[1] / scale) * inv
@@ -188,8 +229,7 @@ def _to_user(page, scale: float, clip):
 
 def boxes(job: OcrJob) -> list[list]:
     """Where the text of a page stands, not read yet (seconds instead of a minute without a GPU)."""
-    doc = _doc(job.path)
-    page = doc[job.page]
+    doc, page = _page(job)
     scale = _scale(doc, page, job)
     img = _prepared(job, page, scale, page.rect)
     return [_to_user(page, scale, page.rect)(q) for q in _pipe().line_boxes(img, _detected(img))]
@@ -203,8 +243,7 @@ def seal_check(job: OcrJob, quad_user: list | None) -> bool:
 
     from ..ocr.seals import seal_content
 
-    doc = _doc(job.path)
-    page = doc[job.page]
+    doc, page = _page(job)
     scale = _scale(doc, page, job)
 
     def px(q):
@@ -212,7 +251,8 @@ def seal_check(job: OcrJob, quad_user: list | None) -> bool:
 
     quad = None
     if quad_user is not None:
-        quad = np.array([px(pymupdf.Point(*p) * page.transformation_matrix) for p in quad_user], np.float32)
+        seen = pymupdf.Matrix(page.transformation_matrix) * pymupdf.Matrix(page.rotation_matrix)
+        quad = np.array([px(pymupdf.Point(*p) * seen) for p in quad_user], np.float32)
     return seal_content(_image(page, scale, page.rect), px(pymupdf.Point(*job.point_mu)), quad)
 
 
@@ -230,8 +270,7 @@ def run(job: OcrJob) -> dict:
     import pymupdf
 
     t0 = time.perf_counter()
-    doc = _doc(job.path)
-    page = doc[job.page]
+    doc, page = _page(job)
     clip = pymupdf.Rect(job.rect_mu) & page.rect if job.rect_mu else page.rect
     scale = _scale(doc, page, job)
     img = _prepared(job, page, scale, clip)

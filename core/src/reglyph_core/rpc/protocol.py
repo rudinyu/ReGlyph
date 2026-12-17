@@ -220,8 +220,27 @@ class Cover(Model):
                              description="what else moves: form, form_text, outline, tag, shared_form, annotation")
 
 
+class AddedBox(Model):
+    """Where and how a text added to a page stands (upright as the page is seen)."""
+    x: float = Field(description="PDF user space: start of the first line's baseline")
+    y: float
+    size: float = Field(ge=1, le=1000, description="points")
+    font: str = Field("", description="installed PostScript name; empty = chosen for the text")
+    color: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0], min_length=3, max_length=3, description="RGB 0..1")
+    width: float | None = Field(None, gt=0, le=20000, description="points: longer lines are broken; null = one line")
+
+
+class AddedText(Model):
+    edit_id: str
+    page: int
+    text: str
+    box: AddedBox
+    rect: list[float] = Field(description="PDF user space")
+
+
 class SelectResult(Model):
     selection: Selection | None
+    added: AddedText | None = Field(None, description="a text added in ReGlyph under the point (then no selection)")
     covers: list[Cover] = Field(default_factory=list,
                                 description="drawings hiding the text under the point (also without a selection)")
 
@@ -308,7 +327,7 @@ class EditInfo(Model):
     enabled: bool
     kind: Literal["text", "number", "image", "shape", "line", "annotation"]
     status: str
-    engine: Literal["pdf_text", "raster", "outline", "send_behind"] = "pdf_text"
+    engine: Literal["pdf_text", "raster", "outline", "send_behind", "insert"] = "pdf_text"
     colour: list[float] | None = Field(None, description="send_behind of a shape or line: its colour, RGB 0..1")
     style: TextStyle | None = None
 
@@ -330,6 +349,70 @@ class CommitParams(EditParams):
 
 class CommitResult(EditCheck):
     edit_id: str | None
+    changes: Changes
+
+
+class InsertField(Model):
+    kind: Literal["rule", "gap"] = Field(description="rule: the blank above a ruled line; gap: between two texts on a row")
+    rect: list[float] = Field(description="PDF user space")
+
+
+class InsertFields(Model):
+    fields: list[InsertField]
+
+
+class InsertSuggestParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+    x: float = Field(description="PDF user space")
+    y: float
+    look: bool = Field(False, description="on a scan, also read the text beside it to match font, size and colour "
+                                          "(takes a moment)")
+
+
+class InsertSuggestion(Model):
+    box: AddedBox
+    field: list[float] | None = Field(None, description="the blank the point lies in (user space)")
+    seal: bool = Field(False, description="the point lies in a seal: no text can be added there")
+
+
+class InsertPreviewParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+    box: AddedBox
+    text: str
+    scale: float = Field(2.0, gt=0, le=16)
+    edit_id: str | None = Field(None, description="the added text being changed")
+
+
+class InsertCheck(Model):
+    status: Literal["ok", "missing_glyph", "seal", "conflict"]
+    detail: str = ""
+    text: str = Field("", description="as it is written")
+    font: str = Field("", description="the installed font used")
+    missing: list[str] = Field(default_factory=list)
+    lines: int = 0
+
+
+class InsertPreviewResult(InsertCheck):
+    file: str | None = None
+    rect: list[float] | None = Field(None, description="PDF user space area the image covers")
+    w: int | None = None
+    h: int | None = None
+    text_rect: list[float] | None = Field(None, description="PDF user space: the text itself")
+
+
+class InsertCommitParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+    box: AddedBox
+    text: str
+    edit_id: str | None = None
+    acknowledge_signature: bool = False
+
+
+class InsertCommitResult(InsertCheck):
+    edit_id: str | None = None
     changes: Changes
 
 
@@ -801,6 +884,10 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("edit.redo", DocParams, Changes, "thread", "redo"),
     Method("edit.set_enabled", ToggleParams, Changes, "thread", "turn one edit on or off"),
     Method("edit.history", DocParams, History, "thread", "list of edits"),
+    Method("insert.fields", TextObjectsParams, InsertFields, "thread", "the places of a page to fill in"),
+    Method("insert.suggest", InsertSuggestParams, InsertSuggestion, "thread", "how a text added at a point would stand"),
+    Method("insert.preview", InsertPreviewParams, InsertPreviewResult, "thread", "render an added text without keeping it"),
+    Method("insert.commit", InsertCommitParams, InsertCommitResult, "thread", "add a text, or change an added one"),
     Method("edit.find", FindParams, FindResult, "thread", "find native text (normalised matching)"),
     Method("edit.replace_all", ReplaceAllParams, ReplaceAllResult, "thread", "check or apply a batch replace"),
     Method("session.save_as", SaveAsParams, ExportReport, "thread", "export to a new file"),

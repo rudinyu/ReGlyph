@@ -2,6 +2,13 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Text can be added to a PDF page where there is none, as in the blanks of a form. Click a blank, or press Add text and click anywhere. The text starts with the font, size and colour of the text beside it and stands on the line it is written on; it can be dragged, changed, or deleted later. Enter applies, Tab applies and goes to the next blank. Blanks above a ruled line are shown while Text boxes is on. On a scan the picture itself is not changed. Text cannot be added on a seal, nor to image files yet (ADR 0009).
+- Typing new characters in a substitute font no longer shows other characters, or none, in the previews after the first; and with some large Chinese fonts each new character took about 6 seconds, now a fraction of one.
+- Clicks and previews on PDF pages with a /Rotate setting are at the right place.
+- A picture in a Word document is no longer refused because of the blank Word puts where it stands.
+
 ## 0.1.33
 
 - The interface language can be chosen in the toolbar (Auto, 繁體中文, 简体中文, English) and takes effect at once, menus included; it is remembered. Auto follows the system, as before.
