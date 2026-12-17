@@ -60,6 +60,12 @@ def _session(model: Path, providers: list[str] | None, threads: int | None) -> o
     if threads:
         so.intra_op_num_threads = threads
     so.log_severity_level = 3
+    # A quarter of the server recogniser's weights are denormal (below 1.2e-38).
+    # Intel CPUs compute with those many times slower (an i5-7600K took 2 to 4 s
+    # for a short line, Apple silicon 0.03 s): take them as zero.
+    # ONNX Runtime sets this for the calling thread with the first session of a
+    # process only, so every session asks for it.
+    so.add_session_config_entry("session.set_denormal_as_zero", "1")
     return ort.InferenceSession(str(model), so, providers=providers)
 
 
