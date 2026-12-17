@@ -238,5 +238,10 @@
  "rasterPicMask": "這張圖片的透明度或遮罩在修改後無法保留，因此不修改。",
  "rasterPicColours": "這張圖片的色彩（特別色、Lab 或每色 16 位元）修改後無法寫回，因此不修改。",
  "rasterPicOther": "這張圖片無法修改：{reason}",
- "rasterFailed": "無法預覽修改：{reason}"
+ "rasterFailed": "無法預覽修改：{reason}",
+ "language": "介面語言（自動：依系統）",
+ "languageAuto": "自動",
+ "yes": "是",
+ "no": "否",
+ "ok": "好"
 }

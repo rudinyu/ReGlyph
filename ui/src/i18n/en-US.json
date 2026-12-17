@@ -238,5 +238,10 @@
  "rasterPicMask": "This picture's transparency or mask could not be kept after an edit, so it is not changed.",
  "rasterPicColours": "This picture's colours (spot colours, Lab or 16 bits per colour) could not be written back after an edit, so it is not changed.",
  "rasterPicOther": "This picture cannot be edited: {reason}",
- "rasterFailed": "Could not preview the edit: {reason}"
+ "rasterFailed": "Could not preview the edit: {reason}",
+ "language": "Interface language (Auto: the system's)",
+ "languageAuto": "Auto",
+ "yes": "Yes",
+ "no": "No",
+ "ok": "OK"
 }

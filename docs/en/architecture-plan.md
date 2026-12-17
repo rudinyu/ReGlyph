@@ -549,7 +549,7 @@ ReGlyph/
 - Multi-level Undo / Redo, edit history, per-item disable, project files, save as by default
 - Digital signature detection and warning
 - Complete Simple Mode; Advanced Mode offers only font, size, colour, spacing, candidate fonts and confidence
-- Traditional Chinese, Simplified Chinese and English UI, light and dark, high DPI
+- Traditional Chinese, Simplified Chinese and English UI (can be changed in the app; follows the system by default), light and dark, high DPI
 
 ### Version 2 and later
 

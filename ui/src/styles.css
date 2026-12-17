@@ -7,6 +7,8 @@
   color-scheme: light dark;
   font-family: system-ui, -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif;
 }
+/* Han characters have other shapes in Simplified Chinese: not from a Traditional font. */
+:root:lang(zh-CN) { font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #26272b; --chrome: #1d1e21; --border: #3a3c42; --text: #e8e9ec; --page-shadow: 0 1px 4px rgba(0,0,0,.6); }
 }
@@ -26,6 +28,7 @@ button.link { background: none; border: none; color: inherit; text-decoration: u
 .banner.info { background: #dcebff; color: #0b2f5c; }
 .banner.error { background: #ffd9d6; color: #6b0f08; }
 .banner.warn { background: #fff3c4; color: #5a4500; }
+.toolbar .language { flex: none; width: 7.5em; }
 .empty { flex: 1; display: grid; place-items: center; opacity: .6; font-size: 14px; padding: 24px; text-align: center; }
 .drop-overlay { position: fixed; inset: 8px; border: 3px dashed #4a7dff; border-radius: 10px; display: grid; place-items: center;
   font-size: 18px; background: rgba(74, 125, 255, .08); pointer-events: none; }

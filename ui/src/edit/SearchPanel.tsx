@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../dialogs";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
 import type { Changes, FindMatch, OcrFindMatch, ReplaceOutcome } from "../rpc/protocol.gen";
-import { t } from "../i18n";
+import { coreText, errorText, t } from "../i18n";
 import { FallbackFontSelect } from "./FallbackFontSelect";
 import { ImageMatches, useImageSearch } from "./ImageMatches";
 import { setPreferredFallbackFont, usePreferredFallbackFont } from "./fallbackFontPreference";
@@ -79,7 +79,7 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
       if (!found.length && pictured.length) onGoTo(pictured[0].page);
     } catch (e) {
       setMatches(null); onMatches([]); images.clear();
-      setNote(e instanceof Error ? e.message : String(e));
+      setNote(errorText(e));
     } finally { setBusy(false); }
   }
 
@@ -120,7 +120,7 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
           setBusy(false);
           return replaceAll(dry, true, selectedFont);
         }
-      } else setNote(e instanceof Error ? e.message : String(e));
+      } else setNote(errorText(e));
     } finally { setBusy(false); }
   }
 
@@ -183,7 +183,7 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
                     <mark>{m.context.slice(at, to)}</mark>{m.context.slice(to, to + 12)}</span>
                   {regex && m.replacement != null && <span className="ctx">→ {m.replacement}</span>}
                   {c && <span className={`badge ${c.status === "ok" ? "ok" : "warn"}`}
-                    title={c.detail}>{t(`status_${c.status}` as const)}</span>}
+                    title={coreText(c.detail)}>{t(`status_${c.status}` as const)}</span>}
                 </li>
               );
             })}

@@ -238,5 +238,10 @@
  "rasterPicMask": "这张图片的透明度或遮罩在修改后无法保留，因此不修改。",
  "rasterPicColours": "这张图片的色彩（专色、Lab 或每色 16 位）修改后无法写回，因此不修改。",
  "rasterPicOther": "这张图片无法修改：{reason}",
- "rasterFailed": "无法预览修改：{reason}"
+ "rasterFailed": "无法预览修改：{reason}",
+ "language": "界面语言（自动：跟随系统）",
+ "languageAuto": "自动",
+ "yes": "是",
+ "no": "否",
+ "ok": "好"
 }

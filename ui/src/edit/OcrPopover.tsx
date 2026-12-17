@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../dialogs";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
 import type { Changes, FontMatchResult, OcrLine, RasterPreviewResult, RenderFitResult } from "../rpc/protocol.gen";
 
 import { previewUrl } from "../canvas/tiles";
-import { t } from "../i18n";
+import { coreText, t } from "../i18n";
 import { useInView, userRectToCss } from "./geometry";
 import { FallbackFontSelect } from "./FallbackFontSelect";
 import { AlignControl, boxLength, GrowControl, type Align, type Grow } from "./GrowControl";
@@ -29,6 +29,9 @@ function quadRect(q: number[][]): number[] {
   const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
   return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 }
+
+const say = (r: Reason) =>
+  t(r.key, r.vars && Object.fromEntries(Object.entries(r.vars).map(([k, v]) => [k, coreText(v)])));
 
 /**
  * Recognised text of one line (plan section 5). Characters the model is not
@@ -153,7 +156,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
       } else {
         const f = rasterFailure(e);
         if (f?.final) setRefusal(f.reason);
-        else if (f) onError?.(t(f.reason.key, f.reason.vars));
+        else if (f) onError?.(say(f.reason));
       }
     } finally {
       setBusy(false);
@@ -266,7 +269,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
         <div className="ocr-edit">
           <div className="row">
             <input value={refusal ? line.text : text} aria-label={t("editTitle")} spellCheck={false}
-              readOnly={refusal !== null} title={refusal ? t(refusal.key, refusal.vars) : undefined}
+              readOnly={refusal !== null} title={refusal ? say(refusal) : undefined}
               onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
               onCompositionStart={() => { composing.current = true; }}
               onCompositionEnd={(e) => { composing.current = false; setText(e.currentTarget.value); }} />
@@ -290,7 +293,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             </div>
           )}
           {(move.x !== 0 || move.y !== 0) && <MoveRow move={move} onMove={setMove} />}
-          {refusal && <div className="row small status overflow" role="status">{t(refusal.key, refusal.vars)}</div>}
+          {refusal && <div className="row small status overflow" role="status">{say(refusal)}</div>}
           <FallbackFontSelect text={text} preferredFont={font} onChange={setFont} disabled={busy || refusal !== null}
             label={t("rasterFont")} />
           {typeof edit === "object" && edit && edit.status === "complex_background" &&
@@ -308,7 +311,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
               onChange={(e) => setAllowOverflow(e.target.checked)} />{t("allowOverflow")}</label>
           </>)}
           {edit === "error" && !refusal && (
-            <div className="row small muted">{editError ? t(editError.key, editError.vars) : t("reproduceFailed")}</div>)}
+            <div className="row small muted">{editError ? say(editError) : t("reproduceFailed")}</div>)}
         </div>
         <div className="row small">
           <span className="spacer" />

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ask, message, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
@@ -21,7 +21,8 @@ import { OcrPopover } from "./edit/OcrPopover";
 import { SearchPanel } from "./edit/SearchPanel";
 import { userRectToCss, viewToUser } from "./edit/geometry";
 import { runBench } from "./bench";
-import { locale, t } from "./i18n";
+import { ask, message } from "./dialogs";
+import { coreText, errorText, getLocale, LANGUAGES, setLanguage, t, useLanguage, type Language } from "./i18n";
 
 const EXTENSIONS = ["pdf", "png", "jpg", "jpeg", "tif", "tiff", "webp", "bmp"];
 const PROJECT_EXT = "reglyph";
@@ -41,9 +42,9 @@ async function verifySaved(docId: string, path: string): Promise<{ kind: "info" 
   const pages = (ns: number[]) => [...new Set(ns)].sort((x, y) => x - y).map((n) => n + 1).join(", ");
   try {
     const v = await call("session.verify", { doc_id: docId, path });
-    if (v.unchecked) return { kind: "info", text: t("verifyUnchecked", { why: v.unchecked }) };
+    if (v.unchecked) return { kind: "info", text: t("verifyUnchecked", { why: coreText(v.unchecked) }) };
     if (v.cancelled) return { kind: "info", text: t("verifyCancelled") };
-    if (v.mismatch) return { kind: "error", text: t("verifyMismatch", { why: v.mismatch }) };
+    if (v.mismatch) return { kind: "error", text: t("verifyMismatch", { why: coreText(v.mismatch) }) };
     if (v.ok) return { kind: "info", text: t(v.edits ? "verifyOk" : "verifyUnchanged") };
     const parts: string[] = [];
     if (v.outside.length) parts.push(t("verifyOutside", { pages: pages(v.outside.map((o) => o.page)) }));
@@ -61,12 +62,12 @@ function describe(e: unknown, name: string): string {
     if (e.code === ErrorCode.UNSUPPORTED) return t("errUnsupported", { name });
     if (e.code === ErrorCode.NEEDS_PASSWORD) return t("errPassword", { name });
     if (e.code === ErrorCode.SOURCE_CHANGED) return t("errSourceChanged", { name });
-    return t("error", { msg: e.message });
   }
-  return t("error", { msg: String(e) });
+  return t("error", { msg: errorText(e) });
 }
 
 export function App() {
+  const language = useLanguage();  // draws the whole interface again when it changes
   const [info, setInfo] = useState<DocumentInfo | null>(null);
   const [path, setPath] = useState<string | null>(null);
   const [opening, setOpening] = useState<Opening>(null);
@@ -228,7 +229,7 @@ export function App() {
       const hidden = r.covers.length ? { page: pg, list: r.covers } : null;
       if (sel?.editable) { setOcr(null); setCovers(hidden); setSelection(sel); setWholeText(mode === "line"); return; }
       if (hidden) { setOcr(null); setSelection(null); setCovers(hidden); return; }  // text that is hidden, not editable
-      if (sel) { setBanner({ kind: "info", text: t("notEditable", { reason: sel.reason }) }); return; }
+      if (sel) { setBanner({ kind: "info", text: t("notEditable", { reason: coreText(sel.reason) }) }); return; }
       setSelection(null); setCovers(null);
       await ocrAt(d, pg, x, y);  // no native text here: maybe a scanned image (the core decides)
     } catch (e) {
@@ -318,9 +319,10 @@ export function App() {
     });
   }, [openPath]);
 
+  useEffect(() => { void setMenuLocale(getLocale()).catch(() => undefined); }, [language]);
+
   // Files the OS asked us to open (Finder double-click, "Open With", a second launch on Windows).
   useEffect(() => {
-    void setMenuLocale(locale).catch(() => undefined);
     void takeOpenRequests().then((ps) => { const p = ps[ps.length - 1]; if (p) void openAny(p); });
     const sub = listen<string>("app://open-file", (ev) => void openAny(ev.payload));
     return () => { void sub.then((u) => u()); };
@@ -349,7 +351,7 @@ export function App() {
       await setUnsaved(false);
       await updates.install();  // restarts the app when done
     } catch (e) {
-      if (manual) setBanner({ kind: "error", text: t("updateFailed", { msg: String(e) }) });
+      if (manual) setBanner({ kind: "error", text: t("updateFailed", { msg: errorText(e) }) });
     }
   }, [discardRecovery]);
   useEffect(() => {
@@ -372,7 +374,7 @@ export function App() {
         const p = current.current.path;
         if (p) void openPath(p, true).then(() => setEpoch((n) => n + 1));
       }),
-      onCoreFailed((reason) => setBanner({ kind: "error", text: t("coreFailed", { reason }) })),
+      onCoreFailed((reason) => setBanner({ kind: "error", text: t("coreFailed", { reason: coreText(reason) }) })),
     ];
     return () => { subs.forEach((s) => void s.then((u) => u())); };
   }, [openPath]);
@@ -520,6 +522,11 @@ export function App() {
         {info && (
           <button onClick={() => setShowHistory((v) => !v)} aria-pressed={showHistory}>{t("showHistory")}</button>
         )}
+        <select className="language" value={language} aria-label={t("language")} title={t("language")}
+          onChange={(e) => setLanguage(e.target.value as Language)}>
+          <option value="auto">{t("languageAuto")}</option>
+          {LANGUAGES.map((l) => <option key={l.value} value={l.value} lang={l.value}>{l.name}</option>)}
+        </select>
       </div>
       {banner && (
         <div className={`banner ${banner.kind}`} role={banner.kind === "error" ? "alert" : "status"}>
@@ -571,7 +578,7 @@ export function App() {
                       line={ocr.line} script={ocr.script} zoom={zoom} onClose={() => setOcr(null)}
                       onCommitted={(c, note) => {
                         applyChanges(c); setOcr(null); setOcrPages((m) => ({ ...m, [pg]: undefined as never }));
-                        if (note) setBanner({ kind: "info", text: t("textLayerStale", { reason: note }) });
+                        if (note) setBanner({ kind: "info", text: t("textLayerStale", { reason: coreText(note) }) });
                       }}
                       onError={(m) => setBanner({ kind: "error", text: t("error", { msg: m }) })} />
                   )}
