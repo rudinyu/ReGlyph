@@ -451,15 +451,16 @@ class EditSession:
         out, patches = ot.edit_line(line, new_text, layout, faces, around, allow_overflow, **kwargs)
         return out, xrefs, streams, patches
 
-    def _outline_place(self, pno: int, rec: dict, old_text: str, new_text: str, layout: str, allow_overflow: bool,
+    def _outline_place(self, pno: int, rec: dict, old_text: str, new_text: str, layout: str | None, allow_overflow: bool,
                        style: dict | None):
         """``_outline_edit`` as a preview or commit makes it, and its layout: an
         amount without room on its right grows to the left."""
         from ..document.pdf.outline_text import OutlineError
 
+        asked, layout = layout, layout or Layout.ALIGN_LEFT.value
         try:
             found = self._outline_edit(self.editor, pno, rec, new_text, layout, allow_overflow, style)
-            if found[0].status == "overflow" and self._may_grow_left(rec, old_text, layout):
+            if found[0].status == "overflow" and self._may_grow_left(rec, old_text, asked):
                 other = self._outline_edit(self.editor, pno, rec, new_text, Layout.ALIGN_RIGHT.value, False, style)
                 if other[0].status == "ok":
                     return other, Layout.ALIGN_RIGHT.value
@@ -494,15 +495,15 @@ class EditSession:
                 return f"the page's content cannot be read: {e}"
         return ""
 
-    def outline_preview(self, pno: int, rec: dict, old_text: str, new_text: str, layout: str, allow_overflow: bool,
+    def outline_preview(self, pno: int, rec: dict, old_text: str, new_text: str, layout: str | None, allow_overflow: bool,
                         style: dict | None, out_dir: Path, scale: float = 4.0) -> dict:
         rec = _plain(rec)
         with self._open():
-            (o, xrefs, streams, patches), _ = self._outline_place(pno, rec, old_text, new_text, layout,
+            (o, xrefs, streams, patches), layout = self._outline_place(pno, rec, old_text, new_text, layout,
                                                                   allow_overflow, style)
             # the popup counts in pixels; here a pixel is 1/96 inch
             res = {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_pt * 4 / 3, 1),
-                   "banked": o.copied}
+                   "banked": o.copied, "layout": layout}
             if not patches:
                 return res
             area = pymupdf.Rect(self._user_box_to_mu(pno, o.rect))
@@ -525,7 +526,7 @@ class EditSession:
             res.update(file=str(f), rect=self._rect_to_user(pno, area), w=pix.width, h=pix.height)
             return res
 
-    def outline_commit(self, pno: int, rec: dict, old_text: str, new_text: str, layout: str, allow_overflow: bool,
+    def outline_commit(self, pno: int, rec: dict, old_text: str, new_text: str, layout: str | None, allow_overflow: bool,
                        style: dict | None) -> tuple[dict, ApplyReport]:
         rec = _plain(rec)
         with self._open():
@@ -612,15 +613,16 @@ class EditSession:
         return None if t.plain else asdict(t)
 
     @staticmethod
-    def _may_grow_left(rec_raster: dict, old_text: str, layout: str) -> bool:
-        """An amount in an image that has no room on its right (it ends at the
-        edge) may keep its right end and take the room on its left instead.
+    def _may_grow_left(rec_raster: dict, old_text: str, layout: str | None) -> bool:
+        """Without a layout (automatic), an amount in an image that has no room on
+        its right may keep its right end and take the room on its left instead.
         Words may not: they would no longer start where the lines around them do."""
-        return (layout == Layout.ALIGN_LEFT.value and not rec_raster.get("transform")
+        return (layout is None and not rec_raster.get("transform")
                 and any(c.isdigit() for c in old_text))
 
-    def raster_preview(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str,
+    def raster_preview(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str | None,
                        allow_overflow: bool, out_dir: Path, cancelled=None, draft: bool = False) -> dict:
+        asked, layout = layout, layout or Layout.ALIGN_LEFT.value
         import cv2
 
         # the same plain values the record will hold, so the preview is
@@ -632,12 +634,12 @@ class EditSession:
         with self._open(), interrupt.scope(cancelled, draft):
             im = self.page_image(pno, xref=xref)
             o, pix = self._raster_apply(im, rec_raster, old_text, new_text, layout, allow_overflow)
-            if o.status == "overflow" and self._may_grow_left(rec_raster, old_text, layout):
+            if o.status == "overflow" and self._may_grow_left(rec_raster, old_text, asked):
                 left, shown = self._raster_apply(im, rec_raster, old_text, new_text, Layout.ALIGN_RIGHT.value, False)
                 if left.status == "ok":
                     o, pix, layout = left, shown, Layout.ALIGN_RIGHT.value
             res = {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1),
-                   "banked": o.banked}
+                   "banked": o.banked, "layout": layout}
             if pix is None:
                 return res
             if o.status == "ok" and not draft and (allow_overflow or o.overflow_px <= 0):
@@ -651,15 +653,16 @@ class EditSession:
             res.update(file=str(f), rect=self.px_rect_to_user(pno, o.bbox, xref), w=x1 - x0, h=y1 - y0)
             return res
 
-    def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str,
+    def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str | None,
                       allow_overflow: bool, style: dict | None = None) -> tuple[dict, ApplyReport]:
         rec_raster = _plain(rec_raster)
+        asked, layout = layout, layout or Layout.ALIGN_LEFT.value
         with self._open():
             im = self.page_image(pno, xref=rec_raster.get("xref", 0))
             overflow = 0.0
             o = None
             for lay in (layout, Layout.ALIGN_RIGHT.value):
-                if o is not None and not (o.status == "overflow" and self._may_grow_left(rec_raster, old_text, layout)):
+                if o is not None and not (o.status == "overflow" and self._may_grow_left(rec_raster, old_text, asked)):
                     break
                 done = self.raster_cache.get(self._next_key(pno, rec_raster, old_text, new_text, lay))
                 if done is not None and done[1] == "ok":
@@ -1074,34 +1077,101 @@ class EditSession:
                 return formatted, "number"
         return new_text, "text"
 
-    def _place(self, sel: Selection, text: str, lay: Layout, allow_overflow: bool, preferred_font: str | None,
+    def _place(self, sel: Selection, text: str, layout: str | None, allow_overflow: bool, preferred_font: str | None,
                style: dict | None) -> tuple[EditOutcome, Layout]:
-        """Check an edit, and the layout it is made with: a number that cannot
-        grow to the right (it ends at the edge of the page or of its column)
-        grows to the left instead, as figures in a column do. Text with a number
-        in it does so only into free space, not by moving the text before it, and
-        words not at all: they would no longer start where the lines around them do."""
+        """Check an edit, and the layout it is made with: the one asked for, or
+        without one (automatic) the side that has room.
+
+        Only numbers choose: words start where the lines around them do. A
+        number in a column of figures keeps its right end, if that moves nothing
+        but a sign before it ("@", "¥"). Any other grows to the right when no
+        text, rule, cell or picture is in the way there, else to the left. Other
+        text is moved only when neither side is free: what follows first, then
+        what comes before."""
         asked = TextStyle.of(style)
 
-        def check(layout: Layout) -> EditOutcome:
-            return self.editor.replace(sel.anchor, text, layout, allow_overflow, dry_run=True,
+        def check(lay: Layout) -> EditOutcome:
+            return self.editor.replace(sel.anchor, text, lay, allow_overflow, dry_run=True,
                                        preferred_font=preferred_font, style=asked)
 
-        out = check(lay)
-        if lay == Layout.ALIGN_LEFT and asked.push and not asked.moved and asked.box_width_pt is None \
-                and any(c.isdigit() for c in sel.text) and out.overflow_axis == "x" and out.overflow_pt > OVERFLOW_TOLERANCE_PT:
-            other = check(Layout.ALIGN_RIGHT)
-            if other.status == EditStatus.OK and other.overflow_pt <= OVERFLOW_TOLERANCE_PT \
-                    and (not other.pushed_pt or sel.kind == "number"):
-                return other, Layout.ALIGN_RIGHT
-        return out, lay
+        if layout is not None:
+            return check(Layout(layout)), Layout(layout)
+        first = check(Layout.ALIGN_LEFT)
+        if asked.moved or asked.box_width_pt is not None or not any(c.isdigit() for c in sel.text) \
+                or first.status not in (EditStatus.OK, EditStatus.OVERFLOW):
+            return first, Layout.ALIGN_LEFT
+        glyphs = self.editor.glyphs_of(sel.anchor)
+        frame = Frame.of(glyphs[0]) if glyphs else None
+        run = self.editor.run_of(sel.page, sel.op)
+        if frame is None or run is None:
+            return first, Layout.ALIGN_LEFT
+        k = run.starts[sel.op] + sel.start
+        before, after = run.text[:k], run.text[k + len(sel.text):]
+        keep_end = Layout.ALIGN_DECIMAL if sel.kind == "number" and "." in sel.text and "." in text else Layout.ALIGN_RIGHT
+        other = check(keep_end)
+
+        def fits(out: EditOutcome) -> bool:
+            return (out.status == EditStatus.OK and out.overflow_pt <= OVERFLOW_TOLERANCE_PT
+                    and not self._crosses(sel.page, glyphs, frame, out))
+
+        left = fits(other)
+        alone = left and (other.pushed_pt == 0 or is_amount_sign(before, ""))
+        if alone and is_amount_sign(before, after) and self._in_column(sel.page, run, frame):
+            return other, keep_end
+        goes_on = bool(after.strip()) and not is_amount_sign("", after)  # a sentence moves on after it
+        right = fits(first)
+        if right and (goes_on or not first.pushed_pt):
+            return first, Layout.ALIGN_LEFT
+        if alone or left and sel.kind == "number" and not right:
+            return other, keep_end
+        return first, Layout.ALIGN_LEFT
+
+    def _crosses(self, pno: int, glyphs, frame: Frame, out: EditOutcome) -> bool:
+        """Whether an edit carries text over an edge drawn on the page beside it:
+        a table rule, the side of a cell, a picture."""
+        if out.rect_mu is None:
+            return True
+        old = [frame.rect(g.bbox) for g in glyphs]
+        s0, s1, em = min(b[0] for b in old), max(b[2] for b in old), frame.em(glyphs[0])
+        base, (near, far) = frame.base(glyphs[0]), frame.band
+        new = frame.rect(out.rect_mu)
+        lo, hi = new[0] + 0.12 * em, new[2] - 0.12 * em  # (the area has a margin)
+        for box in self.editor.drawn(pno):
+            b = frame.rect(box)
+            if b[1] < base + (far - 0.1) * em and b[3] > base + (near + 0.1) * em:
+                if any(s1 - 0.1 * em <= e < hi or lo < e <= s0 + 0.1 * em for e in (b[0], b[2])):
+                    return True
+        return False
+
+    def _in_column(self, pno: int, run, frame: Frame) -> bool:
+        """Whether a line ends where other figures do, in a column set to the right."""
+        def ends(r) -> tuple[float, float, float, float] | None:
+            inked = [g for g in r.glyphs if not g.char.isspace() and g.painted]
+            if not inked or not frame.same(inked[0]):
+                return None
+            b = [frame.rect(g.bbox) for g in inked]
+            return min(v[0] for v in b), max(v[2] for v in b), frame.base(inked[0]), frame.em(inked[0])
+
+        mine = ends(run)
+        if mine is None:
+            return False
+        near = 0.15 * mine[3]
+        starts = stops = 0
+        for r in self.editor.runs(pno):
+            if r is run or not any(c.isdigit() for c in r.text):
+                continue
+            e = ends(r)
+            if e is None or abs(e[2] - mine[2]) < 0.5 * mine[3]:
+                continue
+            stops += abs(e[1] - mine[1]) <= near
+            starts += abs(e[0] - mine[0]) <= near
+        return stops > 0 and stops >= starts
 
     def preview(self, sel: Selection, new_text: str, layout: str | None, scale: float, out_dir: Path,
                 allow_overflow: bool = False, preferred_font: str | None = None,
                 style: dict | None = None) -> dict:
         """Render the selection's line area with the edit applied, without keeping it."""
         text, _ = self._prepare(sel, new_text)
-        lay = Layout(layout or sel.default_layout)
         with self._open():
             refused = self._refuse_hidden(sel)
             if refused is not None:
@@ -1110,8 +1180,8 @@ class EditSession:
             xrefs = self.doc[pno].get_contents()
             saved = {x: self.doc.xref_stream(x) for x in xrefs}
             anchor = sel.anchor
-            dry, lay = self._place(sel, text, lay, allow_overflow, preferred_font, style)
-            result = self._outcome_dict(dry, text)
+            dry, lay = self._place(sel, text, layout, allow_overflow, preferred_font, style)
+            result = dict(self._outcome_dict(dry, text), layout=lay.value)
             if dry.status != EditStatus.OK and not (dry.status == EditStatus.OVERFLOW and allow_overflow):
                 return result
             sel_mu = pymupdf.Rect(self._user_rect_to_mu(pno, sel.rect))
@@ -1149,29 +1219,33 @@ class EditSession:
                allow_overflow: bool = False, preferred_font: str | None = None,
                style: dict | None = None) -> tuple[dict, ApplyReport]:
         text, kind = self._prepare(sel, new_text)
-        lay = Layout(layout or sel.default_layout)
         with self._open():
             refused = self._refuse_hidden(sel)
             if refused is not None:
                 return dict(refused, text=text), ApplyReport()
-            wanted = lay
-            dry, lay = self._place(sel, text, lay, allow_overflow, preferred_font, style)
-            if dry.status != EditStatus.OK:
-                return self._outcome_dict(dry, text), ApplyReport()
             # Editing text that an earlier edit produced: amend that edit.
             # Not when either changes the size or the place: those are relative to the
             # text they were chosen for, so that edit stays and this one goes on top of it.
             asked = TextStyle.of(style)
-            if asked.plain:
-                style = {"push": True} if dry.pushed_pt or lay != wanted else None
             prev = next((r for r in reversed(self.records) if r.enabled and r.page == sel.page and r.op == sel.op
                          and sel.end_op is None and r.start == sel.start and r.new_text == sel.text), None)
-            if (prev is not None and "\n" not in prev.new_text + text
-                    and TextStyle.of(prev.style).plain and asked.plain):
+            if prev is not None and ("\n" in prev.new_text + text or not TextStyle.of(prev.style).plain
+                                     or not asked.plain):
+                prev = None
+            dry, lay = self._place(sel, text, layout, allow_overflow, preferred_font, style)
+            if prev is not None and layout is None and lay.value != prev.layout:
+                # it goes on the way it was made, as long as there is room
+                same, _ = self._place(sel, text, prev.layout, allow_overflow, preferred_font, style)
+                if same.status == EditStatus.OK and same.overflow_pt <= OVERFLOW_TOLERANCE_PT:
+                    dry, lay = same, Layout(prev.layout)
+            if dry.status != EditStatus.OK:
+                return dict(self._outcome_dict(dry, text), layout=lay.value), ApplyReport()
+            if asked.plain:
+                style = {"push": True} if dry.pushed_pt else None
+            # (another layout keeps another side of the text as it is now, not of the original)
+            if prev is not None and lay.value == prev.layout:
                 # applied to the original text, where it may need room it has here
                 style = {"push": True} if asked.push or prev.style else None
-                if wanted == Layout.ALIGN_LEFT and prev.style and prev.layout == Layout.ALIGN_RIGHT.value:
-                    lay = Layout.ALIGN_RIGHT  # there was no room to the right of the original
                 new = replace(prev, new_text=text, layout=lay.value, allow_overflow=allow_overflow, style=style,
                               preferred_font=preferred_font, timestamp=_now())
                 cmd = _Cmd("replace", prev, new)
@@ -1184,7 +1258,7 @@ class EditSession:
             self._undo.append(cmd)
             self._redo.clear()
             report = self._replay({sel.page})
-            out = self._outcome_dict(dry, text)
+            out = dict(self._outcome_dict(dry, text), layout=lay.value)
             out["edit_id"] = new.id
             out["status"] = report.statuses.get(new.id, out["status"])
             return out, report

@@ -51,6 +51,7 @@ export interface CommitParams {
   text: string;
   /** another size or a text box; PDF text only */
   style?: TextStyleInput | null;
+  /** what stays in place; null: chosen by the room there is */
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   allow_overflow?: boolean;
   /** preferred installed fallback face (PostScript name) */
@@ -60,6 +61,8 @@ export interface CommitParams {
 
 export interface CommitResult {
   status: "ok" | "missing_glyph" | "overflow" | "unsupported" | "conflict";
+  /** the layout used, also when it was chosen automatically */
+  layout: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   detail: string;
   /** text that will be written (number mode reformats it) */
   text: string;
@@ -439,6 +442,7 @@ export interface PreviewParams {
   text: string;
   /** another size or a text box; PDF text only */
   style?: TextStyleInput | null;
+  /** what stays in place; null: chosen by the room there is */
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   allow_overflow?: boolean;
   /** preferred installed fallback face (PostScript name) */
@@ -448,6 +452,8 @@ export interface PreviewParams {
 
 export interface PreviewResult {
   status: "ok" | "missing_glyph" | "overflow" | "unsupported" | "conflict";
+  /** the layout used, also when it was chosen automatically */
+  layout: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   detail: string;
   /** text that will be written (number mode reformats it) */
   text: string;
@@ -522,7 +528,8 @@ export interface RasterCommitParams {
   line: OcrLineInput;
   /** new text for the whole line */
   text: string;
-  layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box";
+  /** what stays in place; null: chosen by the room there is */
+  layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   allow_overflow?: boolean;
   /** font candidates; empty = match first */
   fonts?: string[];
@@ -550,7 +557,8 @@ export interface RasterPreviewParams {
   line: OcrLineInput;
   /** new text for the whole line */
   text: string;
-  layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box";
+  /** what stays in place; null: chosen by the room there is */
+  layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   allow_overflow?: boolean;
   /** font candidates; empty = match first */
   fonts?: string[];
@@ -566,6 +574,8 @@ export interface RasterPreviewParams {
 
 export interface RasterPreviewResult {
   status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text";
+  /** the layout used, also when it was chosen automatically */
+  layout: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   detail: string;
   overflow_px: number;
   /** characters copied from the image itself (glyph bank) */

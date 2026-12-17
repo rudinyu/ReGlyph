@@ -255,7 +255,7 @@ class EditParams(Model):
     selection: Selection
     text: str = Field(description="line breaks start a new line")
     style: TextStyle | None = Field(None, description="another size or a text box; PDF text only")
-    layout: LayoutName | None = None
+    layout: LayoutName | None = Field(None, description="what stays in place; null: chosen by the room there is")
     allow_overflow: bool = False
     preferred_font: str | None = Field(None, description="preferred installed fallback face (PostScript name)")
 
@@ -269,6 +269,7 @@ EditStatusName = Literal["ok", "missing_glyph", "overflow", "unsupported", "conf
 
 class EditCheck(Model):
     status: EditStatusName
+    layout: LayoutName | None = Field(None, description="the layout used, also when it was chosen automatically")
     detail: str
     text: str = Field(description="text that will be written (number mode reformats it)")
     width_delta_pt: float
@@ -675,7 +676,7 @@ class RasterEditParams(Model):
     page: int = Field(ge=0)
     line: OcrLine = Field(description="the recognised line being replaced")
     text: str = Field(description="new text for the whole line")
-    layout: LayoutName = "align_left"
+    layout: LayoutName | None = Field(None, description="what stays in place; null: chosen by the room there is")
     allow_overflow: bool = False
     fonts: list[str] = Field(default_factory=list, description="font candidates; empty = match first")
     ignore_stamp: bool = Field(False, description="the user judged that no stamp or seal covers the text "
@@ -712,6 +713,7 @@ RasterStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_te
 
 class RasterPreviewResult(Model):
     status: RasterStatus
+    layout: LayoutName | None = Field(None, description="the layout used, also when it was chosen automatically")
     detail: str
     overflow_px: float
     banked: int = Field(0, description="characters copied from the image itself (glyph bank)")

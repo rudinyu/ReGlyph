@@ -8,7 +8,9 @@ import { previewUrl } from "../canvas/tiles";
 import { t } from "../i18n";
 import { useInView, userRectToCss } from "./geometry";
 import { clampPercent, isVertical, MAX_PERCENT, MIN_PERCENT, objectOnScreen, runsTo, scaledPercent, textStyle, type Move } from "./textStyle";
-import { TextObject } from "./TextObject";
+import { GrowControl } from "./GrowControl";
+import { MoveRow } from "./MoveRow";
+import { TextObject, useOtherText } from "./TextObject";
 import { FallbackFontSelect } from "./FallbackFontSelect";
 import { setPreferredFallbackFont, usePreferredFallbackFont } from "./fallbackFontPreference";
 import { CoverPreviewImage, CoverRows } from "./CoverRows";
@@ -21,10 +23,11 @@ interface Props {
   scale: number; // device px per pt, for a sharp preview
   onCommitted: (changes: Changes) => void;
   onClose: () => void;
+  /** Select the whole piece of text instead of one word of it; none when it is. */
+  onWhole?: () => void;
   onError: (message: string) => void;
 }
 
-const LAYOUTS: LayoutName[] = ["align_left", "align_right", "align_center", "align_decimal", "fit_box"];
 const PREVIEW_DELAY_MS = 120;
 
 /**
@@ -32,9 +35,10 @@ const PREVIEW_DELAY_MS = 120;
  * (the OS handles IME composition); what the page will look like is always
  * the core's rendered preview, never browser-rendered text (plan section 2).
  */
-export function EditPopover({ info, selection, covers = [], zoom, scale, onCommitted, onClose, onError }: Props) {
+export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole, onCommitted, onClose, onError }: Props) {
   const [text, setText] = useState(selection.text);
-  const [layout, setLayout] = useState<LayoutName>(selection.default_layout);
+  const [layout, setLayout] = useState<LayoutName | null>(null); // null: the side with room
+  const [dragging, setDragging] = useState(false);
   const [allowOverflow, setAllowOverflow] = useState(false);
   const [check, setCheck] = useState<PreviewResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -108,7 +112,13 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onCommi
 
   const box = userRectToCss(info, selection.page, selection.rect, zoom);
   const prev = check?.file && check.rect ? userRectToCss(info, selection.page, check.rect, zoom) : null;
-  const shown = objectOnScreen(layout, end, box, widthPct, heightPct, boxWidth === null ? null : boxWidth * zoom, move, zoom);
+  const used = layout ?? check?.layout ?? "align_left";
+  const others = useOtherText(info, selection.page, selection.rect, zoom);
+  // the frame follows the new text: its length is known from the last check
+  const now = oldLength * Number(clampPercent(column ? heightPct : widthPct)) / 100;
+  // (while it is resized the frame follows the pointer, not the check that comes after)
+  const newLength = check?.status === "ok" && now === oldLength ? Math.max(1, oldLength + check.width_delta_pt) : now;
+  const shown = objectOnScreen(used, end, box, widthPct, heightPct, (boxWidth ?? newLength) * zoom, move, zoom);
   // the box with its handle, taller text and further lines stay in sight: the popover goes around them
   const around = [shown, ...(prev && style ? [prev] : [])];
   const top = Math.min(...around.map((r) => r.top));
@@ -133,9 +143,9 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onCommi
           style={{ left: prev.left, top: prev.top, width: prev.width, height: prev.height }} />
       )}
       <CoverPreviewImage info={info} page={selection.page} preview={coverPreview} zoom={zoom} />
-      <TextObject shown={shown} layout={layout} end={end} zoom={zoom} move={move} onMove={setMove} onScale={onScale}
-        onBox={setBoxWidth} />
-      <div className="edit-popover" ref={pop.ref} style={pop.style}
+      <TextObject shown={shown} layout={used} end={end} zoom={zoom} move={move} onMove={setMove} onScale={onScale}
+        onBox={setBoxWidth} others={others} onDragging={setDragging} />
+      <div className={`edit-popover ${dragging ? "aside" : ""}`} ref={pop.ref} style={pop.style}
         onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t("editTitle")}>
         <div className="row">
           {boxWidth === null ? (
@@ -150,12 +160,10 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onCommi
           <button onClick={onClose}>{t("cancel")}</button>
         </div>
         <div className="row small">
-          <label>
-            {t("layout")}{" "}
-            <select value={layout} onChange={(e) => setLayout(e.target.value as LayoutName)}>
-              {LAYOUTS.map((l) => <option key={l} value={l}>{t(`layout_${l}` as const)}</option>)}
-            </select>
-          </label>
+          <GrowControl value={layout} used={text !== selection.text ? check?.layout ?? null : null} column={column} onChange={setLayout} />
+        </div>
+        <div className="row small">
+          {onWhole && <button className="nowrap" onClick={onWhole} title={t("wholeTextHint")}>{t("wholeText")}</button>}
           <span className="meta">{selection.font} · {Math.round(selection.font_size * 10) / 10} pt
             {selection.kind === "number" && <> · {t("numberMode")}</>}</span>
         </div>
@@ -198,8 +206,7 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onCommi
           </div>
         )}
         {(move.x !== 0 || move.y !== 0) && (
-          <div className="row small muted">{t("movedText")}{" "}
-            <button onClick={() => setMove({ x: 0, y: 0 })}>{t("moveBack")}</button></div>
+          <MoveRow move={move} onMove={setMove} />
         )}
         {status && <div className={`row small status ${check?.status}`}>{status}</div>}
         {check?.status === "overflow" && (

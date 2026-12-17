@@ -6,7 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import { DocumentView, type DocumentViewHandle } from "./canvas/DocumentView";
 import { stepZoom, type ZoomMode } from "./canvas/zoom";
 import type { PickMode } from "./canvas/PageView";
-import { quantiseScale } from "./canvas/tiles";
+import { quantiseScale, userRectToView } from "./canvas/tiles";
 import {
   call, core, ErrorCode, exitApp, launchConfig, onCoreFailed, onCoreRestarted, RpcError, setMenuLocale, setUnsaved,
   takeOpenRequests, updates, type DocumentInfo,
@@ -79,6 +79,7 @@ export function App() {
   const [dragging, setDragging] = useState(false);
   const [benchOut, setBenchOut] = useState<string | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
+  const [wholeText, setWholeText] = useState(false); // the selection is a whole piece of text, not a word
   // drawings hiding the clicked text: shown with the selection, or alone when it has none
   const [covers, setCovers] = useState<{ page: number; list: Cover[] } | null>(null);
   const [history, setHistory] = useState<History>(EMPTY_HISTORY);
@@ -205,7 +206,7 @@ export function App() {
     const r = await call("ocr.at", { doc_id: d.doc_id, page: pg, x, y });
     if (r.native_at) {  // a click beside the page's own text
       const s = await call("edit.select", { doc_id: d.doc_id, page: pg, x: r.native_at[0], y: r.native_at[1], mode: "word" });
-      if (s.selection?.editable) { setOcr(null); setCovers(null); setSelection(s.selection); return; }
+      if (s.selection?.editable) { setOcr(null); setCovers(null); setSelection(s.selection); setWholeText(false); return; }
     }
     if (r.reason === "ok" && r.line) { setSelection(null); setCovers(null); setOcr({ page: pg, line: r.line, script: r.script }); }
     else {
@@ -225,7 +226,7 @@ export function App() {
       const r = await call("edit.select", { doc_id: d.doc_id, page: pg, x, y, mode });
       const sel = r.selection;
       const hidden = r.covers.length ? { page: pg, list: r.covers } : null;
-      if (sel?.editable) { setOcr(null); setCovers(hidden); setSelection(sel); return; }
+      if (sel?.editable) { setOcr(null); setCovers(hidden); setSelection(sel); setWholeText(mode === "line"); return; }
       if (hidden) { setOcr(null); setSelection(null); setCovers(hidden); return; }  // text that is hidden, not editable
       if (sel) { setBanner({ kind: "info", text: t("notEditable", { reason: sel.reason }) }); return; }
       setSelection(null); setCovers(null);
@@ -538,6 +539,10 @@ export function App() {
                   info={info} selection={selection} zoom={zoom}
                   covers={covers && covers.page === pg ? covers.list : []}
                   scale={quantiseScale(zoom * (window.devicePixelRatio || 1))}
+                  onWhole={wholeText ? undefined : () => {
+                    const v = userRectToView(info.pages[pg].to_view, selection.rect);
+                    void onPick(pg, v.x + v.w / 2, v.y + v.h / 2, "line");
+                  }}
                   onCommitted={(c) => { applyChanges(c); setSelection(null); setCovers(null); }}
                   onClose={() => { setSelection(null); setCovers(null); }}
                   onError={(m) => setBanner({ kind: "error", text: t("error", { msg: m }) })} />
