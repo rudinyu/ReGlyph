@@ -150,3 +150,12 @@ label.inline { margin-left: 8px; font-weight: normal; }
 .matches mark { background: #ffe58a; color: #222; }
 .history .badge.ok { background: #d6f5e3; color: #0b5c2e; }
 .search-hit { position: absolute; background: rgba(255, 215, 0, .35); outline: 1px solid #d9a800; }
+.formula-keys { display: flex; flex-direction: column; gap: 3px; }
+.formula-keys > div { display: flex; flex-wrap: wrap; gap: 3px; }
+.formula-keys button { min-width: 28px; padding: 2px 5px; font-size: 13px; }
+.plugin { border-top: 1px solid var(--border); padding: 8px 0; }
+.plugin p { margin: 4px 0 0; }
+.plugin .warn { color: #b3261e; }
+.formula-preview { background: #fff; border: 1px solid var(--border); border-radius: 4px; padding: 6px; display: flex; justify-content: center; overflow: auto; }
+.formula-preview img { position: static; max-width: 100%; max-height: 110px; min-height: 36px; object-fit: contain; }
+.formula-latex code { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }

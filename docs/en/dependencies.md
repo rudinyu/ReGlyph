@@ -18,6 +18,8 @@ Every released component (Python, Rust, JavaScript, models) is checked automatic
 | fonttools | 4.69.1 | MIT | Reading embedded font programs, checking glyph outlines; subsetting in the generator | Direct |
 | numpy | 2.5.5 | BSD-3-Clause (with 0BSD, MIT, Zlib, CC0-1.0 components) | Image arrays | Direct |
 | onnxruntime | 1.32.0 | MIT | PP-OCRv5 inference (only CPU and Core ML providers allowed; the included Azure cloud provider is not used); PyMuPDF 2.x also depends on it | Direct (since Spike C) |
+| ziamath, ziafont | 0.13, 0.11 | MIT | Setting formulas (formula plugin, ADR 0010); pure Python, no network. ziamath ships the font STIX Two Math (OFL-1.1) | Direct |
+| latex2mathml | 3.81.1 | MIT | LaTeX to MathML for ziamath | Direct |
 | opencv-python-headless | 5.1.0.95 | Apache-2.0 | OCR image preprocessing; later image repair | Direct |
 | networkx | 3.7 | BSD-3-Clause | Dependency of PyMuPDF 2.x | Indirect |
 | psutil | 7.2.2 | BSD-3-Clause | Dependency of PyMuPDF 2.x; also used by performance scripts to measure memory | Indirect |

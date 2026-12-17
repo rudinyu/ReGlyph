@@ -228,6 +228,9 @@ class AddedBox(Model):
     font: str = Field("", description="installed PostScript name; empty = chosen for the text")
     color: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0], min_length=3, max_length=3, description="RGB 0..1")
     width: float | None = Field(None, gt=0, le=20000, description="points: longer lines are broken; null = one line")
+    formula: Literal["", "simple", "math", "chem"] = Field(
+        "", description="the text is a formula: written the simple way, LaTeX (math), or mhchem (chem)")
+    hide: int | None = Field(None, ge=1, description="the picture this stands in place of (opaque)")
 
 
 class AddedText(Model):
@@ -386,12 +389,13 @@ class InsertPreviewParams(Model):
 
 
 class InsertCheck(Model):
-    status: Literal["ok", "missing_glyph", "seal", "conflict"]
+    status: Literal["ok", "missing_glyph", "seal", "conflict", "formula", "no_plugin"]
     detail: str = ""
     text: str = Field("", description="as it is written")
     font: str = Field("", description="the installed font used")
     missing: list[str] = Field(default_factory=list)
     lines: int = 0
+    latex: str = Field("", description="a formula as LaTeX")
 
 
 class InsertPreviewResult(InsertCheck):
@@ -400,6 +404,8 @@ class InsertPreviewResult(InsertCheck):
     w: int | None = None
     h: int | None = None
     text_rect: list[float] | None = Field(None, description="PDF user space: the text itself")
+    off_page: bool = Field(False, description="part of it lies beyond the edge of the page")
+    formula_file: str | None = Field(None, description="the formula alone, enlarged")
 
 
 class InsertCommitParams(Model):
@@ -414,6 +420,36 @@ class InsertCommitParams(Model):
 class InsertCommitResult(InsertCheck):
     edit_id: str | None = None
     changes: Changes
+
+
+class PictureFormulaParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+    line: OcrLine = Field(description="what was read in the picture")
+
+
+class PictureFormula(Model):
+    text: str = Field(description="a draft of the formula, to be checked by the user")
+    box: AddedBox
+    rect: list[float] = Field(description="PDF user space: the picture")
+
+
+class Plugin(Model):
+    name: str
+    enabled: bool
+    available: bool = Field(description="it can be used, or could be when turned on")
+    version: str
+    license: str
+    reason: str = Field("", description="why it cannot be used")
+
+
+class PluginList(Model):
+    plugins: list[Plugin]
+
+
+class PluginToggleParams(Model):
+    name: str
+    enabled: bool
 
 
 class SendBehindParams(Model):
@@ -888,6 +924,10 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("insert.suggest", InsertSuggestParams, InsertSuggestion, "thread", "how a text added at a point would stand"),
     Method("insert.preview", InsertPreviewParams, InsertPreviewResult, "thread", "render an added text without keeping it"),
     Method("insert.commit", InsertCommitParams, InsertCommitResult, "thread", "add a text, or change an added one"),
+    Method("insert.formula_for_picture", PictureFormulaParams, PictureFormula, "thread",
+           "a formula in place of a picture of one"),
+    Method("plugins.list", Empty, PluginList, "thread", "the optional parts and whether they are on"),
+    Method("plugins.set_enabled", PluginToggleParams, PluginList, "thread", "turn a plugin on or off"),
     Method("edit.find", FindParams, FindResult, "thread", "find native text (normalised matching)"),
     Method("edit.replace_all", ReplaceAllParams, ReplaceAllResult, "thread", "check or apply a batch replace"),
     Method("session.save_as", SaveAsParams, ExportReport, "thread", "export to a new file"),

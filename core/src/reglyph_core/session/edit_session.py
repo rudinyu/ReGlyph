@@ -30,7 +30,7 @@ from pathlib import Path
 import pymupdf
 
 from .. import __version__
-from ..document.pdf.added_text import MAX_CHARS, AddedText, Drawn, draw, unmark
+from ..document.pdf.added_text import MAX_CHARS, AddedText, Drawn, draw, formula_image, hide_picture, picture_name, unmark
 from ..document.pdf.editor import (
     OVERFLOW_TOLERANCE_PT,
     Anchor,
@@ -41,6 +41,7 @@ from ..document.pdf.editor import (
     PdfEditor,
     TextStyle,
 )
+from ..plugins import Plugins
 from ..text.numbers import find_number, parse_format, reformat
 from .placing import Place
 from .xmp import add_edit_record
@@ -305,7 +306,8 @@ class RasterCache:
 
 class EditSession:
     def __init__(self, source: Path, work_dir: Path, source_sha256: str | None = None, font_index=None,
-                 recovery_path: Path | None = None):
+                 recovery_path: Path | None = None, plugins: Plugins | None = None):
+        self.plugins = plugins or Plugins()
         self.source = Path(source).resolve()
         self.source_sha256 = source_sha256 or _sha256(self.source)
         self.doc = pymupdf.open(str(self.source))
@@ -323,6 +325,7 @@ class EditSession:
         # PDF text edits: the area each one changed when last applied (old and new
         # glyphs, MuPDF page space), for checking a saved copy
         self.areas: dict[str, tuple[float, float, float, float]] = {}
+        self._added_plain: dict[str, str | None] = {}  # added text: what can be found of it in the file
         # what a saved copy should show, taken when it was written (path -> plan),
         # so an edit or undo after the save does not change the check
         self._save_plans: dict[str, tuple[list, list, int]] = {}
@@ -344,6 +347,7 @@ class EditSession:
         self._image_rects: dict[int, list] = {}
         # raster edits: how the hidden text layer change they carry was last applied
         self.layer_statuses: dict[str, str] = {}
+        self._hidden: dict[tuple, tuple] = {}  # (editor, page, image) -> box of a picture an added text stands for
         self._cover_cache: dict[int, tuple[int, list]] = {}  # page -> (revision, zorder covers)
         # Unsaved edits are mirrored to a recovery project after every change, so a
         # quit that bypasses the app (AppleScript, logout, a crash) loses nothing.
@@ -1056,7 +1060,8 @@ class EditSession:
         The same edits give the same name in any session."""
         edits = [[r.engine, r.op, r.start, r.end, r.end_op, r.old_text, r.new_text, r.layout, r.preferred_font,
                   r.raster, r.target, r.style] for r in self.records
-                 if r.page == pno and r.enabled and r.engine != "insert"]
+                 if r.page == pno
+                 and r.enabled and (r.engine != "insert" or (r.box or {}).get("hide"))]
         if not edits:
             return ""
         return hashlib.sha1(json.dumps(edits, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
@@ -1403,14 +1408,26 @@ class EditSession:
         out = {}
         for r in records:
             try:
-                out[r.id] = draw(editor.doc[pno], editor.fallback, AddedText.of(r.box), r.new_text)
+                at = AddedText.of(r.box)
+                out[r.id] = d = draw(editor.doc[pno], editor.fallback, at, r.new_text,
+                                     self.plugins.get("formula") if at.formula else None)
             except ValueError:  # a damaged project
                 out[r.id] = Drawn(EditStatus.CONFLICT.value)
+                continue
+            if d.status == "ok" and at.hide:
+                was = self._hidden.get((id(editor), pno, at.hide)) or hide_picture(
+                    editor.doc, pno, at.hide, lambda x, k: editor.keep_key(pno, x, k))
+                if was is None:
+                    out[r.id] = Drawn(EditStatus.CONFLICT.value, "the picture is no longer there")
+                    continue
+                self._hidden[(id(editor), pno, at.hide)] = was
+                d.area = tuple(pymupdf.Rect(d.area) | pymupdf.Rect(was))
         editor.added.set(pno, b"\n".join(d.data for d in out.values() if d.data))
         return out
 
     def _apply_added(self, editor: PdfEditor, pno: int) -> dict[str, str]:
         recs = [r for r in self.records if r.page == pno and r.enabled and r.engine == "insert"]
+        self._hidden = {k: v for k, v in self._hidden.items() if k[:2] != (id(editor), pno)}  # (the page was restored)
         if not recs:
             return {}
         if self.is_image or editor.fallback is None:
@@ -1418,6 +1435,7 @@ class EditSession:
         drawn = self._draw_added(editor, pno, recs)
         if editor is self.editor:
             for k, d in drawn.items():
+                self._added_plain[k] = d.plain
                 if d.area:
                     self.areas[k] = d.area
                 else:
@@ -1427,7 +1445,51 @@ class EditSession:
     @staticmethod
     def _drawn_dict(d: Drawn, text: str) -> dict:
         return {"status": d.status, "detail": d.detail, "text": text, "font": d.font, "missing": list(d.missing),
-                "lines": d.lines}
+                "lines": d.lines, "latex": d.latex}
+
+    def _show_picture(self, pno: int, xref: int) -> None:
+        """Undo ``hide_picture`` for one picture of the page."""
+        if self._hidden.pop((id(self.editor), pno, xref), None) is None:
+            return
+        for (holder, key), (kind, value) in list(self.editor._keys.get(pno, {}).items()):
+            if kind == "xref" and int(value.split()[0]) == xref:
+                self.doc.xref_set_key(holder, key, value)
+                del self.editor._keys[pno][(holder, key)]
+
+    def formula_for_picture(self, pno: int, quad_user, text: str) -> dict:
+        """A formula to take the place of a picture that shows one line, read as ``text``:
+        a draft of its source, where it stands and how large. SessionError says why not."""
+        plugin = self.plugins.get("formula")
+        if plugin is None:
+            raise SessionError("unsupported", "the formula plugin is turned off or missing")
+        if self.is_image or self.page_is_scan(pno):
+            raise SessionError("unsupported", "only a picture of its own can be replaced by a formula")
+        from ..plugins import FormulaError
+
+        xref = self.picture_at(pno, quad_user)
+        with self._open(), self._own_content(pno):
+            shown = [i for i in self.doc[pno].get_image_info(xrefs=True) if i["xref"] == xref]
+            if len(shown) != 1 or picture_name(self.doc, pno, xref) is None:
+                raise SessionError("unsupported", "only a picture of its own can be replaced by a formula")
+            pic = pymupdf.Rect(shown[0]["bbox"])
+            line = pymupdf.Rect(self._user_rect_to_mu(pno, (min(p[0] for p in quad_user), min(p[1] for p in quad_user),
+                                                            max(p[0] for p in quad_user), max(p[1] for p in quad_user))))
+            if line.height < 0.4 * pic.height or line.width < 0.5 * pic.width:
+                raise SessionError("unsupported", "only a picture that shows a single formula can be replaced by one")
+            if self.doc[pno].rotation:
+                raise SessionError("unsupported", "a picture on a turned page cannot be replaced by a formula yet")
+            source, notation = plugin.guess(text)
+            size = line.height / 0.95
+            up = 0.75
+            try:
+                d = plugin.draw(source, notation)
+                size = min(1.5 * size, max(0.6 * size, line.width / d.width))
+                up = line.height - d.descent * size if d.descent * size < 0.5 * line.height else d.ascent * size
+            except FormulaError:  # a draft to be put right first
+                up = 0.75 * line.height
+            x, y, _, _ = self._rect_to_user(pno, (line.x0, line.y0 + up, line.x0, line.y0 + up))
+            return {"text": source, "box": AddedText(round(x, 2), round(y, 2), round(size * 2) / 2, formula=notation,
+                                                     hide=xref).plain(), "rect": self._rect_to_user(pno, pic)}
 
     def insert_preview(self, pno: int, box: dict, text: str, scale: float, out_dir: Path,
                        edit_id: str | None = None) -> dict:
@@ -1444,6 +1506,8 @@ class EditSession:
                     return res
                 page = self.doc[pno]
                 area = pymupdf.Rect(d.area)
+                sheet = page.rect * page.derotation_matrix
+                res["off_page"] = not (sheet + (-1, -1, 1, 1)).contains(area)
                 if edit_id in self.areas:
                     area |= pymupdf.Rect(self.areas[edit_id])
                 area = (area + (-2, -2, 2, 2)) & (page.rect * page.derotation_matrix)
@@ -1451,10 +1515,16 @@ class EditSession:
                     return res
                 pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=area * page.rotation_matrix, alpha=False)
             finally:
+                if at.hide and not any((r.box or {}).get("hide") == at.hide for r in now):
+                    self._show_picture(pno, at.hide)
                 self._draw_added(self.editor, pno, now)
             out_dir.mkdir(parents=True, exist_ok=True)
             f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
             f.write_bytes(pix.tobytes("png"))
+            if at.formula:
+                alone = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
+                alone.write_bytes(formula_image(self.plugins.get("formula"), at, text))
+                res["formula_file"] = str(alone)
             return dict(res, file=str(f), rect=self._rect_to_user(pno, area), w=pix.width, h=pix.height,
                         text_rect=self._rect_to_user(pno, d.area))
 
@@ -1469,7 +1539,7 @@ class EditSession:
                 prev = next((r for r in self.records if r.id == edit_id and r.engine == "insert" and r.page == pno), None)
                 if prev is None:
                     raise SessionError("not_found", f"unknown edit {edit_id}")
-            d = draw(self.doc[pno], self.editor.fallback, at, text)
+            d = draw(self.doc[pno], self.editor.fallback, at, text, self.plugins.get("formula") if at.formula else None)
             if d.status != "ok":
                 return self._drawn_dict(d, text), ApplyReport()
             if prev is not None:
@@ -2083,7 +2153,8 @@ class EditSession:
                 if area:
                     bands.append(Band(r.page, *area))
                 if r.engine == "insert":
-                    texts.append(TextCheck(r.page, "", r.new_text, True))
+                    if self._added_plain.get(r.id):
+                        texts.append(TextCheck(r.page, "", self._added_plain[r.id], True))
                 elif r.engine not in ("send_behind", "outline"):  # drawings: they hold no characters
                     boxed = "\n" in r.new_text or TextStyle.of(r.style).box_width_pt is not None
                     texts.append(TextCheck(r.page, r.old_text, r.new_text, boxed))

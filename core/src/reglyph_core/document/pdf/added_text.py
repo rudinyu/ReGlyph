@@ -36,6 +36,8 @@ class AddedText:
     font: str = ""  # PostScript name; "" = chosen for the text
     color: tuple[float, float, float] = (0.0, 0.0, 0.0)  # RGB 0..1
     width: float | None = None  # points: longer lines are broken; None = only at the user's line breaks
+    formula: str = ""  # "simple" | "math" | "chem": the text is the source of a formula (plugins.formula)
+    hide: int | None = None  # the image object of a picture the text takes the place of
 
     @classmethod
     def of(cls, d) -> AddedText:
@@ -46,13 +48,15 @@ class AddedText:
             color = tuple(float(v) for v in d.get("color", (0, 0, 0)))
             width = d.get("width")
             out = cls(float(d["x"]), float(d["y"]), float(d["size"]), str(d.get("font") or ""), color,
-                      None if width is None else float(width))
-        except (KeyError, TypeError) as e:
+                      None if width is None else float(width), str(d.get("formula") or ""),
+                      None if d.get("hide") is None else int(d["hide"]))
+        except (KeyError, TypeError, OverflowError) as e:
             raise ValueError("the place of an added text is malformed") from e
         numbers = [out.x, out.y, out.size, *color, *([] if out.width is None else [out.width])]
         if (not all(math.isfinite(v) and abs(v) <= 1e6 for v in numbers) or len(color) != 3
                 or not all(0 <= v <= 1 for v in color) or not 1 <= out.size <= 1000
-                or out.width is not None and out.width <= 0):
+                or out.width is not None and out.width <= 0 or out.formula not in ("", "simple", "math", "chem")
+                or out.hide is not None and out.hide < 1):
             raise ValueError("the place of an added text is out of range")
         return out
 
@@ -62,13 +66,15 @@ class AddedText:
 
 @dataclass
 class Drawn:
-    status: str  # "ok" | "missing_glyph"
+    status: str  # "ok" | "missing_glyph" | "formula" (it cannot be read) | "no_plugin"
     detail: str = ""
     font: str = ""  # the face used
     missing: tuple[str, ...] = ()
     area: tuple[float, float, float, float] | None = None  # MuPDF page space, unrotated
     lines: int = 0
     data: bytes = b""
+    latex: str = ""  # of a formula
+    plain: str | None = None  # what can be found in the file; None: nothing
 
 
 def _n(v: float) -> bytes:
@@ -76,9 +82,98 @@ def _n(v: float) -> bytes:
     return (s if s not in ("", "-0") else "0").encode()
 
 
-def draw(page: pymupdf.Page, fallback, box: AddedText, text: str) -> Drawn:
+def _area(page: pymupdf.Page, box: AddedText, cos: float, sin: float, length: float, up: float, down: float):
+    """The box of what stands from the first baseline's start, in page space."""
+    pts = [pymupdf.Point(box.x + cos * s + sin * t, box.y + sin * s - cos * t) * page.transformation_matrix
+           for s in (0.0, length) for t in (-up, down)]
+    return min(p.x for p in pts), min(p.y for p in pts), max(p.x for p in pts), max(p.y for p in pts)
+
+
+def formula_lines(source: str) -> list[str]:
+    """One formula to a line, except that a matrix or a table may go over several."""
+    if r"\begin" in source:
+        return [source.replace("\n", " ")]
+    return [s for s in source.split("\n") if s.strip()] or [source]
+
+
+def _draw_formula(page: pymupdf.Page, fallback, box: AddedText, text: str, plugin) -> Drawn:
+    """Outlines, and the formula as plain text that shows nothing, to be found and copied."""
+    from ...fonts.embed import FallbackError
+    from ...plugins import FormulaError
+
+    if plugin is None:
+        return Drawn("no_plugin", "the formula plugin is turned off or missing")
+    try:
+        made = [plugin.draw(s, box.formula) for s in formula_lines(text)]
+    except FormulaError as e:
+        return Drawn("formula", str(e))
+    a = math.radians(page.rotation)
+    cos, sin = round(math.cos(a), 9), round(math.sin(a), 9)
+    ops = {"m": b"m", "l": b"l", "c": b"c", "h": b"h"}
+    out = [b" ".join(_n(c) for c in box.color) + b" rg"]
+    down, plain = 0.0, []
+    for k, d in enumerate(made):
+        if k:
+            down += (made[k - 1].descent + 0.35 + max(d.ascent, 0.7)) * box.size
+        x, y = box.x + sin * down, box.y - cos * down
+        z = box.size
+        out.append(b"q " + b" ".join(_n(v) for v in (cos * z, sin * z, -sin * z, cos * z, x, y)) + b" cm")
+        for path in d.paths:
+            out.append(b" ".join(b" ".join([*(_n(v) for v in c), ops[op]]) for op, c in path) + b" f")
+        out.append(b"Q")
+        face, widths, _sub, _why = fallback.choose("LiberationSerif", d.text, None) if d.text else (None, {}, False, "")
+        if face is not None:
+            try:
+                fb = fallback.prepare(page, face, d.text)
+            except FallbackError:
+                continue
+            length = sum(widths[c] for c in d.text) / 1000 * z
+            codes = b"".join(fb.codes[c].to_bytes(2, "big").hex().encode() for c in d.text)
+            out.append(b"BT 3 Tr /" + fb.resources[page.xref].encode("latin-1") + b" " + _n(z) + b" Tf "
+                       + _n(100 * d.width * z / length if length else 100) + b" Tz "
+                       + b" ".join(_n(v) for v in (cos, sin, -sin, cos, x, y)) + b" Tm <" + codes + b"> Tj 100 Tz 0 Tr ET")
+            plain.append(d.text)
+    area = _area(page, box, cos, sin, max(d.width for d in made) * box.size, made[0].ascent * box.size,
+                 down + made[-1].descent * box.size)
+    return Drawn("ok", font="STIX Two Math", area=area, lines=len(made), data=b"\n".join(out),
+                 latex="\n".join(plugin.latex(s, box.formula) for s in formula_lines(text)),
+                 plain="\n".join(plain) if len(plain) == len(made) else None)
+
+
+def formula_image(plugin, box: AddedText, text: str, height_px: int = 220) -> bytes:
+    """The formula alone, on white (PNG), for looking at it closely wherever it stands."""
+    made = [plugin.draw(s, box.formula) for s in formula_lines(text)]
+    gap, pad = 0.35, 0.2
+    w = max(d.width for d in made) + 2 * pad
+    h = sum(d.ascent + d.descent for d in made) + gap * (len(made) - 1) + 2 * pad
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=max(w, 0.1) * 20, height=max(h, 0.1) * 20)
+        y, out = h - pad, [b" ".join(_n(c) for c in box.color) + b" rg 20 0 0 20 0 0 cm"]
+        for d in made:
+            y -= d.ascent
+            out.append(b"q 1 0 0 1 " + _n(pad) + b" " + _n(y) + b" cm")
+            for path in d.paths:
+                out.append(b" ".join(b" ".join([*(_n(v) for v in c), op.encode()]) for op, c in path) + b" f")
+            out.append(b"Q")
+            y -= d.descent + gap
+        x = doc.get_new_xref()
+        doc.update_object(x, "<<>>")
+        doc.update_stream(x, b"\n".join(out))
+        doc.xref_set_key(page.xref, "Contents", f"{x} 0 R")
+        # sharp on a dense screen, but never huge: 60 px to a letter, 2400 px in all
+        zoom = min(3.0, height_px * 2 / (h * 20), 2400 / (w * 20))
+        return doc[0].get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False).tobytes("png")
+    finally:
+        doc.close()
+
+
+def draw(page: pymupdf.Page, fallback, box: AddedText, text: str, formula_plugin=None) -> Drawn:
     """The operators that draw ``text`` at ``box``; embeds its font in the document."""
     from ...fonts.embed import FallbackError
+
+    if box.formula:
+        return _draw_formula(page, fallback, box, text, formula_plugin)
 
     shown = "".join(c for c in text if c != "\n")
     face, widths, _sub, why = fallback.choose(box.font or "PMingLiU", shown, None)
@@ -106,12 +201,44 @@ def draw(page: pymupdf.Page, fallback, box: AddedText, text: str) -> Drawn:
         out.append(b" ".join(_n(v) for v in (cos, sin, -sin, cos, x, y)) + b" Tm <" + codes + b"> Tj")
     out.append(b"ET")
     # along the line and down from the first baseline -> user space -> page space
-    s1 = max(w for _, w in lines)
-    t0, t1 = -ASCENT * box.size, ((len(lines) - 1) * LEADING + DESCENT) * box.size
-    pts = [pymupdf.Point(box.x + cos * s + sin * t, box.y + sin * s - cos * t) * page.transformation_matrix
-           for s in (0.0, s1) for t in (t0, t1)]
-    area = (min(p.x for p in pts), min(p.y for p in pts), max(p.x for p in pts), max(p.y for p in pts))
-    return Drawn("ok", font=face.postscript_name, area=area, lines=len(lines), data=b"\n".join(out))
+    area = _area(page, box, cos, sin, max(w for _, w in lines), ASCENT * box.size,
+                 ((len(lines) - 1) * LEADING + DESCENT) * box.size)
+    return Drawn("ok", font=face.postscript_name, area=area, lines=len(lines), data=b"\n".join(out), plain=text)
+
+
+def picture_name(doc: pymupdf.Document, pno: int, xref: int) -> tuple[int, str] | None:
+    """Where the page names image ``xref``: (object that holds the name, key), if it can be told."""
+    page = doc.page_xref(pno)
+    kind, value = doc.xref_get_key(page, "Resources")
+    holder, prefix = (int(value.split()[0]), "") if kind == "xref" else (page, "Resources/")
+    kind, value = doc.xref_get_key(holder, prefix + "XObject")
+    if kind == "xref":
+        holder, prefix = int(value.split()[0]), ""
+    elif kind == "dict":
+        prefix += "XObject/"
+    else:
+        return None
+    names = [i[7] for i in doc[pno].get_images(full=True) if i[0] == xref and not i[9]]
+    for name in names:
+        kind, value = doc.xref_get_key(holder, prefix + name)
+        if kind == "xref" and int(value.split()[0]) == xref:
+            return holder, prefix + name
+    return None
+
+
+def hide_picture(doc: pymupdf.Document, pno: int, xref: int, keep_key) -> tuple | None:
+    """Make a picture of the page draw nothing; its box (page space), or None when it
+    is not there. ``keep_key`` remembers the name, so that the page can be put back."""
+    at = picture_name(doc, pno, xref)
+    box = next((i["bbox"] for i in doc[pno].get_image_info(xrefs=True) if i["xref"] == xref), None)
+    if at is None or box is None:
+        return None
+    keep_key(*at)
+    nothing = doc.get_new_xref()
+    doc.update_object(nothing, "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] >>")
+    doc.update_stream(nothing, b" ")
+    doc.xref_set_key(at[0], at[1], f"{nothing} 0 R")
+    return tuple(box)
 
 
 class Layer:
