@@ -187,7 +187,9 @@
  "stampIgnored": "Stamp check skipped. Look at the preview before applying: coloured art that overlaps may be changed too.",
  "docFonts": "Document fonts",
  "textBoxes": "Text boxes",
- "textBoxesHint": "Outline every piece of text that can be edited",
+ "textBoxesHint": "Show text boxes: outline the text that can be edited",
+ "textBoxesHide": "Hide text boxes",
+ "textBoxesOcr": "Show text boxes: this page is a scan, so its text is recognised first",
  "fontsRescan": "Rescan",
  "fontsImageNote": "This is a picture or a scan, so it has no font data. For recognised text we can only list installed fonts that look similar; none is guaranteed to be the original.",
  "fontsMissingCount": "{n} font(s) are not installed on this computer.",
@@ -238,5 +240,10 @@
  "rasterPicMask": "This picture's transparency or mask could not be kept after an edit, so it is not changed.",
  "rasterPicColours": "This picture's colours (spot colours, Lab or 16 bits per colour) could not be written back after an edit, so it is not changed.",
  "rasterPicOther": "This picture cannot be edited: {reason}",
- "rasterFailed": "Could not preview the edit: {reason}"
+ "rasterFailed": "Could not preview the edit: {reason}",
+ "language": "Interface language (Auto: the system's)",
+ "languageAuto": "Auto",
+ "yes": "Yes",
+ "no": "No",
+ "ok": "OK"
 }

@@ -60,6 +60,12 @@ def _session(model: Path, providers: list[str] | None, threads: int | None) -> o
     if threads:
         so.intra_op_num_threads = threads
     so.log_severity_level = 3
+    # A quarter of the server recogniser's weights are denormal (below 1.2e-38).
+    # Intel CPUs compute with those many times slower (an i5-7600K took 2 to 4 s
+    # for a short line, Apple silicon 0.03 s): take them as zero.
+    # ONNX Runtime sets this for the calling thread with the first session of a
+    # process only, so every session asks for it.
+    so.add_session_config_entry("session.set_denormal_as_zero", "1")
     return ort.InferenceSession(str(model), so, providers=providers)
 
 
@@ -121,11 +127,15 @@ class PpOcrRecognizer:
         return self.recognize_batch([img])[0]
 
     def recognize_batch(self, imgs: list[np.ndarray]) -> list[RecResult]:
-        tw = self._target_w(imgs)
-        prepped = [self._prepare(im, tw) for im in imgs]
-        x = np.stack([p[0] for p in prepped])
-        probs = self.sess.run(None, {self.input_name: x})[0]
-        return [self._decode(probs[i], prepped[i][1]) for i in range(len(imgs))]
+        """Recognise several crops, one at a time and each at its own width. Eight
+        lines in one tensor, padded to the widest, took 2 to 3 times as long on
+        the CPU (the only provider on Windows), as long on Core ML, and needed
+        0.5 to 1.5 GB more memory; the text read is the same."""
+        out = []
+        for im in imgs:
+            x, scale = self._prepare(im, self._target_w([im]))
+            out.append(self._decode(self.sess.run(None, {self.input_name: x[None]})[0][0], scale))
+        return out
 
 
 class PpOcrDetector:
@@ -143,4 +153,8 @@ class PpOcrDetector:
         nh, nw = max(32, round(h * s / 32) * 32), max(32, round(w * s / 32) * 32)
         x = cv2.resize(img, (nw, nh)).astype(np.float32) / 255.0
         x = (x - np.array([0.485, 0.456, 0.406], np.float32)) / np.array([0.229, 0.224, 0.225], np.float32)
-        return self.sess.run(None, {self.input_name: x.transpose(2, 0, 1)[None]})[0][0, 0]
+        # A whole page needs about 1 GB for a moment: give it back afterwards, or
+        # the worker would hold it for as long as the app is open.
+        opts = ort.RunOptions()
+        opts.add_run_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0")
+        return self.sess.run(None, {self.input_name: x.transpose(2, 0, 1)[None]}, opts)[0][0, 0]

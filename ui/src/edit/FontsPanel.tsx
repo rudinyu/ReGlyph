@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call } from "../rpc/client";
 import type { DocFontsResult, DocumentInfo } from "../rpc/protocol.gen";
-import { t } from "../i18n";
+import { errorText, t } from "../i18n";
 
 interface Props {
   info: DocumentInfo;
@@ -33,7 +33,7 @@ export function FontsPanel({ info, revision, onGoTo, onClose }: Props) {
       const res = await call("fonts.document", { doc_id: info.doc_id });
       if (mine === latest.current) setResult(res);
     } catch (e) {
-      if (mine === latest.current) setError(e instanceof Error ? e.message : String(e));
+      if (mine === latest.current) setError(errorText(e));
     } finally {
       if (mine === latest.current) setBusy(false);
     }

@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../dialogs";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
 import type { Changes, Cover, SendBehindPreview } from "../rpc/protocol.gen";
 import { previewUrl } from "../canvas/tiles";
-import { t } from "../i18n";
+import { coreText, errorText, t } from "../i18n";
 import { useInView, userRectToCss } from "./geometry";
 
 type Preview = { target: string; result: SendBehindPreview };
@@ -53,7 +53,7 @@ export function CoverRows({ info, page, covers, scale, preview, onPreview, onCom
       const r = await call("edit.send_behind_preview", { doc_id: info.doc_id, page, target: c.target, scale });
       onPreview({ target: c.target, result: r });
     } catch (e) {
-      onError(e instanceof Error ? e.message : String(e));
+      onError(errorText(e));
     }
   }
 
@@ -63,13 +63,13 @@ export function CoverRows({ info, page, covers, scale, preview, onPreview, onCom
       const r = await call("edit.send_behind", { doc_id: info.doc_id, page, target: c.target,
                                                   acknowledge_signature: acknowledge });
       if (r.status === "ok") { onPreview(null); onCommitted(r.changes); }
-      else onError(t("coverFailed", { detail: r.detail }));
+      else onError(t("coverFailed", { detail: coreText(r.detail) }));
     } catch (e) {
       if (e instanceof RpcError && e.code === ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED) {
         const yes = await ask(t("signedConfirm"), { title: t("signedConfirmTitle"), kind: "warning" });
         if (yes) { setBusy(false); return move(c, true); }
       } else {
-        onError(e instanceof Error ? e.message : String(e));
+        onError(errorText(e));
       }
     } finally {
       setBusy(false);
@@ -90,13 +90,13 @@ export function CoverRows({ info, page, covers, scale, preview, onPreview, onCom
               <button className="primary" disabled={busy} onClick={() => void move(c)}>{t("sendBehind")}</button>
             </div>
           ) : (
-            <div className="row small status unsupported">{t("coverCannot", { reason: c.reason })}</div>
+            <div className="row small status unsupported">{t("coverCannot", { reason: coreText(c.reason) })}</div>
           )}
           {c.movable && c.notes.map((n) => n in NOTE_KEYS && (
             <div key={n} className="row small muted">{t(NOTE_KEYS[n as keyof typeof NOTE_KEYS])}</div>
           ))}
           {preview?.target === c.target && preview.result.status !== "ok" && (
-            <div className="row small status unsupported">{t("coverFailed", { detail: preview.result.detail })}</div>
+            <div className="row small status unsupported">{t("coverFailed", { detail: coreText(preview.result.detail) })}</div>
           )}
         </div>
       ))}

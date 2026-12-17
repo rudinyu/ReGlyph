@@ -187,7 +187,9 @@
  "stampIgnored": "已跳过印章检查。应用前请看预览，重叠的彩色图案可能被一起改掉。",
  "docFonts": "文档字体",
  "textBoxes": "文本框",
- "textBoxesHint": "在页面上框出每一段可以修改的文字",
+ "textBoxesHint": "显示文本框：框出页面上可以修改的文字",
+ "textBoxesHide": "隐藏文本框",
+ "textBoxesOcr": "显示文本框：这一页是扫描件，会先识别文字",
  "fontsRescan": "重新扫描",
  "fontsImageNote": "这是图片或扫描件，没有字体数据。识别文字时只能列出本机“很像的字体”，不保证是原字体。",
  "fontsMissingCount": "有 {n} 个字体这台电脑没有。",
@@ -238,5 +240,10 @@
  "rasterPicMask": "这张图片的透明度或遮罩在修改后无法保留，因此不修改。",
  "rasterPicColours": "这张图片的色彩（专色、Lab 或每色 16 位）修改后无法写回，因此不修改。",
  "rasterPicOther": "这张图片无法修改：{reason}",
- "rasterFailed": "无法预览修改：{reason}"
+ "rasterFailed": "无法预览修改：{reason}",
+ "language": "界面语言（自动：跟随系统）",
+ "languageAuto": "自动",
+ "yes": "是",
+ "no": "否",
+ "ok": "好"
 }

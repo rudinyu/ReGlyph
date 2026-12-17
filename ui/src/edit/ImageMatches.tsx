@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
 import type { OcrFindMatch } from "../rpc/protocol.gen";
-import { t } from "../i18n";
+import { errorText, t } from "../i18n";
 
 export interface ImageQuery { query: string; case_sensitive: boolean; regex: boolean; uncertain: boolean; pages: number[] | null }
 
@@ -55,7 +55,7 @@ export function useImageSearch(info: DocumentInfo, page: number, revs: Record<nu
       }
     } catch (e) {
       if (mine.signal.aborted || (e instanceof RpcError && e.code === ErrorCode.CANCELLED)) return;
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorText(e));
     } finally {
       if (abort.current === mine) { abort.current = null; setReading(null); }
     }

@@ -306,6 +306,11 @@ export interface OcrAtResult {
   ms: number;
 }
 
+export interface OcrBoxesResult {
+  /** where the text stands; the lines read later may be joined or split otherwise */
+  quads: number[][][];
+}
+
 export interface OcrCharInput {
   char: string;
   quad: number[][];
@@ -956,6 +961,8 @@ export interface Methods {
   "ocr.at": { params: OcrAtParams; result: OcrAtResult };
   /** find text in images (recognised pages) */
   "ocr.find": { params: OcrFindParams; result: OcrFindResult };
+  /** where the text of an image page is, without reading it */
+  "ocr.boxes": { params: OcrPageParams; result: OcrBoxesResult };
   /** recognise a whole page (cached) */
   "ocr.page": { params: OcrPageParams; result: OcrPageResult };
 }

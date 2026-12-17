@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../dialogs";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
 import type { Changes, Cover, PreviewResult, Selection, TextStyle } from "../rpc/protocol.gen";
 
 import { previewUrl } from "../canvas/tiles";
-import { t } from "../i18n";
+import { coreText, errorText, t } from "../i18n";
 import { useInView, userRectToCss } from "./geometry";
 import { clampPercent, isVertical, MAX_PERCENT, MIN_PERCENT, objectOnScreen, runsTo, scaledPercent, textStyle, type Move } from "./textStyle";
 import { AlignControl, boxAlign, boxLength, GrowControl, type Align, type Grow } from "./GrowControl";
@@ -98,7 +98,7 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
         const yes = await ask(t("signedConfirm"), { title: t("signedConfirmTitle"), kind: "warning" });
         if (yes) { setBusy(false); return commit(true); }
       } else {
-        onError(e instanceof Error ? e.message : String(e));
+        onError(errorText(e));
       }
     } finally {
       setBusy(false);
@@ -234,11 +234,11 @@ function statusText(c: PreviewResult | null, column: boolean): string {
   if (!c) return "";
   switch (c.status) {
     case "ok": return "";
-    case "missing_glyph": return t("statusMissing", { chars: c.missing.join(" "), detail: c.detail });
+    case "missing_glyph": return t("statusMissing", { chars: c.missing.join(" "), detail: coreText(c.detail) });
     case "overflow": return t(c.overflow_axis === "y" ? (column ? "statusOverflowColumns" : "statusOverflowY")
                                                           : column ? "statusOverflowLength" : "statusOverflow",
                                 { pt: c.overflow_pt.toFixed(1) });
     case "conflict": return t("statusConflict");
-    default: return t("statusUnsupported", { detail: c.detail });
+    default: return t("statusUnsupported", { detail: coreText(c.detail) });
   }
 }

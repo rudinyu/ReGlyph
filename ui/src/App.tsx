@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ask, message, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
@@ -21,7 +21,8 @@ import { OcrPopover } from "./edit/OcrPopover";
 import { SearchPanel } from "./edit/SearchPanel";
 import { userRectToCss, viewToUser } from "./edit/geometry";
 import { runBench } from "./bench";
-import { locale, t } from "./i18n";
+import { ask, message } from "./dialogs";
+import { coreText, errorText, getLocale, LANGUAGES, setLanguage, t, useLanguage, type Language } from "./i18n";
 
 const EXTENSIONS = ["pdf", "png", "jpg", "jpeg", "tif", "tiff", "webp", "bmp"];
 const PROJECT_EXT = "reglyph";
@@ -41,9 +42,9 @@ async function verifySaved(docId: string, path: string): Promise<{ kind: "info" 
   const pages = (ns: number[]) => [...new Set(ns)].sort((x, y) => x - y).map((n) => n + 1).join(", ");
   try {
     const v = await call("session.verify", { doc_id: docId, path });
-    if (v.unchecked) return { kind: "info", text: t("verifyUnchecked", { why: v.unchecked }) };
+    if (v.unchecked) return { kind: "info", text: t("verifyUnchecked", { why: coreText(v.unchecked) }) };
     if (v.cancelled) return { kind: "info", text: t("verifyCancelled") };
-    if (v.mismatch) return { kind: "error", text: t("verifyMismatch", { why: v.mismatch }) };
+    if (v.mismatch) return { kind: "error", text: t("verifyMismatch", { why: coreText(v.mismatch) }) };
     if (v.ok) return { kind: "info", text: t(v.edits ? "verifyOk" : "verifyUnchanged") };
     const parts: string[] = [];
     if (v.outside.length) parts.push(t("verifyOutside", { pages: pages(v.outside.map((o) => o.page)) }));
@@ -61,12 +62,12 @@ function describe(e: unknown, name: string): string {
     if (e.code === ErrorCode.UNSUPPORTED) return t("errUnsupported", { name });
     if (e.code === ErrorCode.NEEDS_PASSWORD) return t("errPassword", { name });
     if (e.code === ErrorCode.SOURCE_CHANGED) return t("errSourceChanged", { name });
-    return t("error", { msg: e.message });
   }
-  return t("error", { msg: String(e) });
+  return t("error", { msg: errorText(e) });
 }
 
 export function App() {
+  const language = useLanguage();  // draws the whole interface again when it changes
   const [info, setInfo] = useState<DocumentInfo | null>(null);
   const [path, setPath] = useState<string | null>(null);
   const [opening, setOpening] = useState<Opening>(null);
@@ -88,11 +89,14 @@ export function App() {
   const [showBoxes, setShowBoxes] = useState(true);
   const [dirty, setDirty] = useState(false);
   const [ocr, setOcr] = useState<{ page: number; line: OcrLine; script: string } | null>(null);
-  const [ocrPages, setOcrPages] = useState<Record<number, OcrLine[]>>({});
+  // where the text of scanned pages stands: the lines, or boxes with no text until they are read
+  const [ocrPages, setOcrPages] = useState<Record<number, Pick<OcrLine, "quad" | "text">[]>>({});
   // "doc_id:page" -> the page is a scan; each page judged by itself (a PDF can mix both)
   const [scanPages, setScanPages] = useState<Record<string, boolean>>({});
   const askedScan = useRef(new Set<string>());
   const [recognizing, setRecognizing] = useState<{ page: number; abort: AbortController } | null>(null);
+  const readAbort = useRef<AbortController | null>(null);
+  const autoRead = useRef(new Set<number>());  // scanned pages read without being asked: once each
   const [searching, setSearching] = useState(false);
   const [showFonts, setShowFonts] = useState(false);
   const [hits, setHits] = useState<FindMatch[]>([]);
@@ -120,6 +124,7 @@ export function App() {
       if (!quiet) {
         setBanner(null); setPage(0); setPageInput("1"); setMode({ kind: "fit-width" });
         setSelection(null); setCovers(null); setHistory(EMPTY_HISTORY); setRevs({}); setDirty(false);
+        readAbort.current?.abort(); autoRead.current.clear();
         setOcr(null); setOcrPages({});
         // Unsaved edits from a session that ended without saving (AppleScript quit, logout, crash)
         if (d.recovery_edits > 0) {
@@ -194,16 +199,19 @@ export function App() {
       await discardRecovery();
     }
     if (current.current.info?.doc_id !== d.doc_id) return;  // another file was opened meanwhile
-    recognizing?.abort.abort();
+    readAbort.current?.abort(); autoRead.current.clear();
     setInfo(null); setPath(null); setBanner(null); setDirty(false);
     setSelection(null); setCovers(null); setHistory(EMPTY_HISTORY); setRevs({});
     setOcr(null); setOcrPages({}); setSearching(false); setHits([]);
     setPage(0); setPageInput("1"); setMode({ kind: "fit-width" });
     void core.close(d.doc_id).catch(() => undefined);
-  }, [discardRecovery, recognizing]);
+  }, [discardRecovery]);
 
+  const clickAbort = useRef<AbortController | null>(null);
   const ocrAt = useCallback(async (d: DocumentInfo, pg: number, x: number, y: number) => {
-    const r = await call("ocr.at", { doc_id: d.doc_id, page: pg, x, y });
+    const abort = clickAbort.current = new AbortController();
+    const r = await call("ocr.at", { doc_id: d.doc_id, page: pg, x, y }, { signal: abort.signal });
+    if (abort.signal.aborted) return;  // clicked elsewhere meanwhile
     if (r.native_at) {  // a click beside the page's own text
       const s = await call("edit.select", { doc_id: d.doc_id, page: pg, x: r.native_at[0], y: r.native_at[1], mode: "word" });
       if (s.selection?.editable) { setOcr(null); setCovers(null); setSelection(s.selection); setWholeText(false); return; }
@@ -220,6 +228,7 @@ export function App() {
   const onPick = useCallback(async (pg: number, xPt: number, yPt: number, mode: PickMode) => {
     const d = current.current.info;
     if (!d) return;
+    clickAbort.current?.abort();  // only the last click counts; the one before would hold up the OCR
     const [x, y] = viewToUser(d, pg, xPt, yPt);
     try {
       if (d.kind !== "pdf") { await ocrAt(d, pg, x, y); return; }
@@ -228,31 +237,52 @@ export function App() {
       const hidden = r.covers.length ? { page: pg, list: r.covers } : null;
       if (sel?.editable) { setOcr(null); setCovers(hidden); setSelection(sel); setWholeText(mode === "line"); return; }
       if (hidden) { setOcr(null); setSelection(null); setCovers(hidden); return; }  // text that is hidden, not editable
-      if (sel) { setBanner({ kind: "info", text: t("notEditable", { reason: sel.reason }) }); return; }
+      if (sel) { setBanner({ kind: "info", text: t("notEditable", { reason: coreText(sel.reason) }) }); return; }
       setSelection(null); setCovers(null);
       await ocrAt(d, pg, x, y);  // no native text here: maybe a scanned image (the core decides)
     } catch (e) {
+      if (e instanceof RpcError && e.code === ErrorCode.CANCELLED) return;
       setBanner({ kind: "error", text: describe(e, d.name) });
     }
   }, [ocrAt]);
 
-  const recognizePage = useCallback(async () => {
+  const recognizePage = useCallback(async (auto = false) => {
     const d = current.current.info;
     if (!d) return;
     const pg = page;
-    const abort = new AbortController();
-    setOcr(null);
+    const abort = readAbort.current = new AbortController();
+    autoRead.current.add(pg);
+    if (!auto) setOcr(null);
     setRecognizing({ page: pg, abort });
     try {
+      // finding the text is quick, reading it is not (a minute a page on a slow computer): show the boxes first
+      const found = await call("ocr.boxes", { doc_id: d.doc_id, page: pg }, { signal: abort.signal });
+      if (abort.signal.aborted || current.current.info?.doc_id !== d.doc_id) return;
+      setOcrPages((m) => ({ ...m, [pg]: found.quads.map((quad) => ({ quad, text: "" })) }));
+      if (!auto) setShowBoxes(true);
       const r = await call("ocr.page", { doc_id: d.doc_id, page: pg }, { signal: abort.signal });
+      if (abort.signal.aborted || current.current.info?.doc_id !== d.doc_id) return;
       setOcrPages((m) => ({ ...m, [pg]: r.lines }));
+      if (auto) return;
       setBanner({ kind: "info", text: t("ocrPageDone", { n: pg + 1, lines: r.lines.length }) });
     } catch (e) {
-      if (!(e instanceof RpcError && e.code === ErrorCode.CANCELLED)) setBanner({ kind: "error", text: describe(e, d.name) });
+      if (!abort.signal.aborted && !(e instanceof RpcError && e.code === ErrorCode.CANCELLED)) {
+        setBanner({ kind: "error", text: describe(e, d.name) });
+      }
     } finally {
-      setRecognizing(null);
+      setRecognizing((now) => (now?.abort === abort ? null : now));
     }
   }, [page]);
+
+  // The text boxes of a scanned page come from reading it: done once it has stayed on
+  // screen for a moment, while the boxes are on. Cancelled or failed, it is not tried again.
+  const isScan = !!info && (info.kind === "image" || !!scanPages[`${info.doc_id}:${page}`]);
+  const unread = isScan && !ocrPages[page];
+  useEffect(() => {
+    if (!unread || !showBoxes || recognizing || autoRead.current.has(page)) return;
+    const timer = setTimeout(() => void recognizePage(true), 300);
+    return () => clearTimeout(timer);
+  }, [unread, showBoxes, recognizing, page, recognizePage]);
 
   const historyCall = useCallback(async (fn: () => Promise<Changes>) => {
     try { applyChanges(await fn()); setSelection(null); setCovers(null); }
@@ -318,9 +348,10 @@ export function App() {
     });
   }, [openPath]);
 
+  useEffect(() => { void setMenuLocale(getLocale()).catch(() => undefined); }, [language]);
+
   // Files the OS asked us to open (Finder double-click, "Open With", a second launch on Windows).
   useEffect(() => {
-    void setMenuLocale(locale).catch(() => undefined);
     void takeOpenRequests().then((ps) => { const p = ps[ps.length - 1]; if (p) void openAny(p); });
     const sub = listen<string>("app://open-file", (ev) => void openAny(ev.payload));
     return () => { void sub.then((u) => u()); };
@@ -349,7 +380,7 @@ export function App() {
       await setUnsaved(false);
       await updates.install();  // restarts the app when done
     } catch (e) {
-      if (manual) setBanner({ kind: "error", text: t("updateFailed", { msg: String(e) }) });
+      if (manual) setBanner({ kind: "error", text: t("updateFailed", { msg: errorText(e) }) });
     }
   }, [discardRecovery]);
   useEffect(() => {
@@ -372,7 +403,7 @@ export function App() {
         const p = current.current.path;
         if (p) void openPath(p, true).then(() => setEpoch((n) => n + 1));
       }),
-      onCoreFailed((reason) => setBanner({ kind: "error", text: t("coreFailed", { reason }) })),
+      onCoreFailed((reason) => setBanner({ kind: "error", text: t("coreFailed", { reason: coreText(reason) }) })),
     ];
     return () => { subs.forEach((s) => void s.then((u) => u())); };
   }, [openPath]);
@@ -474,6 +505,8 @@ export function App() {
     })();
   }, [info, benchOut]);
 
+  const boxesNeedOcr = unread && !recognizing;  // pressing the button reads the page
+
   return (
     <div className="app">
       <div className="toolbar" role="toolbar">
@@ -502,12 +535,14 @@ export function App() {
                 <button className="link" onClick={() => opening.abort.abort()}>{t("cancel")}</button></>
             : info ? `${dirty ? "● " : ""}${info.name} · ${info.page_count === 1 ? t("onePage") : t("pages", { n: info.page_count })}` : ""}
         </span>
-        {info && (info.kind === "image" || scanPages[`${info.doc_id}:${page}`]) && (recognizing
+        {isScan && (recognizing
           ? <span className="status">{t("recognizing", { n: recognizing.page + 1 })}
               <button className="link" onClick={() => recognizing.abort.abort()}>{t("cancel")}</button></span>
           : <button onClick={() => void recognizePage()}>{t("recognizePage")}</button>)}
-        {info?.kind === "pdf" && (
-          <button onClick={() => setShowBoxes((v) => !v)} aria-pressed={showBoxes} title={t("textBoxesHint")}>
+        {info && (
+          <button onClick={() => { if (boxesNeedOcr) void recognizePage(); else setShowBoxes((v) => !v); }}
+            aria-pressed={showBoxes && !boxesNeedOcr}
+            title={t(boxesNeedOcr ? "textBoxesOcr" : showBoxes ? "textBoxesHide" : "textBoxesHint")}>
             {t("textBoxes")}</button>
         )}
         {info && (
@@ -520,6 +555,11 @@ export function App() {
         {info && (
           <button onClick={() => setShowHistory((v) => !v)} aria-pressed={showHistory}>{t("showHistory")}</button>
         )}
+        <select className="language" value={language} aria-label={t("language")} title={t("language")}
+          onChange={(e) => setLanguage(e.target.value as Language)}>
+          <option value="auto">{t("languageAuto")}</option>
+          {LANGUAGES.map((l) => <option key={l.value} value={l.value} lang={l.value}>{l.name}</option>)}
+        </select>
       </div>
       {banner && (
         <div className={`banner ${banner.kind}`} role={banner.kind === "error" ? "alert" : "status"}>
@@ -561,7 +601,7 @@ export function App() {
                 ))}</>
               ) : (ocr && ocr.page === pg) || ocrPages[pg] ? (
                 <>
-                  {(ocrPages[pg] ?? []).map((ln, i) => {
+                  {(showBoxes ? ocrPages[pg] ?? [] : []).map((ln, i) => {
                     const xs = ln.quad.map((p) => p[0]), ys = ln.quad.map((p) => p[1]);
                     return <div key={i} className="ocr-page-line" title={ln.text}
                       style={userRectToCss(info, pg, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], zoom)} />;
@@ -570,8 +610,10 @@ export function App() {
                     <OcrPopover key={`${pg}_${ocr.line.reading_order}_${ocr.line.text}`} info={info} page={pg}
                       line={ocr.line} script={ocr.script} zoom={zoom} onClose={() => setOcr(null)}
                       onCommitted={(c, note) => {
-                        applyChanges(c); setOcr(null); setOcrPages((m) => ({ ...m, [pg]: undefined as never }));
-                        if (note) setBanner({ kind: "info", text: t("textLayerStale", { reason: note }) });
+                        applyChanges(c); setOcr(null);
+                        // the boxes stay (reading the page again takes long without a GPU), not what they said
+                        setOcrPages((m) => (m[pg] ? { ...m, [pg]: m[pg].map((ln) => ({ ...ln, text: "" })) } : m));
+                        if (note) setBanner({ kind: "info", text: t("textLayerStale", { reason: coreText(note) }) });
                       }}
                       onError={(m) => setBanner({ kind: "error", text: t("error", { msg: m }) })} />
                   )}

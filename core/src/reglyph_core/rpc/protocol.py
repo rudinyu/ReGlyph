@@ -570,6 +570,10 @@ class OcrPageParams(Model):
     page: int = Field(ge=0)
 
 
+class OcrBoxesResult(Model):
+    quads: list[UserQuad] = Field(description="where the text stands; the lines read later may be joined or split otherwise")
+
+
 class OcrPageResult(Model):
     lines: list[OcrLine]
     script: ScriptName
@@ -820,6 +824,7 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("raster.commit", RasterCommitParams, RasterCommitResult, "thread", "replace the text of an image line"),
     Method("ocr.at", OcrAtParams, OcrAtResult, "thread", "recognise the text line under a point"),
     Method("ocr.find", OcrFindParams, OcrFindResult, "thread", "find text in images (recognised pages)"),
+    Method("ocr.boxes", OcrPageParams, OcrBoxesResult, "thread", "where the text of an image page is, without reading it"),
     Method("ocr.page", OcrPageParams, OcrPageResult, "thread", "recognise a whole page (cached)"),
 ]}
 

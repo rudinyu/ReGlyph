@@ -2,6 +2,14 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- The interface language can be chosen in the toolbar (Auto, 繁體中文, 简体中文, English) and takes effect at once, menus included; it is remembered. Auto follows the system, as before.
+- In Chinese, the reasons why something cannot be edited, saved or checked were shown in English; they are now in Traditional or Simplified Chinese, and so are the Yes / No buttons of ReGlyph's questions. Simplified Chinese is drawn with a Simplified font. The system's open and save dialogs on macOS follow the system language.
+- Toolbar buttons that are on are filled in blue, so it shows whether Text boxes is on. The text of a scanned page is now boxed as soon as the page is shown, as on other pages, and then read in the background (it can be cancelled, and is not done while Text boxes is off); the button did nothing there before. The boxes stay after an edit. A click on text while the page is being read is answered in between and no longer waits for the whole page. Button labels stay on one line.
+- Reading text in scans and images no longer takes minutes on Intel CPUs: a quarter of the recognition model's numbers are so small that these CPUs compute with them many times slower. They now count as zero, which does not change the text read.
+- Scanned pages are much faster on computers without Core ML, such as every Windows PC, and no longer end in "core timeout". Reading a whole page takes about a third of the time (measured on a Mac with the CPU only: 27 s to 10 s for a full A4 form) and the OCR process keeps 0.7 GB instead of 2.1 GB afterwards. A click on blank paper no longer reads the whole page (40 s to 1.3 s), a page being read is not queued again for every letter typed, and a click gives way to the next one.
+
 ## 0.1.32
 
 - Small print in images (lines under about 32 pixels high: screenshots, scans at 150 dpi) is changed more cleanly. New digits came out blurred, sometimes over remains of the old ones, or in another typeface, because strokes one or two pixels wide cannot be told apart, measured or erased well. Such a line is now edited enlarged three times and read back at its own pixels; what the edit does not touch keeps its exact pixels, and larger print is drawn as before. The same goes for Chinese text, whose new characters now have the softness of the print around them. At about 12 pixels, blurred print can still show small faults. Edits in existing projects are drawn as they were.

@@ -7,25 +7,29 @@
   color-scheme: light dark;
   font-family: system-ui, -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif;
 }
+/* Han characters have other shapes in Simplified Chinese: not from a Traditional font. */
+:root:lang(zh-CN) { font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #26272b; --chrome: #1d1e21; --border: #3a3c42; --text: #e8e9ec; --page-shadow: 0 1px 4px rgba(0,0,0,.6); }
 }
 * { box-sizing: border-box; }
 html, body, #root { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
 .app { display: flex; flex-direction: column; height: 100%; }
-.toolbar { display: flex; gap: 8px; align-items: center; padding: 6px 10px; background: var(--chrome); border-bottom: 1px solid var(--border); font-size: 13px; }
-.toolbar button { padding: 3px 9px; }
-.toolbar button[aria-pressed="true"] { font-weight: 600; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 10px; background: var(--chrome); border-bottom: 1px solid var(--border); font-size: 13px; }
+.toolbar button { padding: 3px 9px; white-space: nowrap; }
+/* on or off must show at a glance */
+.toolbar button[aria-pressed="true"] { background: #2f62e0; border-color: #2f62e0; color: #fff; }
 .sep { width: 1px; align-self: stretch; background: var(--border); margin: 0 2px; }
 .zoom { min-width: 3.5em; text-align: center; font-variant-numeric: tabular-nums; }
 .pager { display: inline-flex; gap: 4px; align-items: center; margin-left: 8px; }
 .pager input { width: 4em; text-align: right; padding: 2px 4px; font-variant-numeric: tabular-nums; }
-.status { margin-left: auto; opacity: .75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.status { margin-left: auto; max-width: 18em; opacity: .75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 button.link { background: none; border: none; color: inherit; text-decoration: underline; cursor: pointer; padding: 0 0 0 8px; }
 .banner { display: flex; align-items: center; gap: 8px; padding: 5px 10px; font-size: 12px; border-bottom: 1px solid var(--border); }
 .banner.info { background: #dcebff; color: #0b2f5c; }
 .banner.error { background: #ffd9d6; color: #6b0f08; }
 .banner.warn { background: #fff3c4; color: #5a4500; }
+.toolbar .language { flex: none; width: 7.5em; }
 .empty { flex: 1; display: grid; place-items: center; opacity: .6; font-size: 14px; padding: 24px; text-align: center; }
 .drop-overlay { position: fixed; inset: 8px; border: 3px dashed #4a7dff; border-radius: 10px; display: grid; place-items: center;
   font-size: 18px; background: rgba(74, 125, 255, .08); pointer-events: none; }

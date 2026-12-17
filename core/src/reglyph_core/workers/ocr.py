@@ -27,6 +27,8 @@ class OcrJob:
     rect_mu: tuple[float, float, float, float] | None  # MuPDF page space; None = whole page
     scale: float | None  # px per pt; None = native resolution for images, 300 dpi otherwise
     point_mu: tuple[float, float] | None = None  # recognise only the line under this point (a click)
+    quads: tuple | None = None  # lines found already (``find_lines``): recognise these, look for no others
+    row: bool = False  # with point_mu: every line on the point's row, not only the one under it
 
 
 def init_worker() -> None:
@@ -84,6 +86,19 @@ def _line_at(quads, pt, slack_px: float = 6.0):
     return [best[1]] if best else []
 
 
+def _row_at(quads, y: float):
+    """The detected lines whose height, and half as much above and below, takes in
+    ``y``: all that ``rpc.server._piece_at`` can choose from on a whole page, and
+    the neighbours that single characters of the row are joined with."""
+    out = []
+    for q in quads:
+        top, bottom = float(q[:, 1].min()), float(q[:, 1].max())
+        slack = 0.5 * (bottom - top)
+        if top - slack <= y <= bottom + slack:
+            out.append(q)
+    return out
+
+
 @lru_cache(maxsize=8)
 def _native_width(state: tuple) -> int:
     import pymupdf
@@ -112,6 +127,72 @@ def _image(page, scale: float, clip):
     pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip, alpha=False)
     img = np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w, pix.n)
     return cv2.cvtColor(img, cv2.COLOR_RGB2BGR if pix.n == 3 else cv2.COLOR_GRAY2BGR)
+
+
+_page_image: tuple | None = None  # (key, image, its lines once found) of the whole page read last, as the OCR sees it
+
+
+def _prepared(job: OcrJob, page, scale: float, clip):
+    """The pixels to read. A whole page is kept for the next part of it."""
+    global _page_image
+    if job.rect_mu is not None:
+        return _pipe().prepare(_image(page, scale, clip))
+    key = (file_state(job.path), job.page, scale)
+    if _page_image is None or _page_image[0] != key:
+        _page_image = (key, _pipe().prepare(_image(page, scale, clip)), None)
+    return _page_image[1]
+
+
+def _detected(img) -> list:
+    """The text lines of ``img``; those of the page kept by ``_prepared`` are found once."""
+    global _page_image
+    if _page_image is None or _page_image[1] is not img:
+        return _pipe().detect(img)
+    if _page_image[2] is None:
+        _page_image = (*_page_image[:2], _pipe().detect(img))
+    return list(_page_image[2])
+
+
+PART_LINES = 6  # about a second's work on a slow computer
+
+
+def find_lines(job: OcrJob) -> list[tuple]:
+    """Where the text lines of a page are, in parts to be read one after the other
+    (``OcrJob.quads``), so that a click does not wait for the whole page. Lines
+    side by side stay in one part: they can belong together (合　　計)."""
+    doc = _doc(job.path)
+    page = doc[job.page]
+    img = _prepared(job, page, _scale(doc, page, job), page.rect)
+    parts, part, bottom = [], [], 0.0
+    for q in _detected(img):
+        if len(part) >= PART_LINES and float(q[:, 1].min()) > bottom:
+            parts.append(tuple(part))
+            part, bottom = [], 0.0
+        part.append(q)
+        bottom = max(bottom, float(q[:, 1].max()))
+    return [*parts, tuple(part)] if part else parts
+
+
+def _to_user(page, scale: float, clip):
+    """Turns a quad in image pixels into PDF user space."""
+    import pymupdf
+
+    inv = ~pymupdf.Matrix(page.transformation_matrix)
+
+    def point(p):
+        q = pymupdf.Point(clip.x0 + p[0] / scale, clip.y0 + p[1] / scale) * inv
+        return [round(q.x, 2), round(q.y, 2)]
+
+    return lambda quad: [point(p) for p in quad]
+
+
+def boxes(job: OcrJob) -> list[list]:
+    """Where the text of a page stands, not read yet (seconds instead of a minute without a GPU)."""
+    doc = _doc(job.path)
+    page = doc[job.page]
+    scale = _scale(doc, page, job)
+    img = _prepared(job, page, scale, page.rect)
+    return [_to_user(page, scale, page.rect)(q) for q in _pipe().line_boxes(img, _detected(img))]
 
 
 def seal_check(job: OcrJob, quad_user: list | None) -> bool:
@@ -153,25 +234,16 @@ def run(job: OcrJob) -> dict:
     page = doc[job.page]
     clip = pymupdf.Rect(job.rect_mu) & page.rect if job.rect_mu else page.rect
     scale = _scale(doc, page, job)
-    img = _image(page, scale, clip)
+    img = _prepared(job, page, scale, clip)
     t1 = time.perf_counter()
     pipe = _pipe()
-    img = pipe.prepare(img)
-    quads = pipe.detect(img)
+    quads = _detected(img) if job.quads is None else list(job.quads)
     if job.point_mu is not None:
         px = ((job.point_mu[0] - clip.x0) * scale, (job.point_mu[1] - clip.y0) * scale)
-        quads = _line_at(quads, px)
+        quads = _row_at(quads, px[1]) if job.row else _line_at(quads, px)
     lines = pipe.recognize_quads(img, quads)
     t2 = time.perf_counter()
-    inv = ~pymupdf.Matrix(page.transformation_matrix)
-
-    def to_user(p):
-        q = pymupdf.Point(clip.x0 + p[0] / scale, clip.y0 + p[1] / scale) * inv
-        return [round(q.x, 2), round(q.y, 2)]
-
-    def quad(q):
-        return [to_user(p) for p in q]
-
+    quad = _to_user(page, scale, clip)
     out = []
     for ln in lines:
         out.append({"text": ln.text, "quad": quad(ln.quad), "confidence": ln.confidence,

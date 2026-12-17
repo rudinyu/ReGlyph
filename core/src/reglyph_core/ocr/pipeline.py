@@ -57,7 +57,7 @@ import numpy as np
 from . import seals
 from .ppocr_onnx import CTC_STRIDE, PUNCT_CLASSES, PpOcrDetector, PpOcrRecognizer, RecChar, RecResult
 
-PIPELINE_VERSION = 10  # bump when the same image can give different text (OCR caches are keyed by it)
+PIPELINE_VERSION = 11  # bump when the same image can give different text (OCR caches are keyed by it)
 COLUMN_GAP = 0.7  # blank run / ink height at which one detected line is two cells
 # ... unless a full-width mark beside it explains the blank: up to this (marks
 # at the left of their cell left 0.70-0.95 in the phase 10 dataset; a cell gap
@@ -653,6 +653,19 @@ class OcrPipeline:
         boxes = boxes_from_prob(prob, self.params, w / prob.shape[1], h / prob.shape[0])
         return reading_order(trim_overlaps(drop_overlapping(boxes)))
 
+    @staticmethod
+    def line_boxes(img: np.ndarray, quads: list[np.ndarray]) -> list[Quad]:
+        """Where the text of the detected lines stands, without reading it: split at
+        column gaps and fitted to the ink as ``recognize_quads`` does. A piece may
+        differ from a line read later (the text decides whether two belong together)."""
+        out = []
+        for q in quads:
+            c = crop_quad(img, q)
+            for u0, u1 in column_gaps(c)[0] if c.shape[0] < 1.5 * c.shape[1] else [(0.0, 1.0)]:
+                piece = np.array(sub_quad(q, u0, u1, 0.0, 1.0), np.float32)
+                out.append(sub_quad(piece, *ink_extent(crop_quad(img, piece))))
+        return out
+
     def recognize_quads(self, img: np.ndarray, quads: list[np.ndarray], batch: int = 8) -> list[OcrLine]:
         # neighbouring table cells detected as one line: split at column gaps
         pieces: list[tuple[int, float, float, float]] = []  # (detected line, u0, u1, gap before it)
@@ -701,10 +714,8 @@ class OcrPipeline:
             if i not in horiz:
                 q = quads[i]
                 lines[i] = OcrLine("", _quad(q), 0.0, (), orientation=90, reading_order=i)
-        # similar aspect ratios together keep padding (and time) low
-        order = sorted(horiz, key=lambda i: crops[i].shape[1] / crops[i].shape[0])
-        for k in range(0, len(order), batch):
-            ids = order[k:k + batch]
+        for k in range(0, len(horiz), batch):
+            ids = horiz[k:k + batch]
             results = self.rec.recognize_batch([crops[i] for i in ids])
             widths = {i: crops[i].shape[1] for i in ids}
             others: dict[int, list[RecResult]] = {n: [] for n in range(len(ids))}
