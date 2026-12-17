@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.31
 
 - Changing 2,269.43 to 30,000.00 in an image could write 30,000,00: the comma was read as a point (2.269.43), and then copied wherever a point was needed. Separators that do not fit their amount are now put right and marked as a correction, when the reading was unsure; the point that is copied is the one read with the most certainty; and a comma or point that may be the other is not copied at all. Pages recognised before are read again.
 - Which way a longer number grows is chosen by the room there is, and can be set: "Grows left", "Automatic" or "Grows right" in the editor, which also says what Automatic does. Automatic keeps the right end of figures in a column; any other number grows to the right unless text, a table rule, the side of a cell or a picture is there, and then to the left. Text before the number is no longer moved while there is room on its right. 0.1.29 and 0.1.30 always moved "@999.10" to the left. A side that was chosen is kept: without room there the edit says so. The same goes for text in images and text drawn as shapes.
