@@ -1,12 +1,13 @@
 """Start a built sidecar and use it the way the app does, then shut it down.
 
-    python3 packaging/smoke_sidecar.py packaging/dist/reglyph-core
+    python3 packaging/smoke_sidecar.py packaging/dist/reglyph-core [ReGlyph-formula-X.Y.Z.rgplugin]
 
 Every file lives under a folder whose name holds Chinese characters and a space
 (Windows once stopped the core on such names). The steps:
 
 1. open a generated PDF, render a tile;
-2. change a number in the native text, Save As, reopen the copy and find it;
+2. change a number in the native text, add a text, Save As, reopen the copy and
+   find both; with a plugin file: install it and add formulas first;
 3. open the rendered page as an image, OCR it, change the number in the image,
    save a PNG and read it back with OCR;
    close the core's input: it must exit, and every worker process with it;
@@ -170,6 +171,7 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
     exe = Path(sys.argv[1]) / ("reglyph-core.exe" if os.name == "nt" else "reglyph-core")
+    plugin = Path(sys.argv[2]) if len(sys.argv) > 2 else None
     tmp = Path(tempfile.mkdtemp())
     core = None
     try:
@@ -206,6 +208,26 @@ def main() -> None:
         done = core.call("edit.commit", doc_id=doc, selection=found[0]["selection"], text="2027")
         if done["status"] != "ok":
             core.fail(f"edit.commit: {done['status']} {done['detail']}")
+
+        # text added where there was none; formulas, with the plugin that comes in a file of its own
+        if any(p["installed"] for p in core.call("plugins.list")["plugins"]):
+            core.fail("a plugin is installed that nobody installed")
+        kinds = [("", "新增文字 2030")]
+        if plugin:
+            here = work / "公式 外掛.rgplugin"
+            shutil.copyfile(plugin, here)
+            got = core.call("plugins.install", path=str(here))["plugins"]
+            if not all(p["available"] and not p["reason"] for p in got):
+                core.fail(f"plugins.install: {got}")
+            kinds += [("simple", "速度 = (a+b)/sqrt(2)"), ("math", r"\int_0^1 x^2\,dx"), ("chem", "2H2 + O2 -> 2H2O")]
+        for k, (kind, text) in enumerate(kinds):
+            box = {"x": 72, "y": 240 - 50 * k, "size": 14, "formula": kind}
+            pv = core.call("insert.preview", doc_id=doc, page=0, box=box, text=text)
+            if pv["status"] != "ok" or not Path(pv["formula_file"] if kind else pv["file"]).is_file():
+                core.fail(f"insert.preview {text}: {pv['status']} {pv['detail']}")
+            put = core.call("insert.commit", doc_id=doc, page=0, box=box, text=text)
+            if put["status"] != "ok":
+                core.fail(f"insert.commit {text}: {put['status']} {put['detail']}")
         edited = work / "報價單-修改.pdf"
         saved = core.call("session.save_as", doc_id=doc, path=str(edited))
         # resolved: temp folders have other spellings (/private/var on macOS, 8.3 names on Windows)
@@ -214,6 +236,8 @@ def main() -> None:
         again = core.call("session.open", path=str(edited))["doc_id"]
         if len(core.call("edit.find", doc_id=again, query="2027")["matches"]) != 1:
             core.fail("the saved copy does not hold the edit")
+        if len(core.call("edit.find", doc_id=again, query="2030")["matches"]) != 1:
+            core.fail("the saved copy does not hold the added text")
         core.call("view.set_visible", doc_id=again, first=0, last=0)
         page_png = core.call("page.render_tile", doc_id=again, page=0, scale=2.0, tx=0, ty=0)["file"]
 
@@ -271,7 +295,7 @@ def main() -> None:
 
         print(f"smoke ok: core {ready['params']['version']}, startup {startup * 1000:.0f} ms, "
               f"tile {tile['w']}x{tile['h']}, OCR {status['models']} on {status['providers'][0]}, "
-              f"{fonts['faces']} font faces; PDF edit, regex search, image edit, OCR, Save As and CLI (with send-behind) under {work.name}")
+              f"{fonts['faces']} font faces; PDF edit, added text{', plugin and formulas' if plugin else ''}, regex search, image edit, OCR, Save As and CLI (with send-behind) under {work.name}")
     finally:
         if core is not None and core.p.poll() is None:
             core.p.kill()

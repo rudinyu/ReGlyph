@@ -1,0 +1,425 @@
+{
+ "notations": [
+  {
+   "id": "simple",
+   "keys": [
+    [
+     {
+      "label": "a/b",
+      "types": "(|)/()"
+     },
+     {
+      "label": "√",
+      "types": "sqrt(|)"
+     },
+     {
+      "label": "xⁿ",
+      "types": "^(|)"
+     },
+     {
+      "label": "xₙ",
+      "types": "_(|)"
+     },
+     {
+      "label": "∑",
+      "types": "sum_(|)^()"
+     },
+     {
+      "label": "∫",
+      "types": "int_(|)^()"
+     },
+     {
+      "label": "lim",
+      "types": "lim_(|->0)"
+     },
+     {
+      "label": "x⃗",
+      "types": "vec "
+     },
+     {
+      "label": "[ ]",
+      "types": "[[|],[]]"
+     },
+     {
+      "label": "∂",
+      "types": "partial "
+     },
+     {
+      "label": "∇",
+      "types": "nabla "
+     }
+    ],
+    [
+     {
+      "label": "±",
+      "types": "±"
+     },
+     {
+      "label": "×",
+      "types": "×"
+     },
+     {
+      "label": "·",
+      "types": "·"
+     },
+     {
+      "label": "≤",
+      "types": "≤"
+     },
+     {
+      "label": "≥",
+      "types": "≥"
+     },
+     {
+      "label": "≠",
+      "types": "≠"
+     },
+     {
+      "label": "≈",
+      "types": "≈"
+     },
+     {
+      "label": "→",
+      "types": "→"
+     },
+     {
+      "label": "∞",
+      "types": "∞"
+     },
+     {
+      "label": "°",
+      "types": "°"
+     },
+     {
+      "label": "π",
+      "types": "pi "
+     },
+     {
+      "label": "θ",
+      "types": "theta "
+     },
+     {
+      "label": "λ",
+      "types": "lambda "
+     },
+     {
+      "label": "μ",
+      "types": "mu "
+     },
+     {
+      "label": "α",
+      "types": "alpha "
+     },
+     {
+      "label": "β",
+      "types": "beta "
+     },
+     {
+      "label": "ω",
+      "types": "omega "
+     },
+     {
+      "label": "Δ",
+      "types": "Delta "
+     },
+     {
+      "label": "Ω",
+      "types": "Omega "
+     }
+    ]
+   ]
+  },
+  {
+   "id": "math",
+   "keys": [
+    [
+     {
+      "label": "a/b",
+      "types": "\\frac{|}{}"
+     },
+     {
+      "label": "√",
+      "types": "\\sqrt{|}"
+     },
+     {
+      "label": "xⁿ",
+      "types": "^{|}"
+     },
+     {
+      "label": "xₙ",
+      "types": "_{|}"
+     },
+     {
+      "label": "∑",
+      "types": "\\sum_{|}^{}"
+     },
+     {
+      "label": "∫",
+      "types": "\\int_{|}^{}"
+     },
+     {
+      "label": "∮",
+      "types": "\\oint "
+     },
+     {
+      "label": "lim",
+      "types": "\\lim_{|\\to }"
+     },
+     {
+      "label": "( )",
+      "types": "\\left(|\\right)"
+     },
+     {
+      "label": "[ ]",
+      "types": "\\begin{pmatrix}| & \\\\ & \\end{pmatrix}"
+     }
+    ],
+    [
+     {
+      "label": "x⃗",
+      "types": "\\vec{|}"
+     },
+     {
+      "label": "x̂",
+      "types": "\\hat{|}"
+     },
+     {
+      "label": "ẋ",
+      "types": "\\dot{|}"
+     },
+     {
+      "label": "∂",
+      "types": "\\partial "
+     },
+     {
+      "label": "∇",
+      "types": "\\nabla "
+     },
+     {
+      "label": "ℏ",
+      "types": "\\hbar "
+     },
+     {
+      "label": "∞",
+      "types": "\\infty "
+     },
+     {
+      "label": "±",
+      "types": "\\pm "
+     },
+     {
+      "label": "×",
+      "types": "\\times "
+     },
+     {
+      "label": "·",
+      "types": "\\cdot "
+     },
+     {
+      "label": "≤",
+      "types": "\\le "
+     },
+     {
+      "label": "≥",
+      "types": "\\ge "
+     },
+     {
+      "label": "≠",
+      "types": "\\ne "
+     },
+     {
+      "label": "≈",
+      "types": "\\approx "
+     },
+     {
+      "label": "→",
+      "types": "\\to "
+     }
+    ],
+    [
+     {
+      "label": "α",
+      "types": "\\alpha "
+     },
+     {
+      "label": "β",
+      "types": "\\beta "
+     },
+     {
+      "label": "γ",
+      "types": "\\gamma "
+     },
+     {
+      "label": "δ",
+      "types": "\\delta "
+     },
+     {
+      "label": "ε",
+      "types": "\\varepsilon "
+     },
+     {
+      "label": "θ",
+      "types": "\\theta "
+     },
+     {
+      "label": "λ",
+      "types": "\\lambda "
+     },
+     {
+      "label": "μ",
+      "types": "\\mu "
+     },
+     {
+      "label": "π",
+      "types": "\\pi "
+     },
+     {
+      "label": "ρ",
+      "types": "\\rho "
+     },
+     {
+      "label": "σ",
+      "types": "\\sigma "
+     },
+     {
+      "label": "φ",
+      "types": "\\varphi "
+     },
+     {
+      "label": "ω",
+      "types": "\\omega "
+     },
+     {
+      "label": "Δ",
+      "types": "\\Delta "
+     },
+     {
+      "label": "Ω",
+      "types": "\\Omega "
+     },
+     {
+      "label": "m/s²",
+      "types": "\\pu{| m/s2}"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "chem",
+   "keys": [
+    [
+     {
+      "label": "→",
+      "types": " -> "
+     },
+     {
+      "label": "⇌",
+      "types": " <=> "
+     },
+     {
+      "label": "Δ→",
+      "types": " ->[\\Delta] "
+     },
+     {
+      "label": "x⁺",
+      "types": "^+"
+     },
+     {
+      "label": "x²⁻",
+      "types": "^{|}"
+     },
+     {
+      "label": "xₙ",
+      "types": "_{|}"
+     },
+     {
+      "label": "(s)",
+      "types": "(s)"
+     },
+     {
+      "label": "(l)",
+      "types": "(l)"
+     },
+     {
+      "label": "(g)",
+      "types": "(g)"
+     },
+     {
+      "label": "(aq)",
+      "types": "(aq)"
+     },
+     {
+      "label": "·",
+      "types": "*"
+     },
+     {
+      "label": "↑",
+      "types": " ^"
+     },
+     {
+      "label": "↓",
+      "types": " v"
+     },
+     {
+      "label": "²²⁷₉₀X",
+      "types": "^{|}_{}"
+     }
+    ]
+   ]
+  }
+ ],
+ "usage": [
+  "use1",
+  "use2",
+  "use3",
+  "use4"
+ ],
+ "after": "usePicture",
+ "examples": [
+  {
+   "notation": "simple",
+   "text": "(-b ± sqrt(b^2-4ac))/(2a)",
+   "result": ""
+  },
+  {
+   "notation": "simple",
+   "text": "int_0^inf e^(-x^2) dx",
+   "result": "∫₀^∞ e^(−x²) dx"
+  },
+  {
+   "notation": "simple",
+   "text": "vec F = m vec a",
+   "result": "F⃗ = m a⃗"
+  },
+  {
+   "notation": "simple",
+   "text": "{words}",
+   "result": ""
+  },
+  {
+   "notation": "math",
+   "text": "\\frac{1}{2}mv^2",
+   "result": "½mv²"
+  },
+  {
+   "notation": "math",
+   "text": "g = \\pu{9.8 m/s2}",
+   "result": "g = 9.8 m/s²"
+  },
+  {
+   "notation": "chem",
+   "text": "2H2 + O2 -> 2H2O",
+   "result": "2H₂ + O₂ → 2H₂O"
+  },
+  {
+   "notation": "chem",
+   "text": "SO4^2-",
+   "result": "SO₄²⁻"
+  },
+  {
+   "notation": "chem",
+   "text": "N2 + 3H2 <=> 2NH3",
+   "result": "N₂ + 3H₂ ⇌ 2NH₃"
+  }
+ ]
+}

@@ -19,12 +19,12 @@ import { EditPopover } from "./edit/EditPopover";
 import { FontsPanel } from "./edit/FontsPanel";
 import { HistoryPanel } from "./edit/HistoryPanel";
 import { OcrPopover } from "./edit/OcrPopover";
-import { PluginsPanel } from "./edit/PluginsPanel";
+import { PLUGIN_EXT, PluginsPanel } from "./edit/PluginsPanel";
 import { SearchPanel } from "./edit/SearchPanel";
 import { userRectToCss, viewToUser } from "./edit/geometry";
 import { runBench } from "./bench";
 import { ask, message } from "./dialogs";
-import { coreText, errorText, getLocale, LANGUAGES, setLanguage, t, useLanguage, type Language } from "./i18n";
+import { coreText, errorText, getLocale, LANGUAGES, setLanguage, t, useLanguage, type Language, setPluginLanguages } from "./i18n";
 
 const EXTENSIONS = ["pdf", "png", "jpg", "jpeg", "tif", "tiff", "webp", "bmp"];
 const PROJECT_EXT = "reglyph";
@@ -100,9 +100,10 @@ export function App() {
   const addText = useRef<AddTextHandle>(null);
   const addingKey = useRef(0);
   // the optional parts of the core: whether formulas can be set
-  const [formulas, setFormulas] = useState(false);
+  const [plugins, setPlugins] = useState<Plugin[]>([]);
+  const formulas = plugins.some((p) => p.name === "formula" && p.installed && p.enabled && p.available);
   const [showPlugins, setShowPlugins] = useState(false);
-  const notePlugins = useCallback((list: Plugin[]) => setFormulas(list.some((p) => p.name === "formula" && p.enabled && p.available)), []);
+  const notePlugins = useCallback((list: Plugin[]) => { setPluginLanguages(list); setPlugins(list); }, []);
   // the blanks of the page on screen to fill in (user space), in reading order
   const [fields, setFields] = useState<{ key: string; rects: number[][] }>({ key: "", rects: [] });
   // "doc_id:page" -> the page is a scan; each page judged by itself (a PDF can mix both)
@@ -222,6 +223,10 @@ export function App() {
   }, [discardRecovery]);
 
   const showError = useCallback((m: string) => setBanner({ kind: "error", text: t("error", { msg: m }) }), []);
+  const installPlugin = useCallback(async (path: string) => {
+    notePlugins((await call("plugins.install", { path })).plugins);
+    setBanner({ kind: "info", text: t("pluginInstalled") });
+  }, [notePlugins]);
   const openAdding = useCallback((pg: number, x: number, y: number, existing?: AddedText, draft?: Adding["draft"]) => {
     setOcr(null); setSelection(null); setCovers(null); setPlacing(false); setBanner(null);
     addingKey.current += 1;  // a new box each time, also straight after another
@@ -495,13 +500,15 @@ export function App() {
       else if (p.type === "leave") setDragging(false);
       else if (p.type === "drop") {
         setDragging(false);
+        const plugin = p.paths.find((f) => f.toLowerCase().endsWith(`.${PLUGIN_EXT}`));
+        if (plugin) { setShowPlugins(true); void installPlugin(plugin).catch((e) => showError(errorText(e))); return; }
         const file = p.paths.find((f) => [...EXTENSIONS, PROJECT_EXT].includes(f.split(".").pop()?.toLowerCase() ?? ""));
         if (file) void openAny(file);
         else if (p.paths[0]) setBanner({ kind: "error", text: t("errUnsupported", { name: baseName(p.paths[0]) }) });
       }
     });
     return () => { void sub.then((u) => u()); };
-  }, [openAny]);
+  }, [openAny, installPlugin, showError]);
 
   const zoomBy = useCallback((dir: 1 | -1) => setMode({ kind: "fixed", zoom: stepZoom(zoom, dir) }), [zoom]);
 
@@ -661,7 +668,7 @@ export function App() {
                   <div key={r.join("_")} className="fill-in" style={userRectToCss(info, pg, r, zoom)} />
                 ))}
                 {adding && adding.page === pg && (
-                  <AddTextPopover key={adding.key} formulas={formulas} handle={addText} info={info} adding={adding} zoom={zoom}
+                  <AddTextPopover key={adding.key} formulas={formulas} notations={plugins.find((p) => p.name === "formula")?.ui?.notations ?? []} onGetFormulas={() => setShowPlugins(true)} handle={addText} info={info} adding={adding} zoom={zoom}
                     scale={quantiseScale(zoom * (window.devicePixelRatio || 1))}
                     onCommitted={applyChanges} onNext={nextBlank} onClose={() => setAdding(null)} onError={showError} />
                 )}
@@ -727,7 +734,7 @@ export function App() {
           <FontsPanel info={info} revision={history.edits.length} onClose={() => setShowFonts(false)}
             onGoTo={(pg) => view.current?.scrollToPage(pg)} />
         )}
-        {showPlugins && <PluginsPanel onChange={notePlugins} onClose={() => setShowPlugins(false)} onError={showError} />}
+        {showPlugins && <PluginsPanel plugins={plugins} onChange={notePlugins} onInstall={installPlugin} onClose={() => setShowPlugins(false)} onError={showError} />}
         {info && showHistory && !searching && !showFonts && !showPlugins && (
           <HistoryPanel history={history} onUndo={undo} onRedo={redo}
             onGoTo={(pg) => view.current?.scrollToPage(pg)}

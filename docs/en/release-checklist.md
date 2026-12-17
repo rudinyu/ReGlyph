@@ -24,6 +24,7 @@ Corresponds to the "release tags" pipeline in section 15 of the architecture pla
    ```
 3. [ ] Performance baselines have not regressed more than 15%: `cd core && uv run python ../tools/bench.py`.
 4. [ ] Update `CHANGELOG.md`, set the version with `python3 tools/version.py --set X.Y.Z`, commit.
+4a. [ ] When the formula plugin changed: raise the version in `plugins/formula/plugin.json`, run `uv run --project core python tools/build_plugin.py formula --write`, and update the file name in `docs/en/plugins.md`. Versions that were released stay in `known.json`. `packaging/release.sh` puts the `.rgplugin` into the release folder.
 5. [ ] On a clean working tree, run `packaging/release.sh` on each platform, output into the same `release/vX.Y.Z/`.
 6. [ ] Install smoke test on a clean virtual machine: install → open a sample PDF → change a number → save as → reopen and confirm; test a scan the same way; confirm Gatekeeper / SmartScreen do not block. Windows: on Windows 10 or 11, unzip the whole zip and do this once with a PDF that has a Chinese file name and once with a scan; if it is not done, say in the release notes that this version was not tested by hand on Windows.
 7. [ ] If there is an update key: confirm `latest.json` contains every platform that updates; `packaging/release.sh` has checked that the update package's signature is bound to the version.

@@ -102,7 +102,7 @@ def _draw_formula(page: pymupdf.Page, fallback, box: AddedText, text: str, plugi
     from ...plugins import FormulaError
 
     if plugin is None:
-        return Drawn("no_plugin", "the formula plugin is turned off or missing")
+        return Drawn("no_plugin", "the formula plugin is not installed, or is turned off")
     try:
         made = [plugin.draw(s, box.formula) for s in formula_lines(text)]
     except FormulaError as e:

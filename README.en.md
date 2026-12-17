@@ -17,6 +17,7 @@ Current version: **0.1.13 (public preview)**. Changes in each version are listed
 - **Find and replace all**: every occurrence is checked first and only those that can be replaced safely are replaced, as a single undo step. A command-line version is available.
 - **Safety**: always saves to a new file and never overwrites the original; warns before editing digitally signed PDFs; unsaved edits can be recovered after a crash or forced quit; exported PDFs record the changes in XMP metadata.
 - **No Traditional / Simplified swapping**: characters that OCR reads in the other writing system are flagged for you to confirm, never silently converted.
+- **New text and formulas**: add text to blank places on a page; with the formula plugin, installed separately, also formulas of mathematics, physics and chemistry. How to install and use it: [`docs/en/plugins.md`](docs/en/plugins.md).
 - The interface is available in Traditional Chinese, Simplified Chinese and English.
 
 ## Installation

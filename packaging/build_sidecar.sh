@@ -81,4 +81,5 @@ cp "$OUT/runtime/lib/python3.12/LICENSE.txt" packaging/dist/licenses/PYTHON-LICE
 
 packaging/macos/sign_sidecar.sh "$OUT"
 echo "core: $OUT ($(du -sh "$OUT" | cut -f1), CPython $("$OUT/runtime/bin/python3" -I -c 'import platform; print(platform.python_version())'))"
-python3 packaging/smoke_sidecar.py "$OUT"
+uv run --project core --locked python tools/build_plugin.py formula packaging/dist/plugins
+python3 packaging/smoke_sidecar.py "$OUT" packaging/dist/plugins/ReGlyph-formula-*.rgplugin

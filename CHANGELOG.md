@@ -2,12 +2,12 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.34
 
 - Text can be added to a PDF page where there is none, as in the blanks of a form. Click a blank, or press Add text and click anywhere. The text starts with the font, size and colour of the text beside it and stands on the line it is written on; it can be dragged, changed, or deleted later. Enter applies, Tab applies and goes to the next blank. Blanks above a ruled line are shown while Text boxes is on. On a scan the picture itself is not changed. Text cannot be added on a seal, nor to image files yet (ADR 0009).
 - Formulas of mathematics, physics and chemistry can be added to a PDF page. In the box for adding text choose Formula and write it the simple way, such as `(-b ± sqrt(b^2-4ac))/(2a)`; or LaTeX; or Chemistry, such as `2H2 + O2 -> 2H2O` (mhchem), with units as `\pu{9.8 m/s2}`. The formula is shown large, and as LaTeX to be copied, and is added only with Apply or Enter. They are drawn as shapes, so they look the same everywhere, and can be found and copied as plain text.
 - A picture that shows one line of a formula, as Word makes them, can be replaced by such a formula: click it and press Make a formula. What is read from it is a draft to be checked.
-- This comes as a plugin, the first one; Plugins in the toolbar turns it on and off (ADR 0010).
+- Formulas are a plugin, installed separately: download `ReGlyph-formula-1.0.0.rgplugin` from the release, press Plugins in the toolbar, then Install…, or drop the file on the window. It is the same file for Windows and macOS. It speaks the languages of the app and follows the one chosen there. Only plugin files published with ReGlyph are taken. See `docs/plugins.md` (ADR 0010).
 - Typing new characters in a substitute font no longer shows other characters, or none, in the previews after the first; and with some large Chinese fonts each new character took about 6 seconds, now a fraction of one.
 - Clicks and previews on PDF pages with a /Rotate setting are at the right place.
 - The log on this computer (`core.log`, never sent anywhere) notes how long slow actions took: only what kind of action, no text and no file names.

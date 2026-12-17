@@ -159,3 +159,10 @@ label.inline { margin-left: 8px; font-weight: normal; }
 .formula-preview { background: #fff; border: 1px solid var(--border); border-radius: 4px; padding: 6px; display: flex; justify-content: center; overflow: auto; }
 .formula-preview img { position: static; max-width: 100%; max-height: 110px; min-height: 36px; object-fit: contain; }
 .formula-latex code { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.plugins { font-size: 12.5px; }
+.history.plugins ol { display: block; list-style: decimal; padding-left: 20px; margin: 6px 0; }
+.history.plugins li { display: list-item; border: 0; padding: 0; margin: 4px 0; }
+.plugins .row { display: flex; gap: 6px; align-items: center; margin: 4px 0; flex-wrap: wrap; }
+.plugins code { overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.plugins summary { cursor: pointer; font-weight: 600; margin-top: 8px; }
+.plugins td { vertical-align: top; padding: 3px 6px 3px 0; }

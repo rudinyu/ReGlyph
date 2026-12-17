@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from "react";
 import { previewUrl } from "../canvas/tiles";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
-import type { AddedBox, AddedText, Changes, InsertPreviewResult } from "../rpc/protocol.gen";
-import { coreText, errorText, t } from "../i18n";
+import type { AddedBox, AddedText, Changes, InsertPreviewResult, PluginNotation } from "../rpc/protocol.gen";
+import { coreText, errorText, pluginText, t } from "../i18n";
 import { ask } from "../dialogs";
-import { FormulaKeys, typeKey, type Notation } from "./FormulaKeys";
+import { FormulaKeys, typeKey } from "./FormulaKeys";
 import { FallbackFontSelect } from "./FallbackFontSelect";
 import { useInView, userRectToCss } from "./geometry";
 
@@ -27,6 +27,8 @@ interface Props {
   zoom: number;
   scale: number;
   formulas: boolean;  // the formula plugin can be used
+  notations: PluginNotation[];  // the ways to write a formula, none without the plugin
+  onGetFormulas: () => void;  // ... how to get it, when it cannot
   handle: Ref<AddTextHandle>;
   onCommitted: (changes: Changes) => void;
   onNext: (from: { x: number; y: number }, back: boolean) => void;
@@ -43,7 +45,7 @@ const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) 
  * looks, in the blank it was clicked in; what the page will show is always the
  * core's preview. Enter adds it, Tab adds it and goes to the next blank.
  */
-export function AddTextPopover({ info, adding, zoom, scale, formulas, handle, onCommitted, onNext, onClose, onError }: Props) {
+export function AddTextPopover({ info, adding, zoom, scale, formulas, notations, onGetFormulas, handle, onCommitted, onNext, onClose, onError }: Props) {
   const { page, existing, draft } = adding;
   const given = existing ?? draft;  // it has its place already
   const [text, setText] = useState(given?.text ?? "");
@@ -133,10 +135,11 @@ export function AddTextPopover({ info, adding, zoom, scale, formulas, handle, on
     empty: () => !changed,
   }), [canApply, changed, commit, box.formula]);
 
-  const notation = box.formula as Notation;
+  const notation = box.formula;
+  const writtenIn = notations.find((n) => n.id === notation);
   // From the simple way to LaTeX the formula goes along, as it was turned into it; the other
   // notations do not read each other.
-  const setKind = (k: Notation) => {
+  const setKind = (k: AddedBox["formula"]) => {
     if (k === "math" && notation !== "" && check?.latex) setText(check.latex);
     setCheck(null);
     setBox((b) => ({ ...b, formula: k }));
@@ -219,9 +222,7 @@ export function AddTextPopover({ info, adding, zoom, scale, formulas, handle, on
         onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t("addText")}>
         <div className="row">
           <textarea ref={input} rows={text.includes("\n") ? 3 : notation !== "" ? 2 : 1} value={text} aria-label={t("addText")} spellCheck={false}
-            placeholder={t(notation === "simple" ? "formulaSimplePlaceholder" : notation === "math" ? "formulaMathPlaceholder"
-                                                                                             : notation === "chem" ? "formulaChemPlaceholder"
-                                                                                             : "addTextPlaceholder")} title={t("addTextKeys")} disabled={seal} onKeyDown={onKey}
+            placeholder={writtenIn ? pluginText("formula", `${notation}Placeholder`) : t("addTextPlaceholder")} title={t("addTextKeys")} disabled={seal} onKeyDown={onKey}
             onChange={(e) => setText(e.target.value)}
             onCompositionStart={() => { composing.current = true; }}
             onCompositionEnd={(e) => { composing.current = false; setText(e.currentTarget.value); setComposed((n) => n + 1); }} />
@@ -229,15 +230,18 @@ export function AddTextPopover({ info, adding, zoom, scale, formulas, handle, on
             onClick={() => void commit().then((ok) => { if (ok) onClose(); })}>{t("apply")}</button>
           <button onClick={onClose}>{t("cancel")}</button>
         </div>
-        {(formulas || notation !== "") && (
+        {notations.length > 0 && (formulas || notation !== "") && (
           <div className="row small">
             <span className="segments" role="group" aria-label={t("formulaKind")}>
-              {(["", "simple", "math", "chem"] as const).map((k) => (
+              {["", ...notations.map((n) => n.id)].map((k) => (
                 <button key={k} aria-pressed={notation === k} disabled={k === "" && box.hide !== null}
-                  onMouseDown={(e) => e.preventDefault()} onClick={() => setKind(k)}>
-                  {t(k === "" ? "formulaNone" : k === "simple" ? "formulaSimple" : k === "math" ? "formulaMath" : "formulaChem")}</button>))}
+                  onMouseDown={(e) => e.preventDefault()} onClick={() => setKind(k as AddedBox["formula"])}>
+                  {k === "" ? t("formulaNone") : pluginText("formula", k)}</button>))}
             </span>
           </div>
+        )}
+        {!formulas && notation === "" && (
+          <div className="row small"><button className="link" onClick={onGetFormulas}>{t("formulaGet")}</button></div>
         )}
         {notation !== "" && check?.status === "ok" && check.formula_file && (
           <div className="formula-preview">
@@ -248,7 +252,7 @@ export function AddTextPopover({ info, adding, zoom, scale, formulas, handle, on
           <div className="row small formula-latex"><span className="muted">LaTeX</span> <code>{check.latex}</code>
             <button onClick={() => void navigator.clipboard.writeText(check.latex)}>{t("copy")}</button></div>
         )}
-        {notation !== "" && <FormulaKeys notation={notation} onKey={type} />}
+        {writtenIn && <FormulaKeys notation={writtenIn} onKey={type} />}
         {box.hide !== null && !existing && <div className="row small muted">{t("formulaFromPicture")}</div>}
         <div className="row small sizes">
           <label>{t("addTextSize")}{" "}

@@ -18,7 +18,7 @@
 | fonttools | 4.69.1 | MIT | 讀取嵌入字型程式、檢查字形外框；產生器中做子集化 | 直接 |
 | numpy | 2.5.5 | BSD-3-Clause（含 0BSD、MIT、Zlib、CC0-1.0 元件） | 影像陣列 | 直接 |
 | onnxruntime | 1.32.0 | MIT | PP-OCRv5 推論（只允許 CPU 與 Core ML 執行器，不使用內含的 Azure 雲端執行器）；PyMuPDF 2.x 也依賴它 | 直接（Spike C 起） |
-| ziamath、ziafont | 0.13、0.11 | MIT | 公式排版（公式外掛，ADR 0010）；純 Python，不連網。ziamath 附帶字型 STIX Two Math（OFL-1.1） | 直接 |
+| ziamath、ziafont | 0.13、0.11 | MIT | 公式排版。**只在公式外掛檔內**，主程式不含（ADR 0010）；純 Python，不連網。ziamath 附帶字型 STIX Two Math（OFL-1.1） | 直接 |
 | latex2mathml | 3.81.1 | MIT | 將 LaTeX 轉成 MathML 供 ziamath 使用 | 直接 |
 | opencv-python-headless | 5.1.0.95 | Apache-2.0 | OCR 影像前處理；之後的影像修補 | 直接 |
 | networkx | 3.7 | BSD-3-Clause | PyMuPDF 2.x 的相依 | 間接 |

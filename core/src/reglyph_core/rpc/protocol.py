@@ -434,13 +434,55 @@ class PictureFormula(Model):
     rect: list[float] = Field(description="PDF user space: the picture")
 
 
+class PluginKey(Model):
+    label: str
+    types: str = Field(description="what the button types; | is where the caret goes")
+
+
+class PluginNotation(Model):
+    id: str = Field(description="also the key of its name in the plugin's texts")
+    keys: list[list[PluginKey]]
+
+
+class PluginExample(Model):
+    notation: str
+    text: str
+    result: str = ""
+
+
+class PluginUi(Model):
+    """What a plugin adds to the interface. The app draws it, with its own controls."""
+
+    notations: list[PluginNotation]
+    usage: list[str] = Field(description="keys of the steps that say how to use it")
+    after: str = Field("", description="key of what is said after the examples")
+    examples: list[PluginExample]
+
+
+class PluginLanguage(Model):
+    texts: dict[str, str]
+    messages: dict[str, str] = Field(description="the plugin's English messages and their translations")
+
+
 class Plugin(Model):
     name: str
+    installed: bool
     enabled: bool
     available: bool = Field(description="it can be used, or could be when turned on")
     version: str
     license: str
     reason: str = Field("", description="why it cannot be used")
+    file: str = Field("", description="the file to install it from, as it is named on the download page")
+    ui: PluginUi | None = Field(None, description="None when it is not installed")
+    languages: dict[str, PluginLanguage] = Field(default_factory=dict, description="by language, en-US at least")
+
+
+class PluginParams(Model):
+    name: str
+
+
+class PluginInstallParams(Model):
+    path: str = Field(description="a .rgplugin file")
 
 
 class PluginList(Model):
@@ -927,6 +969,8 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("insert.formula_for_picture", PictureFormulaParams, PictureFormula, "thread",
            "a formula in place of a picture of one"),
     Method("plugins.list", Empty, PluginList, "thread", "the optional parts and whether they are on"),
+    Method("plugins.install", PluginInstallParams, PluginList, "thread", "install a plugin from its file"),
+    Method("plugins.remove", PluginParams, PluginList, "thread", "remove a plugin"),
     Method("plugins.set_enabled", PluginToggleParams, PluginList, "thread", "turn a plugin on or off"),
     Method("edit.find", FindParams, FindResult, "thread", "find native text (normalised matching)"),
     Method("edit.replace_all", ReplaceAllParams, ReplaceAllResult, "thread", "check or apply a batch replace"),

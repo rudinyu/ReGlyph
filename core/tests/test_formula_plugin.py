@@ -1,29 +1,169 @@
-"""Formulas of mathematics, physics and chemistry, set by a plugin (ADR 0010)."""
+"""The formula plugin: its file, installing it, and the formulas it sets (ADR 0010)."""
 
 from __future__ import annotations
 
+import importlib.util
+import io
 import json
+import sys
+import zipfile
+from pathlib import Path
 
 import cv2
 import numpy as np
 import pymupdf
 import pytest
 
-from reglyph_core import plugins as plugin_module
 from reglyph_core.fonts.index import FontIndex, bundled_font_dir
-from reglyph_core.plugins import FormulaError, Plugins
-from reglyph_core.plugins.formula import chem, simple
+from reglyph_core.plugins import FormulaError, PluginError, Plugins
 from reglyph_core.session.edit_session import EditSession, SessionError
 
 needs_fonts = pytest.mark.skipif(not any(bundled_font_dir().glob("*.otf")), reason="bundled fonts not fetched")
 
 
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _builder():
+    spec = importlib.util.spec_from_file_location("build_plugin", ROOT / "tools" / "build_plugin.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
 @pytest.fixture(scope="module")
-def engine():
-    p = Plugins()
-    e = p.get("formula")
-    assert e is not None, p.listing()
-    return e
+def package(tmp_path_factory):
+    """The plugin's file, as it is published."""
+    _manifest, data = _builder().build("formula")
+    f = tmp_path_factory.mktemp("plugin") / "ReGlyph-formula.rgplugin"
+    f.write_bytes(data)
+    return f
+
+
+@pytest.fixture(scope="module")
+def installed(package, tmp_path_factory):
+    p = Plugins(tmp_path_factory.mktemp("plugins"))
+    assert p.install(package) == "formula"
+    assert p.get("formula") is not None, p.listing()
+    return p
+
+
+@pytest.fixture(scope="module")
+def engine(installed):
+    return installed.get("formula")
+
+
+@pytest.fixture
+def chem(engine):
+    return sys.modules["reglyph_formula.chem"]
+
+
+@pytest.fixture
+def simple(engine):
+    return sys.modules["reglyph_formula.simple"]
+
+
+# ---------------------------------------------------------------- the file
+
+
+def test_the_file_is_the_one_reglyph_knows(package):
+    """Fails after a change to the plugin: raise its version if it was released, then
+    uv run --project core python tools/build_plugin.py formula --write"""
+    import hashlib
+
+    from reglyph_core.plugins import known_files
+
+    manifest = json.loads(zipfile.ZipFile(package).read("plugin.json"))
+    assert hashlib.sha256(package.read_bytes()).hexdigest() == known_files()["formula"][manifest["version"]]
+    assert _builder().build("formula")[1] == package.read_bytes()  # the same each time
+
+
+def test_the_file_holds_what_it_needs_and_its_licences(package):
+    with zipfile.ZipFile(package) as z:
+        names = z.namelist()
+        text = z.read("LICENSES.txt").decode()
+    assert {"README.txt", "plugin.json", "ziamath/fonts/STIXTwoMath-Regular.ttf", "latex2mathml/converter.py"} <= set(names)
+    assert not [n for n in names if n.startswith(("/", "..")) or "__pycache__" in n]
+    for part in ("ziamath", "ziafont", "latex2mathml", "STIX Two Math", "Permission is hereby granted", "SIL OPEN FONT LICENSE"):
+        assert part in text
+
+
+def test_installing_removing_and_installing_again(package, tmp_path):
+    p = Plugins(tmp_path / "plugins")
+    before = p.listing()[0]
+    assert not before["installed"] and not before["available"] and before["file"].endswith(".rgplugin")
+    assert p.get("formula") is None
+    p.install(package)
+    now = p.listing()[0]
+    assert now["installed"] and now["available"] and now["version"] and not now["reason"]
+    assert before["ui"] is None and not before["languages"]
+    assert {"zh-TW", "zh-CN", "en-US"} <= set(now["languages"])
+    assert Plugins(tmp_path / "plugins").get("formula") is not None  # there after a restart
+    p.set_enabled("formula", False)
+    p.install(package)  # installing turns it on
+    assert p.get("formula") is not None
+    p.remove("formula")
+    assert p.get("formula") is None and not p.listing()[0]["installed"]
+    assert [f.name for f in (tmp_path / "plugins").iterdir()] == ["settings.json"]
+    p.install(package)
+    assert p.get("formula").draw("x", "math").paths
+
+
+def _zip(**files) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for k, v in files.items():
+            z.writestr(k.replace("__", "."), v)
+    return buf.getvalue()
+
+
+def test_only_files_that_were_published_are_taken(package, tmp_path):
+    p = Plugins(tmp_path / "plugins")
+    good = package.read_bytes()
+    evil = "raise SystemExit('this ran')"
+    cases = {
+        "not a ReGlyph plugin": [b"", b"hello", _zip(a="b"), _zip(plugin__json="[]"), _zip(plugin__json='{"name": "other"}')],
+        "another version": [_zip(plugin__json='{"name": "formula", "version": "99.0.0", "module": "evil"}', evil__py=evil)],
+        "changed or damaged": [good[:-1], good + b"x", good.replace(b"def draw(", b"def drew(", 1),
+                               _zip(plugin__json='{"name": "formula", "version": "1.0.0", "module": "evil"}', evil__py=evil)],
+    }
+    for why, files in cases.items():
+        for k, data in enumerate(files):
+            f = tmp_path / f"{k}.rgplugin"
+            f.write_bytes(data)
+            with pytest.raises(PluginError, match=why):
+                p.install(f)
+    with pytest.raises(PluginError, match="cannot be read"):
+        p.install(tmp_path / "nowhere.rgplugin")
+    assert not p.installed("formula") and not (tmp_path / "plugins").exists()
+
+
+def test_files_changed_after_installing_are_not_run(package, tmp_path):
+    p = Plugins(tmp_path / "plugins")
+    p.install(package)
+    home, = (tmp_path / "plugins").glob("formula-*")
+    (home / "reglyph_formula" / "__init__.py").write_text("raise SystemExit('this ran')")
+    (home / "ziamath" / "tex.py").unlink()
+    assert Plugins(tmp_path / "plugins").get("formula").draw("x^2", "math").paths  # put back as packed
+    f = tmp_path / "plugins" / "formula.rgplugin"
+    f.write_bytes(f.read_bytes()[:-1])
+    q = Plugins(tmp_path / "plugins")
+    assert q.get("formula") is None and "changed or damaged" in q.listing()[0]["reason"]
+
+
+def test_the_buttons_and_examples_it_shows_can_be_drawn(installed):
+    row, e = installed.listing()[0], installed.get("formula")
+    for x in row["ui"]["examples"]:
+        for lang in row["languages"].values():
+            assert e.draw(x["text"].replace("{words}", lang["texts"]["words"]), x["notation"]).paths
+    for n in row["ui"]["notations"]:
+        for key in (k for r in n["keys"] for k in r):
+            typed = key["types"].replace("|", "x").replace("()", "(2)").replace("{}", "{2}").replace("[[x,],[,]]", "[[x,1],[2,3]]")
+            # a key is typed beside or between other things
+            assert e.draw(f"A{typed}B" if n["id"] != "chem" or key["label"] != "²²⁷₉₀X" else typed + "Th", n["id"]).paths, key
+
+
+# ---------------------------------------------------------------- formulas
 
 
 @pytest.mark.parametrize("typed, latex", [
@@ -41,7 +181,7 @@ def engine():
     ("速度 = 距離/時間", r"\text{速度} = \frac{\text{距離}}{\text{時間}}"),
     (r"\frac{1}{2}", r"\frac{1}{2}"),  # LaTeX already
 ])
-def test_the_simple_way_becomes_latex(engine, typed, latex):
+def test_the_simple_way_becomes_latex(engine, simple, typed, latex):
     assert simple.to_latex(typed) == latex
     assert engine.draw(typed, "simple").paths
 
@@ -60,7 +200,7 @@ def test_chemistry(engine, source, plain):
     assert engine.draw(source, "chem").text == plain
 
 
-def test_what_is_raised_and_lowered_in_chemistry():
+def test_what_is_raised_and_lowered_in_chemistry(chem):
     assert chem.ce("SO4^2-") == r"\mathrm {S}\mathrm {O}_{4}{}^{2-}"
     assert chem.ce("2H2O").startswith(r"2\,\mathrm {H}_{2}")
     assert chem.ce("^{227}_{90}Th+") == r"{}_{90}^{227}\mathrm {Th}{}^{+}"
@@ -72,7 +212,7 @@ def test_what_is_raised_and_lowered_in_chemistry():
     ("1.2e3 kg m^-3", r"1.2\times 10^{3}\,\mathrm {kg}\,\mathrm {m}^{-3}"),
     ("25 °C", r"25{}^\circ \mathrm {C}"),
 ])
-def test_units(engine, source, latex):
+def test_units(engine, chem, source, latex):
     assert chem.pu(source) == latex
     assert engine.draw(r"g=\pu{%s}" % source, "math").paths
 
@@ -83,7 +223,7 @@ def test_units(engine, source, latex):
     ("SO42-", "SO4^2-"), ("NH4+ + OH-", "NH4^+ + OH^-"), ("[Fe(CN)6]3-", "[Fe(CN)6]^3-"),
     ("2H2 + O2 → 2H2O", "2H2 + O2 -> 2H2O"),
 ])
-def test_drafts_of_what_ocr_read(engine, read, draft):
+def test_drafts_of_what_ocr_read(engine, chem, read, draft):
     assert chem.guess(read) == draft
     assert engine.draw(draft, "chem").paths
 
@@ -109,22 +249,19 @@ def test_what_cannot_be_read_is_refused_with_a_reason(engine, notation, source):
     assert 5 < len(str(e.value)) < 120
 
 
-def test_a_plugin_can_be_off_or_broken_and_the_rest_goes_on(tmp_path, monkeypatch):
-    p = Plugins(tmp_path / "plugins.json")
+def test_a_plugin_can_be_off_and_the_rest_goes_on(package, tmp_path):
+    p = Plugins(tmp_path)
+    p.install(package)
     assert p.enabled("formula") and p.get("formula") is not None
     p.set_enabled("formula", False)
-    assert p.get("formula") is None and Plugins(tmp_path / "plugins.json").get("formula") is None
+    assert p.get("formula") is None and Plugins(tmp_path).get("formula") is None
     p.set_enabled("formula", True)
-    assert Plugins(tmp_path / "plugins.json").enabled("formula")
+    assert Plugins(tmp_path).enabled("formula")
     with pytest.raises(KeyError):
         p.set_enabled("os", True)
     for damaged in ("{", "[]", '{"off": 3}', '{"off": [3, null]}'):
-        (tmp_path / "plugins.json").write_text(damaged)
+        (tmp_path / "settings.json").write_text(damaged)
         assert p.enabled("formula")
-    monkeypatch.setitem(plugin_module.MODULES, "formula", "reglyph_core.plugins.not_there")
-    q = Plugins()
-    assert q.get("formula") is None
-    assert q.listing()[0]["available"] is False and "not_there" in q.listing()[0]["reason"]
 
 
 # ---------------------------------------------------------------- on a page
@@ -152,9 +289,10 @@ def _page_with_pictures(path):
 
 
 @pytest.fixture
-def session(tmp_path, fonts):
-    s = EditSession(_page_with_pictures(tmp_path / "a.pdf"), tmp_path / "work", font_index=fonts,
-                    plugins=Plugins(tmp_path / "plugins.json"))
+def session(tmp_path, fonts, package):
+    plugins = Plugins(tmp_path / "plugins")
+    plugins.install(package)
+    s = EditSession(_page_with_pictures(tmp_path / "a.pdf"), tmp_path / "work", font_index=fonts, plugins=plugins)
     yield s
     s.close()
 

@@ -13,6 +13,7 @@
 #
 # Windows is not released from here: its portable folder is built by
 # packaging/build_windows_in_docker.sh (ADR 0005) and has no updater.
+#   ReGlyph-formula-A.B.C.rgplugin            the formula plugin, with a version of its own
 #   ReGlyph-X.Y.Z.cdx.json                    SBOM (CycloneDX), from tools/license_audit.py
 #   ReGlyph-X.Y.Z-source.tar.gz               the exact source (AGPL), from git
 #   LICENSE, THIRD_PARTY_NOTICES.md, THIRD_PARTY_LICENSES.txt (full texts), SHA256SUMS
@@ -92,6 +93,9 @@ if [ $UPDATER = 1 ] && [ -n "${PKG:-}" ]; then
     --platform "$PLATFORM_OS-$PLATFORM_ARCH" --artifact "$PKG" --sig "$PKG.sig" --repo "$REPO"
 fi
 rm -f "$OUT/updater.conf.json"
+
+echo "== plugins (one file for every system, installed by the user: ADR 0010)"
+uv run --project core --locked python tools/build_plugin.py formula "$OUT"
 
 echo "== source and notices"
 git archive --format=tar.gz --prefix="ReGlyph-$VERSION/" -o "$OUT/ReGlyph-$VERSION-source.tar.gz" HEAD

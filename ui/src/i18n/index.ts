@@ -4,6 +4,7 @@ import zhCN from "./zh-CN.json";
 import enUS from "./en-US.json";
 import coreZhTW from "./core/zh-TW.json";
 import coreZhCN from "./core/zh-CN.json";
+import type { Plugin, PluginLanguage } from "../rpc/protocol.gen";
 import { coreTranslator } from "./coreMessages";
 
 type Key = keyof typeof enUS;
@@ -81,7 +82,39 @@ export function t(key: Key, vars: Record<string, string | number> = {}): string 
 }
 
 /** A message in the core's own (English) words, in the UI language when it is a known one. */
-export const coreText = (message: string): string => translateCore[locale](message);
+export function coreText(message: string): string {
+  const own = translateCore[locale](message);
+  if (own !== message) return own;
+  for (const p of plugins.values()) {
+    const theirs = p.translate[locale]?.(message) ?? message;
+    if (theirs !== message) return theirs;
+  }
+  return message;
+}
+
+/** The words the installed plugins bring, by plugin and language. */
+const plugins = new Map<string, { texts: Record<string, Record<string, string>>; translate: Record<string, (m: string) => string> }>();
+
+export function setPluginLanguages(list: readonly Pick<Plugin, "name" | "languages">[]): void {
+  plugins.clear();
+  for (const p of list) {
+    const each = <T,>(f: (l: PluginLanguage) => T) =>
+      Object.fromEntries(Object.entries(p.languages ?? {}).map(([k, l]) => [k, f(l)]));
+    plugins.set(p.name, { texts: each((l) => l.texts), translate: each((l) => coreTranslator(l.messages)) });
+  }
+}
+
+/**
+ * A plugin's own words in the language of the interface. One it does not speak
+ * is English, never the other Chinese script. {names} are the app's own
+ * labels, so that instructions call a button what it is called.
+ */
+export function pluginText(plugin: string, key: string): string {
+  const texts = plugins.get(plugin)?.texts;
+  const own = texts?.[locale] ?? {};
+  const text = own[key] ?? texts?.["en-US"]?.[key] ?? "";
+  return text.replace(/\{(\w+)\}/g, (all, k: string) => own[k] ?? (tables[locale] as Record<string, string>)[k] ?? all);
+}
 
 /** What went wrong, in the UI language as far as it is known. */
 export const errorText = (e: unknown): string => coreText(e instanceof Error ? e.message : String(e));

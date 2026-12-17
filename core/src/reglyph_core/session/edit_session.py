@@ -1461,7 +1461,7 @@ class EditSession:
         a draft of its source, where it stands and how large. SessionError says why not."""
         plugin = self.plugins.get("formula")
         if plugin is None:
-            raise SessionError("unsupported", "the formula plugin is turned off or missing")
+            raise SessionError("unsupported", "the formula plugin is not installed, or is turned off")
         if self.is_image or self.page_is_scan(pno):
             raise SessionError("unsupported", "only a picture of its own can be replaced by a formula")
         from ..plugins import FormulaError
