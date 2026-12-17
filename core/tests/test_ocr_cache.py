@@ -76,6 +76,32 @@ def test_a_cancelled_page_is_still_kept_when_it_arrives(server, tmp_path):
     assert server._read_ocr_cache(cache) == {"lines": [{"text": "hello"}]}
 
 
+def test_a_page_being_read_is_not_queued_again(server, tmp_path):
+    """Typing cancels the last preview and asks again: the page was read once per letter."""
+    pool = _Pool()
+    asked = []
+    submit = pool.submit
+    pool.submit = lambda fn, *args: asked.append(args) or submit(fn, *args)
+    server._ocr = lambda: pool
+    d = _doc(str(tmp_path / "a.pdf"))
+    cache = server._ocr_cache_path(d, 0, "m")
+    for _ in range(4):
+        with pytest.raises(RpcFailure):
+            server._ocr_page_to(d, d.path, 0, cache, _cancelled_ctx(server))
+    assert len(asked) == 1
+    pool.future.set_result({"lines": []})
+    server._ocr_page_to(d, d.path, 0, cache, RequestContext(server, None))
+    assert len(asked) == 2  # that one is over: asked for again, the page is read again
+
+
+def test_a_cancelled_click_leaves_the_queue(server):
+    pool = _Pool()
+    server._ocr = lambda: pool
+    with pytest.raises(RpcFailure):
+        server._ocr_click(_cancelled_ctx(server), print)
+    assert pool.future.cancelled()
+
+
 def test_a_cancelled_result_is_dropped_when_the_page_changed_meanwhile(server, tmp_path):
     class Session:  # an edit session whose page 0 gets edited while OCR runs
         work_path = tmp_path / "work.pdf"

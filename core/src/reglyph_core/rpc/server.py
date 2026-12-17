@@ -176,6 +176,7 @@ class Server:
         prune_ocr_cache(self.ocr_dir, self.ocr_cache_limit)
         self._ocr_pool: cf.ProcessPoolExecutor | None = None
         self._ocr_lock = threading.Lock()
+        self._ocr_pages: dict[Path, cf.Future] = {}  # whole pages being read, by cache file
         self._ocr_warm_future: cf.Future | None = None
         self.work_dir = root.parent / "work"
         self.preview_dir = root.parent / "previews"
@@ -1192,6 +1193,16 @@ class Server:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
         return P.PageKind(scanned=self._image_page(d, p.page))
 
+    def _ocr_click(self, ctx: RequestContext, fn, *args):
+        """Run a job of one click; when the click is cancelled before its turn, the
+        job leaves the queue (there is one worker, and the next click waits for it)."""
+        fut = self._ocr().submit(fn, *args)
+        try:
+            return self._wait(fut, ctx)
+        except RpcFailure:
+            fut.cancel()
+            raise
+
     def _wait(self, fut: cf.Future, ctx: RequestContext):
         while True:
             try:
@@ -1273,8 +1284,16 @@ class Server:
 
         When the request is cancelled the page is still read to the end and kept,
         so asking again does not start over, unless the page changed meanwhile
-        (``cache`` names one state of the page)."""
-        fut = self._ocr().submit(ocr_worker.run, ocr_worker.OcrJob(path, page, None, None))
+        (``cache`` names one state of the page). A page being read already is
+        waited for, not read twice: each letter typed cancels the last preview
+        and asks again, which queued the page once per letter, until the shell
+        gave up with "core timeout"."""
+        pool = self._ocr()
+        with self._ocr_lock:
+            fut = self._ocr_pages.get(cache)
+            if fut is None or fut.done():
+                fut = pool.submit(ocr_worker.run, ocr_worker.OcrJob(path, page, None, None))
+                self._ocr_pages = {k: f for k, f in self._ocr_pages.items() if not f.done()} | {cache: fut}
         rev, session = d.rev(page), d.session
         try:
             res = self._wait(fut, ctx)
@@ -1355,7 +1374,7 @@ class Server:
                     return done(None, "native_text", cached, list(at))
             # a seal's own content is not edited: say so instead of offering the line (or nothing)
             check = ocr_worker.OcrJob(d.render_path, p.page, None, None, (mx, my))
-            if self._wait(self._ocr().submit(ocr_worker.seal_check, check, line and line["quad"]), ctx):
+            if self._ocr_click(ctx, ocr_worker.seal_check, check, line and line["quad"]):
                 return done(None, "seal", cached)
             if line is not None and not cached:
                 d.script.add(line["text"])
@@ -1369,15 +1388,19 @@ class Server:
                 return answer(line, "ok", cached=True)
         band = 72.0  # detect in a band one inch above and below; recognise only the clicked line
         job = ocr_worker.OcrJob(d.render_path, p.page, (0.0, my - band, w, my + band), None, (mx, my))
-        res = self._wait(self._ocr().submit(ocr_worker.run, job), ctx)
+        res = self._ocr_click(ctx, ocr_worker.run, job)
         line = _piece_at(res["lines"], (p.x, p.y), row_slack=0.0)
         if line is None or _tilt(line["quad"]) > AT_MAX_TILT_DEG:
             # a slanted line leaves the band and comes back cut short, or not at
             # all; a click beside the text (a leading comma read as nothing, the
-            # edge between two rows) finds no piece of the detected line: read
-            # the whole page (cached for the next click)
-            whole = self._ocr_page_to(d, d.render_path, p.page, cache, ctx)["lines"]
-            line = _piece_at(whole, (p.x, p.y)) or line
+            # edge between two rows) finds no piece of the detected line: look at
+            # the whole page, but read only the row clicked (reading all of it took
+            # 35 to 40 s without a GPU, for a click on blank paper). With the
+            # page read before, its lines were already searched above.
+            if hit is None:
+                job = ocr_worker.OcrJob(d.render_path, p.page, None, None, (mx, my), row=True)
+                row = self._ocr_click(ctx, ocr_worker.run, job)["lines"]
+                line = _piece_at(row, (p.x, p.y)) or line
         if line is None or not line["text"].strip():  # a mark read as nothing is not a line to edit
             return answer(None, "no_text")
         return answer(line, "ok")

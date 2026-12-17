@@ -6,6 +6,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 - The interface language can be chosen in the toolbar (Auto, 繁體中文, 简体中文, English) and takes effect at once, menus included; it is remembered. Auto follows the system, as before.
 - In Chinese, the reasons why something cannot be edited, saved or checked were shown in English; they are now in Traditional or Simplified Chinese, and so are the Yes / No buttons of ReGlyph's questions. Simplified Chinese is drawn with a Simplified font. The system's open and save dialogs on macOS follow the system language.
+- Scanned pages are much faster on computers without Core ML, such as every Windows PC, and no longer end in "core timeout". Reading a whole page takes about a third of the time (measured on a Mac with the CPU only: 27 s to 10 s for a full A4 form) and the OCR process keeps 0.7 GB instead of 2.1 GB afterwards. A click on blank paper no longer reads the whole page (40 s to 1.3 s), a page being read is not queued again for every letter typed, and a click gives way to the next one.
 
 ## 0.1.32
 

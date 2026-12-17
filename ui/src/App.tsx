@@ -203,8 +203,11 @@ export function App() {
     void core.close(d.doc_id).catch(() => undefined);
   }, [discardRecovery, recognizing]);
 
+  const clickAbort = useRef<AbortController | null>(null);
   const ocrAt = useCallback(async (d: DocumentInfo, pg: number, x: number, y: number) => {
-    const r = await call("ocr.at", { doc_id: d.doc_id, page: pg, x, y });
+    const abort = clickAbort.current = new AbortController();
+    const r = await call("ocr.at", { doc_id: d.doc_id, page: pg, x, y }, { signal: abort.signal });
+    if (abort.signal.aborted) return;  // clicked elsewhere meanwhile
     if (r.native_at) {  // a click beside the page's own text
       const s = await call("edit.select", { doc_id: d.doc_id, page: pg, x: r.native_at[0], y: r.native_at[1], mode: "word" });
       if (s.selection?.editable) { setOcr(null); setCovers(null); setSelection(s.selection); setWholeText(false); return; }
@@ -221,6 +224,7 @@ export function App() {
   const onPick = useCallback(async (pg: number, xPt: number, yPt: number, mode: PickMode) => {
     const d = current.current.info;
     if (!d) return;
+    clickAbort.current?.abort();  // only the last click counts; the one before would hold up the OCR
     const [x, y] = viewToUser(d, pg, xPt, yPt);
     try {
       if (d.kind !== "pdf") { await ocrAt(d, pg, x, y); return; }
@@ -233,6 +237,7 @@ export function App() {
       setSelection(null); setCovers(null);
       await ocrAt(d, pg, x, y);  // no native text here: maybe a scanned image (the core decides)
     } catch (e) {
+      if (e instanceof RpcError && e.code === ErrorCode.CANCELLED) return;
       setBanner({ kind: "error", text: describe(e, d.name) });
     }
   }, [ocrAt]);

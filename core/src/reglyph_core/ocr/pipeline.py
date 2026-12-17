@@ -57,7 +57,7 @@ import numpy as np
 from . import seals
 from .ppocr_onnx import CTC_STRIDE, PUNCT_CLASSES, PpOcrDetector, PpOcrRecognizer, RecChar, RecResult
 
-PIPELINE_VERSION = 10  # bump when the same image can give different text (OCR caches are keyed by it)
+PIPELINE_VERSION = 11  # bump when the same image can give different text (OCR caches are keyed by it)
 COLUMN_GAP = 0.7  # blank run / ink height at which one detected line is two cells
 # ... unless a full-width mark beside it explains the blank: up to this (marks
 # at the left of their cell left 0.70-0.95 in the phase 10 dataset; a cell gap
@@ -701,10 +701,8 @@ class OcrPipeline:
             if i not in horiz:
                 q = quads[i]
                 lines[i] = OcrLine("", _quad(q), 0.0, (), orientation=90, reading_order=i)
-        # similar aspect ratios together keep padding (and time) low
-        order = sorted(horiz, key=lambda i: crops[i].shape[1] / crops[i].shape[0])
-        for k in range(0, len(order), batch):
-            ids = order[k:k + batch]
+        for k in range(0, len(horiz), batch):
+            ids = horiz[k:k + batch]
             results = self.rec.recognize_batch([crops[i] for i in ids])
             widths = {i: crops[i].shape[1] for i in ids}
             others: dict[int, list[RecResult]] = {n: [] for n in range(len(ids))}

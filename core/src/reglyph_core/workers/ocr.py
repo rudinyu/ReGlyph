@@ -27,6 +27,7 @@ class OcrJob:
     rect_mu: tuple[float, float, float, float] | None  # MuPDF page space; None = whole page
     scale: float | None  # px per pt; None = native resolution for images, 300 dpi otherwise
     point_mu: tuple[float, float] | None = None  # recognise only the line under this point (a click)
+    row: bool = False  # with point_mu: every line on the point's row, not only the one under it
 
 
 def init_worker() -> None:
@@ -82,6 +83,19 @@ def _line_at(quads, pt, slack_px: float = 6.0):
         if d >= -slack_px and (best is None or d > best[0]):
             best = (d, q)
     return [best[1]] if best else []
+
+
+def _row_at(quads, y: float):
+    """The detected lines whose height, and half as much above and below, takes in
+    ``y``: all that ``rpc.server._piece_at`` can choose from on a whole page, and
+    the neighbours that single characters of the row are joined with."""
+    out = []
+    for q in quads:
+        top, bottom = float(q[:, 1].min()), float(q[:, 1].max())
+        slack = 0.5 * (bottom - top)
+        if top - slack <= y <= bottom + slack:
+            out.append(q)
+    return out
 
 
 @lru_cache(maxsize=8)
@@ -160,7 +174,7 @@ def run(job: OcrJob) -> dict:
     quads = pipe.detect(img)
     if job.point_mu is not None:
         px = ((job.point_mu[0] - clip.x0) * scale, (job.point_mu[1] - clip.y0) * scale)
-        quads = _line_at(quads, px)
+        quads = _row_at(quads, px[1]) if job.row else _line_at(quads, px)
     lines = pipe.recognize_quads(img, quads)
     t2 = time.perf_counter()
     inv = ~pymupdf.Matrix(page.transformation_matrix)
