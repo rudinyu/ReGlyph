@@ -71,7 +71,7 @@ def pixels(doc, dpi=144):
     return np.frombuffer(p.samples, np.uint8).reshape(p.h, p.w).astype(int)
 
 
-def edit(s, chars, new, layout="align_left", allow=False, style=None):
+def edit(s, chars, new, layout=None, allow=False, style=None):
     old = "".join(c for c, *_ in chars)
     return s.outline_commit(0, record(chars), old, new, layout, allow, style)[0]
 

@@ -4,12 +4,13 @@ import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
 import type { Changes, FontMatchResult, OcrLine, RasterPreviewResult, RenderFitResult, Selection } from "../rpc/protocol.gen";
 
 type LayoutName = Selection["default_layout"];
-const LAYOUTS: LayoutName[] = ["align_left", "align_right", "align_center", "align_decimal", "fit_box"];
 import { previewUrl } from "../canvas/tiles";
 import { t } from "../i18n";
 import { useInView, userRectToCss } from "./geometry";
 import { FallbackFontSelect } from "./FallbackFontSelect";
-import { TextObject } from "./TextObject";
+import { GrowControl } from "./GrowControl";
+import { MoveRow } from "./MoveRow";
+import { TextObject, useOtherText } from "./TextObject";
 import { clampPercent, MAX_PERCENT, MIN_PERCENT, lengthRatio, objectOnScreen, scaledPercent, textStyle, type Move } from "./textStyle";
 import { describeRasterReason, rasterFailure, type Reason } from "./rasterErrors";
 
@@ -63,7 +64,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   }, [info.doc_id, page, line]);
   // Editing the line (phase 6): the first preview fits font, size and colour (a few seconds).
   const [text, setText] = useState(line.text);
-  const [layout, setLayout] = useState<LayoutName>("align_left");
+  const [layout, setLayout] = useState<LayoutName | null>(null); // null: the side with room
+  const [dragging, setDragging] = useState(false);
   const [allowOverflow, setAllowOverflow] = useState(false);
   const [ignoreStamp, setIgnoreStamp] = useState(false);  // the user judged there is no stamp here
   const [edit, setEdit] = useState<RasterPreviewResult | "busy" | "error" | null>(null);
@@ -141,7 +143,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
                                               acknowledge_signature: acknowledge });
       if (r.status === "ok") onCommitted?.(r.changes, r.detail);
       else setEdit({ status: r.status as RasterPreviewResult["status"], detail: r.detail, overflow_px: r.overflow_px,
-                     banked: 0, file: null, rect: null, w: null, h: null });
+                     layout: null, banked: 0, file: null, rect: null, w: null, h: null });
     } catch (e) {
       if (e instanceof RpcError && e.code === ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED) {
         if (await ask(t("signedConfirm"), { title: t("signedConfirmTitle"), kind: "warning" })) {
@@ -168,8 +170,11 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   const editBox = typeof edit === "object" && edit?.file && edit.rect ? userRectToCss(info, page, edit.rect, zoom) : null;
 
   const box = userRectToCss(info, page, quadRect(line.quad), zoom);
-  const grown = layout === "align_left" ? lengthRatio(line.text, text) : 1;  // the frame follows the new text
-  const shown = objectOnScreen("align_left", "right", { ...box, width: box.width * grown }, widthPct, heightPct, null, move, zoom);
+  const used = layout ?? (typeof edit === "object" && edit?.layout ? edit.layout : "align_left");
+  const grown = used === "align_left" || used === "align_right" ? lengthRatio(line.text, text) : 1;  // the frame follows
+  const others = useOtherText(info, page, quadRect(line.quad), zoom);
+  const shift = used === "align_right" ? box.width * (1 - grown) : 0;  // it grows to the left
+  const shown = objectOnScreen("align_left", "right", { ...box, left: box.left + shift, width: box.width * grown }, widthPct, heightPct, null, move, zoom);
   const low = Math.max(shown.top + shown.height, style && editBox ? editBox.top + editBox.height : 0);
   const pop = useInView({ ...box, top: shown.top, height: low - shown.top });
   const flagged = line.chars.filter((c) => c.flags.length);
@@ -188,12 +193,12 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
       )}
       {style !== null && <div className="ocr-line" style={box} />}
       <TextObject shown={shown} layout="align_left" end="right" zoom={zoom} move={move} onMove={setMove} onScale={onScale}
-        disabled={refusal !== null || !onCommitted} />
+        others={others} onDragging={setDragging} disabled={refusal !== null || !onCommitted} />
       {flagged.map((c, i) => (
         <div key={i} className={`ocr-flag ${c.flags.includes("cross_script") ? "cross" : ""}`}
           style={userRectToCss(info, page, quadRect(c.quad), zoom)} title={c.alternatives.join(" ")} />
       ))}
-      <div className="edit-popover" ref={pop.ref} style={pop.style}
+      <div className={`edit-popover ${dragging ? "aside" : ""}`} ref={pop.ref} style={pop.style}
         onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t("ocrTitle")}>
         <div className="row small meta-row">
           <strong>{t("ocrTitle")}</strong>
@@ -266,11 +271,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             <button className="primary" disabled={!canApply} onClick={() => void apply()}>{t("apply")}</button>
           </div>
           <div className="row small">
-            <label>{t("layout")}{" "}
-              <select value={layout} disabled={refusal !== null} onChange={(e) => setLayout(e.target.value as LayoutName)}>
-                {LAYOUTS.map((l) => <option key={l} value={l}>{t(`layout_${l}` as const)}</option>)}
-              </select>
-            </label>
+            <GrowControl value={layout} used={text !== line.text && typeof edit === "object" && edit?.layout ? edit.layout : null}
+              disabled={refusal !== null} onChange={setLayout} />
             {edit === "busy" && <span className="muted">{t("rasterFitting")}</span>}
             {editOk && typeof edit === "object" && edit && edit.banked > 0 &&
               <span className="muted">{t("rasterBanked", { n: edit.banked })}</span>}
@@ -283,10 +285,9 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
               <label>{t("textHeight")}{" "}
                 <input type="number" min={MIN_PERCENT} max={MAX_PERCENT} step={5} value={heightPct}
                   onChange={(e) => setHeightPct(e.target.value)} onBlur={() => setHeightPct(clampPercent(heightPct))} />%</label>
-              {(move.x !== 0 || move.y !== 0) && (
-                <button onClick={() => setMove({ x: 0, y: 0 })}>{t("moveBack")}</button>)}
             </div>
           )}
+          {(move.x !== 0 || move.y !== 0) && <MoveRow move={move} onMove={setMove} />}
           {refusal && <div className="row small status overflow" role="status">{t(refusal.key, refusal.vars)}</div>}
           <FallbackFontSelect text={text} preferredFont={font} onChange={setFont} disabled={busy || refusal !== null}
             label={t("rasterFont")} />
