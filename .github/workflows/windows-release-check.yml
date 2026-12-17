@@ -98,11 +98,13 @@ jobs:
         with:
           name: release-zip
           path: zip
-      - name: Take the OCR models from the zip
+      - name: Take the OCR models and fonts from the zip
         shell: pwsh
         run: |
           Expand-Archive -Path (Get-Item zip/*.zip) -DestinationPath portable
           Copy-Item portable/ReGlyph/reglyph-core/models/* models/
+          New-Item -ItemType Directory -Force fonts/bundled | Out-Null
+          Copy-Item portable/ReGlyph/reglyph-core/fonts/* fonts/bundled/
       - uses: astral-sh/setup-uv@v6
       - name: Core tests
         # Tests that need the maintainer's test fonts skip here; every other one must pass.

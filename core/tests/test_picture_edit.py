@@ -114,6 +114,7 @@ def _ink(path: Path, band) -> int:
     return int((np.abs(img - np.array(band) * 255).max(axis=2) > 40).sum())
 
 
+@needs_font
 def test_blanks_over_a_picture_do_not_stop_its_edit(client, tmp_path):
     """Word puts a blank where a picture stands in the text; it shows nothing."""
     for k, (over, editable) in enumerate(((" ", True), ("x", False))):

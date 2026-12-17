@@ -29,6 +29,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from ..files import remove_scratch
 from .. import __version__
 from ..document.opener import content_key, probe
 from ..session.edit_session import EditSession, SessionError
@@ -200,7 +201,7 @@ class Server:
             dd.mkdir(parents=True, exist_ok=True)
             for f in dd.iterdir():  # leftovers of a previous run: only files the core itself names
                 if mine.fullmatch(f.name) and f.is_file() and not f.is_symlink():
-                    f.unlink(missing_ok=True)
+                    remove_scratch(f)
         self.n_workers = workers or default_render_workers()
         self.pool = cf.ProcessPoolExecutor(max_workers=self.n_workers, mp_context=mp.get_context("spawn"),
                                            initializer=_worker_init)
@@ -1747,7 +1748,7 @@ class Server:
     def _prune_previews(self, keep: int = 40) -> None:
         files = sorted(self.preview_dir.glob("preview_*.png"), key=lambda f: f.stat().st_mtime)
         for f in files[:-keep]:
-            f.unlink(missing_ok=True)
+            remove_scratch(f)
 
     def rpc_bench_write_report(self, p: P.BenchReportParams, ctx: RequestContext):
         # Only the benchmark run asks for this, and only to the file named by

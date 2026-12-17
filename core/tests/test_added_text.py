@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import zipfile
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -244,3 +245,27 @@ def test_what_cannot_be_added_is_refused(session, tmp_path):
 
 def test_places_are_checked():
     assert AddedText.of({"x": 1, "y": 2, "size": 3}).plain()["color"] == [0.0, 0.0, 0.0]
+
+
+def test_copies_that_a_worker_has_open_do_not_stop_edits(session, tmp_path, monkeypatch):
+    """Render workers keep the last documents open, and Windows deletes no open file."""
+    s = session(_native(tmp_path / "a.pdf"))
+    held = []
+    real = Path.unlink
+
+    def unlink(self, missing_ok=False):
+        if any(not f.closed and Path(f.name) == self for f in held):
+            raise PermissionError(32, "used by another process", str(self))
+        return real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    box = {"x": 60, "size": 12, "font": "", "color": [0, 0, 0], "width": None, "formula": "", "hide": None}
+    for k in range(6):
+        _r, report = s.insert_commit(0, {**box, "y": 200 - 20 * k}, f"line {k}", None)
+        assert report is not None
+        held.append(open(s.work_path, "rb"))  # noqa: SIM115
+    assert len(list((tmp_path / "work").glob("*.pdf"))) == 6
+    for f in held:
+        f.close()
+    s.insert_commit(0, {**box, "y": 20}, "last", None)
+    assert len(list((tmp_path / "work").glob("*.pdf"))) == 2  # the rest is gone now

@@ -29,6 +29,7 @@ from pathlib import Path
 
 import pymupdf
 
+from ..files import remove_scratch
 from .. import __version__
 from ..document.pdf.added_text import MAX_CHARS, AddedText, Drawn, draw, formula_image, hide_picture, picture_name, unmark
 from ..document.pdf.editor import (
@@ -381,7 +382,7 @@ class EditSession:
             self.raster_cache.clear()
             self.doc.close()
             for p in self.work_dir.glob(f"{self._prefix()}*"):
-                p.unlink(missing_ok=True)
+                remove_scratch(p)
 
     @contextmanager
     def _own_content(self, pno: int, doc=None):
@@ -2052,10 +2053,10 @@ class EditSession:
             self.doc.save(str(path), garbage=0, deflate=False)
         old = self.work_path
         self.work_path = path
-        # keep the previous copy: workers may still be rendering from it
+        # keep the previous copy: workers may still be rendering from it (and hold older ones open)
         for p in self.work_dir.glob(f"{self._prefix()}*"):
             if p not in (path, old):
-                p.unlink(missing_ok=True)
+                remove_scratch(p)
 
     def _image_pixmap(self) -> pymupdf.Pixmap:
         """The edited image of an image document, with the original resolution (dpi)."""
