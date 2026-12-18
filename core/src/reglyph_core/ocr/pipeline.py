@@ -640,12 +640,13 @@ class OcrModels:
 
 
 class OcrPipeline:
-    def __init__(self, models: OcrModels, params: DetParams | None = None):
+    def __init__(self, models: OcrModels, params: DetParams | None = None, cache: Path | None = None):
+        """``cache``: where what loading the models prepares is kept for the next launch."""
         self.models = models
         self.params = params or DetParams()
         # Mobile detection stays on CPU (faster than Core ML there, Spike C).
-        self.det = PpOcrDetector(models.det, ["CPUExecutionProvider"], limit_side=self.params.max_side)
-        self.rec = PpOcrRecognizer(models.rec, models.dictionary, models.rec_providers)
+        self.det = PpOcrDetector(models.det, ["CPUExecutionProvider"], limit_side=self.params.max_side, cache=cache)
+        self.rec = PpOcrRecognizer(models.rec, models.dictionary, models.rec_providers, cache=cache)
 
     def detect(self, img: np.ndarray) -> list[np.ndarray]:
         h, w = img.shape[:2]

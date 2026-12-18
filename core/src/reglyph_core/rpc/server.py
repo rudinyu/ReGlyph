@@ -1659,7 +1659,8 @@ class Server:
             if self._ocr_pool is None:
                 n = max(1, int(os.environ.get("REGLYPH_OCR_WORKERS", "1")))
                 self._ocr_pool = OcrQueue(cf.ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("spawn"),
-                                                                 initializer=ocr_worker.init_worker), n)
+                                                                 initializer=ocr_worker.init_worker,
+                                                                 initargs=(str(self.ocr_dir.parent / "models"),)), n)
             return self._ocr_pool
 
     def _ocr_warm(self) -> None:

@@ -50,13 +50,83 @@ class RecResult:
     scale: float = 1.0  # input pixels per resized pixel
 
 
-def _session(model: Path, providers: list[str] | None, threads: int | None) -> ort.InferenceSession:
+def _cache_key(model: Path) -> str:
+    """What a model prepared on this computer depends on: the model file, this ONNX
+    Runtime, and the processor (an optimised model may use its instruction set)."""
+    import hashlib
+    import os
+    import platform
+
+    st = model.stat()
+    parts = (model.name, st.st_size, st.st_mtime_ns, ort.__version__, platform.machine(), platform.processor(),
+             os.cpu_count())
+    return hashlib.sha1(repr(parts).encode()).hexdigest()[:16]
+
+
+def _session(model: Path, providers: list[str] | None, threads: int | None,
+             cache: Path | None = None) -> ort.InferenceSession:
+    """``cache``: a folder where what loading a model prepares is kept for the next
+    launch: the optimised graph (CPU only) or Core ML's compiled model."""
     providers = providers or ["CPUExecutionProvider"]
     bad = [p for p in providers if p not in ALLOWED_PROVIDERS]
     if bad:
         raise ValueError(f"execution provider not allowed (offline only): {bad}")
+    if cache is not None:
+        try:
+            return _cached_session(model, providers, threads, cache)
+        except Exception:  # noqa: BLE001 - a cache is only a shortcut: load the model as it is
+            pass
+    return ort.InferenceSession(str(model), _options(threads), providers=providers)
+
+
+def _cached_session(model: Path, providers: list[str], threads: int | None, cache: Path) -> ort.InferenceSession:
+    import os
+    import uuid
+
+    key = _cache_key(model)
+    if "CoreMLExecutionProvider" in providers:
+        # Core ML compiles the model on every launch (0.6 s for the recogniser on an M1);
+        # it keeps the compiled model in this folder
+        d = cache / "coreml" / f"{model.stem}-{key}"
+        d.mkdir(parents=True, exist_ok=True)
+        _prune(cache / "coreml", model.stem, d.name)
+        prov = [("CoreMLExecutionProvider", {"ModelCacheDirectory": str(d)}) if p == "CoreMLExecutionProvider" else p
+                for p in providers]
+        return ort.InferenceSession(str(model), _options(threads), providers=prov)
+    # CPU only: the graph as optimised for this computer, loaded without optimising again
+    cache.mkdir(parents=True, exist_ok=True)
+    done = cache / f"{model.stem}-{key}.onnx"
+    if done.is_file():
+        try:
+            return ort.InferenceSession(str(done), _options(threads, optimise=False), providers=providers)
+        except Exception:  # noqa: BLE001 - a damaged copy: made again below
+            done.unlink(missing_ok=True)
+    tmp = cache / f".{model.stem}-{uuid.uuid4().hex}.tmp"
+    so = _options(threads)
+    so.optimized_model_filepath = str(tmp)
+    try:
+        sess = ort.InferenceSession(str(model), so, providers=providers)
+        if tmp.is_file():
+            os.replace(tmp, done)  # whole or not at all: another process may be making it too
+            _prune(cache, model.stem, done.name)
+        return sess
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _prune(folder: Path, stem: str, keep: str) -> None:
+    """Remove what was prepared for another version of a model (or of ONNX Runtime)."""
+    import shutil
+
+    for p in folder.glob(f"{stem}-*"):
+        if p.name != keep:
+            shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
+
+
+def _options(threads: int | None, optimise: bool = True) -> ort.SessionOptions:
     so = ort.SessionOptions()
-    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    so.graph_optimization_level = (ort.GraphOptimizationLevel.ORT_ENABLE_ALL if optimise
+                                   else ort.GraphOptimizationLevel.ORT_DISABLE_ALL)
     if threads:
         so.intra_op_num_threads = threads
     so.log_severity_level = 3
@@ -66,13 +136,13 @@ def _session(model: Path, providers: list[str] | None, threads: int | None) -> o
     # ONNX Runtime sets this for the calling thread with the first session of a
     # process only, so every session asks for it.
     so.add_session_config_entry("session.set_denormal_as_zero", "1")
-    return ort.InferenceSession(str(model), so, providers=providers)
+    return so
 
 
 class PpOcrRecognizer:
     def __init__(self, model: str | Path, dictionary: str | Path,
-                 providers: list[str] | None = None, threads: int | None = None):
-        self.sess = _session(Path(model), providers, threads)
+                 providers: list[str] | None = None, threads: int | None = None, cache: Path | None = None):
+        self.sess = _session(Path(model), providers, threads, cache)
         self.input_name = self.sess.get_inputs()[0].name
         chars = Path(dictionary).read_text("utf-8").split("\n")
         if chars and chars[-1] == "":
@@ -142,8 +212,8 @@ class PpOcrDetector:
     """Raw DB text-detection probability map (post-processing not part of Spike C)."""
 
     def __init__(self, model: str | Path, providers: list[str] | None = None, threads: int | None = None,
-                 limit_side: int = 960):
-        self.sess = _session(Path(model), providers, threads)
+                 limit_side: int = 960, cache: Path | None = None):
+        self.sess = _session(Path(model), providers, threads, cache)
         self.input_name = self.sess.get_inputs()[0].name
         self.limit_side = limit_side
 
