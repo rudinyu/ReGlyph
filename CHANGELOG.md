@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.35
 
 - The Plugins panel shows each plugin's version beside its name, and before it is installed the version to download. When a newer plugin comes with a newer ReGlyph it says so. A plugin file for another version of ReGlyph is refused with both versions named. The plugin guide has a table of plugin versions, the ReGlyph versions they work with, and what changed.
 
