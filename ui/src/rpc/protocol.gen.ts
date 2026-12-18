@@ -102,6 +102,8 @@ export interface ClipCommitParams {
   dst: number[];
   /** the part's own place is filled like the paper around it */
   cut?: boolean;
+  /** one character for another: src and dst frame one each; the one in dst is removed and the copy set on its bottom, centred where it stood */
+  replace?: boolean;
   acknowledge_signature?: boolean;
 }
 
@@ -114,6 +116,8 @@ export interface ClipParams {
   dst: number[];
   /** the part's own place is filled like the paper around it */
   cut?: boolean;
+  /** one character for another: src and dst frame one each; the one in dst is removed and the copy set on its bottom, centred where it stood */
+  replace?: boolean;
 }
 
 export interface CommitParams {

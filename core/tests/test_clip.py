@@ -66,3 +66,20 @@ def test_a_number_is_copied_and_another_moved_on_a_picture_and_undone(tmp_path):
         assert "empty" in bad["error"]["message"]
     finally:
         c.close()
+
+
+def test_one_character_replaces_another_on_its_bottom_and_leaves_the_neighbours():
+    page = np.full((160, 400, 3), 238, np.uint8)
+    cv2.putText(page, "A", (30, 60), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (25, 25, 25), 3)     # the good one
+    cv2.putText(page, "XBY", (200, 120), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (25, 25, 25), 6)  # B to replace, bold
+    gray = lambda im: cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)  # noqa: E731
+    b_box = (226, 82, 254, 126)  # framed loosely around B, catching an edge of X and Y
+    o, out = paste_clip(page, (22, 15, 68, 66), b_box, replace=True)
+    assert o.status == "ok"
+    changed = np.abs(out.astype(int) - page.astype(int)).sum(axis=2) > 30
+    xs = np.nonzero(changed.any(axis=0))[0]
+    assert xs.min() >= b_box[0] - 4 and xs.max() <= b_box[2] + 4  # X and Y untouched
+    ys = np.nonzero((gray(out)[:, 226:256] < 120).any(axis=1))[0]
+    assert abs(ys.max() - 120) <= 3  # on the old letter's bottom
+    with pytest.raises(ValueError, match="no character in the box to replace"):
+        paste_clip(page, (22, 15, 68, 66), (330, 10, 380, 50), replace=True)

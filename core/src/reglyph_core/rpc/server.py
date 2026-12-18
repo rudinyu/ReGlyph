@@ -1371,6 +1371,9 @@ class Server:
             return [min(x for x, _ in pts), min(y for _, y in pts), max(x for x, _ in pts), max(y for _, y in pts)]
 
         src, dst = box(p.src), box(p.dst)
+        if p.replace:
+            return d, s, {"src": [round(v, 2) for v in src], "dst": [round(v, 2) for v in dst], "cut": p.cut,
+                          "replace": True}
         return d, s, {"src": [round(v, 2) for v in src], "dst": [round(dst[0], 2), round(dst[1], 2)], "cut": p.cut}
 
     def rpc_raster_clip_preview(self, p: P.ClipParams, ctx: RequestContext):

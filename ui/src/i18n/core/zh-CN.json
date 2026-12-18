@@ -162,5 +162,7 @@
  "there is no character in the box chosen for {char}": "为“{char}”框选的范围里没有字",
  "only a scanned page or an image file has a picture to copy from": "只有扫描页或图片文件才有图片可以复制",
  "the part to copy is empty": "要复制的范围是空的",
- "the place to paste is outside the picture": "要粘贴的位置在图片外面"
+ "the place to paste is outside the picture": "要粘贴的位置在图片外面",
+ "there is no character in the box to copy": "要复制的范围里没有字",
+ "there is no character in the box to replace": "要替换的范围里没有字"
 }

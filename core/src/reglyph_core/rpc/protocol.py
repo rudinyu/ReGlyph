@@ -901,6 +901,9 @@ class ClipParams(Model):
     src: list[float] = Field(min_length=4, max_length=4, description="x0, y0, x1, y1, PDF user space: the part to copy")
     dst: list[float] = Field(min_length=4, max_length=4, description="where it goes: the same box moved, user space")
     cut: bool = Field(False, description="the part's own place is filled like the paper around it")
+    replace: bool = Field(False, description=(
+        "one character for another: src and dst frame one each; the one in dst is removed and the copy set on "
+        "its bottom, centred where it stood"))
 
 
 class ClipCommitParams(ClipParams):

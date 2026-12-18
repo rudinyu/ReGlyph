@@ -2191,39 +2191,118 @@ def erase_line(pixels: np.ndarray, geo: LineGeometry, old_text: str, ignore_stam
     return RasterOutcome("ok", bbox=bbox), (255 - out if inverted else out)
 
 
-def paste_clip(pixels: np.ndarray, src, dst, cut: bool = False,
-               dry_run: bool = False) -> tuple[RasterOutcome, np.ndarray | None]:
-    """Copy a part of a picture (``src``: x0, y0, x1, y1 in pixels) to another place
-    (``dst``: where its top-left goes), the way copy and paste would: what was there
-    shows through the copy's paper (darker wins: ink over paper), so no box edge
-    is seen on a page of dark print on light paper. ``cut``: the part's own place
-    is repaired from the paper around it first, as a deleted line's is."""
+def _ink_box(pixels: np.ndarray, box) -> tuple[int, int, int, int] | None:
+    """The character framed by ``box`` (x0, y0, x1, y1, pixels), as a tight box: the
+    pieces of ink whose middle lies in the box's inner part, so that the edge of a
+    neighbour the box also caught is left out (a fax's letter may be in several
+    pieces, which all count). None without ink."""
     H, W = pixels.shape[:2]
-    x0, y0 = int(max(0, round(min(src[0], src[2])))), int(max(0, round(min(src[1], src[3]))))
-    x1, y1 = int(min(W, round(max(src[0], src[2])))), int(min(H, round(max(src[1], src[3]))))
+    x0, y0 = int(max(0, round(min(box[0], box[2])))), int(max(0, round(min(box[1], box[3]))))
+    x1, y1 = int(min(W, round(max(box[0], box[2])))), int(min(H, round(max(box[1], box[3]))))
+    if x1 - x0 < 2 or y1 - y0 < 2:
+        return None
+    # a margin around the box, so that pieces cut by its edge are seen whole
+    mx, my = (x1 - x0) // 2 + 2, (y1 - y0) // 4 + 2
+    ax0, ay0, ax1, ay1 = max(0, x0 - mx), max(0, y0 - my), min(W, x1 + mx), min(H, y1 + my)
+    gray = _ink_gray(pixels[ay0:ay1, ax0:ax1]).astype(np.float32)
+    paper, dark = float(np.percentile(gray, 90)), float(np.percentile(gray, 2))
+    if paper - dark < 40:
+        return None
+    on = (gray < paper - 0.4 * (paper - dark)).astype(np.uint8)
+    n, _lab, stats, cents = cv2.connectedComponentsWithStats(on, connectivity=8)
+    ix0, ix1 = x0 - ax0 + 0.15 * (x1 - x0), x1 - ax0 - 0.15 * (x1 - x0)
+    iy0, iy1 = y0 - ay0, y1 - ay0
+    kept = [i for i in range(1, n) if ix0 <= cents[i][0] <= ix1 and iy0 <= cents[i][1] <= iy1
+            and stats[i][cv2.CC_STAT_AREA] >= 2]
+    if not kept:
+        return None
+    bx0 = min(stats[i][cv2.CC_STAT_LEFT] for i in kept)
+    by0 = min(stats[i][cv2.CC_STAT_TOP] for i in kept)
+    bx1 = max(stats[i][cv2.CC_STAT_LEFT] + stats[i][cv2.CC_STAT_WIDTH] for i in kept)
+    by1 = max(stats[i][cv2.CC_STAT_TOP] + stats[i][cv2.CC_STAT_HEIGHT] for i in kept)
+    # letters that touch (bold print) are one piece: not wider than the box was drawn
+    bx0, bx1 = max(bx0, x0 - ax0 - 1), min(bx1, x1 - ax0 + 1)
+    return ax0 + int(bx0), ay0 + int(by0), ax0 + int(bx1), ay0 + int(by1)
+
+
+def _erase_box(out: np.ndarray, box, seed: int, ink_only: bool) -> None:
+    """Fill ``box`` (or only the ink in it) like the paper around it, in place."""
+    H, W = out.shape[:2]
+    x0, y0, x1, y1 = (int(v) for v in box)
+    h = float(max(y1 - y0, 8))
+    m = int(math.ceil(2 * h))
+    cx0, cy0, cx1, cy1 = max(0, x0 - m), max(0, y0 - m), min(W, x1 + m), min(H, y1 + m)
+    crop = out[cy0:cy1, cx0:cx1].copy()
+    ink_threshold, ink_inverted = _ink_params(crop)
+    ink = _ink(crop, None, ink_threshold, ink_inverted)
+    region = np.zeros(crop.shape[:2], np.uint8)
+    region[y0 - cy0:y1 - cy0, x0 - cx0:x1 - cx0] = 255
+    if ink_only:
+        region = cv2.bitwise_and(region, cv2.dilate(ink, np.ones((3, 3), np.uint8)))
+    cleaned = _erase_with_context(out, crop, cv2.dilate(region, _margin(3)), ink, h, seed, None,
+                                  (cx0, cy0), ink_threshold, ink_inverted)
+    out[cy0:cy1, cx0:cx1] = cleaned
+
+
+def paste_clip(pixels: np.ndarray, src, dst, cut: bool = False, replace: bool = False,
+               dry_run: bool = False) -> tuple[RasterOutcome, np.ndarray | None]:
+    """Copy a part of a picture (``src``: x0, y0, x1, y1 in pixels) to another place,
+    the way copy and paste would: what was there shows through the copy's paper
+    (darker wins: ink over paper), so no box edge is seen on a page of dark print
+    on light paper. ``dst``: where its top-left goes (x, y), or a box (x0, y0, x1, y1).
+
+    ``replace``: one character for another, the smallest unit: ``src`` and ``dst``
+    are snapped to the ink they hold; the ink in ``dst`` is repaired from the paper
+    around it, and the copy is set on the same bottom (the line's baseline) and
+    centred where the old one stood. ``cut``: the part's own place is repaired too."""
+    H, W = pixels.shape[:2]
+    if replace:
+        s_ink = _ink_box(pixels, src)
+        d_ink = _ink_box(pixels, dst) if len(dst) == 4 else None
+        if s_ink is None:
+            raise ValueError("there is no character in the box to copy")
+        if d_ink is None:
+            raise ValueError("there is no character in the box to replace")
+        pad = 2
+        x0, y0 = max(0, s_ink[0] - pad), max(0, s_ink[1] - pad)
+        x1, y1 = min(W, s_ink[2] + pad), min(H, s_ink[3] + pad)
+        # the same letter at the size of the one it replaces (its ink height)
+        k = (d_ink[3] - d_ink[1]) / max(1, s_ink[3] - s_ink[1])
+        if not 0.4 <= k <= 2.5:
+            raise ValueError("the two characters are too different in size")
+    else:
+        x0, y0 = int(max(0, round(min(src[0], src[2])))), int(max(0, round(min(src[1], src[3]))))
+        x1, y1 = int(min(W, round(max(src[0], src[2])))), int(min(H, round(max(src[1], src[3]))))
+        dx, dy = int(round(min(dst[0], dst[2]) if len(dst) == 4 else dst[0])), \
+            int(round(min(dst[1], dst[3]) if len(dst) == 4 else dst[1]))
     if x1 - x0 < 2 or y1 - y0 < 2:
         raise ValueError("the part to copy is empty")
     piece = pixels[y0:y1, x0:x1].copy()
-    dx, dy = int(round(dst[0])), int(round(dst[1]))
+    source = (x0, y0, x1, y1)  # where it is cut from, at its own size
+    if replace:
+        if abs(k - 1) > 0.04:
+            size = max(2, int(round(piece.shape[1] * k))), max(2, int(round(piece.shape[0] * k)))
+            paper = np.percentile(piece.reshape(-1, piece.shape[2]), 90, axis=0).astype(np.uint8)
+            piece = cv2.resize(piece, size, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
+            piece = np.minimum(piece, paper)  # no ringing lighter than the paper around it
+        ink_l, ink_b = (s_ink[0] - x0) * k, (s_ink[3] - y0) * k  # the ink's left and bottom in the piece
+        ink_w = (s_ink[2] - s_ink[0]) * k
+        dx = int(round((d_ink[0] + d_ink[2]) / 2 - ink_w / 2 - ink_l))
+        dy = int(round(d_ink[3] - ink_b))
+        x1, y1 = x0 + piece.shape[1], y0 + piece.shape[0]  # the piece's size from here on
     out = pixels.copy()
     boxes = []
-    if cut:
-        h = float(y1 - y0)
-        m = int(math.ceil(2 * max(h, 8.0)))
-        cx0, cy0, cx1, cy1 = max(0, x0 - m), max(0, y0 - m), min(W, x1 + m), min(H, y1 + m)
-        crop = out[cy0:cy1, cx0:cx1].copy()
-        ink_threshold, ink_inverted = _ink_params(crop)
-        ink = _ink(crop, None, ink_threshold, ink_inverted)
-        region = np.zeros(crop.shape[:2], np.uint8)
-        region[y0 - cy0:y1 - cy0, x0 - cx0:x1 - cx0] = 255
-        seed = zlib.crc32(f"clip|{x0},{y0},{x1},{y1}".encode())
-        try:
-            cleaned = _erase_with_context(out, crop, cv2.dilate(region, _margin(3)), ink, max(h, 8.0), seed, None,
-                                          (cx0, cy0), ink_threshold, ink_inverted)
-        except inpaint.ComplexBackground as e:
-            return RasterOutcome("complex_background", str(e)), None
-        out[cy0:cy1, cx0:cx1] = cleaned
-        boxes.append((x0, y0, x1, y1))
+    seed = zlib.crc32(f"clip|{x0},{y0},{x1},{y1}|{dx},{dy}".encode())
+    try:
+        if cut:
+            _erase_box(out, source, seed, ink_only=False)
+            boxes.append(source)
+        if replace:  # the whole of the old character: a fax's grey edges escape an ink mask
+            gone = (max(0, d_ink[0] - 1), max(0, d_ink[1] - 1), min(W, d_ink[2] + 1), min(H, d_ink[3] + 1))
+            _erase_box(out, gone, seed + 1, ink_only=False)
+            boxes.append(gone)
+    except inpaint.ComplexBackground as e:
+        return RasterOutcome("complex_background", str(e)), None
     # where the copy lands, clipped to the picture
     px0, py0 = max(0, dx), max(0, dy)
     px1, py1 = min(W, dx + (x1 - x0)), min(H, dy + (y1 - y0))

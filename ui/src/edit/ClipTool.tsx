@@ -21,6 +21,9 @@ export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
   const [src, setSrc] = useState<number[] | null>(null);
   const [offset, setOffset] = useState<[number, number]>([0, 0]);  // CSS px the copy is moved by
   const [cut, setCut] = useState(false);
+  // one character for another (the smallest unit): the character framed second is replaced by the first
+  const [replacing, setReplacing] = useState(false);
+  const [target, setTarget] = useState<number[] | null>(null);
   const [preview, setPreview] = useState<RasterPreviewResult | "busy" | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -34,20 +37,21 @@ export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
     const [bx, by] = viewToUser(info, page, (moved.left + moved.width) / zoom, (moved.top + moved.height) / zoom);
     return [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)];
   };
-  const still = offset[0] === 0 && offset[1] === 0;
+  const still = replacing ? target === null : offset[0] === 0 && offset[1] === 0;
 
   useEffect(() => {
-    const d = dst();
+    const d = replacing ? target : dst();
     if (!src || !d || still) { setPreview(null); return; }
     const abort = new AbortController();
     const timer = setTimeout(() => {
       setPreview("busy");
-      call("raster.clip_preview", { doc_id: info.doc_id, page, src, dst: d, cut }, { signal: abort.signal })
+      call("raster.clip_preview", { doc_id: info.doc_id, page, src, dst: d, cut, replace: replacing },
+           { signal: abort.signal })
         .then((r) => { if (!abort.signal.aborted) { setPreview(r); setError(""); } })
         .catch((e) => { if (!abort.signal.aborted) { setPreview(null); setError(errorText(e)); } });
     }, 250);
     return () => { clearTimeout(timer); abort.abort(); };
-  }, [src, offset, cut, zoom]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [src, offset, cut, zoom, replacing, target]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!src) return;
@@ -64,6 +68,13 @@ export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
   if (!src || !box || !moved) {
     return <BoxPicker info={info} page={page} zoom={zoom} hint={t("clipPickHint")} onPick={setSrc} onCancel={onClose} />;
   }
+  if (replacing && !target) {
+    return <>
+      <div className="clip-source" style={box} />
+      <BoxPicker info={info} page={page} zoom={zoom} hint={t("clipTargetHint")} onPick={setTarget}
+        onCancel={() => setReplacing(false)} />
+    </>;
+  }
 
   const down = (e: PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
@@ -78,12 +89,12 @@ export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
   const up = (e: PointerEvent<HTMLDivElement>) => { e.stopPropagation(); drag.current = null; };
 
   async function apply(acknowledge = false) {
-    const d = dst();
+    const d = replacing ? target : dst();
     if (!d) return;
     setBusy(true);
     try {
       const r = await call("raster.clip_commit", { doc_id: info.doc_id, page, src: src!, dst: d, cut,
-                                                   acknowledge_signature: acknowledge });
+                                                   replace: replacing, acknowledge_signature: acknowledge });
       if (r.status === "ok") { onCommitted(r.changes); onClose(); }
       else setError(coreText(r.detail || r.status));
     } catch (e) {
@@ -105,11 +116,19 @@ export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
       {shown && typeof preview === "object" && preview?.file &&
         <img className="edit-preview" src={previewUrl(preview.file)} alt="" draggable={false} style={shown} />}
       <div className="clip-source" style={box} />
-      <div className="clip-copy" style={moved} title={t("clipDragHint")}
-        onPointerDown={down} onPointerMove={move} onPointerUp={up} onClick={(e) => e.stopPropagation()} />
+      {replacing && target
+        ? <div className="clip-target" style={userRectToCss(info, page, target, zoom)} />
+        : <div className="clip-copy" style={moved} title={t("clipDragHint")}
+            onPointerDown={down} onPointerMove={move} onPointerUp={up} onClick={(e) => e.stopPropagation()} />}
       <div className="edit-popover clip-panel" style={{ left: moved.left, top: moved.top + moved.height + 8 }}
         onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
-        <div className="row small muted">{still ? t("clipDragHint") : preview === "busy" ? t("clipPreviewing") : ""}</div>
+        <div className="row small muted">{preview === "busy" ? t("clipPreviewing") : still ? t("clipDragHint") : ""}</div>
+        <div className="row small">
+          {replacing
+            ? <button onClick={() => { setReplacing(false); setTarget(null); }}>{t("clipMoveInstead")}</button>
+            : <button title={t("clipReplaceHint")} onClick={() => { setReplacing(true); setTarget(null); setOffset([0, 0]); }}>
+                {t("clipReplace")}</button>}
+        </div>
         <div className="row small">
           <label><input type="checkbox" checked={cut} onChange={(e) => setCut(e.target.checked)} /> {t("clipCut")}</label>
         </div>
