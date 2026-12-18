@@ -844,11 +844,18 @@ class RenderFitResult(Model):
     ms: float
 
 
+PageGlyphs = Literal["read", "auto", "off"]
+
+
 class RasterEditParams(Model):
     doc_id: str
     page: int = Field(ge=0)
     line: OcrLine = Field(description="the recognised line being replaced")
     text: str = Field(description="new text for the whole line")
+    page_glyphs: PageGlyphs = Field("read", description=(
+        "characters the line lacks, cut from other lines of the page: read = read the page first if it was not "
+        "(which takes a minute on a slow computer); auto = only from a page read before, else drawn with the font; "
+        "off = never (a commit after a preview that did not use them)"))
     layout: LayoutName | None = Field(None, description="both at once, for callers that do not tell grow and align "
                                                         "apart: what stays in place")
     grow: Literal["left", "right"] | None = Field(None, description="the way the box gets longer when the text needs "
@@ -891,6 +898,9 @@ RasterStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_te
 
 class RasterPreviewResult(Model):
     status: RasterStatus
+    page_glyphs: Literal["used", "available", "none"] = Field("none", description=(
+        "used: characters cut from other lines (commit with page_glyphs=read); available: the line lacks some, "
+        "and reading the page might find them (preview again with page_glyphs=read); none: not needed or not found"))
     layout: LayoutName | None = Field(None, description="the layout used, also when it was chosen automatically")
     detail: str
     overflow_px: float

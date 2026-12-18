@@ -14,6 +14,7 @@ On Windows on an Intel Core i5-655K (2010, no AVX) the server recogniser took 92
 2. **A computer without AVX2 reads with the mobile recogniser** (`ocr/models.py`; only the Windows build brings it, 16 MB). On the i5-655K: 0.3 s a line, about 29 s for a page of 28 lines. It meets every quality target (seed 7, CPU only), a little behind the server one: Simplified CER 0.98% (server 0%), 150 dpi 0.93% (0.51%), image edits read back 99.3% (100%). Both use the same dictionary. `REGLYPH_OCR_REC=server|mobile` overrides the choice.
 3. **A computer without AVX2 or with two logical CPUs does not read scanned pages unasked** (`read_ahead` in `ocr.status`): no automatic boxes, page reading or blanks; press Recognize text. `REGLYPH_READ_AHEAD=0|1` overrides it.
 4. **Clicks are not held up by OCR**: requests that wait for OCR have threads of their own; the OCR worker takes one job at a time, the newest click first, then a page asked for, then work done ahead; a job cancelled while it waits never runs (`rpc/ocr_queue.py`).
+5. **Changing text in a picture does not wait for the page**: characters the line lacks used to be cut from other lines after the whole page was read, a minute on a slow computer before the preview could be applied. The preview now draws them with the matched font (`page_glyphs=auto`; a page read before still gives its own glyphs); Use the document's own glyphs reads the page (`read`). A commit does what the preview did (`read` when it used them, else `off`).
 
 ## Not done
 

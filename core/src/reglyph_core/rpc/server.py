@@ -1136,29 +1136,37 @@ class Server:
             ms=round((time.perf_counter() - t) * 1000, 1))
 
     def _with_donors(self, d: _Doc, s: EditSession, page: int, line: P.OcrLine, text: str, base: dict,
-                     ctx: RequestContext) -> dict:
+                     ctx: RequestContext, how: str = "read") -> tuple[dict, str]:
         """The edit record plus glyphs of characters this line lacks, cut from
         other lines of the page as first opened (original pixels and their
         OCR, from the cache, or read now: clicking a line reads only that
         line): on a dot-matrix or typewritten page the document's own glyphs
-        match where no installed font does."""
+        match where no installed font does.
+
+        ``how`` (``page_glyphs``): "read" reads the page first when it was not
+        (a minute on a slow computer, which held up the preview); "auto" takes
+        them only from a page read before; "off" never. Gives the record and
+        "used", "available" (the page was not read: reading it might find them)
+        or "none"."""
         from ..ocr.models import find_models
         from ..render.raster_edit import donor_glyphs
 
         wanted = {c for c in text if not c.isspace()} - set(line.text)
         xref = base.get("xref", 0)
         models = find_models()
-        if not wanted or models is None:
-            return base
+        if not wanted or models is None or how == "off":
+            return base, "none"
         f = self._ocr_cache_path(d, page, models.id, original=True)
         try:
             res = self._read_ocr_cache(f)
             if res is None:
+                if how != "read":
+                    return base, "available"
                 # an edited page's working copy shows the edits: read the file as opened
                 res = self._ocr_page_to(d, d.path if d.rev(page) else d.render_path, page, f, ctx)
             lines = res["lines"]
         except (OSError, ValueError, KeyError):
-            return base
+            return base, "none"
         im = s.page_image(page, xref=xref)
         H, W = im.original.shape[:2]
         cand = []
@@ -1172,7 +1180,7 @@ class Server:
             cand.append((geo["quad"], [(c, b, conf) for c, b, conf in geo["chars"]]))
         source = 255 - im.original if base.get("inverted") else im.original  # glyphs as the edit sees them
         donors = donor_glyphs(source, cand, wanted) if cand else {}
-        return dict(base, donors=donors) if donors else base
+        return (dict(base, donors=donors), "used") if donors else (base, "none")
 
     def _raster_args(self, p, ctx):
         d = self._doc(p.doc_id)
@@ -1278,8 +1286,9 @@ class Server:
             return P.RasterPreviewResult(**r, rect=list(rect) if rect else None)
         d, (s, base, _ranked, _bbox, _scale) = self._raster_args(p, ctx)
         ctx.check()
+        glyphs = "none"
         if not p.font:  # a chosen font draws what the line lacks, not other lines' glyphs
-            base = self._with_donors(d, s, p.page, p.line, p.text, base, ctx)
+            base, glyphs = self._with_donors(d, s, p.page, p.line, p.text, base, ctx, p.page_glyphs)
         if p.ignore_stamp:
             base = dict(base, ignore_stamp=True)
         base = self._with_transform(s, p, base)
@@ -1290,7 +1299,7 @@ class Server:
             raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
         self._prune_previews()
         rect = r.pop("rect", None)
-        return P.RasterPreviewResult(**r, rect=list(rect) if rect else None)
+        return P.RasterPreviewResult(**r, rect=list(rect) if rect else None, page_glyphs=glyphs)
 
     def rpc_raster_commit(self, p: P.RasterCommitParams, ctx: RequestContext):
         shapes = self._outline_args(p, ctx)
@@ -1312,7 +1321,7 @@ class Server:
             return P.RasterCommitResult(status=res["status"], detail="", edit_id=res.get("edit_id"),
                                         overflow_px=res["overflow_px"], changes=self._changes(d, s, rep.page_revs))
         if not p.font:
-            base = self._with_donors(d, s, p.page, p.line, p.text, base, ctx)
+            base, _glyphs = self._with_donors(d, s, p.page, p.line, p.text, base, ctx, p.page_glyphs)
         if p.ignore_stamp:
             base = dict(base, ignore_stamp=True)
         base = self._with_transform(s, p, base)
