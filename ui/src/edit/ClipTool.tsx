@@ -20,7 +20,8 @@ interface Props {
 export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
   const [src, setSrc] = useState<number[] | null>(null);
   const [offset, setOffset] = useState<[number, number]>([0, 0]);  // CSS px the copy is moved by
-  const [cut, setCut] = useState(false);
+  const [cut, setCut] = useState(false);  // move: the part's own place is filled like the paper; else a copy
+  const [pasted, setPasted] = useState(0);  // copies applied from this source: it stays for the next one
   // one character for another (the smallest unit): the character framed second is replaced by the first
   const [replacing, setReplacing] = useState(false);
   const [target, setTarget] = useState<number[] | null>(null);
@@ -91,11 +92,13 @@ export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
     e.stopPropagation();
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { x: e.clientX, y: e.clientY, from: offset };
+    drag.current = { x: e.clientX, y: e.clientY, from: replacing ? nudge : offset };
   };
   const move = (e: PointerEvent<HTMLDivElement>) => {
     const g = drag.current;
-    if (g) setOffset([g.from[0] + e.clientX - g.x, g.from[1] + e.clientY - g.y]);
+    if (!g) return;
+    const to: [number, number] = [g.from[0] + e.clientX - g.x, g.from[1] + e.clientY - g.y];
+    if (replacing) setNudge(to); else setOffset(to);
   };
   const up = (e: PointerEvent<HTMLDivElement>) => { e.stopPropagation(); drag.current = null; };
 
@@ -107,7 +110,15 @@ export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
       const r = await call("raster.clip_commit", { doc_id: info.doc_id, page, src: src!, dst: d, cut,
                                                    replace: replacing, align, shift: shift(),
                                                    acknowledge_signature: acknowledge });
-      if (r.status === "ok") { onCommitted(r.changes); onClose(); }
+      if (r.status === "ok") {
+        onCommitted(r.changes);
+        setPasted((n) => n + 1);
+        setPreview(null);
+        setTarget(null);
+        setNudge([0, 0]);
+        setOffset([0, 0]);
+        if (cut) setSrc(null);  // moved: nothing is left there to paste again
+      }
       else setError(coreText(r.detail || r.status));
     } catch (e) {
       if (e instanceof RpcError && e.code === ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED) {
@@ -127,6 +138,9 @@ export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
     <>
       {shown && typeof preview === "object" && preview?.file &&
         <img className="edit-preview" src={previewUrl(preview.file)} alt="" draggable={false} style={shown} />}
+      {/* the whole page drags the copy (or nudges the replacement): the copy is as small as a letter */}
+      <div className="clip-drag-layer" title={t("clipDragHint")}
+        onPointerDown={down} onPointerMove={move} onPointerUp={up} onClick={(e) => e.stopPropagation()} />
       <div className="clip-source" style={box} />
       {replacing && target
         ? <div className="clip-target" style={userRectToCss(info, page, target, zoom)} />
@@ -134,7 +148,8 @@ export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
             onPointerDown={down} onPointerMove={move} onPointerUp={up} onClick={(e) => e.stopPropagation()} />}
       <div className="edit-popover clip-panel"
         onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
-        <div className="row small muted">{preview === "busy" ? t("clipPreviewing") : still ? t("clipDragHint") : ""}</div>
+        <div className="row small muted clip-status">{preview === "busy" ? t("clipPreviewing")
+          : still && pasted > 0 ? t("clipPasted", { n: pasted }) : still ? t("clipDragHint") : ""}</div>
         {replacing && target && (
           <div className="row small">
             {(["left", "center", "right"] as const).map((a) => (
@@ -152,14 +167,15 @@ export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
                 {t("clipReplace")}</button>}
         </div>
         <div className="row small">
-          <label><input type="checkbox" checked={cut} onChange={(e) => setCut(e.target.checked)} /> {t("clipCut")}</label>
+          <button aria-pressed={!cut} onClick={() => setCut(false)} title={t("clipCopyHint")}>{t("clipCopy")}</button>
+          <button aria-pressed={cut} onClick={() => setCut(true)} title={t("clipMoveHint")}>{t("clipMove")}</button>
         </div>
         {error && <div className="row small status">{error}</div>}
         <div className="row">
           <button className="primary" disabled={busy || still}
             onClick={() => void apply()}>{t("apply")}</button>
           <button onClick={() => setSrc(null)}>{t("clipAgain")}</button>
-          <button onClick={onClose}>{t("cancel")}</button>
+          <button onClick={onClose}>{t(pasted > 0 ? "clipDone" : "cancel")}</button>
         </div>
       </div>
     </>

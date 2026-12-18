@@ -177,3 +177,6 @@ label.inline { margin-left: 8px; font-weight: normal; }
 /* out of the way of the letters to frame: fixed over the top of the page area */
 .clip-panel { position: fixed; top: 176px; left: 50%; transform: translateX(-50%); pointer-events: auto; z-index: 30; }
 .clip-target { position: absolute; outline: 2px solid #e0623b; pointer-events: none; }
+.clip-drag-layer { position: absolute; inset: 0; pointer-events: auto; cursor: move; z-index: 14; }
+.clip-panel button[aria-pressed="true"] { background: #4a7dff; border-color: #4a7dff; color: #fff; }
+.clip-panel .clip-status { min-height: 1.4em; }  /* the buttons stay where they are as the hint changes */

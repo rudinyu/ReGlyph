@@ -284,6 +284,7 @@ export function App() {
   }, []);
 
   const onPick = useCallback(async (pg: number, xPt: number, yPt: number, mode: PickMode) => {
+    if (clickState.current.clipping) return;  // Copy part takes the page's clicks: a click must not open a line
     const d = current.current.info;
     if (!d) return;
     clickAbort.current?.abort();  // only the last click counts; the one before would hold up the OCR
@@ -369,8 +370,8 @@ export function App() {
     return () => { clearTimeout(timer); abort.abort(); };
   }, [info, page, fieldsKey]);
   const blanks = fields.key === fieldsKey || (fieldsKey && fields.key.startsWith(`${info?.doc_id}:${page}:`)) ? fields.rects : NO_FIELDS;
-  const clickState = useRef({ placing: false, open: false, page: 0, fields: NO_FIELDS });
-  clickState.current = { placing, open: !!(selection || ocr || covers || adding), page, fields: blanks };
+  const clickState = useRef({ placing: false, open: false, page: 0, fields: NO_FIELDS, clipping: false });
+  clickState.current = { placing, open: !!(selection || ocr || covers || adding), page, fields: blanks, clipping };
 
   const nextBlank = useCallback((from: { x: number; y: number }, back: boolean) => {
     const { fields: all, page: pg } = clickState.current;
