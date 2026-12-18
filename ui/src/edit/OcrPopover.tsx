@@ -177,7 +177,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
     else if (e.key === "Escape") { e.preventDefault(); onClose(); }
   };
   const editOk = typeof edit === "object" && edit !== null && edit.status === "ok";
-  const canApply = !busy && !refusal && changed && text !== "" && (editOk ||
+  const canApply = !busy && !refusal && changed && (  // empty: the line is erased
+    editOk ||
     (typeof edit === "object" && edit !== null && edit.status === "overflow" && allowOverflow));
   const editBox = typeof edit === "object" && edit?.file && edit.rect ? userRectToCss(info, page, edit.rect, zoom) : null;
 
@@ -285,6 +286,13 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
               onCompositionEnd={(e) => { composing.current = false; setText(e.currentTarget.value); }} />
             <button className="primary" disabled={!canApply} onClick={() => void apply()}>{t("apply")}</button>
           </div>
+          {!refusal && onCommitted && (
+            <div className="row small">
+              {text === ""
+                ? <span className="muted">{t("deleteLineHint")}</span>
+                : <button title={t("deleteLineTitle")} onClick={() => setText("")}>{t("deleteLine")}</button>}
+            </div>
+          )}
           <div className="row small">
             <GrowControl value={grow} used={ratio > 1 ? last : null} disabled={refusal !== null} onChange={setGrow} />
             <AlignControl value={align} disabled={refusal !== null} onChange={setAlign} />

@@ -2119,6 +2119,45 @@ def _han_copies(crop, ink, line_region, geo: LineGeometry, old_text: str, new_te
     return out
 
 
+def erase_line(pixels: np.ndarray, geo: LineGeometry, old_text: str, ignore_stamp: bool = False,
+               inverted: bool = False, dry_run: bool = False) -> tuple[RasterOutcome, np.ndarray | None]:
+    """Remove a whole line (its new text is empty): the line's area is repaired from
+    the paper around it, as the characters an edit replaces are. Refused, as an
+    edit is, on a seal's own text, under a stamp, or where the ground cannot be
+    rebuilt."""
+    q = np.array(geo.quad, np.float32)
+    if seal_content(pixels, tuple(q.mean(axis=0)), q):  # judged on the colours as they are
+        return RasterOutcome("seal_text", "this text is part of a seal; seals are not edited"), None
+    work = 255 - pixels if inverted else pixels
+    line_h = float(max(np.linalg.norm(q[0] - q[3]), np.linalg.norm(q[1] - q[2])))
+    H, W = work.shape[:2]
+    x0, x1 = int(max(0, q[:, 0].min() - 2 * line_h)), int(min(W, q[:, 0].max() + 2 * line_h))
+    y0, y1 = int(max(0, q[:, 1].min() - 2 * line_h)), int(min(H, q[:, 1].max() + 2 * line_h))
+    crop = work[y0:y1, x0:x1].copy()
+    off = (x0, y0)
+    inner = slice(int(max(0, q[:, 1].min() - line_h - y0)), int(min(y1, q[:, 1].max() + line_h) - y0))
+    ink_threshold, ink_inverted = _ink_params(crop, inner)
+    ink = _ink(crop, inner, ink_threshold, ink_inverted)
+    line_region = np.zeros(crop.shape[:2], np.uint8)
+    cv2.fillPoly(line_region, [np.round(q - off).astype(np.int32)], 255)
+    region = cv2.dilate(line_region, _margin(3))
+    if not ignore_stamp and _under_stamp(crop, line_region, _line_ink_color(crop, ink, line_region),
+                                         _paper(crop, ink, line_region)):
+        return RasterOutcome("stamp", "the text to change lies under a stamp or seal"), None
+    seed = zlib.crc32(f"{geo.quad}|{old_text}|".encode())
+    try:
+        cleaned = _erase_with_context(work, crop, region, ink, line_h, seed, None, off, ink_threshold, ink_inverted)
+    except inpaint.ComplexBackground as e:
+        return RasterOutcome("complex_background", str(e)), None
+    ys, xs = np.nonzero(region)
+    bbox = (x0 + int(xs.min()), y0 + int(ys.min()), x0 + int(xs.max()) + 1, y0 + int(ys.max()) + 1)
+    if dry_run:
+        return RasterOutcome("ok", bbox=bbox), None
+    out = work.copy()
+    out[y0:y1, x0:x1] = cleaned
+    return RasterOutcome("ok", bbox=bbox), (255 - out if inverted else out)
+
+
 def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams,
           origin: tuple[float, float], mode: str, allow_overflow: bool = False, use_bank: bool = True,
           dry_run: bool = False, span: bool = False,
@@ -2135,6 +2174,8 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
     one of them reproduces the line's own digits better than ``p``'s.
     ``fine``: small print is edited enlarged (``_apply_enlarged``); edits
     recorded before that replay without it."""
+    if not new_text.strip():  # the line deleted
+        return erase_line(pixels, geo, old_text, ignore_stamp, inverted, dry_run)
     if fine and not dry_run and _line_height(geo) < WEIGHT_MIN_LINE_PX:
         return _apply_enlarged(pixels, geo, old_text, new_text, p, origin, mode, allow_overflow, use_bank, span,
                                donors, ignore_stamp, inverted, digit_faces)

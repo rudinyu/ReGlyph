@@ -4,6 +4,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## Unreleased
 
+- A whole line can be deleted: Delete this line in the box for changing text (or clear the text), check the preview, Apply. PDF text is removed and the other lines stay; in a picture the line's place is filled like the paper around it, refused as an edit is on a seal, under a stamp or where the ground cannot be rebuilt. It can be undone.
 - Changing text in a picture no longer waits for the whole page to be read when the new text has characters the line lacks (a minute on a slow computer, before Apply could be pressed). They are drawn with the matched font at once; when the page was read before they are still taken from its other lines. Use the document's own glyphs reads the page and takes them from there. Apply always does what the preview showed.
 
 ## 0.1.36
