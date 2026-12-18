@@ -128,6 +128,9 @@ class _Doc:
     lock: threading.Lock = field(default_factory=threading.Lock)
     image_pages: dict[int, bool] = field(default_factory=dict)  # page -> one image, no text layer
     look_fonts: dict[int, list[str]] = field(default_factory=dict)  # page -> fonts given to text added beside its lines
+    # (page, its rev, the line, the script) -> fonts.match's answer: a preview and a text added
+    # beside a line ask again for the line just matched, a second on a fast computer
+    font_matches: dict[tuple, P.FontMatchResult] = field(default_factory=dict)
     fields: dict[tuple, dict] = field(default_factory=dict)  # (page, its state) -> workers.ocr.blanks
     ocr_search: dict[int, str] = field(default_factory=dict)  # page -> "scan" | "pictures" | "" (``_searched_by_ocr``)
     script: ScriptTally = field(default_factory=ScriptTally)  # from OCR results (plan section 5)
@@ -1606,6 +1609,12 @@ class Server:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
         if not p.line.text.strip() or not p.line.chars:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, "the line has no recognised characters")
+        key = (p.page, d.rev(p.page), str(d.render_path), d.script.script, p.line.text,
+               tuple(tuple(round(v, 1) for v in q) for q in p.line.quad),
+               tuple((c.char, tuple(tuple(round(v, 1) for v in q) for q in c.quad)) for c in p.line.chars))
+        hit = d.font_matches.get(key)
+        if hit is not None:
+            return hit
         t = time.perf_counter()
         _w, _h, _to_user, to_view = d.pages[p.page]
         a, b, c, dd, e, f = to_view
@@ -1636,8 +1645,12 @@ class Server:
             raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
         cands = [P.FontCandidate(postscript_name=c.face.postscript_name, family=c.face.family, style=c.face.style,
                                  score=c.score, embeddable=c.face.embeddable) for c in r.candidates]
-        return P.FontMatchResult(candidates=cands, margin=r.margin, close=r.close, considered=r.considered,
-                                 size_pt=round(r.px_per_em / scale, 2), ms=round((time.perf_counter() - t) * 1000, 1))
+        out = P.FontMatchResult(candidates=cands, margin=r.margin, close=r.close, considered=r.considered,
+                                size_pt=round(r.px_per_em / scale, 2), ms=round((time.perf_counter() - t) * 1000, 1))
+        if len(d.font_matches) >= 256:  # the oldest go first
+            d.font_matches.pop(next(iter(d.font_matches)))
+        d.font_matches[key] = out
+        return out
 
     # ------------------------------------------------------------ OCR (phase 3)
 
