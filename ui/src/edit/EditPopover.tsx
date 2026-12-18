@@ -130,7 +130,8 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
                           width: column ? Math.max(...around.map((r) => r.left + r.width)) - left : box.width,
                           height: Math.max(...around.map((r) => r.top + r.height)) - top + (column ? 6 : 0) }, column);
   const status = statusText(check, column);
-  const canApply = !busy && changed && text !== "" && (!check || check.status === "ok" ||
+  const canApply = !busy && changed && (  // empty: the line is deleted
+    !check || check.status === "ok" ||
                    (check.status === "overflow" && allowOverflow));
 
 
@@ -161,6 +162,11 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
           )}
           <button className="primary" disabled={!canApply} onClick={() => void commit()}>{t("apply")}</button>
           <button onClick={onClose}>{t("cancel")}</button>
+        </div>
+        <div className="row small">
+          {text === ""
+            ? <span className="muted">{t("deleteLineHint")}</span>
+            : <button title={t("deleteLineTitle")} onClick={() => { setText(""); input.current?.focus(); }}>{t("deleteLine")}</button>}
         </div>
         <div className="row small">
           <GrowControl value={grow} used={longer ? check?.layout ?? null : null} column={column} onChange={setGrow} />

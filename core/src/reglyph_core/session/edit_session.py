@@ -661,7 +661,8 @@ class EditSession:
         if place.layout is not None:
             return [place.layout]
         p = params_from_dict(rec_raster["params"])
-        longer = render(new_text, p).advance > render(old_text, p).advance + 0.5
+        # nothing to draw (the line deleted): it is not longer
+        longer = bool(new_text.strip()) and render(new_text, p).advance > render(old_text, p).advance + 0.5
         return self._ways(place, longer, old_text, bool(rec_raster.get("transform")))
 
     def raster_preview(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: Place | str | None,
