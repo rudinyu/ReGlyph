@@ -217,7 +217,7 @@
  "clipped": "Part of the picture copied or moved",
  "clip": "Copy part",
  "clipHint": "Copy or cut a part of a scanned page or picture and paste it elsewhere on it (characters the page already has, say). Nothing changes until Apply, and it can be undone.",
- "clipPickHint": "Frame one character or letter (or a part to copy); Esc cancels",
+ "clipPickHint": "Frame one character or letter (zoom in first when they are small); Esc cancels",
  "clipDragHint": "Drag the dashed box where it goes (arrow keys nudge, Shift for more)",
  "clipPreviewing": "making the preview…",
  "clipCut": "Cut (fill its place like the paper around it)",

@@ -120,7 +120,7 @@ export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
         ? <div className="clip-target" style={userRectToCss(info, page, target, zoom)} />
         : <div className="clip-copy" style={moved} title={t("clipDragHint")}
             onPointerDown={down} onPointerMove={move} onPointerUp={up} onClick={(e) => e.stopPropagation()} />}
-      <div className="edit-popover clip-panel" style={{ left: moved.left, top: moved.top + moved.height + 8 }}
+      <div className="edit-popover clip-panel"
         onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
         <div className="row small muted">{preview === "busy" ? t("clipPreviewing") : still ? t("clipDragHint") : ""}</div>
         <div className="row small">
@@ -134,7 +134,7 @@ export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
         </div>
         {error && <div className="row small status">{error}</div>}
         <div className="row">
-          <button className="primary" disabled={busy || still || preview === "busy" || !preview}
+          <button className="primary" disabled={busy || still}
             onClick={() => void apply()}>{t("apply")}</button>
           <button onClick={() => setSrc(null)}>{t("clipAgain")}</button>
           <button onClick={onClose}>{t("cancel")}</button>

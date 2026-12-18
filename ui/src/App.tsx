@@ -681,7 +681,7 @@ export function App() {
               overlayFor={(pg) => <>
                 {clipping && pg === page && <ClipTool key={`${info.doc_id}:${pg}`} info={info} page={pg} zoom={zoom}
                   onCommitted={applyChanges} onClose={() => setClipping(false)} />}
-                {showBoxes && info.kind === "pdf" && <TextBoxes info={info} page={pg} rev={revs[pg] ?? 0} zoom={zoom} />}
+                {showBoxes && !clipping && info.kind === "pdf" && <TextBoxes info={info} page={pg} rev={revs[pg] ?? 0} zoom={zoom} />}
                 {showBoxes && pg === page && blanks.map((r) => (
                   <div key={r.join("_")} className="fill-in" style={userRectToCss(info, pg, r, zoom)} />
                 ))}
@@ -717,7 +717,7 @@ export function App() {
                 ))}</>
               ) : (ocr && ocr.page === pg) || ocrPages[pg] ? (
                 <>
-                  {(showBoxes ? ocrPages[pg] ?? [] : []).map((ln, i) => {
+                  {(showBoxes && !clipping ? ocrPages[pg] ?? [] : []).map((ln, i) => {
                     const xs = ln.quad.map((p) => p[0]), ys = ln.quad.map((p) => p[1]);
                     return <div key={i} className="ocr-page-line" title={ln.text}
                       style={userRectToCss(info, pg, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], zoom)} />;
