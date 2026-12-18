@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.37
 
 - Rebuild page, an option for faxes and scans (ADR 0012): every text line of the page is read, taken off the picture and written again as PDF text, typewritten lines in an installed monospaced face on the typewriter's columns, other lines in the font the app picks; rules, logos, signatures and seals stay. It can rebuild all pages, so that the document is one font throughout. Text already on a page is left as it is, and a page that is already text is skipped. Misread characters become typos to fix with a click; Undo takes back one page's rebuild at a time.
 - Copy the page's own letters, in the box for changing text in a picture: nothing is drawn with a font; every character that changes is the pixels of the same character on the page (this line first, then one you framed, then another line of the same size, reading the page if need be), set in the typewriter's cells, while the others stay exactly where they are. Numbers keep their right, text its left, or choose. Meant for faxes and typewritten small print, where digits drawn with a font came out thinner and fainter.
