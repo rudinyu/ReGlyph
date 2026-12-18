@@ -153,7 +153,7 @@ def test_only_files_that_were_published_are_taken(package, tmp_path):
     evil = "raise SystemExit('this ran')"
     cases = {
         "not a ReGlyph plugin": [b"", b"hello", _zip(a="b"), _zip(plugin__json="[]"), _zip(plugin__json='{"name": "other"}')],
-        "another version": [_zip(plugin__json='{"name": "formula", "version": "99.0.0", "module": "evil"}', evil__py=evil)],
+        "is version 99.0.0, but this version of ReGlyph takes version 1.0.0": [_zip(plugin__json='{"name": "formula", "version": "99.0.0", "module": "evil"}', evil__py=evil)],
         "changed or damaged": [good[:-1], good + b"x", good.replace(b"def draw(", b"def drew(", 1),
                                _zip(plugin__json='{"name": "formula", "version": "1.0.0", "module": "evil"}', evil__py=evil)],
     }
@@ -163,6 +163,10 @@ def test_only_files_that_were_published_are_taken(package, tmp_path):
             f.write_bytes(data)
             with pytest.raises(PluginError, match=why):
                 p.install(f)
+    f = tmp_path / "odd.rgplugin"
+    f.write_bytes(_zip(plugin__json='{"name": "formula", "version": "<b>x</b>"}'))
+    with pytest.raises(PluginError, match="made for another version"):
+        p.install(f)  # a version that is not a version is not repeated
     with pytest.raises(PluginError, match="cannot be read"):
         p.install(tmp_path / "nowhere.rgplugin")
     assert not p.installed("formula") and not (tmp_path / "plugins").exists()
@@ -411,3 +415,12 @@ def test_records_with_an_unknown_notation_are_refused(tmp_path):
         with pytest.raises(ValueError):
             AddedText.of({"x": 1, "y": 1, "size": 10, **bad})
     assert json.loads(json.dumps(AddedText.of({"x": 1, "y": 1, "size": 10}).plain()))["formula"] == ""
+
+
+def test_it_says_which_version_is_installed_and_which_to_download(package, tmp_path):
+    p = Plugins(tmp_path / "plugins")
+    row = p.listing()[0]
+    assert (row["version"], row["latest"], row["file"]) == ("", "1.0.0", "ReGlyph-formula-1.0.0.rgplugin")
+    p.install(package)
+    row = p.listing()[0]
+    assert (row["version"], row["latest"]) == ("1.0.0", "1.0.0")

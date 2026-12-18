@@ -208,6 +208,8 @@
  "toFormulaHint": "Put a formula that can be edited in place of this picture",
  "plugins": "Plugins",
  "pluginFormula": "Formulas",
+ "pluginVersion": "Version {version}",
+ "pluginNewer": "Version {latest} is available: download {file} from the download page, then press Update… and choose it.",
  "pluginBroken": "Cannot be used: {reason}",
  "formulaKeysHint": "Check the preview; Enter or Apply then adds it to the page",
  "pluginFormulaHint": "Adds formulas of mathematics, physics and chemistry to a page, also in place of a picture of one line.",

@@ -208,6 +208,8 @@
  "toFormulaHint": "用可以编辑的公式取代这张图片",
  "plugins": "插件",
  "pluginFormula": "公式",
+ "pluginVersion": "版本 {version}",
+ "pluginNewer": "有较新的 {latest} 版：从下载页下载 {file}，再按“更新…”选择它。",
  "pluginBroken": "无法使用：{reason}",
  "formulaKeysHint": "确认预览正确后，按 Enter 或“应用”才会加到页面",
  "pluginFormulaHint": "在页面上加入数学、物理、化学公式，也能把单行的算式图片换成公式。",

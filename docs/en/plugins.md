@@ -15,6 +15,18 @@ A plugin adds an ability that is installed separately; ReGlyph works without any
 
 It needs ReGlyph 0.1.34 or later.
 
+## Versions
+
+A plugin has its own version number, in its file name (`ReGlyph-formula-1.0.0.rgplugin` is version 1.0.0) and beside its name under **Plugins**. Before it is installed, the panel shows the version this ReGlyph takes.
+
+Each version of ReGlyph takes only the plugin versions published with it, so download the plugin from **the same version's download page**. Given another version, ReGlyph says which version the file is and which one to take. When a newer plugin comes with a newer ReGlyph, the panel says so: download it and press **Update…**.
+
+| Formula plugin | ReGlyph | Changes |
+| --- | --- | --- |
+| 1.0.0 | 0.1.34 and later | First version: Formula, LaTeX and Chemistry; a formula in place of a picture; English, Traditional and Simplified Chinese |
+
+The same plugin file is for Windows and macOS; there are no versions by platform.
+
 ## Adding a formula
 
 1. Click a blank place on the page, or press **Add text** and click anywhere.

@@ -154,6 +154,7 @@
  "this file is not a ReGlyph plugin": "這不是 ReGlyph 的外掛檔案",
  "the plugin file cannot be read": "無法讀取外掛檔案",
  "this plugin is made for another version of ReGlyph: take the one from the same download page as this version": "這個外掛是給其他版本的 ReGlyph 用的，請從這個版本的下載頁取得",
+ "this plugin is version {version}, but this version of ReGlyph takes version {wanted}: take the one from the same download page as this version": "這個外掛是 {version} 版，這個版本的 ReGlyph 要用 {wanted} 版，請從這個版本的下載頁取得",
  "this plugin file was changed or damaged: download it again from the ReGlyph download page": "這個外掛檔案被修改過或已損壞，請從 ReGlyph 下載頁重新下載",
  "the plugin could not be written to its folder": "無法把外掛寫入安裝位置",
  "the plugin could not be removed: its file is in use": "外掛檔案正在使用中，無法移除",

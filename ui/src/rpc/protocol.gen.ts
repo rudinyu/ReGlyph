@@ -596,7 +596,10 @@ export interface Plugin {
   enabled: boolean;
   /** it can be used, or could be when turned on */
   available: boolean;
+  /** the version installed, or "" when it is not installed */
   version: string;
+  /** the latest version this version of ReGlyph takes: the one to download */
+  latest: string;
   license: string;
   /** why it cannot be used */
   reason: string;
