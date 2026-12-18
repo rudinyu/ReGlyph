@@ -90,6 +90,8 @@ export function App() {
   const [revs, setRevs] = useState<Record<number, number>>({});
   const [showHistory, setShowHistory] = useState(true);
   const [showBoxes, setShowBoxes] = useState(true);
+  // false on a slow computer (no AVX2, or two CPUs): a scanned page is read only when asked
+  const [readAhead, setReadAhead] = useState(true);
   const [dirty, setDirty] = useState(false);
   const [ocr, setOcr] = useState<{ page: number; line: OcrLine; script: string } | null>(null);
   // where the text of scanned pages stands: the lines, or boxes with no text until they are read
@@ -234,6 +236,13 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const ask = () => void call("ocr.status", {}).then((r) => setReadAhead(r.read_ahead)).catch(() => undefined);
+    ask();
+    const sub = onCoreRestarted(ask);
+    return () => { void sub.then((u) => u()); };
+  }, []);
+
+  useEffect(() => {
     const ask = () => void call("plugins.list", {}).then((r) => notePlugins(r.plugins)).catch(() => undefined);
     ask();
     const sub = onCoreRestarted(ask);
@@ -336,14 +345,15 @@ export function App() {
   const isScan = !!info && (info.kind === "image" || !!scanPages[`${info.doc_id}:${page}`]);
   const unread = isScan && !ocrPages[page];
   useEffect(() => {
-    if (!unread || !showBoxes || recognizing || autoRead.current.has(page)) return;
+    if (!unread || !showBoxes || !readAhead || recognizing || autoRead.current.has(page)) return;
     const timer = setTimeout(() => void recognizePage(true), 300);
     return () => clearTimeout(timer);
-  }, [unread, showBoxes, recognizing, page, recognizePage]);
+  }, [unread, showBoxes, readAhead, recognizing, page, recognizePage]);
 
   // The blanks of the page on screen, once it has stayed there for a moment. Those filled in are left out.
   const rev = revs[page] ?? 0;
-  const fieldsKey = info?.kind === "pdf" ? `${info.doc_id}:${page}:${rev}` : "";
+  // on a scanned page the blanks are found by OCR: not unasked on a slow computer
+  const fieldsKey = info?.kind === "pdf" && (readAhead || !isScan) ? `${info.doc_id}:${page}:${rev}` : "";
   useEffect(() => {
     if (!info || !fieldsKey) return;
     const abort = new AbortController();

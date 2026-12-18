@@ -353,3 +353,22 @@ def test_a_font_drawn_digit_on_a_clean_image_gets_no_grain(tmp_path):
     assert Ink(crop, ink, np.full(ink.shape, 255, np.uint8), 1, strokes=ink > 0).grain == 0.0
     noisy = np.clip(crop + np.random.default_rng(0).normal(0, 6, crop.shape[:2])[..., None], 0, 255).astype(np.uint8)
     assert Ink(noisy, ink, np.full(ink.shape, 255, np.uint8), 1, strokes=ink > 0).grain > 2.0
+
+
+def test_a_preview_of_the_same_text_draws_nothing_and_does_not_fail(tmp_path):
+    png = write_png(tmp_path / "cells.png", _page(CELLS))
+    d = tmp_path / "fonts"
+    d.mkdir()
+    for f in (TIMES, SANS):
+        (d / f.name).symlink_to(f)
+    c = Client(tmp_path / "cache" / "tiles", {"REGLYPH_FONT_DIRS": str(d)})
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        c.call("fonts.rebuild", timeout=120)
+        info = ok(c.call("session.open", path=str(png)))
+        k = info["pages"][0]["w"] / 1100
+        ln = ok(c.call("ocr.at", doc_id=info["doc_id"], page=0, x=150 * k, y=217 * k, timeout=180))["line"]
+        pv = ok(c.call("raster.preview", doc_id=info["doc_id"], page=0, line=ln, text=ln["text"], timeout=300))
+        assert pv["status"] == "ok" and pv["file"] is None
+    finally:
+        c.close()

@@ -914,6 +914,8 @@ class OcrStatus(Model):
     models: str
     providers: list[str]
     warm: bool
+    read_ahead: bool = Field(True, description="quick enough to box, read and look for blanks on a scanned page "
+                                                 "unasked; false on a computer without AVX2 or with two CPUs")
 
 
 # ---------------------------------------------------------------- bench.*

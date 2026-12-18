@@ -40,6 +40,7 @@ from ..fonts.index import FontIndex
 from ..workers.tile_cache import TileCache
 from ..workers.tiles import TileSpec, render_tile, warm
 from . import protocol as P
+from .ocr_queue import BACKGROUND, CLICK, PAGE, OcrQueue
 from .protocol import ErrorCode, RpcFailure
 
 
@@ -51,6 +52,9 @@ _OCR_FILE = re.compile(r"[0-9a-f]{20}\.(json|tmp)")
 # Bump when the cached OCR result holds different fields for the same reading (2: the
 # pipeline's lexicon and restored-punctuation flags and their alternatives are kept).
 SLOW_S = 0.1  # requests that take longer are noted in the log
+# requests that may wait for the OCR worker: they run on threads of their own
+WAITS_FOR_OCR = frozenset({"ocr.at", "ocr.boxes", "ocr.page", "ocr.find", "insert.fields", "insert.suggest",
+                           "raster.preview", "raster.commit"})
 _OCR_CACHE_FORMAT = 3  # 3: places on pages with /Rotate
 _SURROGATE = re.compile("[\ud800-\udfff]")
 
@@ -191,7 +195,7 @@ class Server:
         self.ocr_cache_limit = default_ocr_cache_bytes() if ocr_cache_limit_bytes is None else ocr_cache_limit_bytes
         self._ocr_writes = 0
         prune_ocr_cache(self.ocr_dir, self.ocr_cache_limit)
-        self._ocr_pool: cf.ProcessPoolExecutor | None = None
+        self._ocr_pool: OcrQueue | None = None
         self._ocr_lock = threading.Lock()
         self._ocr_pages: dict[Path, cf.Future] = {}  # whole pages being read, by cache file
         self._ocr_warm_future: cf.Future | None = None
@@ -206,6 +210,9 @@ class Server:
         self.pool = cf.ProcessPoolExecutor(max_workers=self.n_workers, mp_context=mp.get_context("spawn"),
                                            initializer=_worker_init)
         self.requests = cf.ThreadPoolExecutor(max_workers=4, thread_name_prefix="rpc-request")
+        # Requests that wait for OCR have threads of their own: on two cores a page
+        # takes minutes, and quick requests (a selection) waited behind them.
+        self.ocr_requests = cf.ThreadPoolExecutor(max_workers=8, thread_name_prefix="rpc-ocr")
         self._contexts: dict[object, RequestContext] = {}
         self._out_lock = threading.Lock()
         self._cv = threading.Condition()
@@ -282,6 +289,7 @@ class Server:
                 self.reply(msg.get("id"), error=(ErrorCode.INTERNAL, type(e).__name__))
         # stdin closed: the shell is gone or shutting us down.
         self.requests.shutdown(wait=False, cancel_futures=True)
+        self.ocr_requests.shutdown(wait=False, cancel_futures=True)
         self.pool.shutdown(wait=False, cancel_futures=True)
         if self._ocr_pool is not None:
             self._ocr_pool.shutdown(wait=False, cancel_futures=True)
@@ -306,7 +314,8 @@ class Server:
             ctx = RequestContext(self, mid)
             if mid is not None:
                 self._contexts[mid] = ctx
-            self.requests.submit(self._timed, method.name, time.perf_counter(), mid, handler, params, ctx)
+            pool = self.ocr_requests if method.name in WAITS_FOR_OCR else self.requests
+            pool.submit(self._timed, method.name, time.perf_counter(), mid, handler, params, ctx)
         else:  # tile
             self._run(mid, handler, params)
 
@@ -550,7 +559,7 @@ class Server:
             elif find_models() is None:
                 hit = {"fields": [], "seals": [], "texts": []}
             else:
-                hit = self._ocr_click(ctx, ocr_worker.blanks, job)
+                hit = self._ocr_click(ctx, ocr_worker.blanks, job, priority=BACKGROUND)
             while len(d.fields) >= 64:
                 d.fields.pop(next(iter(d.fields)))
             d.fields[key] = hit
@@ -1360,12 +1369,12 @@ class Server:
 
     # ------------------------------------------------------------ OCR (phase 3)
 
-    def _ocr(self) -> cf.ProcessPoolExecutor:
+    def _ocr(self) -> OcrQueue:
         with self._ocr_lock:
             if self._ocr_pool is None:
-                n = int(os.environ.get("REGLYPH_OCR_WORKERS", "1"))
-                self._ocr_pool = cf.ProcessPoolExecutor(max_workers=max(1, n), mp_context=mp.get_context("spawn"),
-                                                        initializer=ocr_worker.init_worker)
+                n = max(1, int(os.environ.get("REGLYPH_OCR_WORKERS", "1")))
+                self._ocr_pool = OcrQueue(cf.ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("spawn"),
+                                                                 initializer=ocr_worker.init_worker), n)
             return self._ocr_pool
 
     def _ocr_warm(self) -> None:
@@ -1375,7 +1384,7 @@ class Server:
         with self._ocr_lock:
             if self._ocr_warm_future is not None or find_models() is None:
                 return
-        fut = self._ocr().submit(ocr_worker.warm)
+        fut = self._ocr().submit(ocr_worker.warm, priority=CLICK)  # the first click needs the models
         with self._ocr_lock:
             self._ocr_warm_future = fut
 
@@ -1404,10 +1413,11 @@ class Server:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
         return P.PageKind(scanned=self._image_page(d, p.page))
 
-    def _ocr_click(self, ctx: RequestContext, fn, *args):
+    def _ocr_click(self, ctx: RequestContext, fn, *args, priority: int = CLICK):
         """Run a job of one click; when the click is cancelled before its turn, the
-        job leaves the queue (there is one worker, and the next click waits for it)."""
-        fut = self._ocr().submit(fn, *args)
+        job leaves the queue (there is one worker, and the next click waits for it).
+        Work done ahead (boxes, blanks) passes ``BACKGROUND``: clicks go first."""
+        fut = self._ocr().submit(fn, *args, priority=priority)
         try:
             return self._wait(fut, ctx)
         except RpcFailure:
@@ -1487,8 +1497,10 @@ class Server:
         m = find_models()
         f = self._ocr_warm_future
         warm = bool(f and f.done() and f.exception() is None)
+        from ..ocr.machine import read_ahead
+
         return P.OcrStatus(available=m is not None, models=m.id if m else "",
-                           providers=m.rec_providers if m else [], warm=warm)
+                           providers=m.rec_providers if m else [], warm=warm, read_ahead=read_ahead())
 
     def _read_page(self, path: str, page: int) -> cf.Future:
         """Read a whole page part by part: the next part is queued when the last one
@@ -1498,8 +1510,10 @@ class Server:
         def work() -> None:
             try:
                 pool, res = self._ocr(), None
-                for quads in pool.submit(ocr_worker.find_lines, ocr_worker.OcrJob(path, page, None, None)).result() or [()]:
-                    part = pool.submit(ocr_worker.run, ocr_worker.OcrJob(path, page, None, None, quads=quads)).result()
+                for quads in pool.submit(ocr_worker.find_lines, ocr_worker.OcrJob(path, page, None, None),
+                                         priority=PAGE).result() or [()]:
+                    part = pool.submit(ocr_worker.run, ocr_worker.OcrJob(path, page, None, None, quads=quads),
+                                       priority=PAGE).result()
                     if res is None:
                         res = part
                         continue
@@ -1563,7 +1577,7 @@ class Server:
         if hit is not None:
             return P.OcrBoxesResult(quads=[ln["quad"] for ln in hit["lines"]])
         return P.OcrBoxesResult(quads=self._ocr_click(
-            ctx, ocr_worker.boxes, ocr_worker.OcrJob(d.render_path, p.page, None, None)))
+            ctx, ocr_worker.boxes, ocr_worker.OcrJob(d.render_path, p.page, None, None), priority=BACKGROUND))
 
     def rpc_ocr_page(self, p: P.OcrPageParams, ctx: RequestContext):
         from ..ocr.models import find_models

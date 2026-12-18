@@ -2,6 +2,12 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- On a slow computer a click on a scanned page no longer waits minutes behind work the app does ahead of time. Quick requests (a selection, matching a font) have threads of their own and never wait for OCR; the OCR worker takes the newest click first, then a page asked for, then work done ahead; a click cancelled before its turn no longer runs.
+- On a computer without AVX2 or with two CPUs, a scanned page is no longer boxed, read and searched for blanks unasked: press Recognize text. On an Intel Core i5 of 2010 reading one line took about 100 seconds there, and a page several minutes. `REGLYPH_READ_AHEAD=1` or `0` overrides the guess.
+- Previewing a line of an image changed back to its own text no longer ends with an internal error.
+
 ## 0.1.35
 
 - The Plugins panel shows each plugin's version beside its name, and before it is installed the version to download. When a newer plugin comes with a newer ReGlyph it says so. A plugin file for another version of ReGlyph is refused with both versions named. The plugin guide has a table of plugin versions, the ReGlyph versions they work with, and what changed.

@@ -145,7 +145,7 @@ def test_a_page_read_in_parts_reads_the_same_and_lets_a_click_in(tmp_path, monke
     one = cf.ThreadPoolExecutor(1)  # one worker, as in the app
 
     class Pool:
-        def submit(self, fn, *args):
+        def submit(self, fn, *args, priority=None):
             def job():
                 order.append("click" if fn is print else fn.__name__)
                 return fn(*args) if fn is not print else None
@@ -198,7 +198,7 @@ def test_a_click_off_the_text_never_reads_the_whole_page(tmp_path, monkeypatch):
     class Pool:  # runs the jobs here and keeps them
         jobs = []
 
-        def submit(self, fn, *args):
+        def submit(self, fn, *args, priority=None):
             if fn is worker.run:
                 self.jobs.append(args[0])
             fut = cf.Future()
