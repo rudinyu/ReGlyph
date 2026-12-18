@@ -13,6 +13,7 @@ from functools import lru_cache
 import os
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from . import file_state
 
@@ -31,7 +32,12 @@ class OcrJob:
     row: bool = False  # with point_mu: every line on the point's row, not only the one under it
 
 
-def init_worker() -> None:
+_model_cache: str | None = None  # where loading the models keeps what it prepared (``ppocr_onnx._session``)
+
+
+def init_worker(model_cache: str | None = None) -> None:
+    global _model_cache
+    _model_cache = model_cache
     os.dup2(2, 1)  # nothing printed may reach the JSON-RPC stream
     from ..rpc.server import _exit_with_parent
 
@@ -47,7 +53,7 @@ def _pipe():
         models = find_models()
         if models is None:
             raise FileNotFoundError("OCR models not found (run tools/convert_models/convert.py)")
-        _pipeline = OcrPipeline(models)
+        _pipeline = OcrPipeline(models, cache=Path(_model_cache) if _model_cache else None)
     return _pipeline
 
 
