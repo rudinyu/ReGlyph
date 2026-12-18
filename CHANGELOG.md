@@ -4,6 +4,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## Unreleased
 
+- Scans stored turned (a landscape page kept as a portrait image and shown by turning the page, as many scanners save them) can be edited: changing text in them no longer erases the lower half of the line and draws grey bars, and is quick (a preview took half a minute on a fast Mac; now about a second). Such a scan stored upright on a portrait page turned 90° or 270° is no longer refused as not being one scanned image. The scan is written back turned as it was.
 - The first preview of a change to text in a picture is about a third quicker (0.7 s less on a fast Mac, several seconds on an old PC), and adding text beside a line already matched no longer matches it again: a line's font match is kept for the document until its page changes.
 
 ## 0.1.37
