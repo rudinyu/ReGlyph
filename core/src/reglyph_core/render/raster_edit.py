@@ -2267,13 +2267,21 @@ def paste_clip(pixels: np.ndarray, src, dst, cut: bool = False, replace: bool = 
         d_ink = _ink_box(pixels, dst) if len(dst) == 4 else None
         if s_ink is None:
             raise ValueError("there is no character in the box to copy")
-        if d_ink is None:
-            raise ValueError("there is no character in the box to replace")
+        if d_ink is None:  # an empty place: the character alone, on the same line as in its own box
+            if len(dst) != 4:
+                raise ValueError("there is no character in the box to replace")
+            ox, oy = min(dst[0], dst[2]) - min(src[0], src[2]), max(dst[1], dst[3]) - max(src[1], src[3])
+            w = s_ink[2] - s_ink[0]
+            cx = (min(dst[0], dst[2]) + max(dst[0], dst[2])) / 2
+            d_ink = (cx - w / 2, s_ink[1] + oy, cx + w / 2, s_ink[3] + oy)
+            placing = True
+        else:
+            placing = False
         pad = 2
         x0, y0 = max(0, s_ink[0] - pad), max(0, s_ink[1] - pad)
         x1, y1 = min(W, s_ink[2] + pad), min(H, s_ink[3] + pad)
         # the same letter at the size of the one it replaces (its ink height)
-        k = (d_ink[3] - d_ink[1]) / max(1, s_ink[3] - s_ink[1])
+        k = 1.0 if placing else (d_ink[3] - d_ink[1]) / max(1, s_ink[3] - s_ink[1])
         if not 0.4 <= k <= 2.5:
             raise ValueError("the two characters are too different in size")
     else:
@@ -2309,7 +2317,7 @@ def paste_clip(pixels: np.ndarray, src, dst, cut: bool = False, replace: bool = 
         if cut:
             _erase_box(out, source, seed, ink_only=False)
             boxes.append(source)
-        if replace:  # the whole of the old character: a fax's grey edges escape an ink mask
+        if replace and not placing:  # the whole of the old character: a fax's grey edges escape an ink mask
             gone = (max(0, d_ink[0] - 1), max(0, d_ink[1] - 1), min(W, d_ink[2] + 1), min(H, d_ink[3] + 1))
             _erase_box(out, gone, seed + 1, ink_only=False)
             boxes.append(gone)

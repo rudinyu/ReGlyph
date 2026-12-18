@@ -813,6 +813,10 @@ export interface RasterCommitParams {
   page_glyphs?: "read" | "auto" | "off";
   /** characters the user framed on the page to draw new text with; ahead of any found by OCR */
   picked_glyphs?: PickedGlyph[];
+  /** draw nothing: every character that changes is the page's own (this line's, a picked one, another line's of the same height), copied into the line's cells; unchanged ones stay where they are */
+  copy_glyphs?: boolean;
+  /** copy_glyphs: what stays put when the text gets longer or shorter (auto: the right for numbers) */
+  cells?: "auto" | "left" | "right";
   /** both at once, for callers that do not tell grow and align apart: what stays in place */
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   /** the way the box gets longer when the text needs more room; null: the side with room */
@@ -850,6 +854,10 @@ export interface RasterPreviewParams {
   page_glyphs?: "read" | "auto" | "off";
   /** characters the user framed on the page to draw new text with; ahead of any found by OCR */
   picked_glyphs?: PickedGlyph[];
+  /** draw nothing: every character that changes is the page's own (this line's, a picked one, another line's of the same height), copied into the line's cells; unchanged ones stay where they are */
+  copy_glyphs?: boolean;
+  /** copy_glyphs: what stays put when the text gets longer or shorter (auto: the right for numbers) */
+  cells?: "auto" | "left" | "right";
   /** both at once, for callers that do not tell grow and align apart: what stays in place */
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   /** the way the box gets longer when the text needs more room; null: the side with room */

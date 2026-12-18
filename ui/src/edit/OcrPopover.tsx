@@ -77,6 +77,10 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   // characters the line lacks: drawn with the font at once ("auto": from other lines only when the page was
   // read already), or cut from other lines after the whole page is read ("read", a minute on a slow computer)
   const [pageGlyphs, setPageGlyphs] = useState<"auto" | "read">("auto");
+  // every changed character copied from the page into the line's cells, nothing drawn with a font:
+  // for a fax's or typewriter's small print, whose letters no font matches
+  const [copyGlyphs, setCopyGlyphs] = useState(false);
+  const [cells, setCells] = useState<"auto" | "left" | "right">("auto");
   const [edit, setEdit] = useState<RasterPreviewResult | "busy" | "error" | null>(null);
   const [editError, setEditError] = useState<Reason | null>(null);  // why the last preview failed
   // Why this line can never be edited (the image it is in is refused, say a
@@ -116,7 +120,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   const composing = useRef(false);
   const fontNames = typeof fonts === "object" ? fonts.candidates.slice(0, 3).map((c) => c.postscript_name) : [];
   useEffect(() => {
-    if (composing.current || !changed || typeof fonts !== "object" || !fonts.candidates.length) {
+    if (composing.current || !changed || (!copyGlyphs && (typeof fonts !== "object" || !fonts.candidates.length))) {
       if (!changed) setEdit(null);
       return;
     }
@@ -128,7 +132,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
     const preview = (draft: boolean) =>
       call("raster.preview", { doc_id: info.doc_id, page, line, text, grow, align, allow_overflow: allowOverflow,
                                ignore_stamp: ignoreStamp, fonts: fontNames, font: font ?? "", style, draft,
-                               page_glyphs: pageGlyphs, picked_glyphs: pickedGlyphs }, { signal: abort.signal });
+                               page_glyphs: pageGlyphs, picked_glyphs: pickedGlyphs, copy_glyphs: copyGlyphs, cells },
+           { signal: abort.signal });
     const failed = (e: unknown) => {
       const f = rasterFailure(e);
       if (!f) return;  // cancelled
@@ -150,7 +155,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
         .catch(failed);
     }, 250);
     return () => { clearTimeout(timer); clearTimeout(full); abort.abort(); };
-  }, [text, grow, align, allowOverflow, ignoreStamp, fonts, font, style, pageGlyphs, pickedGlyphs]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [text, grow, align, allowOverflow, ignoreStamp, fonts, font, style, pageGlyphs, pickedGlyphs, copyGlyphs, cells]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function apply(acknowledge = false) {
     setBusy(true);
@@ -161,7 +166,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
                                               // exactly what the preview shown did
                                               page_glyphs: typeof edit === "object" && edit
                                                 ? (edit.page_glyphs === "used" ? "read" : "off") : pageGlyphs,
-                                              picked_glyphs: pickedGlyphs,
+                                              picked_glyphs: pickedGlyphs, copy_glyphs: copyGlyphs, cells,
                                               acknowledge_signature: acknowledge });
       if (r.status === "ok") onCommitted?.(r.changes, r.detail);
       else setEdit({ status: r.status as RasterPreviewResult["status"], detail: r.detail, overflow_px: r.overflow_px,
@@ -299,6 +304,17 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
               onCompositionEnd={(e) => { composing.current = false; setText(e.currentTarget.value); }} />
             <button className="primary" disabled={!canApply} onClick={() => void apply()}>{t("apply")}</button>
           </div>
+          {!refusal && onCommitted && (
+            <div className="row small">
+              <label title={t("copyGlyphsHint")}>
+                <input type="checkbox" checked={copyGlyphs} onChange={(e) => setCopyGlyphs(e.target.checked)} /> {t("copyGlyphs")}
+              </label>
+              {copyGlyphs && (["auto", "left", "right"] as const).map((c) => (
+                <button key={c} aria-pressed={cells === c} onClick={() => setCells(c)}>
+                  {t(c === "auto" ? "cellsAuto" : c === "left" ? "cellsLeft" : "cellsRight")}</button>
+              ))}
+            </div>
+          )}
           {!refusal && onCommitted && missing.length > 0 && (
             <div className="row small picked-glyphs">
               <span className="muted" title={t("glyphsMissingHint")}>{t("glyphsMissing")}</span>

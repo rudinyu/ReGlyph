@@ -1182,6 +1182,55 @@ class Server:
         donors = donor_glyphs(source, cand, wanted) if cand else {}
         return (dict(base, donors=donors), "used") if donors else (base, "none")
 
+    def _glyph_rec(self, d: _Doc, s: EditSession, p, ctx: RequestContext) -> dict:
+        """The plan of a copy_glyphs edit: where the line's cells are and which letters go
+        in them, from this line, the user's picks, or other lines of the page (as read)."""
+        from ..ocr.models import find_models
+        from ..render.glyph_copy import MissingGlyphs
+
+        xref = 0
+        try:
+            if not self._image_page(d, p.page):
+                xref = s.picture_at(p.page, p.line.quad)
+        except SessionError as e:
+            raise RpcFailure(ErrorCode.UNSUPPORTED, f"{PICTURE_REFUSED}: {e}") from None
+        geo = s.raster_geometry(p.page, p.line.quad, [(c.char, c.quad, c.confidence) for c in p.line.chars], xref)
+        picked = {}
+        for g in p.picked_glyphs:
+            x0, y0, x1, y1 = g.rect
+            pts = s.user_to_px(p.page, [(x0, y0), (x1, y0), (x0, y1), (x1, y1)], xref)
+            picked[g.char] = [min(x for x, _ in pts), min(y for _, y in pts), max(x for x, _ in pts),
+                              max(y for _, y in pts)]
+        models = find_models()
+
+        def page_lines(hit) -> list:
+            out = []
+            for ln in (hit or {}).get("lines", []):
+                if ln["text"] == p.line.text or not ln.get("chars"):
+                    continue
+                g = s.raster_geometry(p.page, ln["quad"],
+                                      [(c["char"], c["quad"], c["confidence"]) for c in ln["chars"]], xref)
+                out.append((g["quad"], g["chars"]))
+            return out
+
+        cache = self._ocr_cache_path(d, p.page, models.id, original=True) if models else None
+        hit = self._read_ocr_cache(cache) if cache else None
+        anchor = None if p.cells == "auto" else p.cells
+        try:
+            try:
+                ops = s.glyph_plan(p.page, geo, p.line.text, p.text, anchor, picked, page_lines(hit))
+            except MissingGlyphs:
+                if hit is not None or cache is None:
+                    raise
+                # the other lines are needed after all: read the page as first opened, then look again
+                hit = self._ocr_page_to(d, d.path if d.rev(p.page) else d.render_path, p.page, cache, ctx)
+                ops = s.glyph_plan(p.page, geo, p.line.text, p.text, anchor, picked, page_lines(hit))
+        except MissingGlyphs as e:
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from None
+        except ValueError as e:
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from None
+        return {"glyphs": ops, "quad": geo["quad"], "chars": geo["chars"], **({"xref": xref} if xref else {})}
+
     def _with_picked(self, s: EditSession, p, base: dict) -> dict:
         """The record plus the glyphs the user framed on the page, cut from the image as
         first opened (and as the edit sees it, for light text on a dark ground)."""
@@ -1307,6 +1356,13 @@ class Server:
             self._prune_previews()
             rect = r.pop("rect", None)
             return P.RasterPreviewResult(**r, rect=list(rect) if rect else None)
+        if p.copy_glyphs:
+            d, s = self._session(p.doc_id)
+            rec = self._glyph_rec(d, s, p, ctx)
+            r = s.glyph_preview(p.page, rec, p.line.text, p.text, self.preview_dir)
+            self._prune_previews()
+            rect = r.pop("rect", None)
+            return P.RasterPreviewResult(**r, rect=list(rect) if rect else None)
         d, (s, base, _ranked, _bbox, _scale) = self._raster_args(p, ctx)
         ctx.check()
         glyphs = "none"
@@ -1327,6 +1383,15 @@ class Server:
 
     def rpc_raster_commit(self, p: P.RasterCommitParams, ctx: RequestContext):
         shapes = self._outline_args(p, ctx)
+        if p.copy_glyphs:
+            d, s = self._session(p.doc_id)
+            if s.is_signed and not (p.acknowledge_signature or s.signature_warning_acknowledged):
+                raise RpcFailure(ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED,
+                                 "this document is digitally signed; editing invalidates the signature")
+            s.signature_warning_acknowledged = s.signature_warning_acknowledged or s.is_signed
+            res, rep = s.glyph_commit(p.page, self._glyph_rec(d, s, p, ctx), p.line.text, p.text)
+            return P.RasterCommitResult(status=res["status"], detail=res.get("detail", ""), edit_id=res.get("edit_id"),
+                                        overflow_px=0.0, changes=self._changes(d, s, rep.page_revs))
         if shapes is not None:
             d, s, rec = shapes
         else:

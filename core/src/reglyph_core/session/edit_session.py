@@ -609,6 +609,10 @@ class EditSession:
         from ..render.raster_edit import LineGeometry, apply, params_from_dict, paste_clip
         from ..render.text_renderer import FaceRef
 
+        if rec_raster.get("glyphs"):  # the page's own letters copied into the line's cells
+            from ..render.glyph_copy import apply_ops
+
+            return apply_ops(im.pixels, rec_raster["glyphs"], dry_run)
         if rec_raster.get("clip"):  # a part of the picture copied (or cut) and pasted
             c = rec_raster["clip"]
             return paste_clip(im.pixels, c["src"], c["dst"], c.get("cut", False), c.get("replace", False), dry_run,
@@ -724,6 +728,57 @@ class EditSession:
             cv2.imwrite(str(f), pix[y0:y1, x0:x1])
             res.update(file=str(f), rect=self.px_rect_to_user(pno, o.bbox, xref), w=x1 - x0, h=y1 - y0)
             return res
+
+    def glyph_plan(self, pno: int, geo: dict, old_text: str, new_text: str, anchor: str | None,
+                   picked_px: dict, page_lines_px) -> dict:
+        """The cells to erase and the letters to copy (``render.glyph_copy``), measured on the
+        picture as it is now, with the edits made."""
+        from ..render.glyph_copy import plan
+
+        with self._open():
+            im = self.page_image(pno, xref=geo.get("xref", 0))
+            return plan(im.pixels, geo["quad"], geo["chars"], old_text, new_text, anchor, picked_px, page_lines_px)
+
+    def glyph_preview(self, pno: int, rec: dict, old_text: str, new_text: str, out_dir: Path) -> dict:
+        import cv2
+
+        rec = _plain(rec)
+        xref = rec.get("xref", 0)
+        with self._open():
+            im = self.page_image(pno, xref=xref)
+            o, pix = self._raster_apply(im, rec, old_text, new_text, "align_left", True)
+            res = {"status": o.status, "detail": o.detail, "overflow_px": 0.0, "banked": len(rec["glyphs"]["paste"]),
+                   "layout": "align_left"}
+            if pix is None or o.bbox is None:
+                return res
+            self.raster_cache.put(self._next_key(pno, rec, old_text, new_text, "align_left"), pix, "ok")
+            x0, y0, x1, y1 = o.bbox
+            out_dir.mkdir(parents=True, exist_ok=True)
+            f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
+            cv2.imwrite(str(f), pix[y0:y1, x0:x1])
+            res.update(file=str(f), rect=self.px_rect_to_user(pno, o.bbox, xref), w=x1 - x0, h=y1 - y0)
+            return res
+
+    def glyph_commit(self, pno: int, rec: dict, old_text: str, new_text: str) -> tuple[dict, ApplyReport]:
+        rec = _plain(rec)
+        with self._open():
+            im = self.page_image(pno, xref=rec.get("xref", 0))
+            if self.raster_cache.get(self._next_key(pno, rec, old_text, new_text, "align_left")) is None:
+                o, _ = self._raster_apply(im, rec, old_text, new_text, "align_left", True, dry_run=True)
+                if o.status != "ok":
+                    return {"status": o.status, "detail": o.detail, "overflow_px": 0.0}, ApplyReport()
+            layer, note = self._text_layer_edit(pno, im, rec, old_text, new_text)
+            if layer is not None:
+                rec = dict(rec, text_layer=layer)
+            r = EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, len(old_text), old_text, new_text, "align_left",
+                           True, True, "text", "raster", rec)
+            cmd = _Cmd("add", None, r)
+            self._do(cmd)
+            self._undo.append(cmd)
+            self._redo.clear()
+            report = self._replay({pno})
+            return {"status": report.statuses.get(r.id, "ok"), "detail": note, "edit_id": r.id,
+                    "overflow_px": 0.0}, report
 
     def clip_commit(self, pno: int, clip: dict, xref: int = 0) -> tuple[dict, ApplyReport]:
         rec_raster = _plain({"clip": clip, **({"xref": xref} if xref else {})})
@@ -2175,7 +2230,20 @@ class EditSession:
         applied = [r for r in self.records if r.enabled and self.statuses.get(r.id, "ok") == "ok"]
         bands, texts = [], []
         for r in applied:
-            if r.engine == "raster" and r.raster and r.raster.get("clip"):
+            if r.engine == "raster" and r.raster and r.raster.get("glyphs"):
+                to_page = self.page_image(r.page, xref=_xref(r)).to_page
+                g = r.raster["glyphs"]
+                lands = [tuple(b) for b in g["erase"]] + [
+                    (p["to"][0], p["to"][1], p["to"][0] + p["src"][2] - p["src"][0], p["to"][1] + p["src"][3] - p["src"][1])
+                    for p in g["paste"]]
+                for bx0, by0, bx1, by1 in lands:
+                    pts = [pymupdf.Point(x, y) * to_page for x, y in ((bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1))]
+                    bands.append(Band(r.page, min(p.x for p in pts), min(p.y for p in pts),
+                                      max(p.x for p in pts), max(p.y for p in pts)))
+                tl = r.raster.get("text_layer")
+                if tl and self.layer_statuses.get(r.id) == "ok":
+                    texts.append(TextCheck(r.page, tl["old"], tl["new"]))
+            elif r.engine == "raster" and r.raster and r.raster.get("clip"):
                 to_page = self.page_image(r.page, xref=_xref(r)).to_page
                 c = r.raster["clip"]
                 x0, y0, x1, y1 = c["src"]

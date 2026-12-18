@@ -164,5 +164,7 @@
  "the part to copy is empty": "要复制的范围是空的",
  "the place to paste is outside the picture": "要粘贴的位置在图片外面",
  "there is no character in the box to copy": "要复制的范围里没有字",
- "there is no character in the box to replace": "要替换的范围里没有字"
+ "there is no character in the box to replace": "要替换的范围里没有字",
+ "the page has no {chars} to copy: frame one with Take from the page": "页面上找不到可以复制的“{chars}”：请用“从页面取用”框一个",
+ "the line's characters were not read one by one: change it as text instead": "这一行的字没有逐字识别出来，请改用一般的修改方式"
 }

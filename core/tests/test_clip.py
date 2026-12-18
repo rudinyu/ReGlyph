@@ -81,8 +81,12 @@ def test_one_character_replaces_another_on_its_bottom_and_leaves_the_neighbours(
     assert xs.min() >= b_box[0] - 4 and xs.max() <= b_box[2] + 4  # X and Y untouched
     ys = np.nonzero((gray(out)[:, 226:256] < 120).any(axis=1))[0]
     assert abs(ys.max() - 120) <= 3  # on the old letter's bottom
-    with pytest.raises(ValueError, match="no character in the box to replace"):
-        paste_clip(page, (22, 15, 68, 66), (330, 10, 380, 50), replace=True)
+    # an empty place: the letter alone (none of what else the source box caught), same line as in its box
+    o, put = paste_clip(page, (22, 15, 68, 66), (330, 15, 376, 66), replace=True)
+    assert o.status == "ok"
+    ink = np.nonzero((gray(put)[:, 300:400] < 120).any(axis=1))[0]
+    src_ink = np.nonzero((gray(page)[:, 22:68] < 120).any(axis=1))[0]
+    assert abs(ink.max() - src_ink.max()) <= 1 and abs(ink.min() - src_ink.min()) <= 1
 
 
 def test_a_word_replaces_a_word_aligned_as_chosen_and_nudged():

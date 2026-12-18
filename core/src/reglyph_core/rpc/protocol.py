@@ -863,6 +863,11 @@ class RasterEditParams(Model):
         "off = never (a commit after a preview that did not use them)"))
     picked_glyphs: list[PickedGlyph] = Field(default_factory=list, description=(
         "characters the user framed on the page to draw new text with; ahead of any found by OCR"))
+    copy_glyphs: bool = Field(False, description=(
+        "draw nothing: every character that changes is the page's own (this line's, a picked one, another "
+        "line's of the same height), copied into the line's cells; unchanged ones stay where they are"))
+    cells: Literal["auto", "left", "right"] = Field("auto", description="copy_glyphs: what stays put when the text "
+                                                      "gets longer or shorter (auto: the right for numbers)")
     layout: LayoutName | None = Field(None, description="both at once, for callers that do not tell grow and align "
                                                         "apart: what stays in place")
     grow: Literal["left", "right"] | None = Field(None, description="the way the box gets longer when the text needs "
