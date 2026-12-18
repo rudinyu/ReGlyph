@@ -767,6 +767,8 @@ export interface RasterCommitParams {
   line: OcrLineInput;
   /** new text for the whole line */
   text: string;
+  /** characters the line lacks, cut from other lines of the page: read = read the page first if it was not (which takes a minute on a slow computer); auto = only from a page read before, else drawn with the font; off = never (a commit after a preview that did not use them) */
+  page_glyphs?: "read" | "auto" | "off";
   /** both at once, for callers that do not tell grow and align apart: what stays in place */
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   /** the way the box gets longer when the text needs more room; null: the side with room */
@@ -800,6 +802,8 @@ export interface RasterPreviewParams {
   line: OcrLineInput;
   /** new text for the whole line */
   text: string;
+  /** characters the line lacks, cut from other lines of the page: read = read the page first if it was not (which takes a minute on a slow computer); auto = only from a page read before, else drawn with the font; off = never (a commit after a preview that did not use them) */
+  page_glyphs?: "read" | "auto" | "off";
   /** both at once, for callers that do not tell grow and align apart: what stays in place */
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   /** the way the box gets longer when the text needs more room; null: the side with room */
@@ -821,6 +825,8 @@ export interface RasterPreviewParams {
 
 export interface RasterPreviewResult {
   status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text";
+  /** used: characters cut from other lines (commit with page_glyphs=read); available: the line lacks some, and reading the page might find them (preview again with page_glyphs=read); none: not needed or not found */
+  page_glyphs: "used" | "available" | "none";
   /** the layout used, also when it was chosen automatically */
   layout: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   detail: string;

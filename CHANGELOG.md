@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Changing text in a picture no longer waits for the whole page to be read when the new text has characters the line lacks (a minute on a slow computer, before Apply could be pressed). They are drawn with the matched font at once; when the page was read before they are still taken from its other lines. Use the document's own glyphs reads the page and takes them from there. Apply always does what the preview showed.
+
 ## 0.1.36
 
 - On a slow computer a click on a scanned page no longer waits minutes behind work the app does ahead of time. Quick requests (a selection, matching a font) have threads of their own and never wait for OCR; the OCR worker takes the newest click first, then a page asked for, then work done ahead; a click cancelled before its turn no longer runs.

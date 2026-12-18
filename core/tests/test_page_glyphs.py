@@ -372,3 +372,31 @@ def test_a_preview_of_the_same_text_draws_nothing_and_does_not_fail(tmp_path):
         assert pv["status"] == "ok" and pv["file"] is None
     finally:
         c.close()
+
+
+def test_the_page_is_read_for_its_glyphs_only_when_asked(tmp_path):
+    # a slow computer waited a minute for the page before the preview could be applied:
+    # "auto" draws what the line lacks with the font at once and says the page could help
+    png = write_png(tmp_path / "cells.png", _page(CELLS))
+    d = tmp_path / "fonts"
+    d.mkdir()
+    for f in (TIMES, SANS):
+        (d / f.name).symlink_to(f)
+    c = Client(tmp_path / "cache" / "tiles", {"REGLYPH_FONT_DIRS": str(d)})
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        c.call("fonts.rebuild", timeout=120)
+        info = ok(c.call("session.open", path=str(png)))
+        doc, k = info["doc_id"], info["pages"][0]["w"] / 1100
+        ln = ok(c.call("ocr.at", doc_id=doc, page=0, x=150 * k, y=217 * k, timeout=180))["line"]
+        args = dict(doc_id=doc, page=0, line=ln, text=ln["text"].replace("16", "10"), timeout=300)
+        auto = ok(c.call("raster.preview", page_glyphs="auto", **args))
+        assert auto["status"] == "ok" and auto["page_glyphs"] == "available" and auto["banked"] == 0
+        read = ok(c.call("raster.preview", page_glyphs="read", **args))
+        assert read["page_glyphs"] == "used" and read["banked"] >= 1
+        again = ok(c.call("raster.preview", page_glyphs="auto", **args))  # the page is read now
+        assert again["page_glyphs"] == "used"
+        off = ok(c.call("raster.preview", page_glyphs="off", **args))  # a commit after the first preview
+        assert off["page_glyphs"] == "none" and off["banked"] == 0
+    finally:
+        c.close()

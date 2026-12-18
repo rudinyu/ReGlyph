@@ -73,6 +73,9 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   const [dragging, setDragging] = useState(false);
   const [allowOverflow, setAllowOverflow] = useState(false);
   const [ignoreStamp, setIgnoreStamp] = useState(false);  // the user judged there is no stamp here
+  // characters the line lacks: drawn with the font at once ("auto": from other lines only when the page was
+  // read already), or cut from other lines after the whole page is read ("read", a minute on a slow computer)
+  const [pageGlyphs, setPageGlyphs] = useState<"auto" | "read">("auto");
   const [edit, setEdit] = useState<RasterPreviewResult | "busy" | "error" | null>(null);
   const [editError, setEditError] = useState<Reason | null>(null);  // why the last preview failed
   // Why this line can never be edited (the image it is in is refused, say a
@@ -115,7 +118,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
     let full: ReturnType<typeof setTimeout> | undefined;
     const preview = (draft: boolean) =>
       call("raster.preview", { doc_id: info.doc_id, page, line, text, grow, align, allow_overflow: allowOverflow,
-                               ignore_stamp: ignoreStamp, fonts: fontNames, font: font ?? "", style, draft }, { signal: abort.signal });
+                               ignore_stamp: ignoreStamp, fonts: fontNames, font: font ?? "", style, draft,
+                               page_glyphs: pageGlyphs }, { signal: abort.signal });
     const failed = (e: unknown) => {
       const f = rasterFailure(e);
       if (!f) return;  // cancelled
@@ -137,7 +141,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
         .catch(failed);
     }, 250);
     return () => { clearTimeout(timer); clearTimeout(full); abort.abort(); };
-  }, [text, grow, align, allowOverflow, ignoreStamp, fonts, font, style]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [text, grow, align, allowOverflow, ignoreStamp, fonts, font, style, pageGlyphs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function apply(acknowledge = false) {
     setBusy(true);
@@ -145,10 +149,13 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
       const r = await call("raster.commit", { doc_id: info.doc_id, page, line, text, grow, align,
                                               allow_overflow: allowOverflow, ignore_stamp: ignoreStamp,
                                               fonts: fontNames, font: font ?? "", style,
+                                              // exactly what the preview shown did
+                                              page_glyphs: typeof edit === "object" && edit
+                                                ? (edit.page_glyphs === "used" ? "read" : "off") : pageGlyphs,
                                               acknowledge_signature: acknowledge });
       if (r.status === "ok") onCommitted?.(r.changes, r.detail);
       else setEdit({ status: r.status as RasterPreviewResult["status"], detail: r.detail, overflow_px: r.overflow_px,
-                     layout: null, banked: 0, file: null, rect: null, w: null, h: null });
+                     layout: null, banked: 0, file: null, rect: null, w: null, h: null, page_glyphs: "none" });
     } catch (e) {
       if (e instanceof RpcError && e.code === ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED) {
         if (await ask(t("signedConfirm"), { title: t("signedConfirmTitle"), kind: "warning" })) {
@@ -284,6 +291,9 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             {edit === "busy" && <span className="muted">{t("rasterFitting")}</span>}
             {editOk && typeof edit === "object" && edit && edit.banked > 0 &&
               <span className="muted">{t("rasterBanked", { n: edit.banked })}</span>}
+            {edit === "busy" && pageGlyphs === "read" && <span className="muted">{t("pageGlyphsReading")}</span>}
+            {editOk && typeof edit === "object" && edit && edit.page_glyphs === "available" && pageGlyphs === "auto" &&
+              <button title={t("pageGlyphsHint")} onClick={() => setPageGlyphs("read")}>{t("pageGlyphsRead")}</button>}
           </div>
           {!refusal && (
             <div className="row small sizes">
