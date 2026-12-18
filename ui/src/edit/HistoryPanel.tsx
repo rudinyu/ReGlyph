@@ -41,6 +41,10 @@ export function HistoryPanel({ history, onToggle, onUndo, onRedo, onGoTo }: Prop
               </span>
             ) : e.engine === "insert" ? (
               <span className="change">{t("added")} <ins>{e.new_text}</ins></span>
+            ) : e.engine === "raster" && !e.old_text && !e.new_text ? (
+              <span className="change">{t("clipped")}</span>
+            ) : !e.new_text ? (
+              <span className="change">{t("deleted")} <del>{e.old_text}</del></span>
             ) : (
               <span className="change"><del>{e.old_text}</del> → <ins>{e.new_text}</ins></span>
             )}

@@ -606,9 +606,12 @@ class EditSession:
 
     def _raster_apply(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str,
                       allow_overflow: bool, dry_run: bool = False):
-        from ..render.raster_edit import LineGeometry, apply, params_from_dict
+        from ..render.raster_edit import LineGeometry, apply, params_from_dict, paste_clip
         from ..render.text_renderer import FaceRef
 
+        if rec_raster.get("clip"):  # a part of the picture copied (or cut) and pasted
+            c = rec_raster["clip"]
+            return paste_clip(im.pixels, c["src"], c["dst"], c.get("cut", False), dry_run)
         geo = LineGeometry(tuple(tuple(p) for p in rec_raster["quad"]),
                            tuple((c, tuple(b), conf) for c, b, conf in rec_raster["chars"]))
         if rec_raster.get("transform"):
@@ -700,6 +703,44 @@ class EditSession:
             cv2.imwrite(str(f), pix[y0:y1, x0:x1])
             res.update(file=str(f), rect=self.px_rect_to_user(pno, o.bbox, xref), w=x1 - x0, h=y1 - y0)
             return res
+
+    def clip_preview(self, pno: int, clip: dict, out_dir: Path, xref: int = 0) -> dict:
+        """A part of the picture copied (``clip``: src box and dst top-left in its
+        pixels, cut or not) on top of the edits made: the changed area as a picture."""
+        import cv2
+
+        rec = _plain({"clip": clip, **({"xref": xref} if xref else {})})
+        with self._open():
+            im = self.page_image(pno, xref=xref)
+            o, pix = self._raster_apply(im, rec, "", "", "align_left", True)
+            res = {"status": o.status, "detail": o.detail, "overflow_px": 0.0, "banked": 0, "layout": "align_left"}
+            if pix is None or o.bbox is None:
+                return res
+            self.raster_cache.put(self._next_key(pno, rec, "", "", "align_left"), pix, "ok")
+            x0, y0, x1, y1 = o.bbox
+            out_dir.mkdir(parents=True, exist_ok=True)
+            f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
+            cv2.imwrite(str(f), pix[y0:y1, x0:x1])
+            res.update(file=str(f), rect=self.px_rect_to_user(pno, o.bbox, xref), w=x1 - x0, h=y1 - y0)
+            return res
+
+    def clip_commit(self, pno: int, clip: dict, xref: int = 0) -> tuple[dict, ApplyReport]:
+        rec_raster = _plain({"clip": clip, **({"xref": xref} if xref else {})})
+        with self._open():
+            im = self.page_image(pno, xref=xref)
+            if self.raster_cache.get(self._next_key(pno, rec_raster, "", "", "align_left")) is None:
+                o, _ = self._raster_apply(im, rec_raster, "", "", "align_left", True, dry_run=True)
+                if o.status != "ok":
+                    return {"status": o.status, "detail": o.detail, "overflow_px": 0.0}, ApplyReport()
+            rec = EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", "", "align_left",
+                             True, True, "text", "raster", rec_raster)
+            cmd = _Cmd("add", None, rec)
+            self._do(cmd)
+            self._undo.append(cmd)
+            self._redo.clear()
+            report = self._replay({pno})
+            return {"status": report.statuses.get(rec.id, "ok"), "detail": "", "edit_id": rec.id,
+                    "overflow_px": 0.0}, report
 
     def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: Place | str | None,
                       allow_overflow: bool, style: dict | None = None) -> tuple[dict, ApplyReport]:
@@ -2133,7 +2174,16 @@ class EditSession:
         applied = [r for r in self.records if r.enabled and self.statuses.get(r.id, "ok") == "ok"]
         bands, texts = [], []
         for r in applied:
-            if r.engine == "raster" and r.raster:
+            if r.engine == "raster" and r.raster and r.raster.get("clip"):
+                to_page = self.page_image(r.page, xref=_xref(r)).to_page
+                c = r.raster["clip"]
+                x0, y0, x1, y1 = c["src"]
+                dx, dy = c["dst"]
+                for bx0, by0, bx1, by1 in [(dx, dy, dx + x1 - x0, dy + y1 - y0)] + ([(x0, y0, x1, y1)] if c.get("cut") else []):
+                    pts = [pymupdf.Point(x, y) * to_page for x, y in ((bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1))]
+                    bands.append(Band(r.page, min(p.x for p in pts), min(p.y for p in pts),
+                                      max(p.x for p in pts), max(p.y for p in pts)))
+            elif r.engine == "raster" and r.raster:
                 to_page = self.page_image(r.page, xref=_xref(r)).to_page
                 pts = [pymupdf.Point(*pt) * to_page for pt in r.raster["quad"]]
                 bands.append(Band(r.page, min(p.x for p in pts), min(p.y for p in pts),

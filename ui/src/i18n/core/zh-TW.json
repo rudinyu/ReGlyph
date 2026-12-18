@@ -158,5 +158,9 @@
  "this plugin file was changed or damaged: download it again from the ReGlyph download page": "這個外掛檔案被修改過或已損壞，請從 ReGlyph 下載頁重新下載",
  "the plugin could not be written to its folder": "無法把外掛寫入安裝位置",
  "the plugin could not be removed: its file is in use": "外掛檔案正在使用中，無法移除",
- "there is no place to install plugins": "沒有可以安裝外掛的位置"
+ "there is no place to install plugins": "沒有可以安裝外掛的位置",
+ "there is no character in the box chosen for {char}": "為「{char}」框選的範圍裡沒有字",
+ "only a scanned page or an image file has a picture to copy from": "只有掃描頁或圖片檔才有圖片可以複製",
+ "the part to copy is empty": "要複製的範圍是空的",
+ "the place to paste is outside the picture": "要貼上的位置在圖片外面"
 }

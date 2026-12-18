@@ -1,0 +1,68 @@
+"""A part of a picture copied or cut, and pasted elsewhere on it."""
+
+from __future__ import annotations
+
+import cv2
+import numpy as np
+import pytest
+
+from reglyph_core.render.raster_edit import paste_clip
+
+from .test_page_glyphs import CELLS, SANS, TIMES, _page
+from .test_raster_phase6 import ok, write_png
+from .test_rpc import Client
+
+
+def test_a_copy_shows_ink_over_paper_and_no_box_edge():
+    page = np.full((200, 400, 3), 240, np.uint8)
+    cv2.putText(page, "42", (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (20, 20, 20), 3)
+    page[150:160, 300:400] = 30  # a rule where the copy lands: it stays
+    o, out = paste_clip(page, (10, 20, 90, 75), (300, 110))
+    assert o.status == "ok"
+    assert (out[150:160, 300:390] <= 30).all()  # the rule shows through the copy's paper
+    assert (out[115:165, 300:390] < 100).sum() > 100  # the digits are there
+    assert np.array_equal(out[20:75, 10:90], page[20:75, 10:90])  # copied, not cut
+    o, cut = paste_clip(page, (10, 20, 90, 75), (300, 110), cut=True)
+    assert o.status == "ok" and (cut[25:70, 15:85] > 200).all()  # its own place is paper now
+    with pytest.raises(ValueError):
+        paste_clip(page, (10, 20, 11, 21), (300, 110))
+
+
+@pytest.mark.skipif(not TIMES.exists(), reason="Times New Roman not installed")
+def test_a_number_is_copied_and_another_moved_on_a_picture_and_undone(tmp_path):
+    png = write_png(tmp_path / "cells.png", _page(CELLS))
+    d = tmp_path / "fonts"
+    d.mkdir()
+    for f in (TIMES, SANS):
+        (d / f.name).symlink_to(f)
+    c = Client(tmp_path / "cache" / "tiles", {"REGLYPH_FONT_DIRS": str(d)})
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        info = ok(c.call("session.open", path=str(png)))
+        doc, k = info["doc_id"], info["pages"][0]["w"] / 1100
+        box = lambda x0, y0, x1, y1: [v * k for v in (x0, y0, x1, y1)]  # noqa: E731  image pixels -> page
+        # 306.45 (right column, second row) copied to the empty third row on the right
+        src, dst = box(570, 190, 720, 240), box(570, 330, 720, 380)
+        pv = ok(c.call("raster.clip_preview", doc_id=doc, page=0, src=src, dst=dst))
+        assert pv["status"] == "ok" and pv["file"]
+        assert ok(c.call("raster.clip_commit", doc_id=doc, page=0, src=src, dst=dst))["status"] == "ok"
+        # 8372.16 (left, second row) cut and moved down a little
+        assert ok(c.call("raster.clip_commit", doc_id=doc, page=0, src=box(70, 190, 230, 240),
+                         dst=box(70, 400, 230, 450), cut=True))["status"] == "ok"
+        out = tmp_path / "out.png"
+        ok(c.call("session.save_as", doc_id=doc, path=str(out)))
+        back = ok(c.call("session.open", path=str(out)))["doc_id"]
+        lines = ok(c.call("ocr.page", doc_id=back, page=0, timeout=300))["lines"]
+        texts = [x["text"] for x in lines]
+        assert sum("306.45" in t for t in texts) == 2 and sum("8372" in t for t in texts) == 1
+        moved = next(x for x in lines if "8372" in x["text"])
+        assert min(p[1] for p in moved["quad"]) > 380 * k  # read where it was put
+        ok(c.call("edit.undo", doc_id=doc))
+        ok(c.call("edit.undo", doc_id=doc))
+        again = tmp_path / "again.png"
+        ok(c.call("session.save_as", doc_id=doc, path=str(again)))
+        assert np.abs(cv2.imread(str(again)).astype(int) - cv2.imread(str(png)).astype(int)).max() <= 2
+        bad = c.call("raster.clip_preview", doc_id=doc, page=0, src=box(5, 5, 6, 6), dst=box(100, 100, 101, 101))
+        assert "empty" in bad["error"]["message"]
+    finally:
+        c.close()

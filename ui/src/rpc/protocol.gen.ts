@@ -93,6 +93,29 @@ export interface Changes {
   history: History;
 }
 
+export interface ClipCommitParams {
+  doc_id: string;
+  page: number;
+  /** x0, y0, x1, y1, PDF user space: the part to copy */
+  src: number[];
+  /** where it goes: the same box moved, user space */
+  dst: number[];
+  /** the part's own place is filled like the paper around it */
+  cut?: boolean;
+  acknowledge_signature?: boolean;
+}
+
+export interface ClipParams {
+  doc_id: string;
+  page: number;
+  /** x0, y0, x1, y1, PDF user space: the part to copy */
+  src: number[];
+  /** where it goes: the same box moved, user space */
+  dst: number[];
+  /** the part's own place is filled like the paper around it */
+  cut?: boolean;
+}
+
 export interface CommitParams {
   doc_id: string;
   selection: SelectionInput;
@@ -577,6 +600,13 @@ export interface PathResult {
   path: string;
 }
 
+export interface PickedGlyph {
+  /** the character it shows */
+  char: string;
+  /** x0, y0, x1, y1, PDF user space, around it */
+  rect: number[];
+}
+
 export interface PictureFormula {
   /** a draft of the formula, to be checked by the user */
   text: string;
@@ -769,6 +799,8 @@ export interface RasterCommitParams {
   text: string;
   /** characters the line lacks, cut from other lines of the page: read = read the page first if it was not (which takes a minute on a slow computer); auto = only from a page read before, else drawn with the font; off = never (a commit after a preview that did not use them) */
   page_glyphs?: "read" | "auto" | "off";
+  /** characters the user framed on the page to draw new text with; ahead of any found by OCR */
+  picked_glyphs?: PickedGlyph[];
   /** both at once, for callers that do not tell grow and align apart: what stays in place */
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   /** the way the box gets longer when the text needs more room; null: the side with room */
@@ -804,6 +836,8 @@ export interface RasterPreviewParams {
   text: string;
   /** characters the line lacks, cut from other lines of the page: read = read the page first if it was not (which takes a minute on a slow computer); auto = only from a page read before, else drawn with the font; off = never (a commit after a preview that did not use them) */
   page_glyphs?: "read" | "auto" | "off";
+  /** characters the user framed on the page to draw new text with; ahead of any found by OCR */
+  picked_glyphs?: PickedGlyph[];
   /** both at once, for callers that do not tell grow and align apart: what stays in place */
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   /** the way the box gets longer when the text needs more room; null: the side with room */
@@ -1209,6 +1243,10 @@ export interface Methods {
   "raster.preview": { params: RasterPreviewParams; result: RasterPreviewResult };
   /** replace the text of an image line */
   "raster.commit": { params: RasterCommitParams; result: RasterCommitResult };
+  /** a part of a scanned page or image file copied or cut, and pasted elsewhere on it */
+  "raster.clip_preview": { params: ClipParams; result: RasterPreviewResult };
+  /** apply raster.clip_preview */
+  "raster.clip_commit": { params: ClipCommitParams; result: RasterCommitResult };
   /** recognise the text line under a point */
   "ocr.at": { params: OcrAtParams; result: OcrAtResult };
   /** find text in images (recognised pages) */

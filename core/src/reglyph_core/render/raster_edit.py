@@ -850,6 +850,39 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
     return {ch: d for ch, (_c, d) in found.items()}
 
 
+def glyph_from_box(pixels: np.ndarray, box, line_h: float) -> dict | None:
+    """A glyph the user framed on the page (``box``: x0, y0, x1, y1 in its image's
+    pixels), in the form of ``donor_glyphs``: the ink in the box, trimmed. Taken as
+    the user says, without the OCR's certainty: on a fax OCR is seldom sure enough
+    to lend glyphs, yet the person sees which ones are good. None when the box
+    holds no ink."""
+    import base64
+
+    H, W = pixels.shape[:2]
+    x0, y0 = int(max(0, min(box[0], box[2]))), int(max(0, min(box[1], box[3])))
+    x1, y1 = int(min(W, max(box[0], box[2]) + 1)), int(min(H, max(box[1], box[3]) + 1))
+    if x1 - x0 < 2 or y1 - y0 < 4:
+        return None
+    gray = _ink_gray(pixels[y0:y1, x0:x1]).astype(np.float32)
+    paper, dark = float(np.percentile(gray, 90)), float(np.percentile(gray, 2))
+    if paper - dark < 40:
+        return None
+    alpha = np.clip((paper - gray) / (paper - dark), 0, 1)
+    alpha[alpha < 0.12] = 0
+    on = alpha > 0.3
+    rows, cols = np.nonzero(on.any(axis=1))[0], np.nonzero(on.any(axis=0))[0]
+    if not len(rows):
+        return None
+    pad = 2
+    a0, a1 = max(0, rows[0] - pad), min(alpha.shape[0], rows[-1] + 1 + pad)
+    b0, b1 = max(0, cols[0] - pad), min(alpha.shape[1], cols[-1] + 1 + pad)
+    ok, buf = cv2.imencode(".png", (alpha[a0:a1, b0:b1] * 255).astype(np.uint8))
+    if not ok:
+        return None
+    return {"png": base64.b64encode(buf.tobytes()).decode("ascii"), "line_h": round(float(line_h), 2),
+            "ink_h": int(rows[-1] - rows[0] + 1), "picked": True}
+
+
 def _stroke_width(mask: np.ndarray) -> float:
     """Typical stroke width of a binary glyph image: ink pixels' mean distance
     to the edge is about a quarter of the width for long strokes."""
@@ -2158,6 +2191,51 @@ def erase_line(pixels: np.ndarray, geo: LineGeometry, old_text: str, ignore_stam
     return RasterOutcome("ok", bbox=bbox), (255 - out if inverted else out)
 
 
+def paste_clip(pixels: np.ndarray, src, dst, cut: bool = False,
+               dry_run: bool = False) -> tuple[RasterOutcome, np.ndarray | None]:
+    """Copy a part of a picture (``src``: x0, y0, x1, y1 in pixels) to another place
+    (``dst``: where its top-left goes), the way copy and paste would: what was there
+    shows through the copy's paper (darker wins: ink over paper), so no box edge
+    is seen on a page of dark print on light paper. ``cut``: the part's own place
+    is repaired from the paper around it first, as a deleted line's is."""
+    H, W = pixels.shape[:2]
+    x0, y0 = int(max(0, round(min(src[0], src[2])))), int(max(0, round(min(src[1], src[3]))))
+    x1, y1 = int(min(W, round(max(src[0], src[2])))), int(min(H, round(max(src[1], src[3]))))
+    if x1 - x0 < 2 or y1 - y0 < 2:
+        raise ValueError("the part to copy is empty")
+    piece = pixels[y0:y1, x0:x1].copy()
+    dx, dy = int(round(dst[0])), int(round(dst[1]))
+    out = pixels.copy()
+    boxes = []
+    if cut:
+        h = float(y1 - y0)
+        m = int(math.ceil(2 * max(h, 8.0)))
+        cx0, cy0, cx1, cy1 = max(0, x0 - m), max(0, y0 - m), min(W, x1 + m), min(H, y1 + m)
+        crop = out[cy0:cy1, cx0:cx1].copy()
+        ink_threshold, ink_inverted = _ink_params(crop)
+        ink = _ink(crop, None, ink_threshold, ink_inverted)
+        region = np.zeros(crop.shape[:2], np.uint8)
+        region[y0 - cy0:y1 - cy0, x0 - cx0:x1 - cx0] = 255
+        seed = zlib.crc32(f"clip|{x0},{y0},{x1},{y1}".encode())
+        try:
+            cleaned = _erase_with_context(out, crop, cv2.dilate(region, _margin(3)), ink, max(h, 8.0), seed, None,
+                                          (cx0, cy0), ink_threshold, ink_inverted)
+        except inpaint.ComplexBackground as e:
+            return RasterOutcome("complex_background", str(e)), None
+        out[cy0:cy1, cx0:cx1] = cleaned
+        boxes.append((x0, y0, x1, y1))
+    # where the copy lands, clipped to the picture
+    px0, py0 = max(0, dx), max(0, dy)
+    px1, py1 = min(W, dx + (x1 - x0)), min(H, dy + (y1 - y0))
+    if px1 - px0 < 1 or py1 - py0 < 1:
+        raise ValueError("the place to paste is outside the picture")
+    part = piece[py0 - dy:py1 - dy, px0 - dx:px1 - dx]
+    out[py0:py1, px0:px1] = np.minimum(out[py0:py1, px0:px1], part)
+    boxes.append((px0, py0, px1, py1))
+    bbox = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+    return RasterOutcome("ok", bbox=bbox), (None if dry_run else out)
+
+
 def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams,
           origin: tuple[float, float], mode: str, allow_overflow: bool = False, use_bank: bool = True,
           dry_run: bool = False, span: bool = False,
@@ -2329,8 +2407,8 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
     if len(geo.chars) == len(old_text) and line_h >= WEIGHT_MIN_LINE_PX:  # small text: cuts too coarse
         same = {c for c in new_text if not c.isspace()} & {c for c in old_text if not c.isspace()}
         own = donor_glyphs(pixels, [(geo.quad, geo.chars)], same, LINE_DONOR_MIN_CONF) if same else {}
-        if own:
-            donors = {**(donors or {}), **own}
+        if own:  # ahead of other lines' glyphs, not of those the user picked
+            donors = {**(donors or {}), **{c: g for c, g in own.items() if not (donors or {}).get(c, {}).get("picked")}}
     if span:
         p, origin = _level(pixels, geo, p, origin)
     old = render(old_text, p)

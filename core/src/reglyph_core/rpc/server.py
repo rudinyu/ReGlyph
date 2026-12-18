@@ -1182,6 +1182,29 @@ class Server:
         donors = donor_glyphs(source, cand, wanted) if cand else {}
         return (dict(base, donors=donors), "used") if donors else (base, "none")
 
+    def _with_picked(self, s: EditSession, p, base: dict) -> dict:
+        """The record plus the glyphs the user framed on the page, cut from the image as
+        first opened (and as the edit sees it, for light text on a dark ground)."""
+        from ..render.raster_edit import glyph_from_box
+
+        if not p.picked_glyphs:
+            return base
+        xref = base.get("xref", 0)
+        im = s.page_image(p.page, xref=xref)
+        source = 255 - im.original if base.get("inverted") else im.original
+        q = base.get("quad") or s.raster_geometry(p.page, p.line.quad, [], xref)["quad"]
+        line_h = max(abs(q[3][1] - q[0][1]), abs(q[2][1] - q[1][1]), 1.0)
+        picked = {}
+        for g in p.picked_glyphs:
+            x0, y0, x1, y1 = g.rect
+            pts = s.user_to_px(p.page, [(x0, y0), (x1, y0), (x0, y1), (x1, y1)], xref)
+            box = (min(x for x, _ in pts), min(y for _, y in pts), max(x for x, _ in pts), max(y for _, y in pts))
+            d = glyph_from_box(source, box, line_h)
+            if d is None:
+                raise RpcFailure(ErrorCode.INVALID_PARAMS, f"there is no character in the box chosen for {g.char}")
+            picked[g.char] = d
+        return dict(base, donors={**base.get("donors", {}), **picked})
+
     def _raster_args(self, p, ctx):
         d = self._doc(p.doc_id)
         if p.page >= len(d.pages):
@@ -1289,6 +1312,7 @@ class Server:
         glyphs = "none"
         if not p.font:  # a chosen font draws what the line lacks, not other lines' glyphs
             base, glyphs = self._with_donors(d, s, p.page, p.line, p.text, base, ctx, p.page_glyphs)
+        base = self._with_picked(s, p, base)  # apart from page_glyphs: a commit sends the same picks
         if p.ignore_stamp:
             base = dict(base, ignore_stamp=True)
         base = self._with_transform(s, p, base)
@@ -1322,6 +1346,7 @@ class Server:
                                         overflow_px=res["overflow_px"], changes=self._changes(d, s, rep.page_revs))
         if not p.font:
             base, _glyphs = self._with_donors(d, s, p.page, p.line, p.text, base, ctx, p.page_glyphs)
+        base = self._with_picked(s, p, base)
         if p.ignore_stamp:
             base = dict(base, ignore_stamp=True)
         base = self._with_transform(s, p, base)
@@ -1330,6 +1355,47 @@ class Server:
         return P.RasterCommitResult(status=res["status"], detail=res.get("detail", ""),
                                     edit_id=res.get("edit_id"), overflow_px=res.get("overflow_px", 0.0),
                                     changes=self._changes(d, s, rep.page_revs))
+
+    def _clip_args(self, p: P.ClipParams):
+        """The session and the clip in the pixels of the page's picture."""
+        d, s = self._session(p.doc_id)
+        if p.page >= len(d.pages):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        try:
+            s.page_image(p.page)
+        except SessionError:
+            raise RpcFailure(ErrorCode.UNSUPPORTED, NO_CLIP_IMAGE) from None
+
+        def box(r):
+            pts = s.user_to_px(p.page, [(r[0], r[1]), (r[2], r[1]), (r[0], r[3]), (r[2], r[3])])
+            return [min(x for x, _ in pts), min(y for _, y in pts), max(x for x, _ in pts), max(y for _, y in pts)]
+
+        src, dst = box(p.src), box(p.dst)
+        return d, s, {"src": [round(v, 2) for v in src], "dst": [round(dst[0], 2), round(dst[1], 2)], "cut": p.cut}
+
+    def rpc_raster_clip_preview(self, p: P.ClipParams, ctx: RequestContext):
+        _d, s, clip = self._clip_args(p)
+        try:
+            r = s.clip_preview(p.page, clip, self.preview_dir)
+        except ValueError as e:
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from None
+        self._prune_previews()
+        rect = r.pop("rect", None)
+        return P.RasterPreviewResult(**r, rect=list(rect) if rect else None)
+
+    def rpc_raster_clip_commit(self, p: P.ClipCommitParams, ctx: RequestContext):
+        d, s, clip = self._clip_args(p)
+        if s.is_signed and not (p.acknowledge_signature or s.signature_warning_acknowledged):
+            raise RpcFailure(ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED,
+                             "this document is digitally signed; editing invalidates the signature")
+        if s.is_signed:
+            s.signature_warning_acknowledged = True
+        try:
+            res, rep = s.clip_commit(p.page, clip)
+        except ValueError as e:
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from None
+        return P.RasterCommitResult(status=res["status"], detail=res.get("detail", ""), edit_id=res.get("edit_id"),
+                                    overflow_px=0.0, changes=self._changes(d, s, rep.page_revs))
 
     def rpc_fonts_match(self, p: P.FontMatchParams, ctx: RequestContext):
         import cv2
@@ -1970,6 +2036,7 @@ def _failure(e: SessionError) -> RpcFailure:
 
 # reasons an image line cannot be edited (the UI translates them: ui/src/edit/rasterErrors.ts)
 NO_IMAGE_TEXT = "this page has no image text to edit"
+NO_CLIP_IMAGE = "only a scanned page or an image file has a picture to copy from"
 PICTURE_REFUSED = "this picture cannot be edited in place"
 SHAPES_REFUSED = "this text is drawn as shapes that cannot be edited"
 # tried for text drawn as shapes besides the faces found by its look

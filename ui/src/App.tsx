@@ -19,6 +19,7 @@ import { EditPopover } from "./edit/EditPopover";
 import { FontsPanel } from "./edit/FontsPanel";
 import { HistoryPanel } from "./edit/HistoryPanel";
 import { OcrPopover } from "./edit/OcrPopover";
+import { ClipTool } from "./edit/ClipTool";
 import { PLUGIN_EXT, PluginsPanel } from "./edit/PluginsPanel";
 import { SearchPanel } from "./edit/SearchPanel";
 import { userRectToCss, viewToUser } from "./edit/geometry";
@@ -99,6 +100,7 @@ export function App() {
   // text being added where there was none, and the tool that adds it wherever is clicked next
   const [adding, setAdding] = useState<Adding | null>(null);
   const [placing, setPlacing] = useState(false);
+  const [clipping, setClipping] = useState(false);  // copying or moving a part of a scanned page
   const addText = useRef<AddTextHandle>(null);
   const addingKey = useRef(0);
   // the optional parts of the core: whether formulas can be set
@@ -645,6 +647,10 @@ export function App() {
           <button onClick={() => setPlacing((v) => !v)} aria-pressed={placing} title={t("addTextHint")}>{t("addText")}</button>
         )}
         {info && (
+          <button onClick={() => { setClipping((v) => !v); setOcr(null); setSelection(null); setPlacing(false); }}
+            aria-pressed={clipping} title={t("clipHint")}>{t("clip")}</button>
+        )}
+        {info && (
           <button onClick={() => setSearching((v) => !v)} aria-pressed={searching} title={`${t("search")} (${MOD}F)`}>
             {t("search")}</button>
         )}
@@ -673,6 +679,8 @@ export function App() {
           ? <DocumentView key={info.doc_id} ref={view} info={info} mode={mode} epoch={epoch}
               onPageChange={onPageChange} onZoom={setZoom} revs={revs} onPick={onPick}
               overlayFor={(pg) => <>
+                {clipping && pg === page && <ClipTool key={`${info.doc_id}:${pg}`} info={info} page={pg} zoom={zoom}
+                  onCommitted={applyChanges} onClose={() => setClipping(false)} />}
                 {showBoxes && info.kind === "pdf" && <TextBoxes info={info} page={pg} rev={revs[pg] ?? 0} zoom={zoom} />}
                 {showBoxes && pg === page && blanks.map((r) => (
                   <div key={r.join("_")} className="fill-in" style={userRectToCss(info, pg, r, zoom)} />

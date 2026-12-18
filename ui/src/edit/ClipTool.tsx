@@ -1,0 +1,126 @@
+import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { ask } from "../dialogs";
+import { previewUrl } from "../canvas/tiles";
+import { coreText, errorText, t } from "../i18n";
+import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
+import type { Changes, RasterPreviewResult } from "../rpc/protocol.gen";
+import { BoxPicker } from "./BoxPicker";
+import { userRectToCss, viewToUser } from "./geometry";
+
+interface Props {
+  info: DocumentInfo;
+  page: number;
+  zoom: number;
+  onCommitted: (changes: Changes) => void;
+  onClose: () => void;
+}
+
+/** Copy (or cut) a part of a scanned page or picture and paste it elsewhere on it:
+ * frame the part, drag the copy where it goes, check the preview, Apply. */
+export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
+  const [src, setSrc] = useState<number[] | null>(null);
+  const [offset, setOffset] = useState<[number, number]>([0, 0]);  // CSS px the copy is moved by
+  const [cut, setCut] = useState(false);
+  const [preview, setPreview] = useState<RasterPreviewResult | "busy" | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const drag = useRef<{ x: number; y: number; from: [number, number] } | null>(null);
+
+  const box = src ? userRectToCss(info, page, src, zoom) : null;
+  const moved = box ? { ...box, left: box.left + offset[0], top: box.top + offset[1] } : null;
+  const dst = (): number[] | null => {
+    if (!moved) return null;
+    const [ax, ay] = viewToUser(info, page, moved.left / zoom, moved.top / zoom);
+    const [bx, by] = viewToUser(info, page, (moved.left + moved.width) / zoom, (moved.top + moved.height) / zoom);
+    return [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)];
+  };
+  const still = offset[0] === 0 && offset[1] === 0;
+
+  useEffect(() => {
+    const d = dst();
+    if (!src || !d || still) { setPreview(null); return; }
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+      setPreview("busy");
+      call("raster.clip_preview", { doc_id: info.doc_id, page, src, dst: d, cut }, { signal: abort.signal })
+        .then((r) => { if (!abort.signal.aborted) { setPreview(r); setError(""); } })
+        .catch((e) => { if (!abort.signal.aborted) { setPreview(null); setError(errorText(e)); } });
+    }, 250);
+    return () => { clearTimeout(timer); abort.abort(); };
+  }, [src, offset, cut, zoom]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!src) return;
+    const key = (e: KeyboardEvent) => {
+      const step = e.shiftKey ? 10 : 1;
+      const by: Record<string, [number, number]> = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
+      if (by[e.key]) { e.preventDefault(); setOffset(([x, y]) => [x + by[e.key][0], y + by[e.key][1]]); }
+      else if (e.key === "Escape") { e.stopPropagation(); onClose(); }
+    };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  }, [src, onClose]);
+
+  if (!src || !box || !moved) {
+    return <BoxPicker info={info} page={page} zoom={zoom} hint={t("clipPickHint")} onPick={setSrc} onCancel={onClose} />;
+  }
+
+  const down = (e: PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { x: e.clientX, y: e.clientY, from: offset };
+  };
+  const move = (e: PointerEvent<HTMLDivElement>) => {
+    const g = drag.current;
+    if (g) setOffset([g.from[0] + e.clientX - g.x, g.from[1] + e.clientY - g.y]);
+  };
+  const up = (e: PointerEvent<HTMLDivElement>) => { e.stopPropagation(); drag.current = null; };
+
+  async function apply(acknowledge = false) {
+    const d = dst();
+    if (!d) return;
+    setBusy(true);
+    try {
+      const r = await call("raster.clip_commit", { doc_id: info.doc_id, page, src: src!, dst: d, cut,
+                                                   acknowledge_signature: acknowledge });
+      if (r.status === "ok") { onCommitted(r.changes); onClose(); }
+      else setError(coreText(r.detail || r.status));
+    } catch (e) {
+      if (e instanceof RpcError && e.code === ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED) {
+        if (await ask(t("signedConfirm"), { title: t("signedConfirmTitle"), kind: "warning" })) {
+          setBusy(false);
+          return apply(true);
+        }
+      } else setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const shown = typeof preview === "object" && preview?.file && preview.rect
+    ? userRectToCss(info, page, preview.rect, zoom) : null;
+  return (
+    <>
+      {shown && typeof preview === "object" && preview?.file &&
+        <img className="edit-preview" src={previewUrl(preview.file)} alt="" draggable={false} style={shown} />}
+      <div className="clip-source" style={box} />
+      <div className="clip-copy" style={moved} title={t("clipDragHint")}
+        onPointerDown={down} onPointerMove={move} onPointerUp={up} onClick={(e) => e.stopPropagation()} />
+      <div className="edit-popover clip-panel" style={{ left: moved.left, top: moved.top + moved.height + 8 }}
+        onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+        <div className="row small muted">{still ? t("clipDragHint") : preview === "busy" ? t("clipPreviewing") : ""}</div>
+        <div className="row small">
+          <label><input type="checkbox" checked={cut} onChange={(e) => setCut(e.target.checked)} /> {t("clipCut")}</label>
+        </div>
+        {error && <div className="row small status">{error}</div>}
+        <div className="row">
+          <button className="primary" disabled={busy || still || preview === "busy" || !preview}
+            onClick={() => void apply()}>{t("apply")}</button>
+          <button onClick={() => setSrc(null)}>{t("clipAgain")}</button>
+          <button onClick={onClose}>{t("cancel")}</button>
+        </div>
+      </div>
+    </>
+  );
+}
