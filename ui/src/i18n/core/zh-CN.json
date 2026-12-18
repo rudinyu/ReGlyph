@@ -158,5 +158,16 @@
  "this plugin file was changed or damaged: download it again from the ReGlyph download page": "这个插件文件被修改过或已损坏，请从 ReGlyph 下载页重新下载",
  "the plugin could not be written to its folder": "无法把插件写入安装位置",
  "the plugin could not be removed: its file is in use": "插件文件正在使用中，无法移除",
- "there is no place to install plugins": "没有可以安装插件的位置"
+ "there is no place to install plugins": "没有可以安装插件的位置",
+ "there is no character in the box chosen for {char}": "为“{char}”框选的范围里没有字",
+ "only a scanned page or an image file has a picture to copy from": "只有扫描页或图片文件才有图片可以复制",
+ "the part to copy is empty": "要复制的范围是空的",
+ "the place to paste is outside the picture": "要粘贴的位置在图片外面",
+ "there is no character in the box to copy": "要复制的范围里没有字",
+ "there is no character in the box to replace": "要替换的范围里没有字",
+ "the page has no {chars} to copy: frame one with Take from the page": "页面上找不到可以复制的“{chars}”：请用“从页面取用”框一个",
+ "the line's characters were not read one by one: change it as text instead": "这一行的字没有逐字识别出来，请改用一般的修改方式",
+ "no text was read on this page": "这一页没有读到文字",
+ "the OCR models are missing": "缺少文字识别模型",
+ "the text on this page is already PDF text: nothing to rebuild": "这一页的字已经是 PDF 文字，不需要重建"
 }

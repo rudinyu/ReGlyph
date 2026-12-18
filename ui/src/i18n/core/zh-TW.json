@@ -158,5 +158,16 @@
  "this plugin file was changed or damaged: download it again from the ReGlyph download page": "這個外掛檔案被修改過或已損壞，請從 ReGlyph 下載頁重新下載",
  "the plugin could not be written to its folder": "無法把外掛寫入安裝位置",
  "the plugin could not be removed: its file is in use": "外掛檔案正在使用中，無法移除",
- "there is no place to install plugins": "沒有可以安裝外掛的位置"
+ "there is no place to install plugins": "沒有可以安裝外掛的位置",
+ "there is no character in the box chosen for {char}": "為「{char}」框選的範圍裡沒有字",
+ "only a scanned page or an image file has a picture to copy from": "只有掃描頁或圖片檔才有圖片可以複製",
+ "the part to copy is empty": "要複製的範圍是空的",
+ "the place to paste is outside the picture": "要貼上的位置在圖片外面",
+ "there is no character in the box to copy": "要複製的範圍裡沒有字",
+ "there is no character in the box to replace": "要取代的範圍裡沒有字",
+ "the page has no {chars} to copy: frame one with Take from the page": "頁面上找不到可以複製的「{chars}」：請用「從頁面取用」框一個",
+ "the line's characters were not read one by one: change it as text instead": "這一行的字沒有逐字辨識出來，請改用一般的修改方式",
+ "no text was read on this page": "這一頁沒有讀到文字",
+ "the OCR models are missing": "缺少文字辨識模型",
+ "the text on this page is already PDF text: nothing to rebuild": "這一頁的字已經是 PDF 文字，不需要重建"
 }

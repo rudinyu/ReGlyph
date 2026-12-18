@@ -606,9 +606,32 @@ class EditSession:
 
     def _raster_apply(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str,
                       allow_overflow: bool, dry_run: bool = False):
-        from ..render.raster_edit import LineGeometry, apply, params_from_dict
+        from ..render.raster_edit import LineGeometry, apply, params_from_dict, paste_clip
         from ..render.text_renderer import FaceRef
 
+        if rec_raster.get("erase_lines"):  # a page rebuilt as text: its text lines taken off the picture
+            from ..render.raster_edit import LineGeometry, RasterOutcome, erase_line
+
+            pix, boxes = im.pixels, []
+            for k, q in enumerate(rec_raster["erase_lines"]):
+                o, out = erase_line(pix, LineGeometry(tuple(tuple(v) for v in q), ()), f"rebuild{k}")
+                if o.status == "ok" and out is not None:
+                    pix = out
+                    if o.bbox:
+                        boxes.append(o.bbox)
+            if not boxes:
+                return RasterOutcome("ok", bbox=None), (None if dry_run else pix)
+            bbox = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes),
+                    max(b[3] for b in boxes))
+            return RasterOutcome("ok", bbox=bbox), (None if dry_run else pix)
+        if rec_raster.get("glyphs"):  # the page's own letters copied into the line's cells
+            from ..render.glyph_copy import apply_ops
+
+            return apply_ops(im.pixels, rec_raster["glyphs"], dry_run)
+        if rec_raster.get("clip"):  # a part of the picture copied (or cut) and pasted
+            c = rec_raster["clip"]
+            return paste_clip(im.pixels, c["src"], c["dst"], c.get("cut", False), c.get("replace", False), dry_run,
+                              c.get("align", "center"), tuple(c.get("shift", (0.0, 0.0))))
         geo = LineGeometry(tuple(tuple(p) for p in rec_raster["quad"]),
                            tuple((c, tuple(b), conf) for c, b, conf in rec_raster["chars"]))
         if rec_raster.get("transform"):
@@ -700,6 +723,129 @@ class EditSession:
             cv2.imwrite(str(f), pix[y0:y1, x0:x1])
             res.update(file=str(f), rect=self.px_rect_to_user(pno, o.bbox, xref), w=x1 - x0, h=y1 - y0)
             return res
+
+    def clip_preview(self, pno: int, clip: dict, out_dir: Path, xref: int = 0) -> dict:
+        """A part of the picture copied (``clip``: src box and dst top-left in its
+        pixels, cut or not) on top of the edits made: the changed area as a picture."""
+        import cv2
+
+        rec = _plain({"clip": clip, **({"xref": xref} if xref else {})})
+        with self._open():
+            im = self.page_image(pno, xref=xref)
+            o, pix = self._raster_apply(im, rec, "", "", "align_left", True)
+            res = {"status": o.status, "detail": o.detail, "overflow_px": 0.0, "banked": 0, "layout": "align_left"}
+            if pix is None or o.bbox is None:
+                return res
+            self.raster_cache.put(self._next_key(pno, rec, "", "", "align_left"), pix, "ok")
+            x0, y0, x1, y1 = o.bbox
+            out_dir.mkdir(parents=True, exist_ok=True)
+            f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
+            cv2.imwrite(str(f), pix[y0:y1, x0:x1])
+            res.update(file=str(f), rect=self.px_rect_to_user(pno, o.bbox, xref), w=x1 - x0, h=y1 - y0)
+            return res
+
+    def glyph_plan(self, pno: int, geo: dict, old_text: str, new_text: str, anchor: str | None,
+                   picked_px: dict, page_lines_px) -> dict:
+        """The cells to erase and the letters to copy (``render.glyph_copy``), measured on the
+        picture as it is now, with the edits made."""
+        from ..render.glyph_copy import plan
+
+        with self._open():
+            im = self.page_image(pno, xref=geo.get("xref", 0))
+            return plan(im.pixels, geo["quad"], geo["chars"], old_text, new_text, anchor, picked_px, page_lines_px)
+
+    def glyph_preview(self, pno: int, rec: dict, old_text: str, new_text: str, out_dir: Path) -> dict:
+        import cv2
+
+        rec = _plain(rec)
+        xref = rec.get("xref", 0)
+        with self._open():
+            im = self.page_image(pno, xref=xref)
+            o, pix = self._raster_apply(im, rec, old_text, new_text, "align_left", True)
+            res = {"status": o.status, "detail": o.detail, "overflow_px": 0.0, "banked": len(rec["glyphs"]["paste"]),
+                   "layout": "align_left"}
+            if pix is None or o.bbox is None:
+                return res
+            self.raster_cache.put(self._next_key(pno, rec, old_text, new_text, "align_left"), pix, "ok")
+            x0, y0, x1, y1 = o.bbox
+            out_dir.mkdir(parents=True, exist_ok=True)
+            f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
+            cv2.imwrite(str(f), pix[y0:y1, x0:x1])
+            res.update(file=str(f), rect=self.px_rect_to_user(pno, o.bbox, xref), w=x1 - x0, h=y1 - y0)
+            return res
+
+    def glyph_commit(self, pno: int, rec: dict, old_text: str, new_text: str) -> tuple[dict, ApplyReport]:
+        rec = _plain(rec)
+        with self._open():
+            im = self.page_image(pno, xref=rec.get("xref", 0))
+            if self.raster_cache.get(self._next_key(pno, rec, old_text, new_text, "align_left")) is None:
+                o, _ = self._raster_apply(im, rec, old_text, new_text, "align_left", True, dry_run=True)
+                if o.status != "ok":
+                    return {"status": o.status, "detail": o.detail, "overflow_px": 0.0}, ApplyReport()
+            layer, note = self._text_layer_edit(pno, im, rec, old_text, new_text)
+            if layer is not None:
+                rec = dict(rec, text_layer=layer)
+            r = EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, len(old_text), old_text, new_text, "align_left",
+                           True, True, "text", "raster", rec)
+            cmd = _Cmd("add", None, r)
+            self._do(cmd)
+            self._undo.append(cmd)
+            self._redo.clear()
+            report = self._replay({pno})
+            return {"status": report.statuses.get(r.id, "ok"), "detail": note, "edit_id": r.id,
+                    "overflow_px": 0.0}, report
+
+    def rebuild_page(self, pno: int, xref: int, plan: list[dict]) -> tuple[dict, ApplyReport]:
+        """A scanned page rebuilt as PDF text (ADR 0012): each planned line (``quad`` in the
+        picture's pixels, ``texts``: added-text boxes and texts) is taken off the picture and
+        added as text; a line that cannot be erased (a seal, a complex ground) stays as it is,
+        and gets no text. One edit, undone at once."""
+        from ..render.raster_edit import LineGeometry, erase_line
+
+        if self.is_image:
+            raise SessionError("unsupported", "text can be added to PDF pages only, not to image files yet")
+        with self._open():
+            im = self.page_image(pno, xref=xref)
+            pix, done = im.pixels, []
+            for k, line in enumerate(plan):
+                o, out = erase_line(pix, LineGeometry(tuple(tuple(v) for v in line["quad"]), ()), f"rebuild{k}")
+                if o.status == "ok" and out is not None:
+                    pix = out
+                    done.append(line)
+            if not done:
+                return {"status": "complex_background", "lines": 0, "skipped": len(plan)}, ApplyReport()
+            raster = _plain({"erase_lines": [line["quad"] for line in done], **({"xref": xref} if xref else {})})
+            recs = [EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", "", "align_left",
+                               True, True, "text", "raster", raster)]
+            for line in done:
+                for box, text in line["texts"]:
+                    at = AddedText.of(box)
+                    recs.append(EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", text,
+                                           Layout.ALIGN_LEFT.value, engine="insert", box=at.plain()))
+            cmd = _Cmd("batch", None, None, recs)
+            self._do(cmd)
+            self._undo.append(cmd)
+            self._redo.clear()
+            report = self._replay({pno})
+            return {"status": "ok", "lines": len(done), "skipped": len(plan) - len(done)}, report
+
+    def clip_commit(self, pno: int, clip: dict, xref: int = 0) -> tuple[dict, ApplyReport]:
+        rec_raster = _plain({"clip": clip, **({"xref": xref} if xref else {})})
+        with self._open():
+            im = self.page_image(pno, xref=xref)
+            if self.raster_cache.get(self._next_key(pno, rec_raster, "", "", "align_left")) is None:
+                o, _ = self._raster_apply(im, rec_raster, "", "", "align_left", True, dry_run=True)
+                if o.status != "ok":
+                    return {"status": o.status, "detail": o.detail, "overflow_px": 0.0}, ApplyReport()
+            rec = EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", "", "align_left",
+                             True, True, "text", "raster", rec_raster)
+            cmd = _Cmd("add", None, rec)
+            self._do(cmd)
+            self._undo.append(cmd)
+            self._redo.clear()
+            report = self._replay({pno})
+            return {"status": report.statuses.get(rec.id, "ok"), "detail": "", "edit_id": rec.id,
+                    "overflow_px": 0.0}, report
 
     def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: Place | str | None,
                       allow_overflow: bool, style: dict | None = None) -> tuple[dict, ApplyReport]:
@@ -1877,7 +2023,8 @@ class EditSession:
 
     def history(self) -> dict:
         return {"edits": [dict(asdict(r), status=self.statuses.get(r.id, "ok" if r.enabled else "disabled"),
-                               colour=(r.target or {}).get("colour")) for r in self.records],
+                               colour=(r.target or {}).get("colour"),
+                               rebuilt=bool(r.raster and r.raster.get("erase_lines"))) for r in self.records],
                 "can_undo": bool(self._undo), "can_redo": bool(self._redo)}
 
     # ------------------------------------------------------------ replay
@@ -2133,7 +2280,42 @@ class EditSession:
         applied = [r for r in self.records if r.enabled and self.statuses.get(r.id, "ok") == "ok"]
         bands, texts = [], []
         for r in applied:
-            if r.engine == "raster" and r.raster:
+            if r.engine == "raster" and r.raster and r.raster.get("erase_lines"):
+                to_page = self.page_image(r.page, xref=_xref(r)).to_page
+                for q in r.raster["erase_lines"]:
+                    pts = [pymupdf.Point(*pt) * to_page for pt in q]
+                    pad = 0.6 * (max(p.y for p in pts) - min(p.y for p in pts))
+                    bands.append(Band(r.page, min(p.x for p in pts) - pad, min(p.y for p in pts) - pad,
+                                      max(p.x for p in pts) + pad, max(p.y for p in pts) + pad))
+            elif r.engine == "raster" and r.raster and r.raster.get("glyphs"):
+                to_page = self.page_image(r.page, xref=_xref(r)).to_page
+                g = r.raster["glyphs"]
+                lands = [tuple(b) for b in g["erase"]] + [
+                    (p["to"][0], p["to"][1], p["to"][0] + p["src"][2] - p["src"][0], p["to"][1] + p["src"][3] - p["src"][1])
+                    for p in g["paste"]]
+                for bx0, by0, bx1, by1 in lands:
+                    pts = [pymupdf.Point(x, y) * to_page for x, y in ((bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1))]
+                    bands.append(Band(r.page, min(p.x for p in pts), min(p.y for p in pts),
+                                      max(p.x for p in pts), max(p.y for p in pts)))
+                tl = r.raster.get("text_layer")
+                if tl and self.layer_statuses.get(r.id) == "ok":
+                    texts.append(TextCheck(r.page, tl["old"], tl["new"]))
+            elif r.engine == "raster" and r.raster and r.raster.get("clip"):
+                to_page = self.page_image(r.page, xref=_xref(r)).to_page
+                c = r.raster["clip"]
+                x0, y0, x1, y1 = c["src"]
+                dx, dy = c["dst"][:2]
+                land = tuple(c["dst"]) if len(c["dst"]) == 4 else (dx, dy, dx + x1 - x0, dy + y1 - y0)
+                if c.get("replace"):  # the new character sits on the old one's bottom, centred on it
+                    w, h = x1 - x0, y1 - y0
+                    sx, sy = (abs(v) for v in c.get("shift", (0.0, 0.0)))
+                    land = (min(land[0], land[2]) - w - sx, min(land[1], land[3]) - h - sy,
+                            max(land[0], land[2]) + w + sx, max(land[1], land[3]) + h + sy)
+                for bx0, by0, bx1, by1 in [land] + ([(x0, y0, x1, y1)] if c.get("cut") else []):
+                    pts = [pymupdf.Point(x, y) * to_page for x, y in ((bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1))]
+                    bands.append(Band(r.page, min(p.x for p in pts), min(p.y for p in pts),
+                                      max(p.x for p in pts), max(p.y for p in pts)))
+            elif r.engine == "raster" and r.raster:
                 to_page = self.page_image(r.page, xref=_xref(r)).to_page
                 pts = [pymupdf.Point(*pt) * to_page for pt in r.raster["quad"]]
                 bands.append(Band(r.page, min(p.x for p in pts), min(p.y for p in pts),

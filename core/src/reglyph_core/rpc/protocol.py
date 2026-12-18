@@ -333,6 +333,7 @@ class EditInfo(Model):
     engine: Literal["pdf_text", "raster", "outline", "send_behind", "insert"] = "pdf_text"
     colour: list[float] | None = Field(None, description="send_behind of a shape or line: its colour, RGB 0..1")
     style: TextStyle | None = None
+    rebuilt: bool = Field(False, description="a page's text lines taken off the picture to be written again as text")
 
 
 class History(Model):
@@ -847,6 +848,11 @@ class RenderFitResult(Model):
 PageGlyphs = Literal["read", "auto", "off"]
 
 
+class PickedGlyph(Model):
+    char: str = Field(min_length=1, max_length=2, description="the character it shows")
+    rect: list[float] = Field(min_length=4, max_length=4, description="x0, y0, x1, y1, PDF user space, around it")
+
+
 class RasterEditParams(Model):
     doc_id: str
     page: int = Field(ge=0)
@@ -856,6 +862,13 @@ class RasterEditParams(Model):
         "characters the line lacks, cut from other lines of the page: read = read the page first if it was not "
         "(which takes a minute on a slow computer); auto = only from a page read before, else drawn with the font; "
         "off = never (a commit after a preview that did not use them)"))
+    picked_glyphs: list[PickedGlyph] = Field(default_factory=list, description=(
+        "characters the user framed on the page to draw new text with; ahead of any found by OCR"))
+    copy_glyphs: bool = Field(False, description=(
+        "draw nothing: every character that changes is the page's own (this line's, a picked one, another "
+        "line's of the same height), copied into the line's cells; unchanged ones stay where they are"))
+    cells: Literal["auto", "left", "right"] = Field("auto", description="copy_glyphs: what stays put when the text "
+                                                      "gets longer or shorter (auto: the right for numbers)")
     layout: LayoutName | None = Field(None, description="both at once, for callers that do not tell grow and align "
                                                         "apart: what stays in place")
     grow: Literal["left", "right"] | None = Field(None, description="the way the box gets longer when the text needs "
@@ -886,6 +899,38 @@ class RasterCheck(Model):
 class RasterPreviewParams(RasterEditParams):
     draft: bool = Field(False, description="quicker, slightly rougher background repair while typing "
                                            "(commits are always full quality)")
+
+
+class RebuildParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+    acknowledge_signature: bool = False
+
+
+class RebuildResult(Model):
+    status: RasterStatus
+    lines: int = Field(description="lines rebuilt as text")
+    skipped: int = Field(description="lines left in the picture (a seal, a ground that cannot be rebuilt)")
+    font: str = Field("", description="the monospaced face used for typewritten lines, if any")
+    changes: Changes
+
+
+class ClipParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+    src: list[float] = Field(min_length=4, max_length=4, description="x0, y0, x1, y1, PDF user space: the part to copy")
+    dst: list[float] = Field(min_length=4, max_length=4, description="where it goes: the same box moved, user space")
+    cut: bool = Field(False, description="the part's own place is filled like the paper around it")
+    replace: bool = Field(False, description=(
+        "one character for another: src and dst frame one each; the one in dst is removed and the copy set on "
+        "its bottom, centred where it stood"))
+    align: Literal["left", "center", "right"] = Field("center", description="replace: where on the old ones the copy stands")
+    shift: list[float] = Field(default_factory=lambda: [0.0, 0.0], min_length=2, max_length=2,
+                               description="replace: the copy moved by this much afterwards (user space, the user's nudges)")
+
+
+class ClipCommitParams(ClipParams):
+    acknowledge_signature: bool = False
 
 
 class RasterCommitParams(RasterEditParams):
@@ -1006,6 +1051,11 @@ METHODS: dict[str, Method] = {m.name: m for m in [
            "whether the image an OCR line is in can be edited, without fitting it"),
     Method("raster.preview", RasterPreviewParams, RasterPreviewResult, "thread", "preview new text in an image line"),
     Method("raster.commit", RasterCommitParams, RasterCommitResult, "thread", "replace the text of an image line"),
+    Method("page.rebuild", RebuildParams, RebuildResult, "thread",
+           "rebuild a scanned page as PDF text: its body lines taken off the picture and added as text (ADR 0012)"),
+    Method("raster.clip_preview", ClipParams, RasterPreviewResult, "thread",
+           "a part of a scanned page or image file copied or cut, and pasted elsewhere on it"),
+    Method("raster.clip_commit", ClipCommitParams, RasterCommitResult, "thread", "apply raster.clip_preview"),
     Method("ocr.at", OcrAtParams, OcrAtResult, "thread", "recognise the text line under a point"),
     Method("ocr.find", OcrFindParams, OcrFindResult, "thread", "find text in images (recognised pages)"),
     Method("ocr.boxes", OcrPageParams, OcrBoxesResult, "thread", "where the text of an image page is, without reading it"),

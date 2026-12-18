@@ -93,6 +93,41 @@ export interface Changes {
   history: History;
 }
 
+export interface ClipCommitParams {
+  doc_id: string;
+  page: number;
+  /** x0, y0, x1, y1, PDF user space: the part to copy */
+  src: number[];
+  /** where it goes: the same box moved, user space */
+  dst: number[];
+  /** the part's own place is filled like the paper around it */
+  cut?: boolean;
+  /** one character for another: src and dst frame one each; the one in dst is removed and the copy set on its bottom, centred where it stood */
+  replace?: boolean;
+  /** replace: where on the old ones the copy stands */
+  align?: "left" | "center" | "right";
+  /** replace: the copy moved by this much afterwards (user space, the user's nudges) */
+  shift?: number[];
+  acknowledge_signature?: boolean;
+}
+
+export interface ClipParams {
+  doc_id: string;
+  page: number;
+  /** x0, y0, x1, y1, PDF user space: the part to copy */
+  src: number[];
+  /** where it goes: the same box moved, user space */
+  dst: number[];
+  /** the part's own place is filled like the paper around it */
+  cut?: boolean;
+  /** one character for another: src and dst frame one each; the one in dst is removed and the copy set on its bottom, centred where it stood */
+  replace?: boolean;
+  /** replace: where on the old ones the copy stands */
+  align?: "left" | "center" | "right";
+  /** replace: the copy moved by this much afterwards (user space, the user's nudges) */
+  shift?: number[];
+}
+
 export interface CommitParams {
   doc_id: string;
   selection: SelectionInput;
@@ -230,6 +265,8 @@ export interface EditInfo {
   /** send_behind of a shape or line: its colour, RGB 0..1 */
   colour: number[] | null;
   style: TextStyleOutput | null;
+  /** a page's text lines taken off the picture to be written again as text */
+  rebuilt: boolean;
 }
 
 export type Empty = Record<string, never>;
@@ -577,6 +614,13 @@ export interface PathResult {
   path: string;
 }
 
+export interface PickedGlyph {
+  /** the character it shows */
+  char: string;
+  /** x0, y0, x1, y1, PDF user space, around it */
+  rect: number[];
+}
+
 export interface PictureFormula {
   /** a draft of the formula, to be checked by the user */
   text: string;
@@ -769,6 +813,12 @@ export interface RasterCommitParams {
   text: string;
   /** characters the line lacks, cut from other lines of the page: read = read the page first if it was not (which takes a minute on a slow computer); auto = only from a page read before, else drawn with the font; off = never (a commit after a preview that did not use them) */
   page_glyphs?: "read" | "auto" | "off";
+  /** characters the user framed on the page to draw new text with; ahead of any found by OCR */
+  picked_glyphs?: PickedGlyph[];
+  /** draw nothing: every character that changes is the page's own (this line's, a picked one, another line's of the same height), copied into the line's cells; unchanged ones stay where they are */
+  copy_glyphs?: boolean;
+  /** copy_glyphs: what stays put when the text gets longer or shorter (auto: the right for numbers) */
+  cells?: "auto" | "left" | "right";
   /** both at once, for callers that do not tell grow and align apart: what stays in place */
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   /** the way the box gets longer when the text needs more room; null: the side with room */
@@ -804,6 +854,12 @@ export interface RasterPreviewParams {
   text: string;
   /** characters the line lacks, cut from other lines of the page: read = read the page first if it was not (which takes a minute on a slow computer); auto = only from a page read before, else drawn with the font; off = never (a commit after a preview that did not use them) */
   page_glyphs?: "read" | "auto" | "off";
+  /** characters the user framed on the page to draw new text with; ahead of any found by OCR */
+  picked_glyphs?: PickedGlyph[];
+  /** draw nothing: every character that changes is the page's own (this line's, a picked one, another line's of the same height), copied into the line's cells; unchanged ones stay where they are */
+  copy_glyphs?: boolean;
+  /** copy_glyphs: what stays put when the text gets longer or shorter (auto: the right for numbers) */
+  cells?: "auto" | "left" | "right";
   /** both at once, for callers that do not tell grow and align apart: what stays in place */
   layout?: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   /** the way the box gets longer when the text needs more room; null: the side with room */
@@ -837,6 +893,23 @@ export interface RasterPreviewResult {
   rect: number[] | null;
   w: number | null;
   h: number | null;
+}
+
+export interface RebuildParams {
+  doc_id: string;
+  page: number;
+  acknowledge_signature?: boolean;
+}
+
+export interface RebuildResult {
+  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text";
+  /** lines rebuilt as text */
+  lines: number;
+  /** lines left in the picture (a seal, a ground that cannot be rebuilt) */
+  skipped: number;
+  /** the monospaced face used for typewritten lines, if any */
+  font: string;
+  changes: Changes;
 }
 
 export interface RenderFitParams {
@@ -1209,6 +1282,12 @@ export interface Methods {
   "raster.preview": { params: RasterPreviewParams; result: RasterPreviewResult };
   /** replace the text of an image line */
   "raster.commit": { params: RasterCommitParams; result: RasterCommitResult };
+  /** rebuild a scanned page as PDF text: its body lines taken off the picture and added as text (ADR 0012) */
+  "page.rebuild": { params: RebuildParams; result: RebuildResult };
+  /** a part of a scanned page or image file copied or cut, and pasted elsewhere on it */
+  "raster.clip_preview": { params: ClipParams; result: RasterPreviewResult };
+  /** apply raster.clip_preview */
+  "raster.clip_commit": { params: ClipCommitParams; result: RasterCommitResult };
   /** recognise the text line under a point */
   "ocr.at": { params: OcrAtParams; result: OcrAtResult };
   /** find text in images (recognised pages) */

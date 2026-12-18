@@ -166,3 +166,17 @@ label.inline { margin-left: 8px; font-weight: normal; }
 .plugins code { overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .plugins summary { cursor: pointer; font-weight: 600; margin-top: 8px; }
 .plugins td { vertical-align: top; padding: 3px 6px 3px 0; }
+.box-picker { position: absolute; inset: 0; pointer-events: auto; cursor: crosshair; z-index: 20; background: rgba(74, 125, 255, .06); }
+.box-picker-rect { position: absolute; outline: 2px solid #4a7dff; background: rgba(74, 125, 255, .12); }
+.box-picker-hint { position: sticky; top: 8px; margin: 8px auto 0; width: max-content; max-width: 90%; padding: 4px 10px;
+  border-radius: 6px; background: rgba(20, 24, 32, .85); color: #fff; font-size: 12px; pointer-events: none; }
+.picked-glyphs { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.picked-glyphs code { padding: 0 4px; border: 1px solid var(--line, #ccc); border-radius: 3px; }
+.clip-source { position: absolute; outline: 1px dashed rgba(74, 125, 255, .6); pointer-events: none; }
+.clip-copy { position: absolute; outline: 2px dashed #4a7dff; background: rgba(74, 125, 255, .08); cursor: move; pointer-events: auto; z-index: 15; }
+/* out of the way of the letters to frame: fixed over the top of the page area */
+.clip-panel { position: fixed; top: 176px; left: 50%; transform: translateX(-50%); pointer-events: auto; z-index: 30; }
+.clip-target { position: absolute; outline: 2px solid #e0623b; pointer-events: none; }
+.clip-drag-layer { position: absolute; inset: 0; pointer-events: auto; cursor: move; z-index: 14; }
+.clip-panel button[aria-pressed="true"] { background: #4a7dff; border-color: #4a7dff; color: #fff; }
+.clip-panel .clip-status { min-height: 1.4em; }  /* the buttons stay where they are as the hint changes */

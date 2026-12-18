@@ -53,7 +53,7 @@ _OCR_FILE = re.compile(r"[0-9a-f]{20}\.(json|tmp)")
 # pipeline's lexicon and restored-punctuation flags and their alternatives are kept).
 SLOW_S = 0.1  # requests that take longer are noted in the log
 # requests that may wait for the OCR worker: they run on threads of their own
-WAITS_FOR_OCR = frozenset({"ocr.at", "ocr.boxes", "ocr.page", "ocr.find", "insert.fields", "insert.suggest",
+WAITS_FOR_OCR = frozenset({"page.rebuild", "ocr.at", "ocr.boxes", "ocr.page", "ocr.find", "insert.fields", "insert.suggest",
                            "raster.preview", "raster.commit"})
 _OCR_CACHE_FORMAT = 3  # 3: places on pages with /Rotate
 _SURROGATE = re.compile("[\ud800-\udfff]")
@@ -1182,6 +1182,78 @@ class Server:
         donors = donor_glyphs(source, cand, wanted) if cand else {}
         return (dict(base, donors=donors), "used") if donors else (base, "none")
 
+    def _glyph_rec(self, d: _Doc, s: EditSession, p, ctx: RequestContext) -> dict:
+        """The plan of a copy_glyphs edit: where the line's cells are and which letters go
+        in them, from this line, the user's picks, or other lines of the page (as read)."""
+        from ..ocr.models import find_models
+        from ..render.glyph_copy import MissingGlyphs
+
+        xref = 0
+        try:
+            if not self._image_page(d, p.page):
+                xref = s.picture_at(p.page, p.line.quad)
+        except SessionError as e:
+            raise RpcFailure(ErrorCode.UNSUPPORTED, f"{PICTURE_REFUSED}: {e}") from None
+        geo = s.raster_geometry(p.page, p.line.quad, [(c.char, c.quad, c.confidence) for c in p.line.chars], xref)
+        picked = {}
+        for g in p.picked_glyphs:
+            x0, y0, x1, y1 = g.rect
+            pts = s.user_to_px(p.page, [(x0, y0), (x1, y0), (x0, y1), (x1, y1)], xref)
+            picked[g.char] = [min(x for x, _ in pts), min(y for _, y in pts), max(x for x, _ in pts),
+                              max(y for _, y in pts)]
+        models = find_models()
+
+        def page_lines(hit) -> list:
+            out = []
+            for ln in (hit or {}).get("lines", []):
+                if ln["text"] == p.line.text or not ln.get("chars"):
+                    continue
+                g = s.raster_geometry(p.page, ln["quad"],
+                                      [(c["char"], c["quad"], c["confidence"]) for c in ln["chars"]], xref)
+                out.append((g["quad"], g["chars"]))
+            return out
+
+        cache = self._ocr_cache_path(d, p.page, models.id, original=True) if models else None
+        hit = self._read_ocr_cache(cache) if cache else None
+        anchor = None if p.cells == "auto" else p.cells
+        try:
+            try:
+                ops = s.glyph_plan(p.page, geo, p.line.text, p.text, anchor, picked, page_lines(hit))
+            except MissingGlyphs:
+                if hit is not None or cache is None:
+                    raise
+                # the other lines are needed after all: read the page as first opened, then look again
+                hit = self._ocr_page_to(d, d.path if d.rev(p.page) else d.render_path, p.page, cache, ctx)
+                ops = s.glyph_plan(p.page, geo, p.line.text, p.text, anchor, picked, page_lines(hit))
+        except MissingGlyphs as e:
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from None
+        except ValueError as e:
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from None
+        return {"glyphs": ops, "quad": geo["quad"], "chars": geo["chars"], **({"xref": xref} if xref else {})}
+
+    def _with_picked(self, s: EditSession, p, base: dict) -> dict:
+        """The record plus the glyphs the user framed on the page, cut from the image as
+        first opened (and as the edit sees it, for light text on a dark ground)."""
+        from ..render.raster_edit import glyph_from_box
+
+        if not p.picked_glyphs:
+            return base
+        xref = base.get("xref", 0)
+        im = s.page_image(p.page, xref=xref)
+        source = 255 - im.original if base.get("inverted") else im.original
+        q = base.get("quad") or s.raster_geometry(p.page, p.line.quad, [], xref)["quad"]
+        line_h = max(abs(q[3][1] - q[0][1]), abs(q[2][1] - q[1][1]), 1.0)
+        picked = {}
+        for g in p.picked_glyphs:
+            x0, y0, x1, y1 = g.rect
+            pts = s.user_to_px(p.page, [(x0, y0), (x1, y0), (x0, y1), (x1, y1)], xref)
+            box = (min(x for x, _ in pts), min(y for _, y in pts), max(x for x, _ in pts), max(y for _, y in pts))
+            d = glyph_from_box(source, box, line_h)
+            if d is None:
+                raise RpcFailure(ErrorCode.INVALID_PARAMS, f"there is no character in the box chosen for {g.char}")
+            picked[g.char] = d
+        return dict(base, donors={**base.get("donors", {}), **picked})
+
     def _raster_args(self, p, ctx):
         d = self._doc(p.doc_id)
         if p.page >= len(d.pages):
@@ -1284,11 +1356,19 @@ class Server:
             self._prune_previews()
             rect = r.pop("rect", None)
             return P.RasterPreviewResult(**r, rect=list(rect) if rect else None)
+        if p.copy_glyphs:
+            d, s = self._session(p.doc_id)
+            rec = self._glyph_rec(d, s, p, ctx)
+            r = s.glyph_preview(p.page, rec, p.line.text, p.text, self.preview_dir)
+            self._prune_previews()
+            rect = r.pop("rect", None)
+            return P.RasterPreviewResult(**r, rect=list(rect) if rect else None)
         d, (s, base, _ranked, _bbox, _scale) = self._raster_args(p, ctx)
         ctx.check()
         glyphs = "none"
         if not p.font:  # a chosen font draws what the line lacks, not other lines' glyphs
             base, glyphs = self._with_donors(d, s, p.page, p.line, p.text, base, ctx, p.page_glyphs)
+        base = self._with_picked(s, p, base)  # apart from page_glyphs: a commit sends the same picks
         if p.ignore_stamp:
             base = dict(base, ignore_stamp=True)
         base = self._with_transform(s, p, base)
@@ -1303,6 +1383,15 @@ class Server:
 
     def rpc_raster_commit(self, p: P.RasterCommitParams, ctx: RequestContext):
         shapes = self._outline_args(p, ctx)
+        if p.copy_glyphs:
+            d, s = self._session(p.doc_id)
+            if s.is_signed and not (p.acknowledge_signature or s.signature_warning_acknowledged):
+                raise RpcFailure(ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED,
+                                 "this document is digitally signed; editing invalidates the signature")
+            s.signature_warning_acknowledged = s.signature_warning_acknowledged or s.is_signed
+            res, rep = s.glyph_commit(p.page, self._glyph_rec(d, s, p, ctx), p.line.text, p.text)
+            return P.RasterCommitResult(status=res["status"], detail=res.get("detail", ""), edit_id=res.get("edit_id"),
+                                        overflow_px=0.0, changes=self._changes(d, s, rep.page_revs))
         if shapes is not None:
             d, s, rec = shapes
         else:
@@ -1322,6 +1411,7 @@ class Server:
                                         overflow_px=res["overflow_px"], changes=self._changes(d, s, rep.page_revs))
         if not p.font:
             base, _glyphs = self._with_donors(d, s, p.page, p.line, p.text, base, ctx, p.page_glyphs)
+        base = self._with_picked(s, p, base)
         if p.ignore_stamp:
             base = dict(base, ignore_stamp=True)
         base = self._with_transform(s, p, base)
@@ -1330,6 +1420,179 @@ class Server:
         return P.RasterCommitResult(status=res["status"], detail=res.get("detail", ""),
                                     edit_id=res.get("edit_id"), overflow_px=res.get("overflow_px", 0.0),
                                     changes=self._changes(d, s, rep.page_revs))
+
+    def _clip_args(self, p: P.ClipParams):
+        """The session and the clip in the pixels of the page's picture."""
+        d, s = self._session(p.doc_id)
+        if p.page >= len(d.pages):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        try:
+            s.page_image(p.page)
+        except SessionError:
+            raise RpcFailure(ErrorCode.UNSUPPORTED, NO_CLIP_IMAGE) from None
+
+        def box(r):
+            pts = s.user_to_px(p.page, [(r[0], r[1]), (r[2], r[1]), (r[0], r[3]), (r[2], r[3])])
+            return [min(x for x, _ in pts), min(y for _, y in pts), max(x for x, _ in pts), max(y for _, y in pts)]
+
+        src, dst = box(p.src), box(p.dst)
+        if p.replace:
+            (ax, ay), (bx, by) = s.user_to_px(p.page, [(0.0, 0.0), (p.shift[0], p.shift[1])])
+            return d, s, {"src": [round(v, 2) for v in src], "dst": [round(v, 2) for v in dst], "cut": p.cut,
+                          "replace": True, "align": p.align, "shift": [round(bx - ax, 2), round(by - ay, 2)]}
+        return d, s, {"src": [round(v, 2) for v in src], "dst": [round(dst[0], 2), round(dst[1], 2)], "cut": p.cut}
+
+    def rpc_raster_clip_preview(self, p: P.ClipParams, ctx: RequestContext):
+        _d, s, clip = self._clip_args(p)
+        try:
+            r = s.clip_preview(p.page, clip, self.preview_dir)
+        except ValueError as e:
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from None
+        self._prune_previews()
+        rect = r.pop("rect", None)
+        return P.RasterPreviewResult(**r, rect=list(rect) if rect else None)
+
+    def rpc_raster_clip_commit(self, p: P.ClipCommitParams, ctx: RequestContext):
+        d, s, clip = self._clip_args(p)
+        if s.is_signed and not (p.acknowledge_signature or s.signature_warning_acknowledged):
+            raise RpcFailure(ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED,
+                             "this document is digitally signed; editing invalidates the signature")
+        if s.is_signed:
+            s.signature_warning_acknowledged = True
+        try:
+            res, rep = s.clip_commit(p.page, clip)
+        except ValueError as e:
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from None
+        return P.RasterCommitResult(status=res["status"], detail=res.get("detail", ""), edit_id=res.get("edit_id"),
+                                    overflow_px=0.0, changes=self._changes(d, s, rep.page_revs))
+
+    MONO_FAMILIES = ("Courier New", "Courier", "Liberation Mono", "Nimbus Mono PS", "Nimbus Mono", "Cousine",
+                     "DejaVu Sans Mono", "Menlo", "Consolas")
+
+    def _mono_face(self) -> str:
+        """An installed monospaced face for typewritten lines (regular, upright), or ""."""
+        faces = [f for f in self.fonts.faces() if not f.italic and 350 <= (f.weight or 400) <= 500]
+        for fam in self.MONO_FAMILIES:
+            for f in faces:
+                if f.family == fam:
+                    return f.postscript_name
+        return ""
+
+    def rpc_page_rebuild(self, p: P.RebuildParams, ctx: RequestContext):
+        """ADR 0012: the page's body lines erased from the picture and added as PDF text."""
+        import statistics
+
+        import pymupdf
+
+        import numpy as np
+
+        from ..ocr.models import find_models
+        from ..render.glyph_copy import _baseline
+        from ..render.raster_edit import _ink_box
+
+        d, s = self._session(p.doc_id)
+        if d.kind != "pdf":
+            raise RpcFailure(ErrorCode.UNSUPPORTED, "text can be added to PDF pages only, not to image files yet")
+        if p.page >= len(d.pages):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        if s.is_signed and not (p.acknowledge_signature or s.signature_warning_acknowledged):
+            raise RpcFailure(ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED,
+                             "this document is digitally signed; editing invalidates the signature")
+        s.signature_warning_acknowledged = s.signature_warning_acknowledged or s.is_signed
+        models = find_models()
+        if models is None:
+            raise RpcFailure(ErrorCode.UNSUPPORTED, "the OCR models are missing")
+        cache = self._ocr_cache_path(d, p.page, models.id, original=True)
+        res = self._read_ocr_cache(cache) or self._ocr_page_to(
+            d, d.path if d.rev(p.page) else d.render_path, p.page, cache, ctx)
+        lines = [ln for ln in res["lines"] if ln["text"].strip() and ln.get("chars")
+                 and len(ln["chars"]) == len(ln["text"]) and ln.get("confidence", 1) >= 0.5]
+        if not lines:
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, "no text was read on this page")
+        h = lambda ln: max(q[1] for q in ln["quad"]) - min(q[1] for q in ln["quad"])  # noqa: E731
+        med = statistics.median(h(ln) for ln in lines)
+        # text already on the page (an added text, a text layer drawn over the picture) is not rebuilt
+        with pymupdf.open(d.path) as src:  # OCR's quads are user space; words are MuPDF's (y down)
+            pg = src[p.page]
+            words = [pymupdf.Rect(w[:4]) * pg.transformation_matrix for w in pg.get_text("words")]
+
+        def drawn_over(ln) -> bool:
+            r = pymupdf.Rect(min(v[0] for v in ln["quad"]), min(v[1] for v in ln["quad"]),
+                             max(v[0] for v in ln["quad"]), max(v[1] for v in ln["quad"]))
+            return sum((r & w).get_area() for w in words) > 0.3 * max(r.get_area(), 1e-6)
+
+        # headings and logos stay pictures; a tall line may be a skewed one, kept if typewritten
+        body = [ln for ln in lines if 0.6 * med <= h(ln) <= 2.2 * med]
+        if body and all(drawn_over(ln) for ln in body):
+            raise RpcFailure(ErrorCode.UNSUPPORTED, ALREADY_TEXT)
+        body = [ln for ln in body if not drawn_over(ln)]
+        xref, why = 0, ""
+        if not self._image_page(d, p.page):  # the picture the lines are on; lines with the page's own text over them stay
+            kept = []
+            for ln in body:
+                try:
+                    x = s.picture_at(p.page, ln["quad"])
+                except SessionError as e:
+                    why = why or str(e)
+                    continue
+                if xref in (0, x):
+                    xref = x
+                    kept.append(ln)
+            body = kept
+        if not body:
+            raise RpcFailure(ErrorCode.UNSUPPORTED, ALREADY_TEXT if why else "no text was read on this page")
+        try:
+            pixels = s.page_image(p.page, xref=xref).pixels
+        except SessionError as e:
+            raise RpcFailure(ErrorCode.UNSUPPORTED, f"{PICTURE_REFUSED}: {e}") from None
+        mono = self._mono_face()
+        k0 = s.px_rect_to_user(p.page, (0, 0, 100, 100), xref)
+        pt_per_px = abs(k0[2] - k0[0]) / 100.0
+        plan, plans = [], []
+        for ln in body:
+            ctx.check()
+            geo = s.raster_geometry(p.page, ln["quad"], [(c["char"], c["quad"], c["confidence"]) for c in ln["chars"]],
+                                    xref)
+            q = geo["quad"]
+            top, bottom = min(v[1] for v in q), max(v[1] for v in q)
+            centres = [(b[0] + b[2]) / 2 for _c, b, _f in geo["chars"]]
+            steps = [b - a for a, b in zip(centres, centres[1:]) if b > a]
+            pitch = statistics.median(steps) if steps else (bottom - top) * 0.6
+            cs = [(c, (b[0] + b[2]) / 2) for c, b, _f in geo["chars"] if c.strip()]
+            plans.append({"quad": q, "chars": [c for c, _x in cs], "xs": [x for _c, x in cs], "tall": h(ln) > 1.6 * med,
+                          "text": "".join(c for c, _b, _f in geo["chars"]).strip(), "left": geo["chars"][0][1][0],
+                          "base": _baseline(pixels, geo["chars"], centres, pitch, top, bottom) or bottom,
+                          "top": top, "bottom": bottom})
+        # a typewriter's pitch: the one step that puts the most letters of the page on whole columns
+        unit = _page_pitch([x["xs"] for x in plans], statistics.median(x["bottom"] - x["top"] for x in plans))
+        for x in plans:
+            cols = _on_grid(x["xs"], unit) if unit and mono else None
+            if cols is not None:  # one text, spaces where the typewriter left columns empty
+                first, ks = cols
+                row = [" "] * (max(ks) + 1)
+                for c, k in zip(x["chars"], ks):
+                    row[k] = c
+                text, left = "".join(row).rstrip(), first - unit / 2
+                font, size = mono, unit * pt_per_px / 0.6  # Courier's advance is 0.6 em: the columns stay
+            elif x["tall"]:
+                continue
+            else:
+                text, left = _with_gaps(x["text"], x["chars"], x["xs"]), x["left"]
+                font, size = "", (x["bottom"] - x["top"]) * pt_per_px * 0.72
+            if not text:
+                continue
+            ux, uy = s.px_rect_to_user(p.page, (left, x["base"], left + 1, x["base"] + 1), xref)[:2]
+            plan.append({"quad": x["quad"], "texts": [({"x": round(ux, 2), "y": round(uy, 2),
+                                                        "size": round(max(1.0, size), 2), "font": font,
+                                                        "color": [0.08, 0.08, 0.08]}, text)]})
+        if not plan:
+            raise RpcFailure(ErrorCode.UNSUPPORTED, ALREADY_TEXT)
+        try:
+            r, rep = s.rebuild_page(p.page, xref, plan)
+        except SessionError as e:
+            raise RpcFailure(ErrorCode.UNSUPPORTED, str(e)) from None
+        return P.RebuildResult(status=r["status"], lines=r["lines"], skipped=r["skipped"], font=mono,
+                               changes=self._changes(d, s, rep.page_revs))
 
     def rpc_fonts_match(self, p: P.FontMatchParams, ctx: RequestContext):
         import cv2
@@ -1969,7 +2232,65 @@ def _failure(e: SessionError) -> RpcFailure:
 
 
 # reasons an image line cannot be edited (the UI translates them: ui/src/edit/rasterErrors.ts)
+def _with_gaps(text: str, chars: list[str], xs: list[float]) -> str:
+    """A line's text with a space where OCR left none but the letters stand well apart."""
+    import statistics
+
+    if " " in text.strip() or len(xs) < 4:
+        return text
+    steps = [b - a for a, b in zip(xs, xs[1:])]
+    usual = statistics.median(steps)
+    out = chars[0]
+    for c, step in zip(chars[1:], steps):
+        out += (" " if step > 1.8 * usual else "") + c
+    return out
+
+
+def _on_grid(xs: list[float], unit: float):
+    """(the first column's middle, each letter's column) when a line's letters sit on a
+    typewriter's grid of step ``unit``, else None. OCR places letters only roughly (a
+    comma gets a narrow box), so a letter may be off its column by a fifth of a step;
+    a grid where many columns stay empty is not the typewriter's (half its step fits too)."""
+    if len(xs) < 3 or unit <= 0:
+        return None
+    ks = [round((x - xs[0]) / unit) for x in xs]
+    if len(set(ks)) != len(ks) or ks != sorted(ks):
+        return None
+    a = sum(x - unit * k for x, k in zip(xs, ks)) / len(xs)
+    if sum(abs(x - a - unit * k) for x, k in zip(xs, ks)) / len(xs) > (0.2 if len(xs) >= 8 else 0.1) * unit:
+        return None
+    if (ks[-1] + 1 - len(ks)) > 0.4 * (ks[-1] + 1):
+        return None
+    return a, ks
+
+
+def _page_pitch(lines: list[list[float]], h: float) -> float:
+    """The step of the typewriter grid most letters of the page sit on (each line at its own
+    offset), or 0 when the page is not typewritten."""
+    def misfit(u: float) -> float:  # how far the letters of the lines that fit lie off their columns
+        out = 0.0
+        for xs in lines:
+            g = _on_grid(xs, u)
+            if g is not None:
+                out += sum(abs(x - g[0] - u * k) for x, k in zip(xs, g[1]))
+        return out
+
+    best, best_key = 0.0, (0, 0.0)
+    u = 0.45 * h
+    while u <= 1.1 * h:
+        score = sum(len(xs) for xs in lines if _on_grid(xs, u) is not None)
+        key = (score, -misfit(u)) if score else (0, 0.0)
+        if key > best_key:
+            best, best_key = u, key
+        u += 0.05
+    best_score = best_key[0]
+    total = sum(len(xs) for xs in lines if len(xs) >= 3)
+    return best if total and best_score >= 0.3 * total else 0.0
+
+
 NO_IMAGE_TEXT = "this page has no image text to edit"
+ALREADY_TEXT = "the text on this page is already PDF text: nothing to rebuild"
+NO_CLIP_IMAGE = "only a scanned page or an image file has a picture to copy from"
 PICTURE_REFUSED = "this picture cannot be edited in place"
 SHAPES_REFUSED = "this text is drawn as shapes that cannot be edited"
 # tried for text drawn as shapes besides the faces found by its look

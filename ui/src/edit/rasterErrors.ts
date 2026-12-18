@@ -54,6 +54,9 @@ export function describeRasterReason(message: string): Reason {
 export function rasterFailure(e: unknown): { reason: Reason; final: boolean } | null {
   const code = typeof e === "object" && e !== null && "code" in e ? (e as { code: unknown }).code : undefined;
   if (code === ErrorCode.CANCELLED) return null;
-  const final = code === ErrorCode.UNSUPPORTED || code === ErrorCode.INVALID_PARAMS;
-  return { reason: describeRasterReason(e instanceof Error ? e.message : String(e)), final };
+  const message = e instanceof Error ? e.message : String(e);
+  // a character the page lacks: the user can frame one (Take from the page), so not final
+  const missing = /the page has no .+ to copy/.test(message);
+  const final = !missing && (code === ErrorCode.UNSUPPORTED || code === ErrorCode.INVALID_PARAMS);
+  return { reason: describeRasterReason(message), final };
 }
