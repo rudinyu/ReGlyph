@@ -24,14 +24,14 @@ jobs:
         run: |
           cp models/manifest.json "$RUNNER_TEMP/pinned.json"
           cd tools/convert_models
-          uv run --locked python convert.py --models PP-OCRv5_mobile_det PP-OCRv5_server_rec
+          uv run --locked python convert.py --models PP-OCRv5_mobile_det PP-OCRv5_server_rec PP-OCRv5_mobile_rec
       - name: Check the downloads are the recorded ones
         run: |
           python3 - "$RUNNER_TEMP/pinned.json" <<'PY'
           import json, sys
           pinned = json.load(open(sys.argv[1]))["models"]
           now = json.load(open("models/manifest.json"))["models"]
-          for name in ("PP-OCRv5_mobile_det", "PP-OCRv5_server_rec"):
+          for name in ("PP-OCRv5_mobile_det", "PP-OCRv5_server_rec", "PP-OCRv5_mobile_rec"):
               if now[name]["inputs_sha256"] != pinned[name]["inputs_sha256"]:
                   raise SystemExit(f"{name}: the downloaded files differ from models/manifest.json")
           PY
@@ -41,6 +41,7 @@ jobs:
           path: |
             models/PP-OCRv5_mobile_det.onnx
             models/PP-OCRv5_server_rec.onnx
+            models/PP-OCRv5_mobile_rec.onnx
             models/PP-OCRv5_server_rec.dict.txt
           if-no-files-found: error
           retention-days: 7

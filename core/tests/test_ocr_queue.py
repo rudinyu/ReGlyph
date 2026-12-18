@@ -82,3 +82,22 @@ def test_a_slow_computer_reads_a_page_only_when_asked(monkeypatch, avx2, cpus, f
         assert machine.read_ahead() is expected
     finally:
         machine.read_ahead.cache_clear()
+
+
+@pytest.mark.parametrize("avx2, forced, has_mobile, expected", [
+    (True, "", True, "PP-OCRv5_server_rec.onnx"),
+    (None, "", True, "PP-OCRv5_server_rec.onnx"),     # ARM, or cannot be told
+    (False, "", True, "PP-OCRv5_mobile_rec.onnx"),    # an Intel Core of 2010
+    (False, "", False, "PP-OCRv5_server_rec.onnx"),   # a build without it
+    (False, "server", True, "PP-OCRv5_server_rec.onnx"),
+    (True, "mobile", True, "PP-OCRv5_mobile_rec.onnx"),
+])
+def test_a_computer_without_avx2_reads_with_the_mobile_recogniser(tmp_path, monkeypatch, avx2, forced, has_mobile, expected):
+    from reglyph_core.ocr import machine, models
+
+    for f in (models.DET, models.REC, models.DICT) + ((models.MOBILE_REC,) if has_mobile else ()):
+        (tmp_path / f).write_bytes(b"x")
+    monkeypatch.setenv("REGLYPH_MODEL_DIR", str(tmp_path))
+    monkeypatch.setenv("REGLYPH_OCR_REC", forced)
+    monkeypatch.setattr(machine, "has_avx2", lambda: avx2)
+    assert models.find_models().rec.name == expected

@@ -169,8 +169,10 @@ try:
 except Exception as e:
     print(f"cannot read models/manifest.json: {e}"); sys.exit(1)
 ok = True
-# the models the product bundles: mobile detector + server recogniser (and its dictionary)
-for name, keys in (("PP-OCRv5_mobile_det", ("onnx",)), ("PP-OCRv5_server_rec", ("onnx", "dict"))):
+# the models the product bundles: mobile detector + server recogniser (and its dictionary);
+# the Windows build also the mobile recogniser, which reads with the same dictionary
+for name, keys in (("PP-OCRv5_mobile_det", ("onnx",)), ("PP-OCRv5_server_rec", ("onnx", "dict")),
+                   ("PP-OCRv5_mobile_rec", ("onnx",))):
     m = manifest[name]
     for key in keys:
         p = d / m[key]
@@ -179,6 +181,8 @@ for name, keys in (("PP-OCRv5_mobile_det", ("onnx",)), ("PP-OCRv5_server_rec", (
         h = hashlib.sha256(p.read_bytes()).hexdigest()
         if h != m[f"{key}_sha256"]:
             print(f"SHA-256 mismatch: models/{m[key]} ({fix})"); ok = False
+if manifest["PP-OCRv5_mobile_rec"].get("dict_sha256") != manifest["PP-OCRv5_server_rec"].get("dict_sha256"):
+    print("the mobile and server recognisers no longer share a dictionary (ocr/models.py)"); ok = False
 sys.exit(0 if ok else 1)
 PY
   return $bad
