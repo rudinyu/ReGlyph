@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- The first preview of a change to text in a picture is about a third quicker (0.7 s less on a fast Mac, several seconds on an old PC), and adding text beside a line already matched no longer matches it again: a line's font match is kept for the document until its page changes.
+
 ## 0.1.37
 
 - Rebuild page, an option for faxes and scans (ADR 0012): every text line of the page is read, taken off the picture and written again as PDF text, typewritten lines in an installed monospaced face on the typewriter's columns, other lines in the font the app picks; rules, logos, signatures and seals stay. It can rebuild all pages, so that the document is one font throughout. Text already on a page is left as it is, and a page that is already text is skipped. Misread characters become typos to fix with a click; Undo takes back one page's rebuild at a time.
