@@ -541,6 +541,8 @@ export interface OcrStatus {
   models: string;
   providers: string[];
   warm: boolean;
+  /** quick enough to box, read and look for blanks on a scanned page unasked; false on a computer without AVX2 or with two CPUs */
+  read_ahead: boolean;
 }
 
 export interface Ok {

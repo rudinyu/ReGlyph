@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import concurrent.futures as cf
 import os
+import threading
 import time
 
 import pymupdf
 import pytest
 
+from reglyph_core.rpc import protocol as P
 from reglyph_core.rpc.protocol import RpcFailure
 from reglyph_core.rpc.server import RequestContext, Server, _Doc, prune_ocr_cache
 from reglyph_core.workers.ocr import _char
@@ -42,6 +44,7 @@ def server(tmp_path, monkeypatch):
     yield s
     s.pool.shutdown(wait=False, cancel_futures=True)
     s.requests.shutdown(wait=False)
+    s.ocr_requests.shutdown(wait=False)
 
 
 class _Pool:
@@ -50,7 +53,7 @@ class _Pool:
     def __init__(self):
         self.future: cf.Future = cf.Future()
 
-    def submit(self, fn, *args):
+    def submit(self, fn, *args, priority=None):
         return self.future
 
 
@@ -138,3 +141,21 @@ def test_the_pipelines_own_flags_reach_the_cache():
     assert _char("、", [], 0.5, ("restored_punctuation",), ("，",)) == {
         "char": "、", "quad": [], "confidence": 0.5, "flags": ["restored_punctuation"], "alternatives": ["，"]}
     assert _char("a", [], 0.9, (), ()) == {"char": "a", "quad": [], "confidence": 0.9}
+
+
+def test_quick_requests_do_not_wait_behind_requests_that_wait_for_ocr(server):
+    gate, replies = threading.Event(), {}
+    server.rpc_ocr_at = lambda p, ctx: gate.wait(30) and None
+    server.rpc_edit_select = lambda p, ctx: P.SelectResult(selection=None)
+    server.reply = lambda mid, result=None, error=None: replies.__setitem__(mid, error or result)
+    for i in range(8):  # more than the threads quick requests have
+        server.dispatch({"jsonrpc": "2.0", "id": f"ocr{i}", "method": "ocr.at",
+                         "params": {"doc_id": "d", "page": 0, "x": 1, "y": 1}})
+    server.dispatch({"jsonrpc": "2.0", "id": "quick", "method": "edit.select",
+                     "params": {"doc_id": "d", "page": 0, "x": 1, "y": 1}})
+    for _ in range(200):
+        if "quick" in replies:
+            break
+        time.sleep(0.01)
+    gate.set()
+    assert "quick" in replies

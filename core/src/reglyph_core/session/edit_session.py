@@ -687,7 +687,7 @@ class EditSession:
                     o, pix, layout = other, shown, lay
             res = {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1),
                    "banked": o.banked, "layout": layout}
-            if pix is None:
+            if pix is None or o.bbox is None:  # no picture, or nothing to redraw (the same text)
                 return res
             if o.status == "ok" and not draft and (allow_overflow or o.overflow_px <= 0):
                 # exactly what committing this edit will replay (replay allows

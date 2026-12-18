@@ -30,7 +30,8 @@ uv sync --project core --locked --inexact --quiet
 (cd ui && pnpm install --frozen-lockfile --silent)
 (cd src-tauri && cargo fetch --locked --quiet)
 python3 tools/fetch_fonts.py
-for f in PP-OCRv5_mobile_det.onnx PP-OCRv5_server_rec.onnx PP-OCRv5_server_rec.dict.txt; do
+# the mobile recogniser is for computers without AVX2 (ocr/models.py)
+for f in PP-OCRv5_mobile_det.onnx PP-OCRv5_server_rec.onnx PP-OCRv5_mobile_rec.onnx PP-OCRv5_server_rec.dict.txt; do
   [ -f "models/$f" ] || { echo "missing models/$f: run tools/convert_models/convert.py first" >&2; exit 1; }
 done
 
@@ -65,7 +66,8 @@ cp "$WORK/vc_runtime/"*.dll "$CORE/"
 for p in "$CORE/python312._pth" "$CORE/reglyph-core._pth"; do
   printf 'python312.zip\n.\nsite-packages\nimport site\n' > "$p"
 done
-cp models/PP-OCRv5_mobile_det.onnx models/PP-OCRv5_server_rec.onnx models/PP-OCRv5_server_rec.dict.txt "$CORE/models/"
+cp models/PP-OCRv5_mobile_det.onnx models/PP-OCRv5_server_rec.onnx models/PP-OCRv5_mobile_rec.onnx \
+   models/PP-OCRv5_server_rec.dict.txt "$CORE/models/"
 cp fonts/bundled/* "$CORE/fonts/"
 # compiled ahead, so the first start on Windows does not compile every module;
 # unchecked: unzipping changes file times (3.12 byte code is the same across patch releases)

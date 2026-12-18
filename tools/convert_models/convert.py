@@ -74,26 +74,69 @@ def convert(name: str, src: Path) -> Path:
     return out
 
 
+def zero_denormals(path: Path) -> int:
+    """Set the weights below float32's smallest normal number (about 1.2e-38) to 0.
+
+    A quarter of the server recogniser's weights are such denormals. CPUs without a
+    fast path for them (an Intel Core i5 of 2010 here) took 90 to 170 s for one line
+    instead of 1.6 s, and ONNX Runtime's session.set_denormal_as_zero did not help on
+    every computer. As 0 they change nothing: the text and the confidences read from
+    the test lines are exactly the same. Gives the number of weights set to 0."""
+    import numpy as np
+    import onnx
+    from onnx import numpy_helper
+
+    model = onnx.load(str(path))
+    zeroed = 0
+    for t in model.graph.initializer:
+        a = numpy_helper.to_array(t)
+        if a.dtype != np.float32:
+            continue
+        tiny = (a != 0) & (np.abs(a) < np.finfo(np.float32).tiny)
+        if tiny.any():
+            zeroed += int(tiny.sum())
+            b = a.copy()
+            b[tiny] = 0
+            t.CopyFrom(numpy_helper.from_array(b, t.name))
+    if zeroed:
+        onnx.save(model, str(path))
+    return zeroed
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--models", nargs="*", default=ALL)
+    ap.add_argument("--zero-denormals-only", action="store_true",
+                    help="only zero the denormal weights of models converted before (no download)")
     a = ap.parse_args()
     manifest_path = MODELS / "manifest.json"
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {"models": {}}
+    if a.zero_denormals_only:
+        for name in a.models:
+            entry, out = manifest["models"][name], MODELS / f"{name}.onnx"
+            n = zero_denormals(out)
+            entry.update(onnx_sha256=sha256(out), onnx_bytes=out.stat().st_size,
+                         converted_with=f"paddle2onnx (opset {OPSET}), denormal weights set to 0",
+                         denormals_zeroed=entry.get("denormals_zeroed", 0) + n)
+            print(f"{name}: {n} denormal weights set to 0")
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", "utf-8")
+        return
     for name in a.models:
         t = time.perf_counter()
         src, rev = download(name)
         out = convert(name, src)
+        zeroed = zero_denormals(out)
         cfg = yaml.safe_load((src / "inference.yml").read_text("utf-8"))
         entry = {
             "source": f"{HF}/PaddlePaddle/{name}",
             "revision": rev,
             "license": "Apache-2.0",
-            "converted_with": f"paddle2onnx (opset {OPSET})",
+            "converted_with": f"paddle2onnx (opset {OPSET}), denormal weights set to 0",
             "inputs_sha256": {f: sha256(src / f) for f in FILES},
             "onnx": out.name,
             "onnx_sha256": sha256(out),
             "onnx_bytes": out.stat().st_size,
+            "denormals_zeroed": zeroed,
         }
         post = cfg.get("PostProcess", {})
         if "character_dict" in post:

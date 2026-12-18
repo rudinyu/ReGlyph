@@ -4,7 +4,7 @@
    "source": "https://huggingface.co/PaddlePaddle/PP-OCRv5_server_rec",
    "revision": "b26c3587fda8da3c8ec0ce357214b4d661ff1558",
    "license": "Apache-2.0",
-   "converted_with": "paddle2onnx (opset 14)",
+   "converted_with": "paddle2onnx (opset 14), denormal weights set to 0",
    "inputs_sha256": {
     "inference.json": "8e6e12e5d42531840310977fffb58165bf889fc5061408c5a8afdb6985f47fcb",
     "inference.pdiparams": "63853f062a5f4089befc16f565a68277618e0da5cb45468b49d11079de0ada77",
@@ -12,7 +12,7 @@
     "config.json": "6a780e213d7a830058ae1b6899c62cc13ca9c1f0f04ae39a27ebb2610fae7c51"
    },
    "onnx": "PP-OCRv5_server_rec.onnx",
-   "onnx_sha256": "64abc05e8414c357ea0c275c3cc742f702521cfb609a33454b63efa945953209",
+   "onnx_sha256": "f0ad3a26666b474bdeffce119bf49852fa6d6704a2d6c2596c7c93857a4df509",
    "onnx_bytes": 84505522,
    "dict": "PP-OCRv5_server_rec.dict.txt",
    "dict_size": 18383,
@@ -51,13 +51,14 @@
       }
      }
     ]
-   }
+   },
+   "denormals_zeroed": 5199127
   },
   "PP-OCRv5_mobile_rec": {
    "source": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec",
    "revision": "682f20538d8c086cb2128e5cfac775e6c4904e85",
    "license": "Apache-2.0",
-   "converted_with": "paddle2onnx (opset 14)",
+   "converted_with": "paddle2onnx (opset 14), denormal weights set to 0",
    "inputs_sha256": {
     "inference.json": "24587345250c7332d0fc6f9a44e794d078cdaeb64c302fef906f325619de2569",
     "inference.pdiparams": "2460da90875937c94db97eba74ae3d9e5d4c4c57c42f1f41531c09a26bcc771a",
@@ -65,7 +66,7 @@
     "config.json": "6df1587ae056f0b987125fc894b17f62ae3a12644fa2488d108f19377da9c1a8"
    },
    "onnx": "PP-OCRv5_mobile_rec.onnx",
-   "onnx_sha256": "0030c6b05fbe29b07a93701503938d637efe7423325e2efb2bd7c8f220d40a8d",
+   "onnx_sha256": "f1e4432d0e6f79e5b98123f2c04df2348d9fcfc1d85b5e2f2873937806836df4",
    "onnx_bytes": 16557298,
    "dict": "PP-OCRv5_mobile_rec.dict.txt",
    "dict_size": 18383,
@@ -104,7 +105,8 @@
       }
      }
     ]
-   }
+   },
+   "denormals_zeroed": 3422
   },
   "PP-OCRv5_server_det": {
    "source": "https://huggingface.co/PaddlePaddle/PP-OCRv5_server_det",
@@ -172,7 +174,7 @@
    "source": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det",
    "revision": "0d63e78e2b680928f6b1747d76a08db6e645efb7",
    "license": "Apache-2.0",
-   "converted_with": "paddle2onnx (opset 14)",
+   "converted_with": "paddle2onnx (opset 14), denormal weights set to 0",
    "inputs_sha256": {
     "inference.json": "05feef1acb00aa4cd7362b15f7f501fc4f99d7b1fa73c1c871e0c7b1504b0f5c",
     "inference.pdiparams": "afa1820cb16c1fd0dad589d0f8b389139061c1ef6d68019685fd07be997dda5b",
@@ -180,7 +182,7 @@
     "config.json": "7ac1c33f377ba58561f4b89d3180b6add2b7c5c60a4edac90fa4e0ceccdc6665"
    },
    "onnx": "PP-OCRv5_mobile_det.onnx",
-   "onnx_sha256": "d5de5df358366210d16419b9636a2fc1efa5d7a20688f38a7869ec7b1a4f4f7d",
+   "onnx_sha256": "22ce93a1b3a0effce9d491b42bfaa10ff44910292c907a5fdd2e9d167033e979",
    "onnx_bytes": 4819576,
    "preprocess": {
     "transform_ops": [
@@ -228,7 +230,8 @@
       }
      }
     ]
-   }
+   },
+   "denormals_zeroed": 14879
   }
  }
 }
