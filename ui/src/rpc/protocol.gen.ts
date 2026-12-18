@@ -265,6 +265,8 @@ export interface EditInfo {
   /** send_behind of a shape or line: its colour, RGB 0..1 */
   colour: number[] | null;
   style: TextStyleOutput | null;
+  /** a page's text lines taken off the picture to be written again as text */
+  rebuilt: boolean;
 }
 
 export type Empty = Record<string, never>;
@@ -893,6 +895,23 @@ export interface RasterPreviewResult {
   h: number | null;
 }
 
+export interface RebuildParams {
+  doc_id: string;
+  page: number;
+  acknowledge_signature?: boolean;
+}
+
+export interface RebuildResult {
+  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text";
+  /** lines rebuilt as text */
+  lines: number;
+  /** lines left in the picture (a seal, a ground that cannot be rebuilt) */
+  skipped: number;
+  /** the monospaced face used for typewritten lines, if any */
+  font: string;
+  changes: Changes;
+}
+
 export interface RenderFitParams {
   doc_id: string;
   page: number;
@@ -1263,6 +1282,8 @@ export interface Methods {
   "raster.preview": { params: RasterPreviewParams; result: RasterPreviewResult };
   /** replace the text of an image line */
   "raster.commit": { params: RasterCommitParams; result: RasterCommitResult };
+  /** rebuild a scanned page as PDF text: its body lines taken off the picture and added as text (ADR 0012) */
+  "page.rebuild": { params: RebuildParams; result: RebuildResult };
   /** a part of a scanned page or image file copied or cut, and pasted elsewhere on it */
   "raster.clip_preview": { params: ClipParams; result: RasterPreviewResult };
   /** apply raster.clip_preview */

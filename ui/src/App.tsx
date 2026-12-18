@@ -315,6 +315,46 @@ export function App() {
     }
   }, [ocrAt, openAdding]);
 
+  // ADR 0012: the page's text lines taken off the picture and added as PDF text, one edit
+  const [rebuilding, setRebuilding] = useState(false);
+  const rebuildPage = useCallback(async () => {
+    const d = current.current.info;
+    if (!d) return;
+    const text = t("rebuildAsk") + (d.is_signed ? `\n\n${t("signedWarning")}` : "");
+    if (!(await ask(text, { title: t("rebuildTitle"), kind: "warning" }))) return;
+    // all pages, so that the document is one font throughout; or only the page in view
+    const all = d.pages.length > 1 && await ask(t("rebuildScope", { n: d.pages.length }), {
+      title: t("rebuildTitle"), okLabel: t("rebuildAll", { n: d.pages.length }), cancelLabel: t("rebuildThis") });
+    const pages = all ? d.pages.map((_p, i) => i) : [page];
+    setOcr(null); setSelection(null); setClipping(false); setPlacing(false);
+    setRebuilding(true);
+    let lines = 0, done = 0, font = "";
+    const failed: string[] = [];
+    try {
+      for (const pg of pages) {
+        setBanner({ kind: "info", text: t("rebuildBusy", { n: pg + 1 }) });
+        try {
+          const r = await call("page.rebuild", { doc_id: d.doc_id, page: pg, acknowledge_signature: !!d.is_signed });
+          if (current.current.info?.doc_id !== d.doc_id) return;
+          applyChanges(r.changes);
+          if (r.status === "ok") { lines += r.lines; done += 1; font = font || r.font; }
+          else failed.push(`${pg + 1}: ${coreText(r.status)}`);
+        } catch (e) {
+          if (current.current.info?.doc_id !== d.doc_id) return;
+          failed.push(`${pg + 1}: ${describe(e, d.name)}`);
+        }
+      }
+      const head = pages.length === 1 && done === 1
+        ? t(font ? "rebuildDoneMono" : "rebuildDone", { n: pages[0] + 1, lines, font })
+        : t(font ? "rebuildDonePagesMono" : "rebuildDonePages", { pages: done, lines, font });
+      setBanner(done
+        ? { kind: "info", text: failed.length ? `${head} ${t("rebuildSkipped", { which: failed.join("; ") })}` : head }
+        : { kind: "error", text: failed.join("; ") });
+    } finally {
+      setRebuilding(false);
+    }
+  }, [page, applyChanges]);
+
   const recognizePage = useCallback(async (auto = false) => {
     const d = current.current.info;
     if (!d) return;
@@ -650,6 +690,10 @@ export function App() {
         {info && (
           <button onClick={() => { setClipping((v) => !v); setOcr(null); setSelection(null); setPlacing(false); }}
             aria-pressed={clipping} title={t("clipHint")}>{t("clip")}</button>
+        )}
+        {info?.kind === "pdf" && (
+          <button onClick={() => void rebuildPage()} disabled={rebuilding} title={t("rebuildHint")}>
+            {t("rebuild")}</button>
         )}
         {info && (
           <button onClick={() => setSearching((v) => !v)} aria-pressed={searching} title={`${t("search")} (${MOD}F)`}>

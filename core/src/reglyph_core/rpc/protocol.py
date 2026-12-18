@@ -333,6 +333,7 @@ class EditInfo(Model):
     engine: Literal["pdf_text", "raster", "outline", "send_behind", "insert"] = "pdf_text"
     colour: list[float] | None = Field(None, description="send_behind of a shape or line: its colour, RGB 0..1")
     style: TextStyle | None = None
+    rebuilt: bool = Field(False, description="a page's text lines taken off the picture to be written again as text")
 
 
 class History(Model):
@@ -900,6 +901,20 @@ class RasterPreviewParams(RasterEditParams):
                                            "(commits are always full quality)")
 
 
+class RebuildParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+    acknowledge_signature: bool = False
+
+
+class RebuildResult(Model):
+    status: RasterStatus
+    lines: int = Field(description="lines rebuilt as text")
+    skipped: int = Field(description="lines left in the picture (a seal, a ground that cannot be rebuilt)")
+    font: str = Field("", description="the monospaced face used for typewritten lines, if any")
+    changes: Changes
+
+
 class ClipParams(Model):
     doc_id: str
     page: int = Field(ge=0)
@@ -1036,6 +1051,8 @@ METHODS: dict[str, Method] = {m.name: m for m in [
            "whether the image an OCR line is in can be edited, without fitting it"),
     Method("raster.preview", RasterPreviewParams, RasterPreviewResult, "thread", "preview new text in an image line"),
     Method("raster.commit", RasterCommitParams, RasterCommitResult, "thread", "replace the text of an image line"),
+    Method("page.rebuild", RebuildParams, RebuildResult, "thread",
+           "rebuild a scanned page as PDF text: its body lines taken off the picture and added as text (ADR 0012)"),
     Method("raster.clip_preview", ClipParams, RasterPreviewResult, "thread",
            "a part of a scanned page or image file copied or cut, and pasted elsewhere on it"),
     Method("raster.clip_commit", ClipCommitParams, RasterCommitResult, "thread", "apply raster.clip_preview"),

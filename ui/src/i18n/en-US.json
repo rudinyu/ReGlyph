@@ -328,5 +328,19 @@
  "languageAuto": "Auto",
  "yes": "Yes",
  "no": "No",
- "ok": "OK"
+ "ok": "OK",
+ "rebuild": "Rebuild page",
+ "rebuildTitle": "Rebuild this page as text?",
+ "rebuildHint": "For faxes and scans: every text line of this page becomes PDF text in one font, which you can then change, find and copy",
+ "rebuildAsk": "Every text line on this page is read, taken off the picture and written again as PDF text in the nearest font (typewritten lines in a monospaced one). Lines, logos, signatures and seals stay as they are.\n\nThe page will look like clean computer type rather than the original. Characters read wrongly become typos: check the page afterwards and click a line to fix it. Undo takes back one page's rebuild at a time.",
+ "rebuildBusy": "Rebuilding page {n}…",
+ "rebuildDone": "Page {n}: {lines} lines rebuilt as text. Check them: click a line to fix what was read wrongly.",
+ "rebuildDoneMono": "Page {n}: {lines} lines rebuilt as text (typewritten lines in {font}). Check them: click a line to fix what was read wrongly.",
+ "rebuildScope": "This document has {n} pages. Rebuild all of them, so that the whole document is in the same font, or only the page in view?",
+ "rebuildAll": "All {n} pages",
+ "rebuildThis": "Only this page",
+ "rebuildDonePages": "{pages} pages, {lines} lines rebuilt as text. Check them: click a line to fix what was read wrongly.",
+ "rebuildDonePagesMono": "{pages} pages, {lines} lines rebuilt as text (typewritten lines in {font}). Check them: click a line to fix what was read wrongly.",
+ "rebuildSkipped": "Not rebuilt: page {which}.",
+ "rebuilt": "Rebuilt as text"
 }

@@ -609,6 +609,21 @@ class EditSession:
         from ..render.raster_edit import LineGeometry, apply, params_from_dict, paste_clip
         from ..render.text_renderer import FaceRef
 
+        if rec_raster.get("erase_lines"):  # a page rebuilt as text: its text lines taken off the picture
+            from ..render.raster_edit import LineGeometry, RasterOutcome, erase_line
+
+            pix, boxes = im.pixels, []
+            for k, q in enumerate(rec_raster["erase_lines"]):
+                o, out = erase_line(pix, LineGeometry(tuple(tuple(v) for v in q), ()), f"rebuild{k}")
+                if o.status == "ok" and out is not None:
+                    pix = out
+                    if o.bbox:
+                        boxes.append(o.bbox)
+            if not boxes:
+                return RasterOutcome("ok", bbox=None), (None if dry_run else pix)
+            bbox = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes),
+                    max(b[3] for b in boxes))
+            return RasterOutcome("ok", bbox=bbox), (None if dry_run else pix)
         if rec_raster.get("glyphs"):  # the page's own letters copied into the line's cells
             from ..render.glyph_copy import apply_ops
 
@@ -779,6 +794,40 @@ class EditSession:
             report = self._replay({pno})
             return {"status": report.statuses.get(r.id, "ok"), "detail": note, "edit_id": r.id,
                     "overflow_px": 0.0}, report
+
+    def rebuild_page(self, pno: int, xref: int, plan: list[dict]) -> tuple[dict, ApplyReport]:
+        """A scanned page rebuilt as PDF text (ADR 0012): each planned line (``quad`` in the
+        picture's pixels, ``texts``: added-text boxes and texts) is taken off the picture and
+        added as text; a line that cannot be erased (a seal, a complex ground) stays as it is,
+        and gets no text. One edit, undone at once."""
+        from ..render.raster_edit import LineGeometry, erase_line
+
+        if self.is_image:
+            raise SessionError("unsupported", "text can be added to PDF pages only, not to image files yet")
+        with self._open():
+            im = self.page_image(pno, xref=xref)
+            pix, done = im.pixels, []
+            for k, line in enumerate(plan):
+                o, out = erase_line(pix, LineGeometry(tuple(tuple(v) for v in line["quad"]), ()), f"rebuild{k}")
+                if o.status == "ok" and out is not None:
+                    pix = out
+                    done.append(line)
+            if not done:
+                return {"status": "complex_background", "lines": 0, "skipped": len(plan)}, ApplyReport()
+            raster = _plain({"erase_lines": [line["quad"] for line in done], **({"xref": xref} if xref else {})})
+            recs = [EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", "", "align_left",
+                               True, True, "text", "raster", raster)]
+            for line in done:
+                for box, text in line["texts"]:
+                    at = AddedText.of(box)
+                    recs.append(EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", text,
+                                           Layout.ALIGN_LEFT.value, engine="insert", box=at.plain()))
+            cmd = _Cmd("batch", None, None, recs)
+            self._do(cmd)
+            self._undo.append(cmd)
+            self._redo.clear()
+            report = self._replay({pno})
+            return {"status": "ok", "lines": len(done), "skipped": len(plan) - len(done)}, report
 
     def clip_commit(self, pno: int, clip: dict, xref: int = 0) -> tuple[dict, ApplyReport]:
         rec_raster = _plain({"clip": clip, **({"xref": xref} if xref else {})})
@@ -1974,7 +2023,8 @@ class EditSession:
 
     def history(self) -> dict:
         return {"edits": [dict(asdict(r), status=self.statuses.get(r.id, "ok" if r.enabled else "disabled"),
-                               colour=(r.target or {}).get("colour")) for r in self.records],
+                               colour=(r.target or {}).get("colour"),
+                               rebuilt=bool(r.raster and r.raster.get("erase_lines"))) for r in self.records],
                 "can_undo": bool(self._undo), "can_redo": bool(self._redo)}
 
     # ------------------------------------------------------------ replay
@@ -2230,7 +2280,14 @@ class EditSession:
         applied = [r for r in self.records if r.enabled and self.statuses.get(r.id, "ok") == "ok"]
         bands, texts = [], []
         for r in applied:
-            if r.engine == "raster" and r.raster and r.raster.get("glyphs"):
+            if r.engine == "raster" and r.raster and r.raster.get("erase_lines"):
+                to_page = self.page_image(r.page, xref=_xref(r)).to_page
+                for q in r.raster["erase_lines"]:
+                    pts = [pymupdf.Point(*pt) * to_page for pt in q]
+                    pad = 0.6 * (max(p.y for p in pts) - min(p.y for p in pts))
+                    bands.append(Band(r.page, min(p.x for p in pts) - pad, min(p.y for p in pts) - pad,
+                                      max(p.x for p in pts) + pad, max(p.y for p in pts) + pad))
+            elif r.engine == "raster" and r.raster and r.raster.get("glyphs"):
                 to_page = self.page_image(r.page, xref=_xref(r)).to_page
                 g = r.raster["glyphs"]
                 lands = [tuple(b) for b in g["erase"]] + [
