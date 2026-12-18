@@ -1372,8 +1372,9 @@ class Server:
 
         src, dst = box(p.src), box(p.dst)
         if p.replace:
+            (ax, ay), (bx, by) = s.user_to_px(p.page, [(0.0, 0.0), (p.shift[0], p.shift[1])])
             return d, s, {"src": [round(v, 2) for v in src], "dst": [round(v, 2) for v in dst], "cut": p.cut,
-                          "replace": True}
+                          "replace": True, "align": p.align, "shift": [round(bx - ax, 2), round(by - ay, 2)]}
         return d, s, {"src": [round(v, 2) for v in src], "dst": [round(dst[0], 2), round(dst[1], 2)], "cut": p.cut}
 
     def rpc_raster_clip_preview(self, p: P.ClipParams, ctx: RequestContext):

@@ -24,6 +24,13 @@ export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
   // one character for another (the smallest unit): the character framed second is replaced by the first
   const [replacing, setReplacing] = useState(false);
   const [target, setTarget] = useState<number[] | null>(null);
+  const [align, setAlign] = useState<"left" | "center" | "right">("center");  // the user's choice, not a guess
+  const [nudge, setNudge] = useState<[number, number]>([0, 0]);  // CSS px the replacement is moved by
+  const shift = (): number[] => {
+    const [ax, ay] = viewToUser(info, page, 0, 0);
+    const [bx, by] = viewToUser(info, page, nudge[0] / zoom, nudge[1] / zoom);
+    return [bx - ax, by - ay];
+  };
   const [preview, setPreview] = useState<RasterPreviewResult | "busy" | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -45,25 +52,29 @@ export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
     const abort = new AbortController();
     const timer = setTimeout(() => {
       setPreview("busy");
-      call("raster.clip_preview", { doc_id: info.doc_id, page, src, dst: d, cut, replace: replacing },
+      call("raster.clip_preview", { doc_id: info.doc_id, page, src, dst: d, cut, replace: replacing, align, shift: shift() },
            { signal: abort.signal })
         .then((r) => { if (!abort.signal.aborted) { setPreview(r); setError(""); } })
         .catch((e) => { if (!abort.signal.aborted) { setPreview(null); setError(errorText(e)); } });
     }, 250);
     return () => { clearTimeout(timer); abort.abort(); };
-  }, [src, offset, cut, zoom, replacing, target]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [src, offset, cut, zoom, replacing, target, align, nudge]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!src) return;
     const key = (e: KeyboardEvent) => {
       const step = e.shiftKey ? 10 : 1;
       const by: Record<string, [number, number]> = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
-      if (by[e.key]) { e.preventDefault(); setOffset(([x, y]) => [x + by[e.key][0], y + by[e.key][1]]); }
+      if (by[e.key]) {
+        e.preventDefault();
+        const move = ([x, y]: [number, number]): [number, number] => [x + by[e.key][0], y + by[e.key][1]];
+        if (replacing) setNudge(move); else setOffset(move);
+      }
       else if (e.key === "Escape") { e.stopPropagation(); onClose(); }
     };
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
-  }, [src, onClose]);
+  }, [src, onClose, replacing]);
 
   if (!src || !box || !moved) {
     return <BoxPicker info={info} page={page} zoom={zoom} hint={t("clipPickHint")} onPick={setSrc} onCancel={onClose} />;
@@ -94,7 +105,8 @@ export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
     setBusy(true);
     try {
       const r = await call("raster.clip_commit", { doc_id: info.doc_id, page, src: src!, dst: d, cut,
-                                                   replace: replacing, acknowledge_signature: acknowledge });
+                                                   replace: replacing, align, shift: shift(),
+                                                   acknowledge_signature: acknowledge });
       if (r.status === "ok") { onCommitted(r.changes); onClose(); }
       else setError(coreText(r.detail || r.status));
     } catch (e) {
@@ -123,10 +135,20 @@ export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
       <div className="edit-popover clip-panel"
         onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
         <div className="row small muted">{preview === "busy" ? t("clipPreviewing") : still ? t("clipDragHint") : ""}</div>
+        {replacing && target && (
+          <div className="row small">
+            {(["left", "center", "right"] as const).map((a) => (
+              <button key={a} aria-pressed={align === a} onClick={() => setAlign(a)}>
+                {t(a === "left" ? "clipAlignLeft" : a === "center" ? "clipAlignCenter" : "clipAlignRight")}</button>
+            ))}
+            <span className="muted">{t("clipNudgeHint")}</span>
+            {(nudge[0] !== 0 || nudge[1] !== 0) && <button onClick={() => setNudge([0, 0])}>{t("moveBack")}</button>}
+          </div>
+        )}
         <div className="row small">
           {replacing
-            ? <button onClick={() => { setReplacing(false); setTarget(null); }}>{t("clipMoveInstead")}</button>
-            : <button title={t("clipReplaceHint")} onClick={() => { setReplacing(true); setTarget(null); setOffset([0, 0]); }}>
+            ? <button onClick={() => { setReplacing(false); setTarget(null); setNudge([0, 0]); }}>{t("clipMoveInstead")}</button>
+            : <button title={t("clipReplaceHint")} onClick={() => { setReplacing(true); setTarget(null); setOffset([0, 0]); setNudge([0, 0]); }}>
                 {t("clipReplace")}</button>}
         </div>
         <div className="row small">

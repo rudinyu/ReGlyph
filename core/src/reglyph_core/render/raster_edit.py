@@ -2210,7 +2210,10 @@ def _ink_box(pixels: np.ndarray, box) -> tuple[int, int, int, int] | None:
         return None
     on = (gray < paper - 0.4 * (paper - dark)).astype(np.uint8)
     n, _lab, stats, cents = cv2.connectedComponentsWithStats(on, connectivity=8)
-    ix0, ix1 = x0 - ax0 + 0.15 * (x1 - x0), x1 - ax0 - 0.15 * (x1 - x0)
+    # leave out what only an edge caught: a margin of a fraction of a letter, also
+    # when the box holds several letters or a line
+    edge = min(0.15 * (x1 - x0), 0.25 * (y1 - y0))
+    ix0, ix1 = x0 - ax0 + edge, x1 - ax0 - edge
     iy0, iy1 = y0 - ay0, y1 - ay0
     kept = [i for i in range(1, n) if ix0 <= cents[i][0] <= ix1 and iy0 <= cents[i][1] <= iy1
             and stats[i][cv2.CC_STAT_AREA] >= 2]
@@ -2245,16 +2248,19 @@ def _erase_box(out: np.ndarray, box, seed: int, ink_only: bool) -> None:
 
 
 def paste_clip(pixels: np.ndarray, src, dst, cut: bool = False, replace: bool = False,
-               dry_run: bool = False) -> tuple[RasterOutcome, np.ndarray | None]:
+               dry_run: bool = False, align: str = "center",
+               shift=(0.0, 0.0)) -> tuple[RasterOutcome, np.ndarray | None]:
     """Copy a part of a picture (``src``: x0, y0, x1, y1 in pixels) to another place,
     the way copy and paste would: what was there shows through the copy's paper
     (darker wins: ink over paper), so no box edge is seen on a page of dark print
     on light paper. ``dst``: where its top-left goes (x, y), or a box (x0, y0, x1, y1).
 
-    ``replace``: one character for another, the smallest unit: ``src`` and ``dst``
-    are snapped to the ink they hold; the ink in ``dst`` is repaired from the paper
-    around it, and the copy is set on the same bottom (the line's baseline) and
-    centred where the old one stood. ``cut``: the part's own place is repaired too."""
+    ``replace``: characters for others, one at least (a letter, a word, a line):
+    ``src`` and ``dst`` are snapped to the ink they hold; the ink in ``dst`` is
+    repaired from the paper around it, and the copy, at the old ink's height, is set
+    on its bottom (the line's baseline), ``align``-ed to it (left, center, right),
+    then moved by ``shift`` (pixels) as the user nudged it. ``cut``: the part's own
+    place is repaired too."""
     H, W = pixels.shape[:2]
     if replace:
         s_ink = _ink_box(pixels, src)
@@ -2287,8 +2293,14 @@ def paste_clip(pixels: np.ndarray, src, dst, cut: bool = False, replace: bool = 
             piece = np.minimum(piece, paper)  # no ringing lighter than the paper around it
         ink_l, ink_b = (s_ink[0] - x0) * k, (s_ink[3] - y0) * k  # the ink's left and bottom in the piece
         ink_w = (s_ink[2] - s_ink[0]) * k
-        dx = int(round((d_ink[0] + d_ink[2]) / 2 - ink_w / 2 - ink_l))
-        dy = int(round(d_ink[3] - ink_b))
+        if align == "left":
+            at = d_ink[0]
+        elif align == "right":
+            at = d_ink[2] - ink_w
+        else:
+            at = (d_ink[0] + d_ink[2]) / 2 - ink_w / 2
+        dx = int(round(at - ink_l + shift[0]))
+        dy = int(round(d_ink[3] - ink_b + shift[1]))
         x1, y1 = x0 + piece.shape[1], y0 + piece.shape[0]  # the piece's size from here on
     out = pixels.copy()
     boxes = []

@@ -83,3 +83,27 @@ def test_one_character_replaces_another_on_its_bottom_and_leaves_the_neighbours(
     assert abs(ys.max() - 120) <= 3  # on the old letter's bottom
     with pytest.raises(ValueError, match="no character in the box to replace"):
         paste_clip(page, (22, 15, 68, 66), (330, 10, 380, 50), replace=True)
+
+
+def test_a_word_replaces_a_word_aligned_as_chosen_and_nudged():
+    page = np.full((200, 600, 3), 238, np.uint8)
+    cv2.putText(page, "SET", (30, 60), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (25, 25, 25), 2)      # the good one
+    cv2.putText(page, "SET", (300, 150), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (25, 25, 25), 6)    # bold, to replace
+    src, dst = (22, 25, 120, 68), (292, 112, 400, 160)
+    gray = lambda im: cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)  # noqa: E731
+    ink_cols = lambda im: np.nonzero((gray(im)[100:170, 280:420] < 120).any(axis=0))[0] + 280  # noqa: E731
+    for align in ("left", "center", "right"):
+        o, out = paste_clip(page, src, dst, replace=True, align=align)
+        assert o.status == "ok", align
+        cols = ink_cols(out)
+        if align == "left":
+            left = cols.min()
+        else:
+            assert cols.min() > left - 1 or align == "center"
+    o, base = paste_clip(page, src, dst, replace=True, align="left")
+    o, moved = paste_clip(page, src, dst, replace=True, align="left", shift=(6, -2))
+    assert ink_cols(moved).min() == ink_cols(base).min() + 6  # the nudge, in pixels
+    o, right = paste_clip(page, src, dst, replace=True, align="right")
+    assert ink_cols(right).max() >= ink_cols(base).max()  # right-aligned ends at the old word's right
+    # all three letters were taken, not only the middle one
+    assert ink_cols(base).max() - ink_cols(base).min() > 60

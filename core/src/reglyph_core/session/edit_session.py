@@ -611,7 +611,8 @@ class EditSession:
 
         if rec_raster.get("clip"):  # a part of the picture copied (or cut) and pasted
             c = rec_raster["clip"]
-            return paste_clip(im.pixels, c["src"], c["dst"], c.get("cut", False), c.get("replace", False), dry_run)
+            return paste_clip(im.pixels, c["src"], c["dst"], c.get("cut", False), c.get("replace", False), dry_run,
+                              c.get("align", "center"), tuple(c.get("shift", (0.0, 0.0))))
         geo = LineGeometry(tuple(tuple(p) for p in rec_raster["quad"]),
                            tuple((c, tuple(b), conf) for c, b, conf in rec_raster["chars"]))
         if rec_raster.get("transform"):
@@ -2182,8 +2183,9 @@ class EditSession:
                 land = tuple(c["dst"]) if len(c["dst"]) == 4 else (dx, dy, dx + x1 - x0, dy + y1 - y0)
                 if c.get("replace"):  # the new character sits on the old one's bottom, centred on it
                     w, h = x1 - x0, y1 - y0
-                    land = (min(land[0], land[2]) - w, min(land[1], land[3]) - h,
-                            max(land[0], land[2]) + w, max(land[1], land[3]) + h)
+                    sx, sy = (abs(v) for v in c.get("shift", (0.0, 0.0)))
+                    land = (min(land[0], land[2]) - w - sx, min(land[1], land[3]) - h - sy,
+                            max(land[0], land[2]) + w + sx, max(land[1], land[3]) + h + sy)
                 for bx0, by0, bx1, by1 in [land] + ([(x0, y0, x1, y1)] if c.get("cut") else []):
                     pts = [pymupdf.Point(x, y) * to_page for x, y in ((bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1))]
                     bands.append(Band(r.page, min(p.x for p in pts), min(p.y for p in pts),

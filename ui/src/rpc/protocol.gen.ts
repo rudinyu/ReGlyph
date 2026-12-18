@@ -104,6 +104,10 @@ export interface ClipCommitParams {
   cut?: boolean;
   /** one character for another: src and dst frame one each; the one in dst is removed and the copy set on its bottom, centred where it stood */
   replace?: boolean;
+  /** replace: where on the old ones the copy stands */
+  align?: "left" | "center" | "right";
+  /** replace: the copy moved by this much afterwards (user space, the user's nudges) */
+  shift?: number[];
   acknowledge_signature?: boolean;
 }
 
@@ -118,6 +122,10 @@ export interface ClipParams {
   cut?: boolean;
   /** one character for another: src and dst frame one each; the one in dst is removed and the copy set on its bottom, centred where it stood */
   replace?: boolean;
+  /** replace: where on the old ones the copy stands */
+  align?: "left" | "center" | "right";
+  /** replace: the copy moved by this much afterwards (user space, the user's nudges) */
+  shift?: number[];
 }
 
 export interface CommitParams {

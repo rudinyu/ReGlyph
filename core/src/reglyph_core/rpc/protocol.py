@@ -904,6 +904,9 @@ class ClipParams(Model):
     replace: bool = Field(False, description=(
         "one character for another: src and dst frame one each; the one in dst is removed and the copy set on "
         "its bottom, centred where it stood"))
+    align: Literal["left", "center", "right"] = Field("center", description="replace: where on the old ones the copy stands")
+    shift: list[float] = Field(default_factory=lambda: [0.0, 0.0], min_length=2, max_length=2,
+                               description="replace: the copy moved by this much afterwards (user space, the user's nudges)")
 
 
 class ClipCommitParams(ClipParams):
