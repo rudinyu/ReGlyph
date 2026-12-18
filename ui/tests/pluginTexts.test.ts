@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { coreText, LANGUAGES, pluginText, setLanguage, setPluginLanguages, t } from "../src/i18n";
 import enUS from "../src/i18n/en-US.json";
+import { newer } from "../src/edit/PluginsPanel";
 import type { PluginLanguage, PluginUi } from "../src/rpc/protocol.gen";
 
 const home = new URL("../../plugins/", import.meta.url);
@@ -63,5 +64,20 @@ describe("a plugin that lacks a language", () => {
     setLanguage("zh-CN");
     expect([pluginText("x", "a"), coreText("no")]).toEqual(["A {1}", "no"]);
     expect(pluginText("gone", "a")).toBe("");
+  });
+});
+
+describe("plugin versions", () => {
+  it("knows which version is newer", () => {
+    expect(newer("1.0.1", "1.0.0")).toBe(true);
+    expect(newer("1.10.0", "1.9.9")).toBe(true);
+    expect(newer("1.0.0", "1.0.0")).toBe(false);
+    expect(newer("1.0", "1.0.1")).toBe(false);
+  });
+  it("says both versions when a plugin file is for another version", () => {
+    setLanguage("zh-TW");
+    expect(coreText("this plugin is version 1.1.0, but this version of ReGlyph takes version 1.0.0: take the one from the same download page as this version"))
+      .toBe("這個外掛是 1.1.0 版，這個版本的 ReGlyph 要用 1.0.0 版，請從這個版本的下載頁取得");
+    setLanguage("en-US");
   });
 });

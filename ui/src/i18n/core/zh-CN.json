@@ -154,6 +154,7 @@
  "this file is not a ReGlyph plugin": "这不是 ReGlyph 的插件文件",
  "the plugin file cannot be read": "无法读取插件文件",
  "this plugin is made for another version of ReGlyph: take the one from the same download page as this version": "这个插件是给其他版本的 ReGlyph 用的，请从这个版本的下载页获取",
+ "this plugin is version {version}, but this version of ReGlyph takes version {wanted}: take the one from the same download page as this version": "这个插件是 {version} 版，这个版本的 ReGlyph 要用 {wanted} 版，请从这个版本的下载页获取",
  "this plugin file was changed or damaged: download it again from the ReGlyph download page": "这个插件文件被修改过或已损坏，请从 ReGlyph 下载页重新下载",
  "the plugin could not be written to its folder": "无法把插件写入安装位置",
  "the plugin could not be removed: its file is in use": "插件文件正在使用中，无法移除",

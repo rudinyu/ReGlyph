@@ -15,6 +15,13 @@ interface Props {
   onError: (m: string) => void;
 }
 
+/** Whether version a comes after version b (both like 1.2.3). */
+export function newer(a: string, b: string): boolean {
+  const x = a.split(".").map(Number), y = b.split(".").map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+  return false;
+}
+
 /** The optional parts of ReGlyph: how to get, install, use and remove them. */
 export function PluginsPanel({ plugins, onChange, onInstall, onClose, onError }: Props) {
   const [busy, setBusy] = useState(false);
@@ -37,6 +44,7 @@ export function PluginsPanel({ plugins, onChange, onInstall, onClose, onError }:
       {plugins.map((p) => (
         <section key={p.name} className="plugin">
           <strong>{t("pluginFormula")}</strong>{" "}
+          {(p.version || p.latest) && <span className="muted">{t("pluginVersion", { version: p.version || p.latest })}</span>}{" "}
           <span className={`badge ${p.installed && p.enabled && p.available ? "ok" : "warn"}`}>{t(!p.installed ? "pluginNotInstalled" : p.enabled ? "pluginOn" : "pluginOff")}</span>
           <p>{t("pluginFormulaHint")}</p>
           {!p.installed ? (
@@ -53,6 +61,7 @@ export function PluginsPanel({ plugins, onChange, onInstall, onClose, onError }:
             </>
           ) : (
             <>
+              {p.version && p.latest && newer(p.latest, p.version) && <p className="warn">{t("pluginNewer", { latest: p.latest, file: p.file })}</p>}
               {p.reason && <p className="warn">{t("pluginBroken", { reason: coreText(p.reason) })}</p>}
               <div className="row">
                 <label><input type="checkbox" checked={p.enabled} disabled={busy}
@@ -63,7 +72,7 @@ export function PluginsPanel({ plugins, onChange, onInstall, onClose, onError }:
                 <button disabled={busy} onClick={() => void run(async () => onChange((await call("plugins.remove", { name: p.name })).plugins))}>
                   {t("pluginRemove")}</button>
               </div>
-              {p.version && <p className="muted">{p.version} · {p.license}</p>}
+              {p.license && <p className="muted">{p.license}</p>}
             </>
           )}
           {p.ui && (

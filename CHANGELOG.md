@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- The Plugins panel shows each plugin's version beside its name, and before it is installed the version to download. When a newer plugin comes with a newer ReGlyph it says so. A plugin file for another version of ReGlyph is refused with both versions named. The plugin guide has a table of plugin versions, the ReGlyph versions they work with, and what changed.
+
 ## 0.1.34
 
 - Text can be added to a PDF page where there is none, as in the blanks of a form. Click a blank, or press Add text and click anywhere. The text starts with the font, size and colour of the text beside it and stands on the line it is written on; it can be dragged, changed, or deleted later. Enter applies, Tab applies and goes to the next blank. Blanks above a ruled line are shown while Text boxes is on. On a scan the picture itself is not changed. Text cannot be added on a seal, nor to image files yet (ADR 0009).

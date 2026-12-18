@@ -469,7 +469,8 @@ class Plugin(Model):
     installed: bool
     enabled: bool
     available: bool = Field(description="it can be used, or could be when turned on")
-    version: str
+    version: str = Field(description="the version installed, or \"\" when it is not installed")
+    latest: str = Field("", description="the latest version this version of ReGlyph takes: the one to download")
     license: str
     reason: str = Field("", description="why it cannot be used")
     file: str = Field("", description="the file to install it from, as it is named on the download page")

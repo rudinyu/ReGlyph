@@ -21,6 +21,7 @@ import importlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -95,6 +96,14 @@ class Package:
             return json.loads(z.read("ui.json")), languages
 
 
+VERSION = re.compile(r"\d{1,4}(\.\d{1,4}){1,3}")
+
+
+def newest(name: str) -> str:
+    """The latest version of a plugin that this version of ReGlyph takes, or ""."""
+    return max(known_files().get(name, {}), key=lambda v: [int(x) for x in v.split(".")], default="")
+
+
 def read_package(path: Path) -> Package:
     """The plugin in a file, if it is one that this version of ReGlyph knows."""
     try:
@@ -123,6 +132,10 @@ def read_package(path: Path) -> Package:
     if found is not None and not (isinstance(found, dict) and found.get("name") in NAMES):
         raise PluginError("this file is not a ReGlyph plugin")
     if found is not None and found.get("version") not in known_files().get(found["name"], {}):
+        got, wanted = found.get("version"), newest(found["name"])
+        if isinstance(got, str) and VERSION.fullmatch(got) and wanted:
+            raise PluginError(f"this plugin is version {got}, but this version of ReGlyph takes version {wanted}: "
+                              "take the one from the same download page as this version")
         raise PluginError("this plugin is made for another version of ReGlyph: take the one from the same download page as this version")
     raise PluginError("this plugin file was changed or damaged: download it again from the ReGlyph download page")
 
@@ -283,7 +296,6 @@ class Plugins:
     def listing(self) -> list[dict]:
         out = []
         for name in NAMES:
-            versions = known_files().get(name, {})
             here = self._file(name)
             usable = self.get(name) is not None
             version = license = ""
@@ -295,10 +307,10 @@ class Plugins:
                     ui, languages = p.interface()
                 except PluginError as e:
                     self._why.setdefault(name, str(e))
-            newest = max(versions, key=lambda v: [int(x) for x in v.split(".")], default="")
+            latest = newest(name)
             out.append({"name": name, "installed": here is not None, "enabled": self.enabled(name),
                         "available": usable or (here is not None and not self.enabled(name) and name not in self._why),
                         "version": version, "license": license, "reason": self._why.get(name, "") if here is not None else "",
-                        "file": f"ReGlyph-{name}-{newest}{SUFFIX}" if newest else "",
+                        "latest": latest, "file": f"ReGlyph-{name}-{latest}{SUFFIX}" if latest else "",
                         "ui": ui, "languages": languages})
         return out
