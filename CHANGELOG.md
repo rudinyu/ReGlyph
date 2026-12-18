@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Scans stored turned (a landscape page kept as a portrait image and shown by turning the page, as many scanners save them) can be edited: changing text in them no longer erases the lower half of the line and draws grey bars, and is quick (a preview took half a minute on a fast Mac; now about a second). Such a scan stored upright on a portrait page turned 90° or 270° is no longer refused as not being one scanned image. The scan is written back turned as it was.
+
 ## 0.1.37
 
 - Rebuild page, an option for faxes and scans (ADR 0012): every text line of the page is read, taken off the picture and written again as PDF text, typewritten lines in an installed monospaced face on the typewriter's columns, other lines in the font the app picks; rules, logos, signatures and seals stay. It can rebuild all pages, so that the document is one font throughout. Text already on a page is left as it is, and a page that is already text is skipped. Misread characters become typos to fix with a click; Undo takes back one page's rebuild at a time.

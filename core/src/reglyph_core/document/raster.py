@@ -56,6 +56,7 @@ class PageImage:
     orig_object: str = ""  # PDF image dictionary, for restoring
     orig_stream: bytes = b""  # PDF image stream as stored (encoded)
     picture: Picture | None = None  # a picture on a native page (not the whole page)
+    turns: int = 0  # quarter turns (counter-clockwise, np.rot90) made to the stored pixels so text stands upright
 
     @property
     def to_pixel(self) -> pymupdf.Matrix:
@@ -71,6 +72,33 @@ def _to_bgr(pix: pymupdf.Pixmap) -> tuple[np.ndarray, bool]:
     if pix.n == 1:
         return cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR), True
     return cv2.cvtColor(arr, cv2.COLOR_RGB2BGR), False
+
+
+def _upright_turns(to_page: pymupdf.Matrix, page: pymupdf.Page) -> int:
+    """How many quarter turns (np.rot90) make an image's pixels stand as the page
+    shows them. A scanner often stores a landscape page as a portrait image and
+    turns the page (/Rotate) or the image's placement: the text then runs down
+    the stored pixels, and every edit (fitting, erasing, drawing) expects lines
+    that run across."""
+    d = to_page * page.rotation_matrix  # stored pixel -> the page as shown
+    for k in range(4):
+        m = _turned(k, 1.0, 1.0) * d
+        if m.a > 0 and m.d > 0 and abs(m.b) < 0.5 * m.a and abs(m.c) < 0.5 * m.d:
+            return k
+    return 0  # skewed, mirrored or sheared: left as stored
+
+
+def _turned(k: int, w: float, h: float) -> pymupdf.Matrix:
+    """Upright pixel -> stored pixel, for an image of w x h stored pixels turned
+    ``k`` quarter turns counter-clockwise (np.rot90(stored, k))."""
+    k %= 4
+    if k == 1:
+        return pymupdf.Matrix(0, 1, -1, 0, w, 0)
+    if k == 2:
+        return pymupdf.Matrix(-1, 0, 0, -1, w, h)
+    if k == 3:
+        return pymupdf.Matrix(0, -1, 1, 0, 0, h)
+    return pymupdf.Matrix(1, 0, 0, 1, 0, 0)
 
 
 def load(doc: pymupdf.Document, pno: int, source_path: str | None = None, xref: int = 0) -> PageImage:
@@ -98,9 +126,12 @@ def load(doc: pymupdf.Document, pno: int, source_path: str | None = None, xref: 
     infos = [i for i in page.get_image_info(xrefs=True) if i.get("xref")]
     if not infos:
         raise RasterError("this page has no image to edit")
-    area = abs(page.rect)
-    best = max(infos, key=lambda i: abs(pymupdf.Rect(i["bbox"]) & page.rect))
-    if abs(pymupdf.Rect(best["bbox"]) & page.rect) < 0.5 * area:
+    # the images' boxes are in the page's own (unturned) space: so is what they are measured against
+    shown = page.rect * page.derotation_matrix
+    shown.normalize()
+    area = abs(shown)
+    best = max(infos, key=lambda i: abs(pymupdf.Rect(i["bbox"]) & shown))
+    if abs(pymupdf.Rect(best["bbox"]) & shown) < 0.5 * area:
         raise RasterError("only pages that are one scanned image can be edited in this version")
     xref = best["xref"]
     pix = pymupdf.Pixmap(doc, xref)
@@ -110,7 +141,12 @@ def load(doc: pymupdf.Document, pno: int, source_path: str | None = None, xref: 
     t = pymupdf.Matrix(best["transform"])
     m = pymupdf.Matrix(1 / w, 0, 0, 1 / h, 0, 0) * t
     jpeg = "DCTDecode" in doc.xref_get_key(xref, "Filter")[1]
-    return PageImage(img, img.copy(), gray, m, xref, jpeg, doc.xref_object(xref), doc.xref_stream_raw(xref))
+    k = _upright_turns(m, page)
+    if k:
+        m = _turned(k, w, h) * m
+        img = np.ascontiguousarray(np.rot90(img, k))
+    return PageImage(img, img.copy(), gray, m, xref, jpeg, doc.xref_object(xref), doc.xref_stream_raw(xref),
+                     turns=k)
 
 
 def _put_stored(doc: pymupdf.Document, xref: int, obj: str, stream: bytes) -> None:
@@ -134,17 +170,18 @@ def write_back(doc: pymupdf.Document, pno: int, im: PageImage) -> None:
     if im.picture is not None:
         _write_picture(doc, im)
         return
-    h, w = im.pixels.shape[:2]
+    pixels = np.ascontiguousarray(np.rot90(im.pixels, -im.turns)) if im.turns else im.pixels  # as stored
+    h, w = pixels.shape[:2]
     cs = "/DeviceGray" if im.gray else "/DeviceRGB"
     head = f"<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace {cs} /BitsPerComponent 8"
     if im.jpeg:
-        src = cv2.cvtColor(im.pixels, cv2.COLOR_BGR2GRAY) if im.gray else im.pixels
+        src = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY) if im.gray else pixels
         ok, buf = cv2.imencode(".jpg", src, [cv2.IMWRITE_JPEG_QUALITY, 95])
         if not ok:
             raise RasterError("JPEG encoding failed")
         _put_stored(doc, im.xref, head + " /Filter /DCTDecode >>", buf.tobytes())
     else:
-        arr = cv2.cvtColor(im.pixels, cv2.COLOR_BGR2GRAY) if im.gray else cv2.cvtColor(im.pixels, cv2.COLOR_BGR2RGB)
+        arr = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY) if im.gray else cv2.cvtColor(pixels, cv2.COLOR_BGR2RGB)
         doc.update_object(im.xref, head + " >>")
         doc.update_stream(im.xref, arr.tobytes(), compress=True)
 
