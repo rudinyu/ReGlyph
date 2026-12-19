@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.1.42
+
+- A computer check for Windows and macOS (`tools/machine-check`, ReGlyph's own interpreter, no install): the CPU's instruction sets (x86 and ARM), memory and graphics cards, Rosetta or x64 emulation on ARM, and what ReGlyph decides from them; the OCR engine diagnosis, now also with CoreML on a Mac; and the speed test of every ReGlyph beside it. The app itself is unchanged.
+
 ## 0.1.41
 
 - On macOS the Plugins panel lists the layout model as Built in, with nothing to install. Before, it was left out, and the plugin for Windows could be thought missing.
