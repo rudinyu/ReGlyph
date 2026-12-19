@@ -97,6 +97,10 @@ def test_a_rebuilt_page_shows_its_objects_and_undoes_exactly(tmp_path):
         c.call("edit.undo", doc_id=doc)
         undone = tmp_path / "undone.pdf"
         c.call("session.save_as", doc_id=doc, path=str(undone))
+        # the preview's Show rebuilt and Apply after Show original redo it: the same page again
+        c.call("edit.redo", doc_id=doc)
+        redone = tmp_path / "redone.pdf"
+        c.call("session.save_as", doc_id=doc, path=str(redone))
     finally:
         c.close()
     page = pymupdf.open(str(out))[0]
@@ -109,6 +113,7 @@ def test_a_rebuilt_page_shows_its_objects_and_undoes_exactly(tmp_path):
     assert a[50, 50].min() > 250  # the paper is white
     orig = pymupdf.open(str(src))[0].get_pixmap(dpi=100).samples
     assert pymupdf.open(str(undone))[0].get_pixmap(dpi=100).samples == orig
+    assert pymupdf.open(str(redone))[0].get_pixmap(dpi=100).samples == page.get_pixmap(dpi=100).samples
 
 
 @pytest.mark.skipif(find_models() is None, reason="run tools/convert_models/convert.py first")

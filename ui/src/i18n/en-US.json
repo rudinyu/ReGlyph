@@ -358,5 +358,12 @@
  "pluginLayout": "Layout analysis",
  "pluginLayoutHint": "When a scanned page is rebuilt and split into objects, tells photos, charts and seals apart so that each stays one object. About 130 MB; needed on Windows only.",
  "addTextFontPage": "Use this font for all text on the page",
- "addTextFontPageHint": "When applied, the page's other added or rebuilt text takes this font too; a line it lacks letters for keeps its own. Undone at once."
+ "addTextFontPageHint": "When applied, the page's other added or rebuilt text takes this font too; a line it lacks letters for keeps its own. Undone at once.",
+ "rebuildReview": "Preview, not applied yet.",
+ "rebuildApply": "Apply",
+ "rebuildCancel": "Cancel",
+ "rebuildShowOriginal": "Show original",
+ "rebuildShowRebuilt": "Show rebuilt",
+ "rebuildShowingOriginal": "This is the page as it was. Apply keeps the rebuild; Cancel leaves the page as it was.",
+ "rebuildCancelled": "Rebuild cancelled; the page is as it was."
 }
