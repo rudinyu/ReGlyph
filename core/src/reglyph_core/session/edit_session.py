@@ -248,6 +248,29 @@ def _chain_seed(source_sha256: str, pno: int, xref: int = 0) -> str:
     return hashlib.sha1(tag.encode()).hexdigest()
 
 
+def _reads_as(got: str, old: str, new: str) -> bool:
+    """Whether OCR of an edited line (``got``) shows the edit: the changed words
+    read as the new ones, no longer as the old ones, and the rest of the line
+    mostly as it was (not wiped out around them)."""
+    import difflib
+
+    from ..text.normalize import for_matching
+
+    def squash(t: str) -> str:
+        return for_matching(t).replace(" ", "")
+
+    span = _changed_words(old, new)
+    if span is None:
+        return True
+    a, b_old, b_new = span
+    g, new_seg, old_seg = squash(got), squash(new[a:b_new]), squash(old[a:b_old])
+    if new_seg and new_seg not in g:
+        return False
+    if old_seg and old_seg != new_seg and old_seg in g:
+        return False
+    return difflib.SequenceMatcher(None, squash(new), g).ratio() >= 0.8
+
+
 def _changed_words(old: str, new: str) -> tuple[int, int, int] | None:
     """Where two versions of a line differ, widened to whole words (runs of
     non-space characters): (start, end in ``old``, end in ``new``), or None
@@ -901,6 +924,75 @@ class EditSession:
             report = self._replay({pno})
             return {"status": report.statuses.get(rec.id, "ok"), "detail": note, "edit_id": rec.id,
                     "overflow_px": round(overflow, 1)}, report
+
+    def raster_commit_many(self, items: list[tuple[int, dict, str, str]], dry_run: bool,
+                           read_back=None) -> tuple[list[dict], ApplyReport]:
+        """Several image lines edited at once (image text replaced in a batch):
+        each (page, record, old text, new text) is checked as ``raster_commit``
+        checks it, and those that pass are added together, as one undo step.
+        With nobody looking at a preview, ``read_back`` (PNG bytes of the edited
+        line -> the text OCR reads there) must find the new text in it, or the
+        line is left alone as "unreadable". Nothing is kept on a dry run. One
+        outcome per item, in order."""
+        outs: list[dict] = []
+        recs: list[EditRecord] = []
+        with self._open():
+            for pno, rec_raster, old_text, new_text in items:
+                rec_raster = _plain(rec_raster)
+                im = self.page_image(pno, xref=rec_raster.get("xref", 0))
+                ways = self._raster_ways(rec_raster, old_text, new_text, None)
+                o, layout = None, ways[0]
+                for lay in ways:
+                    if o is not None and o.status != "overflow":
+                        break
+                    tried, _ = self._raster_apply(im, rec_raster, old_text, new_text, lay, False, dry_run=True)
+                    if o is None or tried.status == "ok":
+                        o, layout = tried, lay
+                if o.status != "ok":
+                    outs.append({"status": o.status, "detail": o.detail})
+                    continue
+                if read_back is not None:
+                    got = read_back(self._edited_line_png(im, rec_raster, old_text, new_text, layout))
+                    if not _reads_as(got, old_text, new_text):
+                        outs.append({"status": "unreadable", "detail": got})
+                        continue
+                if dry_run:
+                    outs.append({"status": "ok", "detail": ""})
+                    continue
+                layer, note = self._text_layer_edit(pno, im, rec_raster, old_text, new_text)
+                if layer is not None:
+                    rec_raster = dict(rec_raster, text_layer=layer)
+                rec = EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, len(old_text), old_text, new_text,
+                                 layout, False, True, "text", "raster", _plain(rec_raster))
+                recs.append(rec)
+                outs.append({"status": "ok", "detail": note, "edit_id": rec.id})
+            if dry_run or not recs:
+                return outs, ApplyReport()
+            cmd = _Cmd("batch", None, None, recs)
+            self._do(cmd)
+            self._undo.append(cmd)
+            self._redo.clear()
+            report = self._replay({r.page for r in recs})
+            for o in outs:
+                if o.get("edit_id"):
+                    o["status"] = report.statuses.get(o["edit_id"], "ok")
+            return outs, report
+
+    def _edited_line_png(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str) -> bytes:
+        """The line as the edit would leave it (a PNG of it and a line's height
+        around), nothing kept."""
+        import cv2
+
+        _o, pix = self._raster_apply(im, rec_raster, old_text, new_text, layout, False)
+        pix = im.pixels if pix is None else pix
+        xs = [p[0] for p in rec_raster["quad"]]
+        ys = [p[1] for p in rec_raster["quad"]]
+        pad = max(4, int(0.6 * (max(ys) - min(ys))))
+        h, w = pix.shape[:2]
+        crop = pix[max(0, int(min(ys)) - pad):min(h, int(max(ys)) + pad + 1),
+                   max(0, int(min(xs)) - 2 * pad):min(w, int(max(xs)) + 2 * pad + 1)]
+        ok, png = cv2.imencode(".png", crop)
+        return png.tobytes() if ok else b""
 
     def _text_layer_edit(self, pno: int, im, rec_raster: dict, old_text: str,
                          new_text: str) -> tuple[dict | None, str]:

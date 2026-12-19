@@ -69,6 +69,15 @@ def warm() -> dict:
             "providers": p.models.rec_providers}
 
 
+def read_pixels(png: bytes) -> str:
+    """The text OCR reads in a small picture (a line just edited, read back)."""
+    import cv2
+    import numpy as np
+
+    img = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
+    return " ".join(ln.text for ln in _pipe().run(img)) if img is not None else ""
+
+
 def _doc(path: str):
     import pymupdf
 

@@ -958,6 +958,42 @@ class RasterCommitParams(RasterEditParams):
 RasterStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_text"]
 
 
+class ImageReplaceMatch(Model):
+    page: int = Field(ge=0)
+    line: OcrLine = Field(description="the recognised line, as ocr.find gave it")
+    start: int = Field(ge=0, description="in line.text")
+    end: int = Field(ge=0)
+    uncertain: bool = Field(False, description="matched only by another possible reading: skipped")
+
+
+class ImageReplaceParams(Model):
+    doc_id: str
+    matches: list[ImageReplaceMatch]
+    text: str = Field(description="put in place of every match")
+    dry_run: bool = True
+    acknowledge_signature: bool = False
+
+
+# uncertain: matched by another possible reading; overlap: another match of the line
+# takes its place; shapes: the line is drawn as shapes (edit it on its own); failed:
+# the line could not be fitted (unsupported: there is no image to edit); unreadable:
+# read back after the edit, the line does not show the new text (detail: what was read)
+ImageReplaceStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_text", "uncertain", "overlap",
+                             "shapes", "unsupported", "failed", "unreadable"]
+
+
+class ImageReplaceOutcome(Model):
+    index: int
+    status: ImageReplaceStatus
+    detail: str
+    edit_id: str | None = None
+
+
+class ImageReplaceResult(Model):
+    results: list[ImageReplaceOutcome]
+    changes: Changes | None
+
+
 class RasterPreviewResult(Model):
     status: RasterStatus
     page_glyphs: Literal["used", "available", "none"] = Field("none", description=(
@@ -1070,6 +1106,8 @@ METHODS: dict[str, Method] = {m.name: m for m in [
            "whether the image an OCR line is in can be edited, without fitting it"),
     Method("raster.preview", RasterPreviewParams, RasterPreviewResult, "thread", "preview new text in an image line"),
     Method("raster.commit", RasterCommitParams, RasterCommitResult, "thread", "replace the text of an image line"),
+    Method("raster.replace_all", ImageReplaceParams, ImageReplaceResult, "thread",
+           "replace matches found in images (ocr.find), checked first, as one undo step"),
     Method("page.rebuild", RebuildParams, RebuildResult, "thread",
            "rebuild a scanned page as PDF text: its body lines taken off the picture and added as text (ADR 0012)"),
     Method("raster.clip_preview", ClipParams, RasterPreviewResult, "thread",

@@ -2,6 +2,11 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Text found in images and scans can be replaced in a batch: below the image matches of Search, "Check replacements in images" fits each line as a single image edit is fitted, and "Replace N in images" applies those that pass, as one undo step. With no preview to look at, each line is also read again by OCR after the edit, in memory; one that does not read as the new text (letters drawn badly, or text beside them wiped out) is left alone and marked "Did not read back". Doubtful readings, lines drawn as shapes and text under stamps are left alone too; a regex search does not replace in images.
+- The README's limitations and the roadmap's status are up to date (vertical PDF text, text boxes and outlined text are no longer listed as missing).
+
 ## 0.1.42
 
 - A computer check for Windows and macOS (`tools/machine-check`, ReGlyph's own interpreter, no install): the CPU's instruction sets (x86 and ARM), memory and graphics cards, Rosetta or x64 emulation on ARM, and what ReGlyph decides from them; the OCR engine diagnosis, now also with CoreML on a Mac; and the speed test of every ReGlyph beside it. The app itself is unchanged.

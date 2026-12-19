@@ -23,8 +23,8 @@ interface Props {
 /**
  * Find and replace in native PDF text (plan section 12), with a batch preview:
  * every match is checked first and only those that pass are replaced, together,
- * as one undo step. Text in images is found too (``ImageMatches``), and edited
- * one line at a time.
+ * as one undo step. Text in images is found too (``ImageMatches``) and replaced
+ * there apart, checked and applied the same way.
  */
 type SearchArgs = { query: string; case_sensitive: boolean; pages: number[] | null; regex: boolean;
                     replacement: string | null };
@@ -190,7 +190,7 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
           </ol>
         </>
       )}
-      <ImageMatches search={images} onOpen={onOpenImage} />
+      <ImageMatches search={images} onOpen={onOpenImage} replacement={regex ? null : replacement} onApplied={onApplied} />
     </aside>
   );
 }

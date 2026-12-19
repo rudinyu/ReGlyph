@@ -222,4 +222,4 @@ Current state:
 
 - macOS (Apple Silicon): signed with Developer ID and notarized by Apple.
 - Windows x64: opening, editing, OCR and saving tested by hand by the maintainer, though not with the latest version; every release is checked automatically on a GitHub Windows runner before it is published. Unsigned, no installer.
-- Not done yet: replacing text in images in one batch, selecting and moving split-off objects in ReGlyph, end-to-end acceptance with real documents (the quality report covers synthetic data only), an update signing key (so auto-update is not enabled), Windows signing, HEIC, legal review of the licenses. No Intel Mac build for now.
+- Not done yet: selecting and moving split-off objects in ReGlyph, end-to-end acceptance with real documents (the quality report covers synthetic data only), an update signing key (so auto-update is not enabled), Windows signing, HEIC, legal review of the licenses. No Intel Mac build for now.
