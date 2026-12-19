@@ -1,0 +1,18 @@
+ReGlyph 電腦檢查（Windows、macOS）
+
+1. 把這個資料夾解壓到一個地方，例如桌面上的 ReGlyph-check。
+   Windows：把解壓後的 ReGlyph 資料夾也放進來（要比較好幾個版本就放好幾個）。
+   macOS：用已安裝的 ReGlyph；要比較別的版本，把那個 ReGlyph.app 放進來。
+2. 先關掉 ReGlyph。
+3. Windows 雙擊 reglyph-check.bat；macOS 雙擊 reglyph-check.command
+   （第一次被擋下的話，按右鍵選「打開」）。
+4. 選一項：
+     1  指令集與硬體（幾秒）
+     2  辨識引擎診斷（2 到 10 分鐘以上）
+     3  速度測試（10 到 30 分鐘）
+     4  全部
+5. 跑完後，同一個資料夾會有 reglyph-…-results.txt，把它傳給我或拍照都可以。
+
+結果只有 CPU、指令集、顯示卡名稱、記憶體和秒數，不含檔名和文件內容。
+這個工具不會改動 ReGlyph 和它的設定，也不會讀你的文件；
+測試用的檔案放在暫存資料夾，跑完會刪除。
