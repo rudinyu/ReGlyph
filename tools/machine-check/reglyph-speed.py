@@ -1,10 +1,9 @@
-"""ReGlyph speed test for Windows: times the same steps in every ReGlyph version found.
+"""ReGlyph speed test: times the same steps in every ReGlyph version found.
 
-Started by reglyph-speed.bat with the interpreter of one of the ReGlyph folders
-(``reglyph-core.exe -c`` is a plain Python). Each ReGlyph folder beside the .bat
-(``...\\ReGlyph\\reglyph-core\\reglyph-core.exe``, up to three folders deep) is
-started as the app starts it, and the versions take turns, so that whatever else
-the computer is doing falls on all of them alike.
+Started by reglyph-check (Windows .bat, macOS .command) with ReGlyph's own interpreter.
+Each ReGlyph beside the tool (find_versions) is started as the app starts it, and the
+versions take turns, so that whatever else the computer is doing falls on all of them
+alike.
 
 Round 1 starts from an empty cache, as the first start after unzipping does; the
 other rounds are the usual case. The report holds only step names and times, the
@@ -12,10 +11,8 @@ computer's CPU and memory: no file names and no text from any document.
 Standard library only.
 """
 
-import ctypes
 import json
 import os
-import platform
 import queue
 import shutil
 import statistics
@@ -27,9 +24,12 @@ import time
 import zlib
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import machine_info  # noqa: E402
+
 ROUNDS = 4
 TIMEOUT_S = 900  # one reply; a slow computer OCRs a dense page for minutes
-HOME = Path(os.environ.get("SPEED_HOME") or Path(__file__).parent)
+HOME = Path(os.environ.get("CHECK_HOME") or Path(__file__).parent)
 OWN_FILE = os.environ.get("SPEED_FILE", "").strip('"')
 
 
@@ -191,33 +191,31 @@ def one_round(exe: Path, cache: Path, work: Path, pdf: Path) -> dict:
 
 
 def find_versions() -> list[Path]:
+    """Each ReGlyph beside this tool, up to four folders deep: on Windows the unzipped
+    folder's reglyph-core.exe, on macOS a ReGlyph .app's core. On a Mac with none
+    beside it, the installed /Applications/ReGlyph.app."""
     found = []
     for depth in ("*", "*/*", "*/*/*", "*/*/*/*"):
-        found += HOME.glob(depth + "/reglyph-core/reglyph-core.exe")
+        if os.name == "nt":
+            found += HOME.glob(depth + "/reglyph-core/reglyph-core.exe")
+        else:
+            found += HOME.glob(depth + ".app/Contents/Resources/reglyph-core/reglyph-core")
+    if not found and sys.platform == "darwin":
+        installed = Path("/Applications/ReGlyph.app/Contents/Resources/reglyph-core/reglyph-core")
+        found = [installed] if installed.is_file() else []
     return sorted({p.absolute() for p in found})
 
 
+def version_label(exe: Path) -> str:
+    """The folder a version sits in, as the user named it."""
+    for p in exe.parents:
+        if p.name.endswith(".app"):
+            return p.name if p.parent == Path("/Applications") else f"{p.parent.name}/{p.name}"
+    return exe.parent.parent.parent.name
+
+
 def machine() -> str:
-    cpu = platform.processor() or "?"
-    try:
-        out = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor).Name"],
-                             capture_output=True, text=True, timeout=30,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
-        cpu = out or cpu
-    except Exception:
-        pass
-    ram = "?"
-    try:
-        class M(ctypes.Structure):
-            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong)] + [
-                (n, ctypes.c_ulonglong) for n in ("total", "avail", "tp", "ap", "tv", "av", "ae")]
-        m = M()
-        m.dwLength = ctypes.sizeof(M)
-        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
-        ram = f"{m.total / 2**30:.1f} GB（可用 {m.avail / 2**30:.1f} GB）"
-    except Exception:
-        pass
-    return f"CPU：{cpu}，{os.cpu_count()} 個邏輯核心；記憶體：{ram}；{platform.platform()}"
+    return machine_info.summary()
 
 
 def fmt(x) -> str:
@@ -240,7 +238,7 @@ def main() -> None:
             pass
     exes = find_versions()
     if not exes:
-        print("找不到 ReGlyph。請把解壓後的 ReGlyph 資料夾（可以放好幾個版本）和這個 .bat 放在同一個資料夾裡。")
+        print("找不到 ReGlyph。請把 ReGlyph（解壓後的資料夾或 .app，可以放好幾個版本）和這個工具放在同一個資料夾裡。")
         return
     tmp = Path(tempfile.mkdtemp(prefix="reglyph-speed-"))
     print(machine())
@@ -258,7 +256,7 @@ def main() -> None:
                 work.mkdir()
                 pdf = work / "page.pdf"
                 page_pdf(pdf, r)
-                print(f"第 {r}/{ROUNDS} 輪：{e.parent.parent.parent.name}\\ReGlyph …", flush=True)
+                print(f"第 {r}/{ROUNDS} 輪：{version_label(e)} …", flush=True)
                 try:
                     t = one_round(e, tmp / f"v{exes.index(e)}" / "cache", work, pdf)
                     results[e].append(t)
@@ -270,7 +268,7 @@ def main() -> None:
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    names = [rs[0]["_version"] if rs else e.parent.parent.parent.name for e, rs in results.items()]
+    names = [rs[0]["_version"] if rs else version_label(e) for e, rs in results.items()]
     report = [f"ReGlyph 速度測試 {time.strftime('%Y-%m-%d %H:%M')}", machine(), "",
               "單位：秒。「平常」是第 2 輪以後的中位數；「第一次」是第 1 輪（空的快取）。", ""]
     head = pad("步驟", 24) + "".join(pad(n + " 平常", 16, True) + pad(n + " 第一次", 18, True) for n in names)
@@ -289,13 +287,13 @@ def main() -> None:
         totals.append((statistics.median(later) if later else None, sum(v for k, v in rs[0].items() if not k.startswith("_")) if rs else None))
     report.append(pad("合計", 24) + "".join(pad(fmt(a), 16, True) + pad(fmt(b), 18, True) for a, b in totals))
     for e, why in errors.items():
-        report += ["", f"{e.parent.parent.parent.name} 失敗：", why]
+        report += ["", f"{version_label(e)} 失敗：", why]
     text = "\n".join(report) + "\n"
     out = HOME / "reglyph-speed-results.txt"
     out.write_text(text, encoding="utf-8-sig")
     print()
     print(text)
-    print(f"結果已存成 {out.name}，放在這個 .bat 旁邊。")
+    print(f"結果已存成 {out.name}，放在這個工具旁邊。")
 
 
 if __name__ == "__main__":

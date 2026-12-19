@@ -1,15 +1,13 @@
-"""ReGlyph OCR engine diagnosis for Windows: why text recognition is slow on this computer.
+"""ReGlyph OCR engine diagnosis: why text recognition is slow on this computer.
 
-Started by reglyph-ocr-diag.bat with ReGlyph's own interpreter (``reglyph-core.exe -c``),
+Started by reglyph-check (Windows .bat, macOS .command) with ReGlyph's own interpreter,
 so it uses the same ONNX Runtime and models as the app. It reads one generated line and
 one generated page (no document of yours), with the Intel denormal setting on and off and
 with 1, 2 and the default number of threads, and prints each time as soon as it has it.
 The report holds the CPU, its instruction sets, memory and the times: nothing else.
 """
 
-import ctypes
 import os
-import platform
 import statistics
 import subprocess
 import sys
@@ -17,44 +15,19 @@ import threading
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import machine_info  # noqa: E402
+
+machine_info.bootstrap()
+
 BUDGET_S = 40  # per setting: stop repeating once it has taken this long
-OUT = Path(os.environ.get("DIAG_HOME") or Path(__file__).parent) / "reglyph-ocr-diag-results.txt"
+OUT = Path(os.environ.get("CHECK_HOME") or Path(__file__).parent) / "reglyph-ocr-diag-results.txt"
 lines_out: list[str] = []
 
 
 def say(text: str = "") -> None:
     print(text, flush=True)
     lines_out.append(text)
-
-
-def cpu_info() -> list[str]:
-    name = platform.processor() or "?"
-    try:
-        name = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor).Name"],
-                              capture_output=True, text=True, timeout=30,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip() or name
-    except Exception:
-        pass
-    feats = []
-    try:
-        present = ctypes.windll.kernel32.IsProcessorFeaturePresent
-        for label, code in (("SSE3", 13), ("SSE4.1", 37), ("SSE4.2", 38), ("AVX", 39), ("AVX2", 40), ("AVX-512", 41)):
-            feats.append(f"{label} {'有' if present(code) else '無'}")
-    except Exception:
-        feats.append("無法讀取")
-    ram = "?"
-    try:
-        class M(ctypes.Structure):
-            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong)] + [
-                (n, ctypes.c_ulonglong) for n in ("total", "avail", "tp", "ap", "tv", "av", "ae")]
-        m = M()
-        m.dwLength = ctypes.sizeof(M)
-        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
-        ram = f"{m.total / 2**30:.1f} GB（可用 {m.avail / 2**30:.1f} GB）"
-    except Exception:
-        pass
-    return [f"CPU：{name}，{os.cpu_count()} 個邏輯核心", "指令集：" + "、".join(feats),
-            f"記憶體：{ram}；{platform.platform()}"]
 
 
 def images():
@@ -106,6 +79,8 @@ def case(name: str) -> str:
 
     if rest and rest[-1] in ("zeroed", "mobile"):  # other models, in a folder of their own
         os.environ["REGLYPH_MODEL_DIR"] = str(Path(__file__).resolve().parent / rest[-1])
+        if rest[-1] == "mobile":
+            os.environ["REGLYPH_OCR_REC"] = "mobile"
         rest = rest[:-1]
     models = find_models()
     page, line = images()
@@ -116,6 +91,12 @@ def case(name: str) -> str:
         if not denormal:  # the same recogniser, its session made without the setting
             r.sess = session(models.rec, False, threads)
             r.input_name = r.sess.get_inputs()[0].name
+        load = time.perf_counter() - s
+        first, later, n = timed_runs(lambda: r.recognize(line))
+        return f"載入 {load:.2f}，第一次 {first:.2f}，之後 {later:.2f}（{n} 次）　讀到「{r.recognize(line).text[:30]}」|{later}"
+    if kind == "coreml":  # as the Mac app reads a line
+        s = time.perf_counter()
+        r = PpOcrRecognizer(models.rec, models.dictionary, ["CoreMLExecutionProvider", "CPUExecutionProvider"])
         load = time.perf_counter() - s
         first, later, n = timed_runs(lambda: r.recognize(line))
         return f"載入 {load:.2f}，第一次 {first:.2f}，之後 {later:.2f}（{n} 次）　讀到「{r.recognize(line).text[:30]}」|{later}"
@@ -147,7 +128,8 @@ def case(name: str) -> str:
     return f"找位置 {det_s:.2f}，辨識 {rec_s:.2f}（{len(got)} 行，每行 {rec_s / max(1, len(got)):.2f}）|{rec_s}"
 
 
-DML_DIR = Path(__file__).resolve().parent / "directml"
+HERE = Path(__file__).resolve().parent
+DML_DIR = HERE / "directml"
 
 
 def dml_session(model: Path):
@@ -209,22 +191,11 @@ def gpu_case(what: str) -> str:
     return f"找位置 {det_s:.2f}，辨識 {rec_s:.2f}（{len(got)} 行，每行 {rec_s / max(1, len(got)):.2f}）|{rec_s}"
 
 
-def gpus() -> list[str]:
-    try:
-        out = subprocess.run(["powershell", "-NoProfile", "-Command",
-                              "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name + '，驅動 ' + $_.DriverVersion }"],
-                             capture_output=True, text=True, timeout=30,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
-        return [ln.strip() for ln in out.splitlines() if ln.strip()] or ["?"]
-    except Exception:
-        return ["無法讀取"]
-
-
 def run_case(name: str, label: str) -> float | None:
     code = ("import runpy, sys; sys.argv = ['diag', %r]; runpy.run_path(%r, run_name='__main__')"
             % (name, str(Path(__file__).resolve())))
     try:
-        p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8",
+        p = subprocess.run(machine_info.python_cmd(code), capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=900, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         out = [ln for ln in p.stdout.splitlines() if ln.startswith("RESULT ")]
         if not out:
@@ -254,12 +225,10 @@ def main() -> None:
     from reglyph_core.ocr.models import find_models
 
     say(f"ReGlyph 辨識引擎診斷 {time.strftime('%Y-%m-%d %H:%M')}，ReGlyph {__version__}，ONNX Runtime {ort.__version__}")
-    for ln in cpu_info():
+    for ln in machine_info.report():
         say(ln)
-    for ln in gpus():
-        say("顯示卡：" + ln)
     if find_models() is None:
-        say("找不到辨識模型：請把這個 .bat 放在解壓後的 ReGlyph 資料夾旁邊。")
+        say("找不到辨識模型：請把這個工具放在 ReGlyph 旁邊。")
         return
     say("")
     say("單位：秒。「第一次」含暖機；「之後」是接著再跑幾次的中位數。每一項各自開一個程序。")
@@ -282,23 +251,32 @@ def main() -> None:
     run_case("pipe", "  整頁")
     say("")
     say("五、同樣的模型，但把極小的權重改成 0（讀出的文字相同）")
-    zeroed = run_case("rec:off:0:zeroed", "  辨識一行，Intel 修正關，執行緒預設")
-    run_case("rec:on:0:zeroed", "  辨識一行，Intel 修正開，執行緒預設")
-    run_case("det:off:zeroed", "  找整頁位置，Intel 修正關")
-    run_case("pipe:zeroed", "  整頁 28 行")
+    zeroed = mobile = None
+    if (HERE / "zeroed").is_dir():
+        zeroed = run_case("rec:off:0:zeroed", "  辨識一行，Intel 修正關，執行緒預設")
+        run_case("rec:on:0:zeroed", "  辨識一行，Intel 修正開，執行緒預設")
+        run_case("det:off:zeroed", "  找整頁位置，Intel 修正關")
+        run_case("pipe:zeroed", "  整頁 28 行")
+    else:
+        say("  略過：沒有 zeroed 資料夾（0.1.36 起內建的模型已經改過）")
     say("")
-    say("六、行動版辨識模型（較輕，App 目前用伺服器版）")
-    mobile = run_case("rec:on:0:mobile", "  辨識一行")
-    run_case("pipe:mobile", "  整頁 28 行")
+    say("六、行動版辨識模型（較輕）")
+    if (HERE / "mobile").is_dir():
+        mobile = run_case("rec:on:0:mobile", "  辨識一行")
+        run_case("pipe:mobile", "  整頁 28 行")
+    else:
+        say("  略過：沒有 mobile 資料夾")
     say("")
-    say("七、用顯示卡（DirectML）")
+    say("七、用顯示卡（Windows：DirectML；macOS：CoreML，和 Mac 版 App 相同）")
     gpu = None
-    if DML_DIR.is_dir() and os.name == "nt":
+    if sys.platform == "darwin":
+        gpu = run_case("coreml", "  CoreML 辨識一行")
+    elif DML_DIR.is_dir() and os.name == "nt":
         gpu = run_case("gpu:rec", "  辨識一行")
         run_case("gpu:det", "  找整頁位置")
         run_case("gpu:pipe", "  整頁 28 行（先暖機一次）")
     else:
-        say("  略過：不是 Windows，或缺少 directml 資料夾")
+        say("  略過：缺少 directml 資料夾")
     say("")
     on, off = rec.get((True, 0)), rec.get((False, 0))
     if mobile and on:
@@ -314,7 +292,7 @@ def main() -> None:
         d_on, d_off = det[True], det[False]
         say(f"找位置：Intel 修正讓它快了 {d_off / d_on:.1f} 倍。" if d_off > d_on * 1.5 else "找位置：Intel 修正在這台電腦上沒有明顯差別。")
     OUT.write_text("\n".join(lines_out) + "\n", encoding="utf-8-sig")
-    say(f"結果已存成 {OUT.name}，放在這個 .bat 旁邊。")
+    say(f"結果已存成 {OUT.name}，放在這個工具旁邊。")
 
 
 if __name__ == "__main__":
