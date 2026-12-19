@@ -365,5 +365,7 @@
  "rebuildShowOriginal": "看原本的",
  "rebuildShowRebuilt": "看重建後",
  "rebuildShowingOriginal": "這是原本的頁面。按「套用」保留重建，按「取消」維持原狀。",
- "rebuildCancelled": "已取消重建，頁面維持原狀。"
+ "rebuildCancelled": "已取消重建，頁面維持原狀。",
+ "pluginBuiltIn": "已內建",
+ "pluginLayoutBuiltInHint": "重建掃描頁並選「拆成物件」時，認出照片、圖表與印章，讓它們各自保持成一個物件。這個版本已內建，不需要安裝；只有 Windows 版要另外安裝。"
 }

@@ -365,5 +365,7 @@
  "rebuildShowOriginal": "看原来的",
  "rebuildShowRebuilt": "看重建后",
  "rebuildShowingOriginal": "这是原来的页面。按“应用”保留重建，按“取消”保持原样。",
- "rebuildCancelled": "已取消重建，页面保持原样。"
+ "rebuildCancelled": "已取消重建，页面保持原样。",
+ "pluginBuiltIn": "已内置",
+ "pluginLayoutBuiltInHint": "重建扫描页并选“拆成对象”时，识别照片、图表与印章，让它们各自保持成一个对象。此版本已内置，无需安装；只有 Windows 版要另外安装。"
 }

@@ -57,6 +57,10 @@ def test_installed_it_gives_the_model_where_the_app_has_none(package, tmp_path, 
     assert find_layout(Path(plugin.model_dir)) is not None
 
 
-def test_the_app_with_the_model_does_not_list_it(tmp_path, monkeypatch):
+def test_the_app_with_the_model_lists_it_as_built_in(tmp_path, monkeypatch):
     monkeypatch.setenv("REGLYPH_MODEL_DIR", str(ROOT / "models"))  # as on macOS
-    assert [x["name"] for x in Plugins(tmp_path / "plugins").listing()] == ["formula"]
+    got = {x["name"]: x for x in Plugins(tmp_path / "plugins").listing()}
+    assert list(got) == ["formula", "layout"]
+    assert got["layout"]["built_in"] and got["layout"]["available"] and not got["layout"]["installed"]
+    assert not got["layout"]["file"]  # nothing to download
+    assert not got["formula"].get("built_in")
