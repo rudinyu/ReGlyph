@@ -371,6 +371,38 @@ export interface History {
   can_redo: boolean;
 }
 
+export interface ImageReplaceMatch {
+  page: number;
+  /** the recognised line, as ocr.find gave it */
+  line: OcrLineInput;
+  /** in line.text */
+  start: number;
+  end: number;
+  /** matched only by another possible reading: skipped */
+  uncertain?: boolean;
+}
+
+export interface ImageReplaceOutcome {
+  index: number;
+  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "uncertain" | "overlap" | "shapes" | "unsupported" | "failed" | "unreadable";
+  detail: string;
+  edit_id: string | null;
+}
+
+export interface ImageReplaceParams {
+  doc_id: string;
+  matches: ImageReplaceMatch[];
+  /** put in place of every match */
+  text: string;
+  dry_run?: boolean;
+  acknowledge_signature?: boolean;
+}
+
+export interface ImageReplaceResult {
+  results: ImageReplaceOutcome[];
+  changes: Changes | null;
+}
+
 export interface InsertCommitParams {
   doc_id: string;
   page: number;
@@ -1305,6 +1337,8 @@ export interface Methods {
   "raster.preview": { params: RasterPreviewParams; result: RasterPreviewResult };
   /** replace the text of an image line */
   "raster.commit": { params: RasterCommitParams; result: RasterCommitResult };
+  /** replace matches found in images (ocr.find), checked first, as one undo step */
+  "raster.replace_all": { params: ImageReplaceParams; result: ImageReplaceResult };
   /** rebuild a scanned page as PDF text: its body lines taken off the picture and added as text (ADR 0012) */
   "page.rebuild": { params: RebuildParams; result: RebuildResult };
   /** a part of a scanned page or image file copied or cut, and pasted elsewhere on it */

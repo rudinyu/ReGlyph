@@ -54,7 +54,7 @@ _OCR_FILE = re.compile(r"[0-9a-f]{20}\.(json|tmp)")
 SLOW_S = 0.1  # requests that take longer are noted in the log
 # requests that may wait for the OCR worker: they run on threads of their own
 WAITS_FOR_OCR = frozenset({"page.rebuild", "session.save_as", "ocr.at", "ocr.boxes", "ocr.page", "ocr.find", "insert.fields", "insert.suggest",
-                           "raster.preview", "raster.commit"})
+                           "raster.preview", "raster.commit", "raster.replace_all"})
 _OCR_CACHE_FORMAT = 3  # 3: places on pages with /Rotate
 _SURROGATE = re.compile("[\ud800-\udfff]")
 
@@ -1490,6 +1490,72 @@ class Server:
         return P.RasterCommitResult(status=res["status"], detail=res.get("detail", ""),
                                     edit_id=res.get("edit_id"), overflow_px=res.get("overflow_px", 0.0),
                                     changes=self._changes(d, s, rep.page_revs))
+
+    def rpc_raster_replace_all(self, p: P.ImageReplaceParams, ctx: RequestContext):
+        """Replace text found in images (``ocr.find``): the matches of one line
+        become one edit of that line, checked as a single edit is (the characters
+        it lacks taken only from a page read before), and those that pass are
+        added together, as one undo step. Uncertain matches are skipped; so is a
+        line drawn as shapes, and the stamp check is not waived."""
+        d, s = self._session(p.doc_id)
+        if not p.dry_run and s.is_signed and not (p.acknowledge_signature or s.signature_warning_acknowledged):
+            raise RpcFailure(ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED,
+                             "this document is digitally signed; editing invalidates the signature")
+        outs: list[P.ImageReplaceOutcome | None] = [None] * len(p.matches)
+        lines: dict[tuple, list[int]] = {}
+        for i, m in enumerate(p.matches):
+            if m.uncertain:
+                outs[i] = P.ImageReplaceOutcome(index=i, status="uncertain", detail="")
+            elif not (0 <= m.start < m.end <= len(m.line.text)):
+                raise RpcFailure(ErrorCode.INVALID_PARAMS, f"match {i} is outside its line")
+            else:
+                key = (m.page, json.dumps(m.line.quad), m.line.text)
+                lines.setdefault(key, []).append(i)
+        items, owners = [], []
+        for n, idx in enumerate(lines.values()):
+            ctx.check()
+            ctx.progress(n, len(lines), "fit")
+            first = p.matches[idx[0]]
+            text, taken, end = first.line.text, [], len(first.line.text) + 1
+            for i in sorted(idx, key=lambda i: -p.matches[i].start):  # right to left: earlier offsets hold
+                m = p.matches[i]
+                if m.end > end:
+                    outs[i] = P.ImageReplaceOutcome(index=i, status="overlap", detail="")
+                    continue
+                text, end = text[:m.start] + p.text + text[m.end:], m.start
+                taken.append(i)
+            q = P.RasterCommitParams(doc_id=p.doc_id, page=first.page, line=first.line, text=text, page_glyphs="auto")
+            try:
+                if not self._shapes_refused(d, s, q.page, q.line):
+                    raise RpcFailure(ErrorCode.UNSUPPORTED, "drawn as shapes")
+                _d, (s, base, _ranked, _bbox, _scale) = self._raster_args(q, ctx)
+                base, _glyphs = self._with_donors(d, s, q.page, q.line, text, base, ctx, "auto")
+            except SessionError as e:
+                for i in taken:
+                    outs[i] = P.ImageReplaceOutcome(index=i, status="failed", detail=str(e))
+                continue
+            except RpcFailure as e:
+                status = "shapes" if e.message == "drawn as shapes" else (
+                    "unsupported" if e.code == ErrorCode.UNSUPPORTED else "failed")
+                for i in taken:
+                    outs[i] = P.ImageReplaceOutcome(index=i, status=status, detail=e.message)
+                continue
+            items.append((q.page, base, q.line.text, text))
+            owners.append(taken)
+        ctx.progress(len(lines), len(lines), "fit")
+        if not p.dry_run and s.is_signed:
+            s.signature_warning_acknowledged = True
+        try:
+            results, rep = s.raster_commit_many(
+                items, p.dry_run, read_back=lambda png: self._ocr_click(ctx, ocr_worker.read_pixels, png))
+        except SessionError as e:
+            raise _failure(e) from e
+        for taken, r in zip(owners, results):
+            for i in taken:
+                outs[i] = P.ImageReplaceOutcome(index=i, status=r["status"], detail=r.get("detail", ""),
+                                                edit_id=r.get("edit_id"))
+        changes = None if p.dry_run or not any(r.get("edit_id") for r in results) else self._changes(d, s, rep.page_revs)
+        return P.ImageReplaceResult(results=[o for o in outs if o is not None], changes=changes)
 
     def _clip_args(self, p: P.ClipParams):
         """The session and the clip in the pixels of the page's picture."""

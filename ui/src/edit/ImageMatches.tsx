@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ask } from "../dialogs";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
-import type { OcrFindMatch } from "../rpc/protocol.gen";
-import { errorText, t } from "../i18n";
+import type { Changes, ImageReplaceOutcome, OcrFindMatch } from "../rpc/protocol.gen";
+import { coreText, errorText, t } from "../i18n";
 
 export interface ImageQuery { query: string; case_sensitive: boolean; regex: boolean; uncertain: boolean; pages: number[] | null }
 
@@ -90,15 +91,70 @@ export function useImageSearch(info: DocumentInfo, page: number, revs: Record<nu
     if (last.current && state?.pending.length) void read(last.current, readingOrder(state.pending, pageNow.current));
   }, [read, state]);
 
-  return { state, reading, error, search, clear, stop, readRest };
+  return { state, reading, error, search, clear, stop, readRest, docId: info.doc_id };
 }
 
 type Search = ReturnType<typeof useImageSearch>;
 
-/** The matches in images, below those in the document's own text. */
-export function ImageMatches({ search, onOpen }: { search: Search; onOpen: (m: OcrFindMatch, script: string) => void }) {
+interface MatchesProps {
+  search: Search;
+  onOpen: (m: OcrFindMatch, script: string) => void;
+  /** What replaces each match; null when the search cannot replace in images (a regex). */
+  replacement: string | null;
+  onApplied: (c: Changes) => void;
+}
+
+/**
+ * The matches in images, below those in the document's own text. They are
+ * replaced apart from the document's text: checked first (each line fitted as
+ * a single image edit is, about a second or more a line), then those that pass
+ * are replaced together, as one undo step. Doubtful readings are left alone.
+ */
+export function ImageMatches({ search, onOpen, replacement, onApplied }: MatchesProps) {
   const { state, reading, error } = search;
+  const [checks, setChecks] = useState<ImageReplaceOutcome[] | null>(null);
+  const [checked, setChecked] = useState<{ matches: OcrFindMatch[]; text: string } | null>(null);
+  const [busy, setBusy] = useState<{ done: number; total: number } | null>(null);
+  const [note, setNote] = useState("");
+  const abort = useRef<AbortController | null>(null);
+  // a check holds for the matches and the text it was made for
+  useEffect(() => { setChecks(null); setChecked(null); }, [state?.matches, replacement]);
+  useEffect(() => () => abort.current?.abort(), []);
+
+  async function replace(dry: boolean, acknowledge = false): Promise<void> {
+    const ms = dry ? state?.matches : checked?.matches;
+    const text = dry ? replacement : checked?.text;
+    if (!ms?.length || text == null) return;
+    const mine = new AbortController();
+    abort.current = mine;
+    setBusy({ done: 0, total: 0 }); setNote("");
+    try {
+      const r = await call("raster.replace_all", {
+        doc_id: search.docId, text, dry_run: dry, acknowledge_signature: acknowledge,
+        matches: ms.map((m) => ({ page: m.page, line: m.line, start: m.start, end: m.end, uncertain: m.uncertain })),
+      }, { signal: mine.signal, onProgress: (p) => setBusy({ done: p.done, total: p.total }) });
+      if (dry) { setChecks(r.results); setChecked({ matches: ms, text }); return; }
+      const n = r.results.filter((x) => x.edit_id).length;
+      setChecks(null); setChecked(null);
+      setNote(t("replacedN", { n, total: ms.length }));
+      if (r.changes) onApplied(r.changes);
+    } catch (e) {
+      if (mine.signal.aborted || (e instanceof RpcError && e.code === ErrorCode.CANCELLED)) return;
+      if (e instanceof RpcError && e.code === ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED) {
+        if (await ask(t("signedConfirm"), { title: t("signedConfirmTitle"), kind: "warning" })) {
+          setBusy(null);
+          return replace(dry, true);
+        }
+      } else setNote(errorText(e));
+    } finally {
+      if (abort.current === mine) abort.current = null;
+      setBusy(null);
+    }
+  }
+
   if (!state || state.pages === 0) return null;
+  const okCount = checks?.filter((c) => c.status === "ok").length ?? 0;
+  const outcome = (i: number) => checks?.find((c) => c.index === i);
   return (
     <>
       <p className="muted">{t("imageMatchesN", { n: state.matches.length })}{state.truncated ? " +" : ""}</p>
@@ -112,9 +168,21 @@ export function ImageMatches({ search, onOpen }: { search: Search; onOpen: (m: O
       {error && <p className="muted" role="alert">{error}</p>}
       {state.matches.length > 0 && (
         <>
+          {replacement !== null && (
+            <div className="row">
+              <button onClick={() => void replace(true)} disabled={!!busy || !!reading}>{t("imageCheck")}</button>
+              <button className="primary" disabled={!checks || okCount === 0 || !!busy || !!reading}
+                onClick={() => void replace(false)}>{checks ? t("imageReplaceN", { n: okCount }) : t("imageReplace")}</button>
+            </div>
+          )}
+          {busy && <p className="muted" role="status">
+            {busy.total ? t("imageChecking", { n: Math.min(busy.done + 1, busy.total), total: busy.total }) : t("imageCheckingStart")}{" "}
+            <button className="link" onClick={() => abort.current?.abort()}>{t("cancel")}</button></p>}
+          {note && <p className="muted">{note}</p>}
           <ol className="matches">
-            {state.matches.map((m) => {
+            {state.matches.map((m, i) => {
               const pct = Math.round(m.confidence * 100);
+              const c = outcome(i);
               return (
                 <li key={`${m.page}_${m.line.reading_order}_${m.rect[0]}_${m.rect[1]}_${m.start}`}>
                   <button className="link" onClick={() => onOpen(m, state.script)}>{t("pageN", { n: m.page + 1 })}</button>
@@ -122,6 +190,8 @@ export function ImageMatches({ search, onOpen }: { search: Search; onOpen: (m: O
                     <mark>{m.line.text.slice(m.start, m.end)}</mark>{m.line.text.slice(m.end, m.end + 12)}</span>
                   <span className={`badge ${m.uncertain || pct < 80 ? "warn" : "ok"}`}>
                     {m.uncertain ? t("imageUncertain") : `OCR ${pct}%`}</span>
+                  {c && <span className={`badge ${c.status === "ok" ? "ok" : "warn"}`}
+                    title={coreText(c.detail)}>{t(`imageStatus_${c.status}` as const)}</span>}
                 </li>
               );
             })}
