@@ -220,7 +220,9 @@ def main() -> None:
             here = work / "公式 外掛.rgplugin"
             shutil.copyfile(plugin, here)
             got = core.call("plugins.install", path=str(here))["plugins"]
-            if not all(p["available"] and not p["reason"] for p in got):
+            # only this one: the layout plugin is listed, not installed yet, where its model is not built in
+            formula = next((p for p in got if p["name"] == "formula"), None)
+            if formula is None or not formula["available"] or formula["reason"]:
                 core.fail(f"plugins.install: {got}")
             kinds += [("simple", "速度 = (a+b)/sqrt(2)"), ("math", r"\int_0^1 x^2\,dx"), ("chem", "2H2 + O2 -> 2H2O")]
         for k, (kind, text) in enumerate(kinds):
