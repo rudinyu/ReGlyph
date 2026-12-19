@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.38
 
 - The first text read after the app starts comes sooner: what loading the OCR models prepares is kept in ReGlyph's cache folder (`models`) for the next launch, Core ML's compiled recogniser on a Mac (0.6 s less on an M1) and the graph optimised for the computer elsewhere. It is made again when the models, ONNX Runtime or the processor change; deleting it only costs that time once. About 150 MB on a Mac, up to 90 MB on Windows; no document content.
 - Scans stored turned (a landscape page kept as a portrait image and shown by turning the page, as many scanners save them) can be edited: changing text in them no longer erases the lower half of the line and draws grey bars, and is quick (a preview took half a minute on a fast Mac; now about a second). Such a scan stored upright on a portrait page turned 90° or 270° is no longer refused as not being one scanned image. The scan is written back turned as it was.
