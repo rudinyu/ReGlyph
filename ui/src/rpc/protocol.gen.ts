@@ -261,7 +261,7 @@ export interface EditInfo {
   enabled: boolean;
   kind: "text" | "number" | "image" | "shape" | "line" | "annotation";
   status: string;
-  engine: "pdf_text" | "raster" | "outline" | "send_behind" | "insert";
+  engine: "pdf_text" | "raster" | "outline" | "send_behind" | "insert" | "objects";
   /** send_behind of a shape or line: its colour, RGB 0..1 */
   colour: number[] | null;
   style: TextStyleOutput | null;
@@ -279,6 +279,8 @@ export interface ExportReport {
   incremental: boolean;
   xmp: boolean;
   is_signed: boolean;
+  /** lines written as invisible, searchable text */
+  text_lines: number;
   ms: number;
 }
 
@@ -376,6 +378,8 @@ export interface InsertCommitParams {
   text: string;
   edit_id?: string | null;
   acknowledge_signature?: boolean;
+  /** give the box's font to every other added text of the page too (a rebuilt page, ADR 0012); those it cannot draw keep theirs */
+  whole_page?: boolean;
 }
 
 export interface InsertCommitResult {
@@ -390,6 +394,8 @@ export interface InsertCommitResult {
   /** a formula as LaTeX */
   latex: string;
   edit_id: string | null;
+  /** other added texts of the page that took the font */
+  restyled: number;
   changes: Changes;
 }
 
@@ -701,6 +707,7 @@ export interface PluginToggleParams {
 
 /** What a plugin adds to the interface. The app draws it, with its own controls. */
 export interface PluginUi {
+  /** the formula plugin's ways of writing */
   notations: PluginNotation[];
   /** keys of the steps that say how to use it */
   usage: string[];
@@ -899,12 +906,16 @@ export interface RebuildParams {
   doc_id: string;
   page: number;
   acknowledge_signature?: boolean;
+  /** also split what is left of the picture into objects: each block a picture of its own, table lines as vector lines (ADR 0015) */
+  objects?: boolean;
 }
 
 export interface RebuildResult {
   status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text";
   /** lines rebuilt as text */
   lines: number;
+  /** objects the rest of the picture was split into */
+  objects: number;
   /** lines left in the picture (a seal, a ground that cannot be rebuilt) */
   skipped: number;
   /** the monospaced face used for typewritten lines, if any */
@@ -975,6 +986,8 @@ export interface SaveAsParams {
   path: string;
   /** record the edit in the file's XMP metadata */
   xmp?: boolean;
+  /** an image saved as a PDF: add what OCR read as invisible text, so the PDF can be searched; cached = only from a page read before, read = read the page first if it was not (slow) */
+  text_layer?: "off" | "cached" | "read";
 }
 
 export interface SelectParams {
@@ -1149,6 +1162,12 @@ export interface TileResult {
   h: number | null;
 }
 
+export interface ToPdfParams {
+  doc_id: string;
+  /** add what OCR read on the page before as invisible text (never reads the page: off when the page is about to be rebuilt) */
+  searchable?: boolean;
+}
+
 export interface ToggleParams {
   doc_id: string;
   edit_id: string;
@@ -1252,6 +1271,8 @@ export interface Methods {
   "edit.replace_all": { params: ReplaceAllParams; result: ReplaceAllResult };
   /** export to a new file */
   "session.save_as": { params: SaveAsParams; result: ExportReport };
+  /** a PDF copy of an image document with its edits, in ReGlyph's cache, to go on editing as a PDF */
+  "session.to_pdf": { params: ToPdfParams; result: PathResult };
   /** compare a saved copy with the original: changes outside the edits, text that did not change */
   "session.verify": { params: VerifyParams; result: VerifyResult };
   /** save edits as a .reglyph project */

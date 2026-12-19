@@ -342,5 +342,21 @@
  "rebuildDonePages": "{pages} pages, {lines} lines rebuilt as text. Check them: click a line to fix what was read wrongly.",
  "rebuildDonePagesMono": "{pages} pages, {lines} lines rebuilt as text (typewritten lines in {font}). Check them: click a line to fix what was read wrongly.",
  "rebuildSkipped": "Not rebuilt: page {which}.",
- "rebuilt": "Rebuilt as text"
+ "rebuilt": "Rebuilt as text",
+ "savedSearchable": "The PDF carries searchable text ({lines} lines; check what was read).",
+ "savedNoText": "No text was read in the image, so the PDF cannot be searched.",
+ "savedNotSearchableSlow": "This computer is slow, so saving does not read text: press Text boxes to read the page, then save as PDF again to make it searchable.",
+ "saveCancelled": "Save As cancelled; no file was written.",
+ "toPdfTitle": "Turn into a PDF",
+ "toPdfAsk": "Adding text and rebuilding the page work on PDFs: the image is turned into a PDF copy that keeps your edits so far. The image itself does not change. Save the copy with Save As when you are done. Turn it into a PDF?",
+ "toPdfDone": "Turned into a PDF: {name}. This copy is not saved yet; use Save As when you are done.",
+ "toPdfHint": "The image is first turned into a PDF (the image itself does not change)",
+ "rebuildObjectsAsk": "What should happen to everything that is not text (table lines, logos, photos, seals, signatures)?\n\nSplit into objects: table lines become vector lines, the rest pictures of their own, and the paper turns white.\nKeep as one picture: they stay in the picture as they are.",
+ "rebuildObjects": "Split into objects",
+ "rebuildKeepPicture": "Keep as one picture",
+ "rebuildObjectsDone": "The rest was split into {n} objects.",
+ "pluginLayout": "Layout analysis",
+ "pluginLayoutHint": "When a scanned page is rebuilt and split into objects, tells photos, charts and seals apart so that each stays one object. About 130 MB; needed on Windows only.",
+ "addTextFontPage": "Use this font for all text on the page",
+ "addTextFontPageHint": "When applied, the page's other added or rebuilt text takes this font too; a line it lacks letters for keeps its own. Undone at once."
 }

@@ -53,10 +53,29 @@ _OCR_FILE = re.compile(r"[0-9a-f]{20}\.(json|tmp)")
 # pipeline's lexicon and restored-punctuation flags and their alternatives are kept).
 SLOW_S = 0.1  # requests that take longer are noted in the log
 # requests that may wait for the OCR worker: they run on threads of their own
-WAITS_FOR_OCR = frozenset({"page.rebuild", "ocr.at", "ocr.boxes", "ocr.page", "ocr.find", "insert.fields", "insert.suggest",
+WAITS_FOR_OCR = frozenset({"page.rebuild", "session.save_as", "ocr.at", "ocr.boxes", "ocr.page", "ocr.find", "insert.fields", "insert.suggest",
                            "raster.preview", "raster.commit"})
 _OCR_CACHE_FORMAT = 3  # 3: places on pages with /Rotate
 _SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+CONVERTED_KEEP_S = 7 * 86400
+
+
+def prune_converted(folder: Path, keep_s: float = CONVERTED_KEEP_S) -> int:
+    """Drop the PDFs made from images that were not touched for a week (the copies
+    the user meant to keep were saved elsewhere with Save As)."""
+    gone, now = 0, time.time()
+    for f in folder.glob("*/*.pdf") if folder.is_dir() else ():
+        try:
+            if now - f.stat().st_mtime > keep_s:
+                f.unlink()
+                gone += 1
+                if not any(f.parent.iterdir()):
+                    f.parent.rmdir()
+        except OSError:
+            pass
+    return gone
 
 
 def default_cache_dir() -> Path:
@@ -195,6 +214,8 @@ class Server:
         self.recovery_dir.mkdir(parents=True, exist_ok=True)
         self.ocr_dir = root.parent / "ocr"
         self.ocr_dir.mkdir(parents=True, exist_ok=True)
+        self.converted_dir = root.parent / "converted"  # images turned into PDFs to edit
+        prune_converted(self.converted_dir)
         self.ocr_cache_limit = default_ocr_cache_bytes() if ocr_cache_limit_bytes is None else ocr_cache_limit_bytes
         self._ocr_writes = 0
         prune_ocr_cache(self.ocr_dir, self.ocr_cache_limit)
@@ -713,7 +734,7 @@ class Server:
                 return P.InsertCommitResult(status="seal", changes=self._changes(d, s, {}))
             if s.is_signed:
                 s.signature_warning_acknowledged = True
-            res, rep = s.insert_commit(p.page, p.box.model_dump(), p.text, p.edit_id)
+            res, rep = s.insert_commit(p.page, p.box.model_dump(), p.text, p.edit_id, p.whole_page)
         except SessionError as e:
             raise _failure(e) from e
         return P.InsertCommitResult(**res, changes=self._changes(d, s, rep.page_revs))
@@ -827,10 +848,56 @@ class Server:
             if src.resolve() == target or (target.exists() and src.exists() and target.samefile(src)):
                 raise RpcFailure(ErrorCode.REFUSED,
                                  f"{src.name} is open in ReGlyph; ReGlyph never overwrites an open document")
+        lines = None
+        if p.text_layer != "off" and d.kind == "image" and target.suffix.lower() == ".pdf":
+            lines = self._text_layer_lines(d, p.text_layer == "read", ctx)
         try:
-            return P.ExportReport(**s.save_as(Path(p.path), p.xmp))
+            return P.ExportReport(**s.save_as(Path(p.path), p.xmp, lines))
         except SessionError as e:
             raise _failure(e) from e
+
+    def _text_layer_lines(self, d: _Doc, read: bool, ctx: RequestContext) -> list:
+        """What OCR read on an image document, for its PDF's invisible text: from the
+        page read before, or (``read``) by reading it now. None when there is nothing."""
+        from ..ocr.models import find_models
+        from ..render.text_layer import Line
+
+        models = find_models()
+        if models is None:
+            if read:
+                raise RpcFailure(ErrorCode.UNSUPPORTED, "OCR models are not installed")
+            return None
+        cache = self._ocr_cache_path(d, 0, models.id)
+        res = self._read_ocr_cache(cache)
+        if res is None:
+            if not read:
+                return None
+            ctx.progress(0, 1, "ocr")
+            res = self._ocr_page_to(d, d.render_path, 0, cache, ctx)
+            ctx.progress(1, 1, "ocr")
+        ctx.check()  # cancelled while reading: nothing is written
+        lines, _script = self._flag(d, res["lines"])
+        a, b, c, dd, e, f = d.pages[0][3]  # user space -> the page's MuPDF space
+
+        def view(quad):
+            return [[a * x + c * y + e, b * x + dd * y + f] for x, y in quad]
+
+        return [Line(ln.text, view(ln.quad), [view(ch.quad) for ch in ln.chars] if len(ln.chars) == len(ln.text) else [])
+                for ln in sorted(lines, key=lambda ln: ln.reading_order)]
+
+    def rpc_session_to_pdf(self, p: P.ToPdfParams, ctx: RequestContext):
+        d, s = self._session(p.doc_id)
+        if d.kind != "image":
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, "only an image document is turned into a PDF")
+        folder = self.converted_dir / d.key[:16]
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / f"{Path(d.path).stem}.pdf"
+        lines = self._text_layer_lines(d, False, ctx) if p.searchable else None
+        try:
+            s.save_as(target, True, lines)
+        except SessionError as e:
+            raise _failure(e) from e
+        return P.PathResult(path=str(target))
 
     def rpc_session_verify(self, p: P.VerifyParams, ctx: RequestContext):
         d, s = self._session(p.doc_id)
@@ -1470,7 +1537,8 @@ class Server:
                                     overflow_px=0.0, changes=self._changes(d, s, rep.page_revs))
 
     MONO_FAMILIES = ("Courier New", "Courier", "Liberation Mono", "Nimbus Mono PS", "Nimbus Mono", "Cousine",
-                     "DejaVu Sans Mono", "Menlo", "Consolas")
+                     "DejaVu Sans Mono", "Menlo", "Consolas", "Monaco", "Andale Mono", "PT Mono", "Lucida Console",
+                     "SF Mono", "Noto Sans Mono")
 
     def _mono_face(self) -> str:
         """An installed monospaced face for typewritten lines (regular, upright), or ""."""
@@ -1480,6 +1548,74 @@ class Server:
                 if f.family == fam:
                     return f.postscript_name
         return ""
+
+    def _rebuilt_size(self, pixels, x: dict, text: str, font: str,
+                      pt_per_px: float) -> tuple[float, float | None, float | None]:
+        """The size (pt) of a rebuilt line, where its ink starts and ends below (pixels): as wide as
+        the line's own letters in ``font``, and no taller than their ink. The box OCR
+        gives is taller than the letters, and by a different share for Chinese and for
+        Latin: sized from it, a table's Chinese lines grew out of their cells."""
+        import cv2
+        import numpy as np
+
+        from ..fonts.embed import measure
+
+        ink = _line_ink(pixels, x)
+        if ink is None:
+            return (x["bottom"] - x["top"]) * pt_per_px * 0.72, None, None
+        x0, y0, x1, y1 = ink
+        # ink height per em: a Chinese character fills about 0.88 of it, Latin capitals and figures 0.72
+        tall = (y1 - y0) * pt_per_px / (0.88 if _mostly_han(list(text.replace(" ", ""))) else 0.72)
+        face = self.fonts.by_postscript_name(font) if font else None
+        widths = measure(face, text) if face is not None else None
+        if widths:
+            em = sum(widths[c] for c in text) / 1000
+            if em > 0:
+                wide = (x1 - x0) * pt_per_px / em
+                return min(wide, tall * 1.15), x0, y1
+        return tall, x0, y1
+
+    def _line_fonts(self, pixels, plans: list[dict], script: str, ctx: RequestContext) -> None:
+        """Each rebuilt line's font, as for an image edit: the font matcher's best
+        candidate for the line (``x["font"]``, "" when none could be told); a typewritten
+        line's among the monospaced families, so that its columns stay. A slow computer
+        (ADR 0011) matches only the longest line and gives its font to the page."""
+        import cv2
+
+        from ..fonts.match import CharBox, match
+        from ..ocr.machine import read_ahead
+
+        def best(x: dict, allow=None) -> str:
+            ctx.check()
+            pad = (x["bottom"] - x["top"]) * 0.3
+            x0 = max(0, int(min(b[0] for _c, b in x["boxes"]) - pad))
+            x1 = min(pixels.shape[1], int(max(b[2] for _c, b in x["boxes"]) + pad))
+            y0, y1 = max(0, int(x["top"] - pad)), min(pixels.shape[0], int(x["bottom"] + pad))
+            if x1 - x0 < 8 or y1 - y0 < 8:
+                return ""
+            gray = cv2.cvtColor(pixels[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+            chars = [CharBox(c, (b[0] - x0, b[1] - y0, b[2] - x0, b[3] - y0)) for c, b in x["boxes"]]
+            try:
+                r = match(self.fonts, cv2.GaussianBlur(gray, (3, 3), 0), chars, script,
+                          embeddable_only=True, cancelled=ctx.cancelled, snap_boxes=True, allow=allow)
+            except InterruptedError:
+                raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
+            return r.candidates[0].face.postscript_name if r.candidates else ""
+
+        mono = lambda f: f.family in self.MONO_FAMILIES  # noqa: E731
+        todo = [x for x in plans if not x["tall"] or x["cols"] is not None]
+        if not read_ahead():
+            longest = max(todo, key=lambda x: len(x["boxes"]), default=None)
+            prop = best(longest) if longest is not None and longest["cols"] is None else ""
+            typed = next((best(x, mono) for x in todo if x["cols"] is not None), "")
+            for x in todo:
+                x["font"] = typed if x["cols"] is not None else prop
+            return
+        # the lines are matched side by side: about a second each, a minute for a full page in turn
+        with cf.ThreadPoolExecutor(max(1, min(4, (os.cpu_count() or 2) - 1)), thread_name_prefix="rebuild-font") as pool:
+            fonts = pool.map(lambda x: best(x, mono if x["cols"] is not None else None) if x["boxes"] else "", todo)
+            for x, f in zip(todo, fonts):
+                x["font"] = f
 
     def rpc_page_rebuild(self, p: P.RebuildParams, ctx: RequestContext):
         """ADR 0012: the page's body lines erased from the picture and added as PDF text."""
@@ -1514,10 +1650,12 @@ class Server:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, "no text was read on this page")
         h = lambda ln: max(q[1] for q in ln["quad"]) - min(q[1] for q in ln["quad"])  # noqa: E731
         med = statistics.median(h(ln) for ln in lines)
-        # text already on the page (an added text, a text layer drawn over the picture) is not rebuilt
-        with pymupdf.open(d.path) as src:  # OCR's quads are user space; words are MuPDF's (y down)
+        # text already shown on the page (an added text, text drawn over the picture) is not rebuilt;
+        # an invisible text layer (a searchable scan, ADR 0014) shows nothing and does not count
+        with pymupdf.open(d.path) as src:  # OCR's quads are user space; spans are MuPDF's (y down)
             pg = src[p.page]
-            words = [pymupdf.Rect(w[:4]) * pg.transformation_matrix for w in pg.get_text("words")]
+            words = [pymupdf.Rect(t["bbox"]) * pg.transformation_matrix for t in pg.get_texttrace()
+                     if t["type"] != 3 and t.get("opacity", 1) > 0]
 
         def drawn_over(ln) -> bool:
             r = pymupdf.Rect(min(v[0] for v in ln["quad"]), min(v[1] for v in ln["quad"]),
@@ -1563,25 +1701,37 @@ class Server:
             pitch = statistics.median(steps) if steps else (bottom - top) * 0.6
             cs = [(c, (b[0] + b[2]) / 2) for c, b, _f in geo["chars"] if c.strip()]
             plans.append({"quad": q, "chars": [c for c, _x in cs], "xs": [x for _c, x in cs], "tall": h(ln) > 1.6 * med,
+                          "boxes": [(c, b) for c, b, _f in geo["chars"] if c.strip()], "conf": ln.get("confidence", 1),
                           "text": "".join(c for c, _b, _f in geo["chars"]).strip(), "left": geo["chars"][0][1][0],
                           "base": _baseline(pixels, geo["chars"], centres, pitch, top, bottom) or bottom,
                           "top": top, "bottom": bottom})
         # a typewriter's pitch: the one step that puts the most letters of the page on whole columns
         unit = _page_pitch([x["xs"] for x in plans], statistics.median(x["bottom"] - x["top"] for x in plans))
         for x in plans:
-            cols = _on_grid(x["xs"], unit) if unit and mono else None
+            # full-width Chinese is evenly spaced by nature: it is not typewriting set in Courier
+            x["cols"] = _on_grid(x["xs"], unit) if unit and mono and not _mostly_han(x["chars"]) else None
+        # the font most like the page's own: a few of its longest lines matched (the same
+        # matcher as an image edit), one font for the page so that the lines agree
+        self._line_fonts(pixels, plans, d.script.script, ctx)
+        for x in plans:
+            cols = x["cols"]
             if cols is not None:  # one text, spaces where the typewriter left columns empty
                 first, ks = cols
                 row = [" "] * (max(ks) + 1)
                 for c, k in zip(x["chars"], ks):
                     row[k] = c
                 text, left = "".join(row).rstrip(), first - unit / 2
-                font, size = mono, unit * pt_per_px / 0.6  # Courier's advance is 0.6 em: the columns stay
+                font, size = x.get("font") or mono, unit * pt_per_px / 0.6  # monospaced: 0.6 em, the columns stay
             elif x["tall"]:
                 continue
             else:
                 text, left = _with_gaps(x["text"], x["chars"], x["xs"]), x["left"]
-                font, size = "", (x["bottom"] - x["top"]) * pt_per_px * 0.72
+                font = x.get("font", "")
+                size, ink_left, ink_bottom = self._rebuilt_size(pixels, x, text, font, pt_per_px)
+                left = ink_left if ink_left is not None else left
+                if ink_bottom is not None and _mostly_han(x["chars"]):
+                    # a Chinese character reaches about 0.12 em below its baseline
+                    x["base"] = ink_bottom - 0.12 * size / pt_per_px
             if not text:
                 continue
             ux, uy = s.px_rect_to_user(p.page, (left, x["base"], left + 1, x["base"] + 1), xref)[:2]
@@ -1591,10 +1741,11 @@ class Server:
         if not plan:
             raise RpcFailure(ErrorCode.UNSUPPORTED, ALREADY_TEXT)
         try:
-            r, rep = s.rebuild_page(p.page, xref, plan)
+            r, rep = s.rebuild_page(p.page, xref, plan, p.objects)
         except SessionError as e:
             raise RpcFailure(ErrorCode.UNSUPPORTED, str(e)) from None
         return P.RebuildResult(status=r["status"], lines=r["lines"], skipped=r["skipped"], font=mono,
+                               objects=r.get("objects", 0),
                                changes=self._changes(d, s, rep.page_revs))
 
     def rpc_fonts_match(self, p: P.FontMatchParams, ctx: RequestContext):
@@ -2276,6 +2427,39 @@ def _on_grid(xs: list[float], unit: float):
     if (ks[-1] + 1 - len(ks)) > 0.4 * (ks[-1] + 1):
         return None
     return a, ks
+
+
+def _mostly_han(chars: list[str]) -> bool:
+    """At least half of a line's characters are Chinese (or other full-width ones)."""
+    wide = sum(1 for c in chars if "\u3000" <= c <= "\u9fff" or "\uff00" <= c <= "\uffef")
+    return wide * 2 >= max(1, len(chars))
+
+
+def _line_ink(pixels, x: dict) -> tuple[int, int, int, int] | None:
+    """The box of a line's own ink (pixels): around its characters, without the table
+    lines that run along or across it (rows or columns that are mostly ink)."""
+    import cv2
+    import numpy as np
+
+    h = x["bottom"] - x["top"]
+    pad = h * 0.5
+    H, W = pixels.shape[:2]
+    left = int(max(0, min(b[0] for _c, b in x["boxes"]) - pad))
+    right = int(min(W, max(b[2] for _c, b in x["boxes"]) + pad))
+    top, bottom = int(max(0, x["top"])), int(min(H, x["bottom"] + 1))
+    if right - left < 4 or bottom - top < 4:
+        return None
+    gray = cv2.cvtColor(pixels[top:bottom, left:right], cv2.COLOR_BGR2GRAY).astype(np.float32)
+    paper, dark = float(np.percentile(gray, 90)), float(np.percentile(gray, 2))
+    if paper - dark < 40:
+        return None
+    on = gray < paper - 0.4 * (paper - dark)
+    on[on.mean(axis=1) > 0.6, :] = False  # a table line along the text
+    on[:, on.mean(axis=0) > 0.6] = False  # ... or across it
+    ys, xs = np.nonzero(on)
+    if not len(xs):
+        return None
+    return left + int(xs.min()), top + int(ys.min()), left + int(xs.max()) + 1, top + int(ys.max()) + 1
 
 
 def _page_pitch(lines: list[list[float]], h: float) -> float:

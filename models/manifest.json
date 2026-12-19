@@ -232,6 +232,50 @@
     ]
    },
    "denormals_zeroed": 14879
+  },
+  "PP-DocLayout_plus-L": {
+   "source": "https://huggingface.co/PaddlePaddle/PP-DocLayout_plus-L",
+   "revision": "aa52b8528c84f9b1a34ac3a88fe0e576edb9d11d",
+   "license": "Apache-2.0",
+   "converted_with": "paddle2onnx (opset 14), denormal weights set to 0",
+   "inputs_sha256": {
+    "inference.json": "99bd09c0a1b9e88d35c65c305b91711d98055fc94b4a6eecd50da02e04729384",
+    "inference.pdiparams": "24ca3e2e442164505e250deef59f7ee9a54ea12dd32875c9cd6155d959dc97da",
+    "inference.yml": "d60f782a16f96afb27e8280399899a94c3e9ffc694ffb2f913ea00af1c522f1e",
+    "config.json": "adc92346e7ecc5d54dc9ed224c754c9237f56e5d88b0c9208db08cb315d66c09"
+   },
+   "onnx": "PP-DocLayout_plus-L.onnx",
+   "onnx_sha256": "46d1107e7c7332996425caca5acd4dea4e71d7fee729760a0fbdfe9dc064bcac",
+   "onnx_bytes": 129736329,
+   "denormals_zeroed": 1148,
+   "preprocess": [
+    {
+     "interp": 2,
+     "keep_ratio": false,
+     "target_size": [
+      800,
+      800
+     ],
+     "type": "Resize"
+    },
+    {
+     "mean": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "norm_type": "none",
+     "std": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "type": "NormalizeImage"
+    },
+    {
+     "type": "Permute"
+    }
+   ]
   }
  }
 }

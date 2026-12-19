@@ -342,5 +342,21 @@
  "rebuildDonePages": "{pages} 頁、共 {lines} 行已重建成文字。請檢查一遍，辨識錯的地方點一下就能修改。",
  "rebuildDonePagesMono": "{pages} 頁、共 {lines} 行已重建成文字（打字機的字用 {font}）。請檢查一遍，辨識錯的地方點一下就能修改。",
  "rebuildSkipped": "沒有重建：第 {which} 頁。",
- "rebuilt": "重建成文字"
+ "rebuilt": "重建成文字",
+ "savedSearchable": "PDF 加上了可搜尋的文字（{lines} 行，請核對辨識結果）。",
+ "savedNoText": "圖片裡沒有辨識出文字，PDF 不能搜尋。",
+ "savedNotSearchableSlow": "這台電腦較慢，另存時不會辨識文字：先按「文字框」讀這一頁，再另存成 PDF，就能搜尋。",
+ "saveCancelled": "已取消另存，沒有寫入檔案。",
+ "toPdfTitle": "轉成 PDF",
+ "toPdfAsk": "圖片要先轉成 PDF，才能新增文字或重建本頁。會開啟一份 PDF 副本，包含目前的修改；原本的圖片不會改變。完成後請用「另存新檔」存起來。要轉成 PDF 嗎？",
+ "toPdfDone": "已轉成 PDF：{name}。這份副本還沒存檔，完成後請用「另存新檔」。",
+ "toPdfHint": "圖片會先轉成 PDF（原圖不變），才能使用這個功能",
+ "rebuildObjectsAsk": "文字以外的部分（表格線、標誌、照片、印章、簽名）要怎麼處理？\n\n拆成物件：表格線變成向量線，其他各自變成獨立的圖片，紙張變成白色。\n保持一張圖：留在原本的圖片上。",
+ "rebuildObjects": "拆成物件",
+ "rebuildKeepPicture": "保持一張圖",
+ "rebuildObjectsDone": "其餘部分拆成 {n} 個物件。",
+ "pluginLayout": "版面分析",
+ "pluginLayoutHint": "重建掃描頁並拆成物件時，認出照片、圖表與印章，讓它們各自保持成一個物件。檔案約 130 MB；只有 Windows 需要安裝。",
+ "addTextFontPage": "這一頁的文字都用這個字型",
+ "addTextFontPageHint": "套用時，這一頁其他新增或重建的文字也改用這個字型；這個字型缺字的那一行保留原本的字型。一次復原。"
 }

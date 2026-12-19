@@ -1,0 +1,18 @@
+{
+ "name": "layout",
+ "version": "1.0.0",
+ "api": 1,
+ "module": "reglyph_layout",
+ "license": "AGPL-3.0-or-later, Apache-2.0 (PP-DocLayout_plus-L)",
+ "packages": [],
+ "models": [
+  "PP-DocLayout_plus-L.onnx",
+  "layout.json"
+ ],
+ "notices": [
+  {
+   "title": "PP-DocLayout_plus-L (layout model) - Apache-2.0\nhttps://huggingface.co/PaddlePaddle/PP-DocLayout_plus-L",
+   "file": "reglyph_layout/LICENSE-Apache-2.0.txt"
+  }
+ ]
+}

@@ -330,7 +330,7 @@ class EditInfo(Model):
     enabled: bool
     kind: Literal["text", "number", "image", "shape", "line", "annotation"]
     status: str
-    engine: Literal["pdf_text", "raster", "outline", "send_behind", "insert"] = "pdf_text"
+    engine: Literal["pdf_text", "raster", "outline", "send_behind", "insert", "objects"] = "pdf_text"
     colour: list[float] | None = Field(None, description="send_behind of a shape or line: its colour, RGB 0..1")
     style: TextStyle | None = None
     rebuilt: bool = Field(False, description="a page's text lines taken off the picture to be written again as text")
@@ -416,10 +416,13 @@ class InsertCommitParams(Model):
     text: str
     edit_id: str | None = None
     acknowledge_signature: bool = False
+    whole_page: bool = Field(False, description="give the box's font to every other added text of the page too "
+                             "(a rebuilt page, ADR 0012); those it cannot draw keep theirs")
 
 
 class InsertCommitResult(InsertCheck):
     edit_id: str | None = None
+    restyled: int = Field(0, description="other added texts of the page that took the font")
     changes: Changes
 
 
@@ -454,10 +457,10 @@ class PluginExample(Model):
 class PluginUi(Model):
     """What a plugin adds to the interface. The app draws it, with its own controls."""
 
-    notations: list[PluginNotation]
+    notations: list[PluginNotation] = Field(default_factory=list, description="the formula plugin's ways of writing")
     usage: list[str] = Field(description="keys of the steps that say how to use it")
     after: str = Field("", description="key of what is said after the examples")
-    examples: list[PluginExample]
+    examples: list[PluginExample] = Field(default_factory=list)
 
 
 class PluginLanguage(Model):
@@ -584,6 +587,9 @@ class SaveAsParams(Model):
     doc_id: str
     path: str
     xmp: bool = Field(True, description="record the edit in the file's XMP metadata")
+    text_layer: Literal["off", "cached", "read"] = Field(
+        "off", description="an image saved as a PDF: add what OCR read as invisible text, so the PDF can be "
+        "searched; cached = only from a page read before, read = read the page first if it was not (slow)")
 
 
 class ExportReport(Model):
@@ -594,7 +600,14 @@ class ExportReport(Model):
     incremental: bool
     xmp: bool
     is_signed: bool
+    text_lines: int = Field(0, description="lines written as invisible, searchable text")
     ms: float
+
+
+class ToPdfParams(Model):
+    doc_id: str
+    searchable: bool = Field(True, description="add what OCR read on the page before as invisible text "
+                             "(never reads the page: off when the page is about to be rebuilt)")
 
 
 class VerifyParams(Model):
@@ -905,11 +918,14 @@ class RebuildParams(Model):
     doc_id: str
     page: int = Field(ge=0)
     acknowledge_signature: bool = False
+    objects: bool = Field(False, description="also split what is left of the picture into objects: "
+                          "each block a picture of its own, table lines as vector lines (ADR 0015)")
 
 
 class RebuildResult(Model):
     status: RasterStatus
     lines: int = Field(description="lines rebuilt as text")
+    objects: int = Field(0, description="objects the rest of the picture was split into")
     skipped: int = Field(description="lines left in the picture (a seal, a ground that cannot be rebuilt)")
     font: str = Field("", description="the monospaced face used for typewritten lines, if any")
     changes: Changes
@@ -1033,6 +1049,8 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("edit.find", FindParams, FindResult, "thread", "find native text (normalised matching)"),
     Method("edit.replace_all", ReplaceAllParams, ReplaceAllResult, "thread", "check or apply a batch replace"),
     Method("session.save_as", SaveAsParams, ExportReport, "thread", "export to a new file"),
+    Method("session.to_pdf", ToPdfParams, PathResult, "thread",
+           "a PDF copy of an image document with its edits, in ReGlyph's cache, to go on editing as a PDF"),
     Method("session.verify", VerifyParams, VerifyResult, "thread",
            "compare a saved copy with the original: changes outside the edits, text that did not change"),
     Method("project.save", ProjectSaveParams, PathResult, "thread", "save edits as a .reglyph project"),

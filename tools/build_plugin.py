@@ -4,8 +4,9 @@
     uv run --project core python tools/build_plugin.py formula --write   ... and note its SHA-256 in known.json
     uv run --project core python tools/build_plugin.py formula --check   fail when known.json does not name it
 
-The file holds plugins/NAME and the packages it names in plugin.json, taken from
-core's environment in the locked versions. The same sources always give the same
+The file holds plugins/NAME, the packages it names in plugin.json, taken from
+core's environment in the locked versions, and the models it names (from models/,
+made by tools/convert_models; the layout plugin, ADR 0015). The same sources always give the same
 bytes: names in order, one fixed time, nothing compressed (zlib's output differs
 between versions). After a change raise the version in plugin.json; a version
 that was released keeps its line in known.json.
@@ -69,9 +70,18 @@ def build(name: str) -> tuple[dict, bytes]:
             if path.startswith("..") or any(s in path for s in SKIP) or (".dist-info/" in path and not path.endswith("/METADATA")):
                 continue
             files[path] = Path(f.locate()).read_bytes()
-    files["LICENSES.txt"] = ("The formula plugin of ReGlyph: AGPL-3.0-or-later, see https://github.com/rudinyu/ReGlyph\n\n"
-                             + "\n".join(notes) + "=" * 72 + "\nSTIX Two Math (font) - OFL-1.1\n\n"
-                             + (src / "reglyph_formula" / "LICENSE-STIXTwo.txt").read_text("utf-8")).encode()
+    for m in manifest.get("models", []):
+        path = ROOT / "models" / m
+        if not path.is_file():
+            raise SystemExit(f"missing models/{m}: run tools/convert_models/convert.py first")
+        files[f"{manifest['module']}/{m}"] = path.read_bytes()
+    # (the formula plugin's notice is written as it always was, so that its file stays the same)
+    notices = manifest.get("notices") or [{"title": "STIX Two Math (font) - OFL-1.1",
+                                           "file": "reglyph_formula/LICENSE-STIXTwo.txt"}]
+    files["LICENSES.txt"] = (f"The {name} plugin of ReGlyph: AGPL-3.0-or-later, see https://github.com/rudinyu/ReGlyph\n\n"
+                             + "\n".join(notes)
+                             + "".join("=" * 72 + f"\n{n['title']}\n\n" + (src / n["file"]).read_text("utf-8")
+                                       for n in notices)).encode()
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
         for path in sorted(files):

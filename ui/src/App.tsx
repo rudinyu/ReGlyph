@@ -93,6 +93,8 @@ export function App() {
   const [showBoxes, setShowBoxes] = useState(true);
   // false on a slow computer (no AVX2, or two CPUs): a scanned page is read only when asked
   const [readAhead, setReadAhead] = useState(true);
+  const readAheadRef = useRef(true);
+  readAheadRef.current = readAhead;
   const [dirty, setDirty] = useState(false);
   const [ocr, setOcr] = useState<{ page: number; line: OcrLine; script: string } | null>(null);
   // where the text of scanned pages stands: the lines, or boxes with no text until they are read
@@ -126,7 +128,8 @@ export function App() {
   const current = useRef<{ info: DocumentInfo | null; path: string | null }>({ info: null, path: null });
   current.current = { info, path };
 
-  const openPath = useCallback(async (p: string, quiet = false) => {
+  const openPath = useCallback(async (p: string, quiet = false): Promise<DocumentInfo | null> => {
+    let opened: DocumentInfo | null = null;
     const name = baseName(p);
     const abort = new AbortController();
     setOpening((prev) => { prev?.abort.abort(); return { name, pct: null, abort }; });
@@ -140,6 +143,7 @@ export function App() {
       if (prev && prev.doc_id !== d.doc_id) void core.close(prev.doc_id).catch(() => undefined);
       setInfo(d);
       setPath(p);
+      opened = d;
       if (!quiet) {
         setBanner(null); setPage(0); setPageInput("1"); setMode({ kind: "fit-width" });
         setSelection(null); setCovers(null); setHistory(EMPTY_HISTORY); setRevs({}); setDirty(false);
@@ -162,6 +166,7 @@ export function App() {
     } finally {
       setOpening((o) => (o && o.abort === abort ? null : o));
     }
+    return opened;
   }, []);
 
   const applyChangesRef = useRef<(c: Changes) => void>(() => undefined);
@@ -317,6 +322,27 @@ export function App() {
 
   // ADR 0012: the page's text lines taken off the picture and added as PDF text, one edit
   const [rebuilding, setRebuilding] = useState(false);
+  // Adding text and rebuilding are PDF features: an image is first turned into a PDF
+  // copy with its edits (in ReGlyph's cache; the image itself never changes), then the
+  // asked-for action runs on it once it is on screen.
+  const [afterConvert, setAfterConvert] = useState<"add" | "rebuild" | null>(null);
+  const convertImage = useCallback(async (then: "add" | "rebuild") => {
+    const d = current.current.info;
+    if (!d || d.kind !== "image") return;
+    if (!(await ask(t("toPdfAsk"), { title: t("toPdfTitle"), kind: "info" }))) return;
+    try {
+      // not searchable when about to be rebuilt: the rebuilt text is the PDF's own
+      const r = await call("session.to_pdf", { doc_id: d.doc_id, searchable: then !== "rebuild" });
+      const pdf = await openPath(r.path);
+      if (!pdf) return;  // the error is shown
+      setDirty(true);  // the copy is in the cache until it is saved with Save As
+      setBanner({ kind: "info", text: t("toPdfDone", { name: pdf.name }) });
+      setAfterConvert(then);
+    } catch (e) {
+      setBanner({ kind: "error", text: describe(e, d.name) });
+    }
+  }, [openPath]);
+
   const rebuildPage = useCallback(async () => {
     const d = current.current.info;
     if (!d) return;
@@ -326,18 +352,21 @@ export function App() {
     const all = d.pages.length > 1 && await ask(t("rebuildScope", { n: d.pages.length }), {
       title: t("rebuildTitle"), okLabel: t("rebuildAll", { n: d.pages.length }), cancelLabel: t("rebuildThis") });
     const pages = all ? d.pages.map((_p, i) => i) : [page];
+    // ADR 0015: what is left of the picture (table lines, logos, seals) as objects of their own
+    const objects = await ask(t("rebuildObjectsAsk"), {
+      title: t("rebuildTitle"), okLabel: t("rebuildObjects"), cancelLabel: t("rebuildKeepPicture") });
     setOcr(null); setSelection(null); setClipping(false); setPlacing(false);
     setRebuilding(true);
-    let lines = 0, done = 0, font = "";
+    let lines = 0, done = 0, font = "", parts = 0;
     const failed: string[] = [];
     try {
       for (const pg of pages) {
         setBanner({ kind: "info", text: t("rebuildBusy", { n: pg + 1 }) });
         try {
-          const r = await call("page.rebuild", { doc_id: d.doc_id, page: pg, acknowledge_signature: !!d.is_signed });
+          const r = await call("page.rebuild", { doc_id: d.doc_id, page: pg, acknowledge_signature: !!d.is_signed, objects });
           if (current.current.info?.doc_id !== d.doc_id) return;
           applyChanges(r.changes);
-          if (r.status === "ok") { lines += r.lines; done += 1; font = font || r.font; }
+          if (r.status === "ok") { lines += r.lines; done += 1; font = font || r.font; parts += r.objects; }
           else failed.push(`${pg + 1}: ${coreText(r.status)}`);
         } catch (e) {
           if (current.current.info?.doc_id !== d.doc_id) return;
@@ -347,8 +376,9 @@ export function App() {
       const head = pages.length === 1 && done === 1
         ? t(font ? "rebuildDoneMono" : "rebuildDone", { n: pages[0] + 1, lines, font })
         : t(font ? "rebuildDonePagesMono" : "rebuildDonePages", { pages: done, lines, font });
+      const split = objects && done ? ` ${t("rebuildObjectsDone", { n: parts })}` : "";
       setBanner(done
-        ? { kind: "info", text: failed.length ? `${head} ${t("rebuildSkipped", { which: failed.join("; ") })}` : head }
+        ? { kind: "info", text: (failed.length ? `${head} ${t("rebuildSkipped", { which: failed.join("; ") })}` : head) + split }
         : { kind: "error", text: failed.join("; ") });
     } finally {
       setRebuilding(false);
@@ -435,6 +465,13 @@ export function App() {
     if (d) void historyCall(() => call("edit.redo", { doc_id: d.doc_id }));
   }, [historyCall]);
 
+  useEffect(() => {
+    if (!afterConvert || info?.kind !== "pdf") return;
+    setAfterConvert(null);
+    if (afterConvert === "add") setPlacing(true);
+    else void rebuildPage();
+  }, [afterConvert, info, rebuildPage]);
+
   const saveAs = useCallback(async () => {
     const d = current.current.info;
     if (!d) return;
@@ -448,17 +485,34 @@ export function App() {
     const out = await saveDialog({ title: t("saveAs"), defaultPath: `${stem}-${t("editedSuffix")}.${d.kind === "image" ? ext : "pdf"}`,
                                    filters });
     if (!out) return;
+    // An image saved as a PDF carries what OCR read as invisible text, so the PDF can be
+    // searched. A slow computer (ADR 0011) only uses a page read before: reading it
+    // there takes half a minute or more, so it is never done unasked.
+    const toPdf = d.kind === "image" && /\.pdf$/i.test(out);
+    const read = toPdf && readAheadRef.current;
+    const abort = new AbortController();
+    if (read) setRecognizing({ page: 0, abort });
     try {
-      const r = await call("session.save_as", { doc_id: d.doc_id, path: out, xmp: true });
+      const r = await call("session.save_as",
+                           { doc_id: d.doc_id, path: out, xmp: true, text_layer: !toPdf ? "off" : read ? "read" : "cached" },
+                           { signal: abort.signal });
       setDirty(false);
       const msg = t("savedTo", { n: r.edits, path: baseName(r.path) }) +
-        (r.conflicts.length ? " " + t("savedConflicts", { n: r.conflicts.length }) : "");
+        (r.conflicts.length ? " " + t("savedConflicts", { n: r.conflicts.length }) : "") +
+        (!toPdf ? "" : r.text_lines ? " " + t("savedSearchable", { lines: r.text_lines })
+          : read ? " " + t("savedNoText") : " " + t("savedNotSearchableSlow"));
       setBanner({ kind: r.conflicts.length ? "error" : "info", text: msg });
       // Read the written file back and compare it with the original.
       const check = await verifySaved(d.doc_id, r.path);
       setBanner({ kind: r.conflicts.length || check.kind === "error" ? "error" : "info", text: `${msg} ${check.text}` });
     } catch (e) {
-      setBanner({ kind: "error", text: describe(e, d.name) });
+      if (abort.signal.aborted || (e instanceof RpcError && e.code === ErrorCode.CANCELLED)) {
+        setBanner({ kind: "info", text: t("saveCancelled") });
+      } else {
+        setBanner({ kind: "error", text: describe(e, d.name) });
+      }
+    } finally {
+      setRecognizing((now) => (now?.abort === abort ? null : now));
     }
   }, []);
 
@@ -684,15 +738,17 @@ export function App() {
             title={t(boxesNeedOcr ? "textBoxesOcr" : showBoxes ? "textBoxesHide" : "textBoxesHint")}>
             {t("textBoxes")}</button>
         )}
-        {info?.kind === "pdf" && (
-          <button onClick={() => setPlacing((v) => !v)} aria-pressed={placing} title={t("addTextHint")}>{t("addText")}</button>
+        {info && (
+          <button onClick={() => { if (info.kind === "image") void convertImage("add"); else setPlacing((v) => !v); }}
+            aria-pressed={placing} title={t(info.kind === "image" ? "toPdfHint" : "addTextHint")}>{t("addText")}</button>
         )}
         {info && (
           <button onClick={() => { setClipping((v) => !v); setOcr(null); setSelection(null); setPlacing(false); }}
             aria-pressed={clipping} title={t("clipHint")}>{t("clip")}</button>
         )}
-        {info?.kind === "pdf" && (
-          <button onClick={() => void rebuildPage()} disabled={rebuilding} title={t("rebuildHint")}>
+        {info && (
+          <button onClick={() => { if (info.kind === "image") void convertImage("rebuild"); else void rebuildPage(); }}
+            disabled={rebuilding} title={t(info.kind === "image" ? "toPdfHint" : "rebuildHint")}>
             {t("rebuild")}</button>
         )}
         {info && (

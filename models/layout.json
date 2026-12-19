@@ -1,0 +1,33 @@
+{
+ "onnx": "PP-DocLayout_plus-L.onnx",
+ "labels": [
+  "paragraph_title",
+  "image",
+  "text",
+  "number",
+  "abstract",
+  "content",
+  "figure_title",
+  "formula",
+  "table",
+  "reference",
+  "doc_title",
+  "footnote",
+  "header",
+  "algorithm",
+  "footer",
+  "seal",
+  "chart",
+  "formula_number",
+  "aside_text",
+  "reference_content"
+ ],
+ "size": [
+  800,
+  800
+ ],
+ "normalise": false,
+ "im_shape": true,
+ "source": "https://huggingface.co/PaddlePaddle/PP-DocLayout_plus-L",
+ "license": "Apache-2.0"
+}

@@ -1,0 +1,8 @@
+{
+ "texts": {
+  "use1": "Press Rebuild page on the toolbar.",
+  "use2": "When asked about everything that is not text, choose Split into objects.",
+  "use3": "Photos, charts and seals each stay one object; without the plugin, ReGlyph groups the parts only by how close they are."
+ },
+ "messages": {}
+}

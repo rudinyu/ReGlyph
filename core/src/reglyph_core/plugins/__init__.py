@@ -32,8 +32,8 @@ from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 SUFFIX = ".rgplugin"
-MAX_FILE_BYTES = 64 << 20
-NAMES = ("formula",)
+MAX_FILE_BYTES = 256 << 20  # the layout plugin carries a 130 MB model
+NAMES = ("formula", "layout")
 
 
 @dataclass(frozen=True)
@@ -63,6 +63,12 @@ class FormulaPlugin(Protocol):
 
     def guess(self, text: str) -> tuple[str, str]:
         """A draft (source, notation) of a formula read by OCR."""
+
+
+def _layout_built_in() -> bool:
+    from ..ocr.models import model_dirs
+
+    return any((d / "layout.json").is_file() for d in model_dirs())
 
 
 def known_files() -> dict[str, dict[str, str]]:
@@ -296,6 +302,8 @@ class Plugins:
     def listing(self) -> list[dict]:
         out = []
         for name in NAMES:
+            if name == "layout" and _layout_built_in():
+                continue  # the macOS app carries the model itself (ADR 0015)
             here = self._file(name)
             usable = self.get(name) is not None
             version = license = ""

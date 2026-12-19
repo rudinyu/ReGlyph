@@ -518,8 +518,9 @@ def _xheight_ok(face: FontFace, items: list[tuple[str, np.ndarray]], tol: float 
 
 
 def match(index: FontIndex, gray: np.ndarray, chars: list[CharBox], script: str = "und",
-          embeddable_only: bool = False, cancelled=None, snap_boxes: bool = False) -> MatchResult:
-    """``snap_boxes``: the boxes come from OCR (approximate); snap them to the ink gaps."""
+          embeddable_only: bool = False, cancelled=None, snap_boxes: bool = False, allow=None) -> MatchResult:
+    """``snap_boxes``: the boxes come from OCR (approximate); snap them to the ink gaps.
+    ``allow``: only the faces it says yes to are tried (a rebuilt page's monospaced lines)."""
     chars = [CharBox(_halfwidth(c.char), c.box) for c in chars] if not any(_is_han(c.char) for c in chars) else chars
     target = _Target(gray, chars, snap_boxes)
     if not target.items:
@@ -530,7 +531,7 @@ def match(index: FontIndex, gray: np.ndarray, chars: list[CharBox], script: str 
     # The x-height filter measures letter crops against OS/2 values; on Latin
     # lines the crops are what is unreliable (and fonts with the same Latin
     # glyphs can declare different values), and the words show the proportions.
-    pool = [f for f in index.covering(target.text) if _script_ok(f, script)
+    pool = [f for f in index.covering(target.text) if _script_ok(f, script) and (allow is None or allow(f))
             and (f.embeddable or not embeddable_only) and (words is not None or _xheight_ok(f, target.items))]
     # level 2: a few distinctive characters (or the longest words) at the measured size
     sample = _sample(target.items)

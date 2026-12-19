@@ -206,6 +206,21 @@ def draw(page: pymupdf.Page, fallback, box: AddedText, text: str, formula_plugin
     return Drawn("ok", font=face.postscript_name, area=area, lines=len(lines), data=b"\n".join(out), plain=text)
 
 
+def put_xobject(doc: pymupdf.Document, pno: int, name: str, xref: int, keep_key) -> None:
+    """Name image ``xref`` in the page's resources as ``name``; ``keep_key`` remembers the
+    key it sets, so that the page can be put back."""
+    page = doc.page_xref(pno)
+    kind, value = doc.xref_get_key(page, "Resources")
+    holder, prefix = (int(value.split()[0]), "") if kind == "xref" else (page, "Resources/")
+    kind, value = doc.xref_get_key(holder, prefix + "XObject")
+    if kind == "xref":
+        holder, prefix = int(value.split()[0]), ""
+    else:
+        prefix += "XObject/"
+    keep_key(holder, prefix + name)
+    doc.xref_set_key(holder, prefix + name, f"{xref} 0 R")
+
+
 def picture_name(doc: pymupdf.Document, pno: int, xref: int) -> tuple[int, str] | None:
     """Where the page names image ``xref``: (object that holds the name, key), if it can be told."""
     page = doc.page_xref(pno)

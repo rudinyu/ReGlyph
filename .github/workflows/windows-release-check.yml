@@ -66,7 +66,7 @@ jobs:
       - name: Use the built core - PDF and image edits, formula plugin, OCR, Save As, CLI
         timeout-minutes: 10
         shell: bash
-        run: python packaging/smoke_sidecar.py portable/ReGlyph/reglyph-core zip/*.rgplugin
+        run: python packaging/smoke_sidecar.py portable/ReGlyph/reglyph-core zip/ReGlyph-formula-*.rgplugin zip/ReGlyph-layout-*.rgplugin
       - name: Start the app; its startup check must let it reach the core
         timeout-minutes: 3
         shell: pwsh
