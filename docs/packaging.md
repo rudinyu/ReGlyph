@@ -60,7 +60,7 @@ packaging/build_app.sh        # sidecar + ReGlyph.app，並檢查簽章
 | 其中 OpenCV headless | 64 MB |
 | sidecar 冷啟動到 `core.ready` | 約 2.5 s（第一次執行；之後約 1 s） |
 
-OpenCV 只用到少數函式（縮放、輪廓、透視轉換），之後可評估改用更小的組建（第 8 階段）。
+OpenCV 只用到少數函式（縮放、輪廓、透視轉換）；發行版改用只含用到模組的自建版本（ADR 0013）。
 
 ### 選用：compile-capi（2026-12-07，ADR 0007）
 

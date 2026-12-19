@@ -60,6 +60,12 @@ SP="$OUT/site-packages"
 rm -rf "$SP/pymupdf/layout" "$SP/pymupdf/mupdf-devel" "$SP/pymupdf4llm" \
   "$SP/onnxruntime/tools" "$SP/onnxruntime/transformers" "$SP/onnxruntime/quantization" \
   "$SP/networkx" "$SP/psutil" "$SP/yaml" "$SP/_yaml" "$SP/tabulate"
+# OpenCV with only what the core uses, in place of the wheel's (ADR 0013): 14 MB instead of 66
+if [ "$WHEEL_ARCH" = arm64 ]; then  # no Intel build is published
+  uv run --no-project --python 3.12 python tools/build_opencv.py --target macos-arm64 \
+    --numpy-include "$SP/numpy/_core/include" --out "$WORK/opencv/cv2.cpython-312-darwin.so"
+  rm -rf "$SP/cv2" && cp "$WORK/opencv/cv2.cpython-312-darwin.so" "$SP/"
+fi
 # The interpreter is linked statically: nothing loads libpython, whose install name is this
 # machine's uv folder. The build variables name that folder too; the core never reads them.
 rm -f "$OUT/runtime/lib/libpython3.12.dylib"
