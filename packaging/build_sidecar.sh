@@ -33,7 +33,9 @@ rm -rf "$WORK/stage" "$WORK/wheels" "$WORK/frozen" "$OUT"
 mkdir -p "$WORK"/{stage,wheels} "$OUT/models" "$OUT/fonts" packaging/dist/licenses
 
 python3 tools/fetch_fonts.py  # bundled open fonts, checksum-verified
-MODEL_FILES=(PP-OCRv5_mobile_det.onnx PP-OCRv5_server_rec.onnx PP-OCRv5_server_rec.dict.txt)
+# the layout model is built in on macOS; on Windows it is the layout plugin (ADR 0015)
+MODEL_FILES=(PP-OCRv5_mobile_det.onnx PP-OCRv5_server_rec.onnx PP-OCRv5_server_rec.dict.txt
+             PP-DocLayout_plus-L.onnx layout.json)
 for f in "${MODEL_FILES[@]}"; do
   [ -f "models/$f" ] || { echo "missing models/$f: run tools/convert_models/convert.py first" >&2; exit 1; }
 done

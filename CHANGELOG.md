@@ -6,6 +6,8 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 - An image saved as a PDF can be searched: what OCR read is written over the picture as invisible text (ADR 0014), every script exactly as read, at a cost of a few kilobytes. A fast computer reads the page while saving (with Cancel); a slow one (ADR 0011) uses a page read before and says how to make the PDF searchable.
 - Add text and Rebuild page work on images: the image is first turned into a PDF copy with its edits (the image itself does not change), to be kept with Save As.
+- Rebuild page can split what is not text into objects (ADR 0015): table lines become vector lines, logos, photos, seals and signatures pictures of their own with the paper transparent, and the paper turns white. On macOS a layout model (PP-DocLayout_plus-L, Apache-2.0, about 130 MB more in the download) keeps each photo, chart and seal one object; on Windows it is the separate layout plugin `ReGlyph-layout-1.0.0.rgplugin`, and without it the parts are grouped by how close they are. Undone with the rebuild; projects holding it are format 8.
+- A searchable scan (an invisible text layer, as made by ADR 0014 or by scanners) can be rebuilt: invisible text no longer counts as text already on the page.
 
 ## 0.1.39
 

@@ -1,4 +1,4 @@
-"""Download PP-OCRv5 Paddle inference models and convert them to ONNX.
+"""Download PP-OCRv5 and PP-DocLayout Paddle inference models and convert them to ONNX.
 
 Build-time only (architecture plan section 5): PaddlePaddle never ships; the
 app only carries the .onnx files and ONNX Runtime.
@@ -8,6 +8,7 @@ Outputs (git-ignored except the manifest):
     models/<name>.onnx            converted model
     models/<name>.dict.txt        recogniser character dictionary (rec only)
     models/manifest.json          source URL, revision, SHA-256, licence
+    models/layout.json            how the core runs the layout model (ADR 0015)
 
 Usage:
     cd tools/convert_models && uv run python convert.py [--models NAME ...]
@@ -28,7 +29,10 @@ import yaml
 REPO = Path(__file__).resolve().parents[2]
 MODELS = REPO / "models"
 HF = "https://huggingface.co"
-ALL = ["PP-OCRv5_server_rec", "PP-OCRv5_mobile_rec", "PP-OCRv5_server_det", "PP-OCRv5_mobile_det"]
+ALL = ["PP-OCRv5_server_rec", "PP-OCRv5_mobile_rec", "PP-OCRv5_server_det", "PP-OCRv5_mobile_det",
+       "PP-DocLayout_plus-L"]
+# the layout model (ADR 0015): plus-L, as S and M found next to nothing on faxed scans
+LAYOUT = "PP-DocLayout_plus-L"
 FILES = ["inference.json", "inference.pdiparams", "inference.yml", "config.json"]
 OPSET = 14
 
@@ -103,6 +107,16 @@ def zero_denormals(path: Path) -> int:
     return zeroed
 
 
+def write_layout(name: str, cfg: dict) -> None:
+    """models/layout.json: the labels and the input the core gives the layout model."""
+    pre = {p["type"]: p for p in cfg["Preprocess"]}
+    size = pre["Resize"]["target_size"]
+    spec = {"onnx": f"{name}.onnx", "labels": cfg["label_list"], "size": size,
+            "normalise": pre["NormalizeImage"].get("norm_type", "mean_std") != "none",
+            "im_shape": cfg.get("arch") == "DETR", "source": f"{HF}/PaddlePaddle/{name}", "license": "Apache-2.0"}
+    (MODELS / "layout.json").write_text(json.dumps(spec, ensure_ascii=False, indent=1) + "\n", "utf-8")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--models", nargs="*", default=ALL)
@@ -145,8 +159,10 @@ def main() -> None:
             entry["dict"] = d.name
             entry["dict_size"] = len(post["character_dict"])
             entry["dict_sha256"] = sha256(d)
-        entry["preprocess"] = cfg.get("PreProcess")
+        entry["preprocess"] = cfg.get("PreProcess") or cfg.get("Preprocess")
         manifest["models"][name] = entry
+        if name == LAYOUT:
+            write_layout(name, cfg)
         print(f"{name}: {out.stat().st_size / 1e6:.1f} MB in {time.perf_counter() - t:.1f} s")
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", "utf-8")
 

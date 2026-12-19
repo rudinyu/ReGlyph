@@ -352,18 +352,21 @@ export function App() {
     const all = d.pages.length > 1 && await ask(t("rebuildScope", { n: d.pages.length }), {
       title: t("rebuildTitle"), okLabel: t("rebuildAll", { n: d.pages.length }), cancelLabel: t("rebuildThis") });
     const pages = all ? d.pages.map((_p, i) => i) : [page];
+    // ADR 0015: what is left of the picture (table lines, logos, seals) as objects of their own
+    const objects = await ask(t("rebuildObjectsAsk"), {
+      title: t("rebuildTitle"), okLabel: t("rebuildObjects"), cancelLabel: t("rebuildKeepPicture") });
     setOcr(null); setSelection(null); setClipping(false); setPlacing(false);
     setRebuilding(true);
-    let lines = 0, done = 0, font = "";
+    let lines = 0, done = 0, font = "", parts = 0;
     const failed: string[] = [];
     try {
       for (const pg of pages) {
         setBanner({ kind: "info", text: t("rebuildBusy", { n: pg + 1 }) });
         try {
-          const r = await call("page.rebuild", { doc_id: d.doc_id, page: pg, acknowledge_signature: !!d.is_signed });
+          const r = await call("page.rebuild", { doc_id: d.doc_id, page: pg, acknowledge_signature: !!d.is_signed, objects });
           if (current.current.info?.doc_id !== d.doc_id) return;
           applyChanges(r.changes);
-          if (r.status === "ok") { lines += r.lines; done += 1; font = font || r.font; }
+          if (r.status === "ok") { lines += r.lines; done += 1; font = font || r.font; parts += r.objects; }
           else failed.push(`${pg + 1}: ${coreText(r.status)}`);
         } catch (e) {
           if (current.current.info?.doc_id !== d.doc_id) return;
@@ -373,8 +376,9 @@ export function App() {
       const head = pages.length === 1 && done === 1
         ? t(font ? "rebuildDoneMono" : "rebuildDone", { n: pages[0] + 1, lines, font })
         : t(font ? "rebuildDonePagesMono" : "rebuildDonePages", { pages: done, lines, font });
+      const split = objects && done ? ` ${t("rebuildObjectsDone", { n: parts })}` : "";
       setBanner(done
-        ? { kind: "info", text: failed.length ? `${head} ${t("rebuildSkipped", { which: failed.join("; ") })}` : head }
+        ? { kind: "info", text: (failed.length ? `${head} ${t("rebuildSkipped", { which: failed.join("; ") })}` : head) + split }
         : { kind: "error", text: failed.join("; ") });
     } finally {
       setRebuilding(false);

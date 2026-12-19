@@ -138,3 +138,22 @@ def test_the_pdf_made_from_an_image_can_be_rebuilt_as_text(tmp_path):
     finally:
         c.close()
     assert "臺灣營業收入報告" in pymupdf.open(str(saved))[0].get_text()
+
+
+@pytest.mark.skipif(find_models() is None, reason="run tools/convert_models/convert.py first")
+def test_a_searchable_copy_can_still_be_rebuilt(tmp_path):
+    # its invisible text shows nothing: the page is not text already
+    src = _scan_png(tmp_path)
+    c = Client(tmp_path / "cache" / "tiles", {"REGLYPH_FONT_DIRS": str(BUNDLED)})
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        c.call("fonts.rebuild", timeout=120)
+        doc = c.call("session.open", path=str(src))["result"]["doc_id"]
+        c.call("ocr.page", doc_id=doc, page=0, timeout=120)
+        out = c.call("session.to_pdf", doc_id=doc, searchable=True)["result"]["path"]
+        assert "臺灣" in pymupdf.open(out)[0].get_text()  # the copy is searchable
+        pdf = c.call("session.open", path=out)["result"]["doc_id"]
+        r = c.call("page.rebuild", doc_id=pdf, page=0, timeout=180)
+        assert r.get("result", {}).get("lines", 0) >= 2, r
+    finally:
+        c.close()

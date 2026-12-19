@@ -261,7 +261,7 @@ export interface EditInfo {
   enabled: boolean;
   kind: "text" | "number" | "image" | "shape" | "line" | "annotation";
   status: string;
-  engine: "pdf_text" | "raster" | "outline" | "send_behind" | "insert";
+  engine: "pdf_text" | "raster" | "outline" | "send_behind" | "insert" | "objects";
   /** send_behind of a shape or line: its colour, RGB 0..1 */
   colour: number[] | null;
   style: TextStyleOutput | null;
@@ -703,6 +703,7 @@ export interface PluginToggleParams {
 
 /** What a plugin adds to the interface. The app draws it, with its own controls. */
 export interface PluginUi {
+  /** the formula plugin's ways of writing */
   notations: PluginNotation[];
   /** keys of the steps that say how to use it */
   usage: string[];
@@ -901,12 +902,16 @@ export interface RebuildParams {
   doc_id: string;
   page: number;
   acknowledge_signature?: boolean;
+  /** also split what is left of the picture into objects: each block a picture of its own, table lines as vector lines (ADR 0015) */
+  objects?: boolean;
 }
 
 export interface RebuildResult {
   status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text";
   /** lines rebuilt as text */
   lines: number;
+  /** objects the rest of the picture was split into */
+  objects: number;
   /** lines left in the picture (a seal, a ground that cannot be rebuilt) */
   skipped: number;
   /** the monospaced face used for typewritten lines, if any */

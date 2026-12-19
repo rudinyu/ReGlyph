@@ -1,6 +1,6 @@
 """Start a built sidecar and use it the way the app does, then shut it down.
 
-    python3 packaging/smoke_sidecar.py packaging/dist/reglyph-core [ReGlyph-formula-X.Y.Z.rgplugin]
+    python3 packaging/smoke_sidecar.py packaging/dist/reglyph-core [ReGlyph-formula-X.Y.Z.rgplugin [ReGlyph-layout-X.Y.Z.rgplugin]]
 
 Every file lives under a folder whose name holds Chinese characters and a space
 (Windows once stopped the core on such names). The steps:
@@ -9,7 +9,9 @@ Every file lives under a folder whose name holds Chinese characters and a space
 2. change a number in the native text, add a text, Save As, reopen the copy and
    find both; with a plugin file: install it and add formulas first;
 3. open the rendered page as an image, OCR it, change the number in the image,
-   save a PNG and read it back with OCR;
+   save a PNG and read it back with OCR; save the image as a searchable PDF and find
+   the number in it; turn it into a PDF and rebuild that page as text split into
+   objects (with the layout model built in, or the layout plugin when given);
    close the core's input: it must exit, and every worker process with it;
 4. run the command-line interface (find, info) on the same files.
 
@@ -172,6 +174,7 @@ def main() -> None:
     sys.stderr.reconfigure(encoding="utf-8")
     exe = Path(sys.argv[1]) / ("reglyph-core.exe" if os.name == "nt" else "reglyph-core")
     plugin = Path(sys.argv[2]) if len(sys.argv) > 2 else None
+    layout_plugin = Path(sys.argv[3]) if len(sys.argv) > 3 else None
     tmp = Path(tempfile.mkdtemp())
     core = None
     try:
@@ -261,6 +264,32 @@ def main() -> None:
         if not any("2028" in t for t in reread):
             core.fail(f"the saved image does not read 2028: {reread}")
 
+        # an image saved as a PDF carries what OCR read as invisible text (ADR 0014)
+        searchable = work / "掃描 可搜尋.pdf"
+        got = core.call("session.save_as", doc_id=back, path=str(searchable), text_layer="read")
+        if not got["text_lines"]:
+            core.fail(f"the searchable PDF has no text layer: {got}")
+        found_pdf = core.call("session.open", path=str(searchable))["doc_id"]
+        if not core.call("edit.find", doc_id=found_pdf, query="2028")["matches"]:
+            core.fail("the number cannot be found in the searchable PDF")
+        # the layout model: built in, or installed from its plugin file (ADR 0015)
+        if layout_plugin:
+            here = work / "版面 外掛.rgplugin"
+            shutil.copyfile(layout_plugin, here)
+            got = core.call("plugins.install", path=str(here))["plugins"]
+            lay = next((p for p in got if p["name"] == "layout"), None)
+            if lay is None or not lay["available"] or lay["reason"]:
+                core.fail(f"plugins.install layout: {got}")
+        # an image turned into a PDF, rebuilt as text, the rest split into objects
+        copy = core.call("session.to_pdf", doc_id=back)["path"]
+        rebuilt = core.call("session.open", path=copy)["doc_id"]
+        r = core.call("page.rebuild", doc_id=rebuilt, page=0, objects=True)
+        if r["status"] != "ok" or not r["lines"]:
+            core.fail(f"page.rebuild with objects: {r}")
+        split = work / "重建 物件.pdf"
+        if core.call("session.save_as", doc_id=rebuilt, path=str(split))["conflicts"]:
+            core.fail("the rebuilt page could not be saved")
+
         workers = descendants(core.p.pid)
         if not workers:
             core.fail("the core shows no worker processes")
@@ -295,7 +324,7 @@ def main() -> None:
 
         print(f"smoke ok: core {ready['params']['version']}, startup {startup * 1000:.0f} ms, "
               f"tile {tile['w']}x{tile['h']}, OCR {status['models']} on {status['providers'][0]}, "
-              f"{fonts['faces']} font faces; PDF edit, added text{', plugin and formulas' if plugin else ''}, regex search, image edit, OCR, Save As and CLI (with send-behind) under {work.name}")
+              f"{fonts['faces']} font faces; PDF edit, added text{', plugin and formulas' if plugin else ''}, regex search, image edit, OCR, searchable PDF, rebuild into objects{' with the layout plugin' if layout_plugin else ''}, Save As and CLI (with send-behind) under {work.name}")
     finally:
         if core is not None and core.p.poll() is None:
             core.p.kill()

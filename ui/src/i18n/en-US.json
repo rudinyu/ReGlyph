@@ -350,5 +350,11 @@
  "toPdfTitle": "Turn into a PDF",
  "toPdfAsk": "Adding text and rebuilding the page work on PDFs: the image is turned into a PDF copy that keeps your edits so far. The image itself does not change. Save the copy with Save As when you are done. Turn it into a PDF?",
  "toPdfDone": "Turned into a PDF: {name}. This copy is not saved yet; use Save As when you are done.",
- "toPdfHint": "The image is first turned into a PDF (the image itself does not change)"
+ "toPdfHint": "The image is first turned into a PDF (the image itself does not change)",
+ "rebuildObjectsAsk": "What should happen to everything that is not text (table lines, logos, photos, seals, signatures)?\n\nSplit into objects: table lines become vector lines, the rest pictures of their own, and the paper turns white.\nKeep as one picture: they stay in the picture as they are.",
+ "rebuildObjects": "Split into objects",
+ "rebuildKeepPicture": "Keep as one picture",
+ "rebuildObjectsDone": "The rest was split into {n} objects.",
+ "pluginLayout": "Layout analysis",
+ "pluginLayoutHint": "When a scanned page is rebuilt and split into objects, tells photos, charts and seals apart so that each stays one object. About 130 MB; needed on Windows only."
 }

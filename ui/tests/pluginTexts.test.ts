@@ -32,11 +32,14 @@ describe.each(readdirSync(home))("the words of the plugin %s", (name) => {
   it("hold all that the interface shows, with the app's names for its buttons", () => {
     for (const { value } of LANGUAGES) {
       setLanguage(value);
-      for (const k of [...ui.usage, ui.after, "keys", "words", ...ui.notations.flatMap((n) => [n.id, `${n.id}Placeholder`])]) {
+      const notations = ui.notations ?? [];  // the formula plugin's; the layout plugin has none
+      const keys = [...ui.usage, ...(ui.after ? [ui.after] : []),
+                    ...(notations.length ? ["keys", "words"] : []), ...notations.flatMap((n) => [n.id, `${n.id}Placeholder`])];
+      for (const k of keys) {
         expect(pluginText(name, k), `${value} ${k}`).not.toBe("");
         for (const v of vars(pluginText(name, k))) expect(v.slice(1, -1) in enUS || /[a-z]{2}/.test(v), `${value} ${k} ${v}`).toBe(false);
       }
-      expect(pluginText(name, "use4")).toContain(t("apply"));
+      if (ui.usage.includes("use4")) expect(pluginText(name, "use4")).toContain(t("apply"));
     }
   });
   it("are still worded as in the source", () => {
@@ -47,7 +50,9 @@ describe.each(readdirSync(home))("the words of the plugin %s", (name) => {
       for (const part of en.split(/\{\w+\}/)) expect(source.includes(part), en).toBe(true);
   });
   it("translate what the core says for the plugin", () => {
-    const [en, text] = Object.entries(languages["zh-TW"].messages).find(([m]) => !m.includes("{"))!;
+    const plain = Object.entries(languages["zh-TW"].messages).find(([m]) => !m.includes("{"));
+    if (!plain) return;  // a plugin that says nothing of its own (the layout plugin)
+    const [en, text] = plain;
     setLanguage("zh-TW");
     expect(coreText(en)).toBe(text);
     expect(coreText("the annotation is locked")).toBe("這個註解已鎖定");

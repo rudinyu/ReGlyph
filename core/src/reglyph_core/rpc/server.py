@@ -1581,10 +1581,12 @@ class Server:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, "no text was read on this page")
         h = lambda ln: max(q[1] for q in ln["quad"]) - min(q[1] for q in ln["quad"])  # noqa: E731
         med = statistics.median(h(ln) for ln in lines)
-        # text already on the page (an added text, a text layer drawn over the picture) is not rebuilt
-        with pymupdf.open(d.path) as src:  # OCR's quads are user space; words are MuPDF's (y down)
+        # text already shown on the page (an added text, text drawn over the picture) is not rebuilt;
+        # an invisible text layer (a searchable scan, ADR 0014) shows nothing and does not count
+        with pymupdf.open(d.path) as src:  # OCR's quads are user space; spans are MuPDF's (y down)
             pg = src[p.page]
-            words = [pymupdf.Rect(w[:4]) * pg.transformation_matrix for w in pg.get_text("words")]
+            words = [pymupdf.Rect(t["bbox"]) * pg.transformation_matrix for t in pg.get_texttrace()
+                     if t["type"] != 3 and t.get("opacity", 1) > 0]
 
         def drawn_over(ln) -> bool:
             r = pymupdf.Rect(min(v[0] for v in ln["quad"]), min(v[1] for v in ln["quad"]),
@@ -1658,10 +1660,11 @@ class Server:
         if not plan:
             raise RpcFailure(ErrorCode.UNSUPPORTED, ALREADY_TEXT)
         try:
-            r, rep = s.rebuild_page(p.page, xref, plan)
+            r, rep = s.rebuild_page(p.page, xref, plan, p.objects)
         except SessionError as e:
             raise RpcFailure(ErrorCode.UNSUPPORTED, str(e)) from None
         return P.RebuildResult(status=r["status"], lines=r["lines"], skipped=r["skipped"], font=mono,
+                               objects=r.get("objects", 0),
                                changes=self._changes(d, s, rep.page_revs))
 
     def rpc_fonts_match(self, p: P.FontMatchParams, ctx: RequestContext):

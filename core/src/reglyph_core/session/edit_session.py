@@ -70,6 +70,7 @@ PROJECT_FORMAT_RUNS = 4  # has an edit of text over several operators
 PROJECT_FORMAT_OUTLINE = 5  # has an edit of text drawn as shapes
 PROJECT_FORMAT_ALIGN = 6  # has a text box whose lines stand at another side than the one it keeps
 PROJECT_FORMAT_ADDED = 7  # has text added where there was none
+PROJECT_FORMAT_OBJECTS = 8  # has a picture split into objects (ADR 0015)
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 # A project holds a small manifest and one line per edit. Reading is capped, whatever the
 # archive declares: a few kilobytes of deflate can inflate to gigabytes.
@@ -136,7 +137,7 @@ class EditRecord:
     allow_overflow: bool = False
     enabled: bool = True
     kind: str = "text"  # "text" | "number"; "image" | "shape" | "line" | "annotation" for send_behind
-    engine: str = "pdf_text"  # "pdf_text" | "raster" | "outline" | "send_behind" | "insert"
+    engine: str = "pdf_text"  # "pdf_text" | "raster" | "outline" | "send_behind" | "insert" | "objects"
     # raster edits: line geometry, fitted parameters, origin (image pixels); outline edits
     # (text drawn as shapes): the line's quad and characters (user space) and the faces to draw from
     raster: dict | None = None
@@ -795,7 +796,7 @@ class EditSession:
             return {"status": report.statuses.get(r.id, "ok"), "detail": note, "edit_id": r.id,
                     "overflow_px": 0.0}, report
 
-    def rebuild_page(self, pno: int, xref: int, plan: list[dict]) -> tuple[dict, ApplyReport]:
+    def rebuild_page(self, pno: int, xref: int, plan: list[dict], objects: bool = False) -> tuple[dict, ApplyReport]:
         """A scanned page rebuilt as PDF text (ADR 0012): each planned line (``quad`` in the
         picture's pixels, ``texts``: added-text boxes and texts) is taken off the picture and
         added as text; a line that cannot be erased (a seal, a complex ground) stays as it is,
@@ -822,12 +823,27 @@ class EditSession:
                     at = AddedText.of(box)
                     recs.append(EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", text,
                                            Layout.ALIGN_LEFT.value, engine="insert", box=at.plain()))
+            found = 0
+            if objects:  # what is left of the picture, as objects of their own (ADR 0015)
+                from ..ocr.layout import find_layout, picture_boxes
+                from ..render.objects import find_objects
+
+                model = find_layout(self._layout_plugin_dir())
+                # read on the page as it was: the text tells the layout model what the rest is
+                regions = picture_boxes(model, im.pixels) if model is not None else None
+                blocks, rules = find_objects(pix, regions)
+                found = len(blocks) + len(rules)
+                split = _plain({"layout": model is not None, "blocks": [list(b.box) for b in blocks],
+                                "rules": [[*r.start, *r.end, round(r.width, 2), *(round(c, 4) for c in r.color)]
+                                          for r in rules], **({"xref": xref} if xref else {})})
+                recs.append(EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", "", "align_left",
+                                       True, True, "image", "objects", split))
             cmd = _Cmd("batch", None, None, recs)
             self._do(cmd)
             self._undo.append(cmd)
             self._redo.clear()
             report = self._replay({pno})
-            return {"status": "ok", "lines": len(done), "skipped": len(plan) - len(done)}, report
+            return {"status": "ok", "lines": len(done), "skipped": len(plan) - len(done), "objects": found}, report
 
     def clip_commit(self, pno: int, clip: dict, xref: int = 0) -> tuple[dict, ApplyReport]:
         rec_raster = _plain({"clip": clip, **({"xref": xref} if xref else {})})
@@ -1551,7 +1567,7 @@ class EditSession:
             raise SessionError("unsupported", "no fonts are installed to draw the text with")
         return at, self._added_text(text)
 
-    def _draw_added(self, editor: PdfEditor, pno: int, records) -> dict[str, Drawn]:
+    def _draw_added(self, editor: PdfEditor, pno: int, records, under: bytes = b"") -> dict[str, Drawn]:
         """Draw the page's added texts anew; what became of each."""
         out = {}
         for r in records:
@@ -1570,17 +1586,90 @@ class EditSession:
                     continue
                 self._hidden[(id(editor), pno, at.hide)] = was
                 d.area = tuple(pymupdf.Rect(d.area) | pymupdf.Rect(was))
-        editor.added.set(pno, b"\n".join(d.data for d in out.values() if d.data))
+        editor.added.set(pno, b"\n".join([under] * bool(under) + [d.data for d in out.values() if d.data]))
         return out
 
-    def _apply_added(self, editor: PdfEditor, pno: int) -> dict[str, str]:
+    def _layout_plugin_dir(self) -> Path | None:
+        """Where the layout plugin keeps its model (Windows), if it is installed and on."""
+        try:
+            plugin = self.plugins.get("layout")
+        except Exception:  # noqa: BLE001 - a broken plugin only means no layout model
+            return None
+        return Path(plugin.model_dir) if plugin is not None and getattr(plugin, "model_dir", None) else None
+
+    def _objects_on(self, editor: PdfEditor, pno: int, im, split: dict) -> bytes:
+        """The operators that draw a split picture's objects (ADR 0015): each block a
+        picture of its own with its paper transparent, each rule a vector line."""
+        from ..document.pdf.added_text import put_xobject
+        from ..render.objects import Block, cut, paper_colour
+
+        pixels = im.pixels
+        paper = paper_colour(pixels)
+        inv = ~pymupdf.Matrix(editor.doc[pno].transformation_matrix)  # page space -> the content's own
+
+        def at(x: float, y: float) -> pymupdf.Point:
+            return pymupdf.Point(x, y) * im.to_page * inv
+
+        def n(v: float) -> str:
+            return f"{v:.3f}".rstrip("0").rstrip(".")
+
+        ops = []
+        for box in split.get("blocks", ()):
+            x0, y0, x1, y1 = (int(v) for v in box)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            rgb, alpha = cut(pixels, Block((x0, y0, x1, y1)), paper)
+            xref = self._object_image(editor.doc, rgb, alpha, im.jpeg)
+            name = f"RgOb{xref}"
+            put_xobject(editor.doc, pno, name, xref, lambda h, k: editor.keep_key(pno, h, k))
+            tl, tr, bl = at(x0, y0), at(x1, y0), at(x0, y1)
+            m = (tr.x - tl.x, tr.y - tl.y, tl.x - bl.x, tl.y - bl.y, bl.x, bl.y)
+            ops.append(f"q {' '.join(n(v) for v in m)} cm /{name} Do Q")
+        unit = abs(at(1, 0) - at(0, 0))  # points per pixel
+        for sx, sy, ex, ey, w, r, g, b in split.get("rules", ()):
+            s, e = at(sx, sy), at(ex, ey)
+            ops.append(f"q {n(r)} {n(g)} {n(b)} RG {n(w * unit)} w 0 J {n(s.x)} {n(s.y)} m {n(e.x)} {n(e.y)} l S Q")
+        return "\n".join(ops).encode("ascii")
+
+    def _object_image(self, doc: pymupdf.Document, rgb, alpha, jpeg: bool) -> int:
+        """An image object (with its soft mask) for one block, JPEG when the scan was;
+        the same pixels in the same document reuse the one made before, so replaying adds
+        nothing."""
+        import cv2
+
+        key = (id(doc), jpeg, hashlib.sha1(rgb.tobytes() + alpha.tobytes() + repr(rgb.shape).encode()).hexdigest())
+        cache = self.__dict__.setdefault("_object_xrefs", {})
+        if key in cache:
+            return cache[key]
+        h, w = alpha.shape
+        mask = doc.get_new_xref()
+        doc.update_object(mask, f"<< /Type /XObject /Subtype /Image /Width {w} /Height {h} "
+                                f"/ColorSpace /DeviceGray /BitsPerComponent 8 >>")
+        doc.update_stream(mask, alpha.tobytes(), compress=True)
+        xref = doc.get_new_xref()
+        head = (f"<< /Type /XObject /Subtype /Image /Width {w} /Height {h} "
+                f"/ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask {mask} 0 R")
+        ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 90]) \
+            if jpeg else (False, None)
+        if ok:
+            from ..document.raster import _put_stored
+
+            _put_stored(doc, xref, head + " /Filter /DCTDecode >>", buf.tobytes())
+        else:
+            doc.update_object(xref, head + " >>")
+            doc.update_stream(xref, rgb.tobytes(), compress=True)
+        cache[key] = xref
+        return xref
+
+    def _apply_added(self, editor: PdfEditor, pno: int, under: bytes = b"") -> dict[str, str]:
+        """The page's added texts, drawn over ``under`` (a split picture's objects)."""
         recs = [r for r in self.records if r.page == pno and r.enabled and r.engine == "insert"]
         self._hidden = {k: v for k, v in self._hidden.items() if k[:2] != (id(editor), pno)}  # (the page was restored)
-        if not recs:
-            return {}
-        if self.is_image or editor.fallback is None:
+        if not recs or self.is_image or editor.fallback is None:
+            if under:
+                editor.added.set(pno, under)
             return {r.id: EditStatus.CONFLICT.value for r in recs}
-        drawn = self._draw_added(editor, pno, recs)
+        drawn = self._draw_added(editor, pno, recs, under)
         if editor is self.editor:
             for k, d in drawn.items():
                 self._added_plain[k] = d.plain
@@ -2073,7 +2162,7 @@ class EditSession:
                         if editor is self.editor:
                             self.layer_statuses[r.id] = o.status.value
                     continue
-                if r.engine in ("send_behind", "insert"):
+                if r.engine in ("send_behind", "insert", "objects"):
                     continue  # done below
                 if r.engine == "outline":
                     statuses[r.id] = self._replay_outline(editor, pno, r)
@@ -2087,12 +2176,25 @@ class EditSession:
                             self.areas[r.id] = tuple(o.rect_mu)
                         else:
                             self.areas.pop(r.id, None)
+            drawn, blank = b"", set()
             if not self.is_image:
+                for r in self.records:
+                    if r.page != pno or not r.enabled or r.engine != "objects":
+                        continue
+                    im = ims.get(_xref(r))
+                    if im is None:
+                        statuses[r.id] = EditStatus.CONFLICT.value
+                        continue
+                    drawn += self._objects_on(editor, pno, im, r.raster or {})
+                    statuses[r.id] = EditStatus.OK.value
+                    blank.add(_xref(r))
                 for xref, im in ims.items():
-                    if xref in edited:
+                    if xref in blank:  # the objects now show what the picture did: its paper is left white
+                        raster.write_back(editor.doc, pno, replace(im, pixels=im.pixels * 0 + 255))
+                    elif xref in edited:
                         raster.write_back(editor.doc, pno, im)
             statuses.update(self._apply_send_behind(editor, pno))
-            statuses.update(self._apply_added(editor, pno))
+            statuses.update(self._apply_added(editor, pno, drawn))
         return statuses
 
     def _replay_outline(self, editor: PdfEditor, pno: int, r: EditRecord) -> str:
@@ -2427,7 +2529,8 @@ class EditSession:
         shapes = any(r.engine == "outline" for r in self.records)
         aligned = any((r.style or {}).get("align") for r in self.records)
         added = any(r.engine == "insert" for r in self.records)
-        manifest = {"format_version": (PROJECT_FORMAT_ADDED if added else PROJECT_FORMAT_ALIGN if aligned else PROJECT_FORMAT_OUTLINE if shapes else PROJECT_FORMAT_RUNS if runs else PROJECT_FORMAT_MOVED if moved else
+        split = any(r.engine == "objects" for r in self.records)
+        manifest = {"format_version": (PROJECT_FORMAT_OBJECTS if split else PROJECT_FORMAT_ADDED if added else PROJECT_FORMAT_ALIGN if aligned else PROJECT_FORMAT_OUTLINE if shapes else PROJECT_FORMAT_RUNS if runs else PROJECT_FORMAT_MOVED if moved else
                                        PROJECT_FORMAT_STYLED if sized else PROJECT_FORMAT), "app": f"ReGlyph {__version__}", "saved": _now(),
                     "source_path": project_source_ref(self.source, path.parent),
                     "source_sha256": self.source_sha256,
@@ -2460,7 +2563,7 @@ class EditSession:
             raise SessionError("unsupported", "not a ReGlyph project: the manifest is not an object")
         if manifest.get("format_version") not in (PROJECT_FORMAT, PROJECT_FORMAT_STYLED, PROJECT_FORMAT_MOVED,
                                                   PROJECT_FORMAT_RUNS, PROJECT_FORMAT_OUTLINE,
-                                                  PROJECT_FORMAT_ALIGN, PROJECT_FORMAT_ADDED):
+                                                  PROJECT_FORMAT_ALIGN, PROJECT_FORMAT_ADDED, PROJECT_FORMAT_OBJECTS):
             raise SessionError("unsupported", f"project format {manifest.get('format_version')} is not supported")
         # The hash is what proves the project belongs to the file it names: a missing,
         # empty or malformed one must never read as "matches" (an empty prefix matches

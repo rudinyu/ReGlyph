@@ -43,10 +43,10 @@ export function PluginsPanel({ plugins, onChange, onInstall, onClose, onError }:
         <button onClick={onClose}>{t("close")}</button></div>
       {plugins.map((p) => (
         <section key={p.name} className="plugin">
-          <strong>{t("pluginFormula")}</strong>{" "}
+          <strong>{t(p.name === "layout" ? "pluginLayout" : "pluginFormula")}</strong>{" "}
           {(p.version || p.latest) && <span className="muted">{t("pluginVersion", { version: p.version || p.latest })}</span>}{" "}
           <span className={`badge ${p.installed && p.enabled && p.available ? "ok" : "warn"}`}>{t(!p.installed ? "pluginNotInstalled" : p.enabled ? "pluginOn" : "pluginOff")}</span>
-          <p>{t("pluginFormulaHint")}</p>
+          <p>{t(p.name === "layout" ? "pluginLayoutHint" : "pluginFormulaHint")}</p>
           {!p.installed ? (
             <>
               <ol>
@@ -79,13 +79,13 @@ export function PluginsPanel({ plugins, onChange, onInstall, onClose, onError }:
             <details open>
               <summary>{t("pluginHowTo")}</summary>
               <ol>{p.ui.usage.map((k) => <li key={k}>{pluginText(p.name, k)}</li>)}</ol>
-              <table>
+              {p.ui.examples.length > 0 && <table>
                 <tbody>{p.ui.examples.map(({ notation, text, result }) => (
                   <tr key={text}><td className="muted">{pluginText(p.name, notation)}</td>
                     <td><code>{text === "{words}" ? pluginText(p.name, "words") : text}</code>
                       {result && <div className="muted">{result}</div>}</td></tr>))}
                 </tbody>
-              </table>
+              </table>}
               {p.ui.after && <p>{pluginText(p.name, p.ui.after)}</p>}
             </details>
           )}

@@ -330,7 +330,7 @@ class EditInfo(Model):
     enabled: bool
     kind: Literal["text", "number", "image", "shape", "line", "annotation"]
     status: str
-    engine: Literal["pdf_text", "raster", "outline", "send_behind", "insert"] = "pdf_text"
+    engine: Literal["pdf_text", "raster", "outline", "send_behind", "insert", "objects"] = "pdf_text"
     colour: list[float] | None = Field(None, description="send_behind of a shape or line: its colour, RGB 0..1")
     style: TextStyle | None = None
     rebuilt: bool = Field(False, description="a page's text lines taken off the picture to be written again as text")
@@ -454,10 +454,10 @@ class PluginExample(Model):
 class PluginUi(Model):
     """What a plugin adds to the interface. The app draws it, with its own controls."""
 
-    notations: list[PluginNotation]
+    notations: list[PluginNotation] = Field(default_factory=list, description="the formula plugin's ways of writing")
     usage: list[str] = Field(description="keys of the steps that say how to use it")
     after: str = Field("", description="key of what is said after the examples")
-    examples: list[PluginExample]
+    examples: list[PluginExample] = Field(default_factory=list)
 
 
 class PluginLanguage(Model):
@@ -915,11 +915,14 @@ class RebuildParams(Model):
     doc_id: str
     page: int = Field(ge=0)
     acknowledge_signature: bool = False
+    objects: bool = Field(False, description="also split what is left of the picture into objects: "
+                          "each block a picture of its own, table lines as vector lines (ADR 0015)")
 
 
 class RebuildResult(Model):
     status: RasterStatus
     lines: int = Field(description="lines rebuilt as text")
+    objects: int = Field(0, description="objects the rest of the picture was split into")
     skipped: int = Field(description="lines left in the picture (a seal, a ground that cannot be rebuilt)")
     font: str = Field("", description="the monospaced face used for typewritten lines, if any")
     changes: Changes

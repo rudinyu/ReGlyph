@@ -65,6 +65,12 @@ Click the picture, press **Make a formula**, and check the draft: what is raised
 
 All under **Plugins**. Formulas in PDFs already saved are not affected. In a document being edited or a ReGlyph project they stay in the list of edits but cannot be drawn without the plugin, which saving then reports; installing it again brings them back.
 
+## The layout plugin (Windows only)
+
+`ReGlyph-layout-1.0.0.rgplugin` (about 130 MB) carries the layout model PP-DocLayout_plus-L (Apache-2.0). The macOS app has it built in and does not need or list this plugin.
+
+What it does: when Rebuild page splits the rest of the page into objects, the model tells photos, charts and seals apart, so that each stays one object. Without it, ReGlyph groups the parts only by how close they are; everything else is the same. Install it like the formula plugin: Install… in the Plugins panel, or drag the file onto the window; do not unzip it. The file is large, and on an old computer the first use waits a few seconds while the model loads. See [ADR 0015](adr/0015-split-into-objects.md).
+
 ## When it cannot be installed
 
 | Message | What to do |
