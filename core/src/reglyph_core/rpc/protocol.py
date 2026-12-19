@@ -471,6 +471,7 @@ class PluginLanguage(Model):
 class Plugin(Model):
     name: str
     installed: bool
+    built_in: bool = Field(False, description="part of this app already: nothing to install (the layout model on macOS)")
     enabled: bool
     available: bool = Field(description="it can be used, or could be when turned on")
     version: str = Field(description="the version installed, or \"\" when it is not installed")

@@ -645,6 +645,8 @@ export interface PictureFormulaParams {
 export interface Plugin {
   name: string;
   installed: boolean;
+  /** part of this app already: nothing to install (the layout model on macOS) */
+  built_in: boolean;
   enabled: boolean;
   /** it can be used, or could be when turned on */
   available: boolean;

@@ -303,7 +303,11 @@ class Plugins:
         out = []
         for name in NAMES:
             if name == "layout" and _layout_built_in():
-                continue  # the macOS app carries the model itself (ADR 0015)
+                # the macOS app carries the model itself (ADR 0015): listed so that nobody looks for it
+                out.append({"name": name, "built_in": True, "installed": False, "enabled": True, "available": True,
+                            "version": "", "license": "Apache-2.0 (PP-DocLayout_plus-L)", "reason": "",
+                            "latest": "", "file": "", "ui": None, "languages": {}})
+                continue
             here = self._file(name)
             usable = self.get(name) is not None
             version = license = ""

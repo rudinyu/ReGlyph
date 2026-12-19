@@ -2,6 +2,11 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- On macOS the Plugins panel lists the layout model as Built in, with nothing to install. Before, it was left out, and the plugin for Windows could be thought missing.
+- On Windows without the layout plugin, the question of Rebuild page about splitting into objects says that photos, charts and seals are then grouped only by how close their strokes are, and which file to install.
+
 ## 0.1.40
 
 - An image saved as a PDF can be searched: what OCR read is written over the picture as invisible text (ADR 0014), every script exactly as read, at a cost of a few kilobytes. A fast computer reads the page while saving (with Cancel); a slow one (ADR 0011) uses a page read before and says how to make the PDF searchable.

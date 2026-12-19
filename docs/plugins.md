@@ -91,7 +91,7 @@ Windows 和 macOS 用同一個外掛檔案，沒有分平台的版本。
 
 ## 版面分析外掛（只有 Windows）
 
-`ReGlyph-layout-1.0.0.rgplugin`（約 130 MB）帶的是版面分析模型 PP-DocLayout_plus-L（Apache-2.0）。macOS 版已內建，不需要也不會列出這個外掛。
+`ReGlyph-layout-1.0.0.rgplugin`（約 130 MB）帶的是版面分析模型 PP-DocLayout_plus-L（Apache-2.0）。macOS 版已內建，不需要安裝：「外掛」面板把它列為「已內建」，沒有安裝與移除的按鈕。
 
 用途：「重建本頁」時選「拆成物件」，模型會認出照片、圖表與印章，讓它們各自保持成一個物件。沒有安裝時，ReGlyph 只依筆畫的遠近分組，其他都一樣。安裝方式和公式外掛相同：「外掛」面板按「安裝…」，或把檔案拖進視窗，不要解壓縮。檔案比較大，舊電腦第一次用時要多等幾秒載入模型。見 [ADR 0015](adr/0015-split-into-objects.md)。
 

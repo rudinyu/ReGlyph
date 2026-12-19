@@ -45,9 +45,12 @@ export function PluginsPanel({ plugins, onChange, onInstall, onClose, onError }:
         <section key={p.name} className="plugin">
           <strong>{t(p.name === "layout" ? "pluginLayout" : "pluginFormula")}</strong>{" "}
           {(p.version || p.latest) && <span className="muted">{t("pluginVersion", { version: p.version || p.latest })}</span>}{" "}
-          <span className={`badge ${p.installed && p.enabled && p.available ? "ok" : "warn"}`}>{t(!p.installed ? "pluginNotInstalled" : p.enabled ? "pluginOn" : "pluginOff")}</span>
-          <p>{t(p.name === "layout" ? "pluginLayoutHint" : "pluginFormulaHint")}</p>
-          {!p.installed ? (
+          <span className={`badge ${p.built_in || (p.installed && p.enabled && p.available) ? "ok" : "warn"}`}>
+            {t(p.built_in ? "pluginBuiltIn" : !p.installed ? "pluginNotInstalled" : p.enabled ? "pluginOn" : "pluginOff")}</span>
+          <p>{t(p.name === "layout" ? (p.built_in ? "pluginLayoutBuiltInHint" : "pluginLayoutHint") : "pluginFormulaHint")}</p>
+          {p.built_in ? (
+            p.license && <p className="muted">{p.license}</p>
+          ) : !p.installed ? (
             <>
               <ol>
                 <li>{t("pluginStep1", { file: p.file })}

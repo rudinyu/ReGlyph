@@ -359,7 +359,10 @@ export function App() {
       title: t("rebuildTitle"), okLabel: t("rebuildAll", { n: d.pages.length }), cancelLabel: t("rebuildThis") });
     const pages = all ? d.pages.map((_p, i) => i) : [page];
     // ADR 0015: what is left of the picture (table lines, logos, seals) as objects of their own
-    const objects = await ask(t("rebuildObjectsAsk"), {
+    // without the layout model (Windows without its plugin) parts are grouped by how close they are: say so
+    const layout = await call("plugins.list", {}).then((r) => r.plugins.find((p) => p.name === "layout")).catch(() => undefined);
+    const noLayout = layout && !layout.built_in && !(layout.installed && layout.enabled && layout.available);
+    const objects = await ask(t("rebuildObjectsAsk") + (noLayout ? `\n\n${t("rebuildObjectsNoLayout", { file: layout.file })}` : ""), {
       title: t("rebuildTitle"), okLabel: t("rebuildObjects"), cancelLabel: t("rebuildKeepPicture") });
     setOcr(null); setSelection(null); setClipping(false); setPlacing(false);
     setRebuilding(true);
