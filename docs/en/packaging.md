@@ -60,7 +60,7 @@ After excluding the `layout` model shipped in PyMuPDF (49 MB) and unused optiona
 | of which OpenCV headless | 64 MB |
 | sidecar cold start to `core.ready` | about 2.5 s (first run; about 1 s afterwards) |
 
-OpenCV is used for only a few functions (resizing, contours, perspective transform); a smaller build can be evaluated later (phase 8).
+OpenCV is used for only a few functions (resizing, contours, perspective transform); the releases ship a build with only the modules used (ADR 0013).
 
 ### Optional: compile-capi (2026-12-07, ADR 0007)
 

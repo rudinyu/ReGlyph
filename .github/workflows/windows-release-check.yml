@@ -86,7 +86,7 @@ jobs:
   tests:
     needs: fetch
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     env:
       PYTHONUTF8: "1"
     steps:
@@ -111,3 +111,16 @@ jobs:
         timeout-minutes: 20
         working-directory: core
         run: uv run --locked pytest -q
+      - name: The zip's own OpenCV gives the wheel's results, and the core tests pass with it
+        # since 0.1.39 the zip carries an OpenCV built with only what the core uses (ADR 0013)
+        timeout-minutes: 20
+        working-directory: core
+        shell: bash
+        run: |
+          pyd=$(ls ../portable/ReGlyph/reglyph-core/site-packages/cv2*.pyd 2>/dev/null || true)
+          if [ -z "$pyd" ] || [ ! -f ../tools/compare_opencv.py ]; then echo "the wheel's OpenCV is in the zip: nothing to compare"; exit 0; fi
+          mkdir ../zip-opencv && cp $pyd ../zip-opencv/
+          uv run --locked python ../tools/compare_opencv.py > ../wheel-opencv.txt
+          PYTHONPATH=../zip-opencv uv run --locked python ../tools/compare_opencv.py --against ../wheel-opencv.txt
+          PYTHONPATH=../zip-opencv uv run --locked python -c "import cv2; assert 'zip-opencv' in cv2.__file__, cv2.__file__"
+          PYTHONPATH=../zip-opencv uv run --locked pytest -q

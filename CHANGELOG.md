@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Smaller download: the Windows zip is 34 MB smaller (305 to 271 MB) and the Mac core 53 MB smaller. The apps carry an OpenCV built with only what ReGlyph uses (ADR 0013), with the same results; the Windows folder no longer carries packages nothing loads, OpenCV's video plugin, or TLS, which an offline app never opens.
+
 ## 0.1.38
 
 - The first text read after the app starts comes sooner: what loading the OCR models prepares is kept in ReGlyph's cache folder (`models`) for the next launch, Core ML's compiled recogniser on a Mac (0.6 s less on an M1) and the graph optimised for the computer elsewhere. It is made again when the models, ONNX Runtime or the processor change; deleting it only costs that time once. About 150 MB on a Mac, up to 90 MB on Windows; no document content.

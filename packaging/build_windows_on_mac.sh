@@ -57,7 +57,14 @@ mkdir -p "$CORE/models" "$CORE/fonts"
 cp -R "$WORK/frozen/runtime/." "$CORE/"
 cp -R "$WORK/frozen/site-packages" "$CORE/"
 rm -f "$CORE/pythonw.exe"
-rm -rf "$CORE/site-packages/pymupdf/layout" "$CORE/site-packages/pymupdf/mupdf-devel"
+# As on macOS (build_sidecar.sh): locked dependencies that nothing the core imports loads
+# at run time. Also OpenCV's video plugin (FFmpeg, loaded only to read or write video) and
+# TLS, which an offline app never opens (_hashlib keeps libcrypto).
+SP="$CORE/site-packages"
+rm -rf "$SP/pymupdf/layout" "$SP/pymupdf/mupdf-devel" "$SP/pymupdf4llm" \
+  "$SP/onnxruntime/tools" "$SP/onnxruntime/transformers" "$SP/onnxruntime/quantization" \
+  "$SP/networkx" "$SP/psutil" "$SP/yaml" "$SP/_yaml" "$SP/tabulate" \
+  "$SP/cv2/"opencv_videoio_ffmpeg*.dll "$CORE/_ssl.pyd" "$CORE/libssl-3.dll"
 cp packaging/windows_cross/sitecustomize.py "$CORE/"
 echo "== Visual C++ runtime (from Microsoft, pinned)"
 # beside reglyph-core.exe, where Windows looks first; Windows itself has none
@@ -86,6 +93,12 @@ if command -v cargo-xwin >/dev/null && rustup target list --installed | grep -q 
   . packaging/remap_paths.sh
   (cd src-tauri && ../ui/node_modules/.bin/tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --no-bundle)
   cp "${CARGO_TARGET_DIR:-src-tauri/target}/x86_64-pc-windows-msvc/release/reglyph.exe" "$APP/"
+  echo "== OpenCV with only what the core uses (ADR 0013), with cargo-xwin's clang-cl and SDK"
+  # in the container the build is kept in the cache volume; it takes minutes
+  uv run --no-project --python 3.12 python tools/build_opencv.py --target windows-x64 \
+    --numpy-include "$SP/numpy/_core/include" --out "$WORK/opencv/cv2.cp312-win_amd64.pyd" \
+    ${REGLYPH_BUILD_CONTAINER:+--cache /cache/opencv}
+  rm -rf "$SP/cv2" && cp "$WORK/opencv/cv2.cp312-win_amd64.pyd" "$SP/"
   (cd "$OUT" && rm -f ../ReGlyph-windows-x64-portable.zip && zip -qr ../ReGlyph-windows-x64-portable.zip ReGlyph)
   python3 tools/check_local_paths.py "$OUT/../ReGlyph-windows-x64-portable.zip"
   echo "portable app: $APP  (and release/ReGlyph-windows-x64-portable.zip)"

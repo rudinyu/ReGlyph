@@ -20,7 +20,7 @@
 | onnxruntime | 1.32.0 | MIT | PP-OCRv5 推論（只允許 CPU 與 Core ML 執行器，不使用內含的 Azure 雲端執行器）；PyMuPDF 2.x 也依賴它 | 直接（Spike C 起） |
 | ziamath、ziafont | 0.13、0.11 | MIT | 公式排版。**只在公式外掛檔內**，主程式不含（ADR 0010）；純 Python，不連網。ziamath 附帶字型 STIX Two Math（OFL-1.1） | 直接 |
 | latex2mathml | 3.81.1 | MIT | 將 LaTeX 轉成 MathML 供 ziamath 使用 | 直接 |
-| opencv-python-headless | 5.1.0.95 | Apache-2.0 | OCR 影像前處理；之後的影像修補 | 直接 |
+| opencv-python-headless | 5.1.0.95 | Apache-2.0（內含 libjpeg-turbo、libpng、libtiff、libwebp、OpenJPEG、zlib、clapack；x86-64 另有 Intel IPPICV，採 Intel Simplified Software License；arm64 另有 KleidiCV、carotene） | OCR 影像前處理、影像修補。開發與測試用這個 wheel；發行版改用同一版 OpenCV 原始碼自行建置、只含用到模組的版本（ADR 0013），內附的第三方程式庫相同，授權文字仍隨 wheel 的 dist-info 附上 | 直接 |
 | networkx | 3.7 | BSD-3-Clause | PyMuPDF 2.x 的相依 | 間接 |
 | psutil | 7.2.2 | BSD-3-Clause | PyMuPDF 2.x 的相依；效能量測腳本也用它量記憶體 | 間接 |
 | pyyaml | 6.0.4 | MIT | PyMuPDF 2.x 的相依 | 間接 |
@@ -38,7 +38,7 @@
 
 字型索引使用 Python 內建的 sqlite3；字型子集化與輪廓讀取使用既有的 fontTools。
 
-**sidecar 實際打包的內容**（`packaging/build_sidecar.sh`，ADR 0006）：以 py2bin 組裝的 CPython 3.12 與鎖定的執行期套件，加上 OCR 模型（行動版偵測、伺服器版辨識與字典）與內建字型。組裝後移除：PyMuPDF wheel 附帶的 `pymupdf/layout` 目錄（約 49 MB 的版面分析模型）、`mupdf-devel` 標頭檔、pymupdf4llm、ONNX Runtime 的 `tools`、`transformers` 與 `quantization`、networkx、psutil、PyYAML 與 tabulate。
+**sidecar 實際打包的內容**（`packaging/build_sidecar.sh`，ADR 0006）：以 py2bin 組裝的 CPython 3.12 與鎖定的執行期套件，加上 OCR 模型（行動版偵測、伺服器版辨識與字典）與內建字型。組裝後移除：PyMuPDF wheel 附帶的 `pymupdf/layout` 目錄（約 49 MB 的版面分析模型）、`mupdf-devel` 標頭檔、pymupdf4llm、ONNX Runtime 的 `tools`、`transformers` 與 `quantization`、networkx、psutil、PyYAML 與 tabulate；OpenCV 的 `cv2` 換成 `tools/build_opencv.py` 建置的單一模組（ADR 0013）。Windows 版（`packaging/build_windows_on_mac.sh`）移除相同的套件，另外移除 Python 的 `_ssl.pyd` 與 `libssl-3.dll`（完全離線，不開 TLS 連線）。
 
 **繁簡字表** `core/src/reglyph_core/text/script_tables.json`：由 `tools/gen_script_tables/gen_script_tables.py` 從 OpenCC（Apache-2.0）的 TSCharacters／STCharacters 字典產生，移除兩種書寫系統都使用的字；只用來判定書寫系統與標記 OCR 結果，不做轉換。OpenCC 只在建置時使用，產品不依賴它。
 
@@ -132,6 +132,9 @@ pnpm 設定 `allowBuilds: esbuild: false`（`ui/pnpm-workspace.yaml`）：不執
 | python-to-binary（py2bin）0.9.13 | MIT | 組裝 macOS 與 Windows 核心（ADR 0005、0006），雜湊鎖定，不隨產品發行。選用的 compile-capi 建置（ADR 0007）使用作者程式庫的固定 commit |
 | cargo-xwin 0.24.2 | MIT | 在 macOS 編譯 Windows 外殼，不隨產品發行；下載的 Windows SDK／CRT 受 Microsoft 授權條款約束 |
 | LLVM、lld 23.1.7（Homebrew） | Apache-2.0 WITH LLVM-exception | 同上 |
+| CMake 4.5.1、Ninja 1.13.2（PyPI，經 uv 執行） | BSD-3-Clause、Apache-2.0 | 建置發行版的 OpenCV 模組（`tools/build_opencv.py`，ADR 0013），不隨產品發行 |
+| OpenCV 5.1.0 原始碼 | Apache-2.0（內附第三方程式庫各自的授權） | 同上，依雜湊取得；建置時 OpenCV 的 CMake 依其固定雜湊下載 IPPICV（x86-64）與 KleidiCV（arm64） |
+| NuGet 套件 python 3.12.10 | PSF-2.0 | 只取標頭檔與 `python312.lib` 來編譯 Windows 版的 OpenCV 模組，依雜湊取得，不隨產品發行 |
 | CPython 3.12.10 embeddable（Windows） | PSF-2.0 | 隨 macOS 建出的 Windows 版散布，授權文字附在 `licenses/` |
 | uv | Apache-2.0 / MIT | 以 Homebrew 安裝，不隨產品發行 |
 | rustup、Rust 1.100.1 | Apache-2.0 / MIT | 以 Homebrew 的 rustup 安裝，未修改 shell 設定檔 |

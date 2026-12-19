@@ -43,6 +43,12 @@ SP="$WORK/site"
 rm -rf "$SP/pymupdf/layout" "$SP/pymupdf/mupdf-devel" "$SP/pymupdf4llm" \
   "$SP/onnxruntime/tools" "$SP/onnxruntime/transformers" "$SP/onnxruntime/quantization" \
   "$SP/networkx" "$SP/psutil" "$SP/yaml" "$SP/_yaml" "$SP/tabulate" "$SP/bin" "$SP/share"
+# OpenCV with only what the core uses, in place of the wheel's (ADR 0013)
+if [ "$WHEEL_ARCH" = arm64 ]; then  # no Intel build is published
+  uv run --no-project --python 3.12 python tools/build_opencv.py --target macos-arm64 \
+    --numpy-include "$SP/numpy/_core/include" --out "$WORK/opencv/cv2.cpython-312-darwin.so"
+  rm -rf "$SP/cv2" && cp "$WORK/opencv/cv2.cpython-312-darwin.so" "$SP/"
+fi
 
 cp packaging/reglyph_core_main.py "$WORK/stage/"
 cp -R core/src/reglyph_core "$WORK/stage/"
