@@ -45,7 +45,8 @@ Not every document can be edited without a visible trace. ReGlyph tells you when
 - With fewer than 5 Chinese characters, or scans below 200 dpi, similar sans (Hei) or serif (Song) typefaces cannot be told apart reliably.
 - When the original font is not on the computer, the glyph design and stroke style of the substitute Chinese font may differ visibly.
 - Plain, gradient and ordinary paper-texture backgrounds can be repaired; text on photographs or busy backgrounds is refused. Text covered by a stamp or seal is not edited by default; when that judgment is wrong you can confirm and edit it anyway ([ADR 0004](docs/en/adr/0004-user-override-of-stamp-check.md)).
-- Vertical text, reflow across lines, table structure and outlined (vector) text are in scope for version 2.
+- Vertical text in images and scans, reflowing paragraphs across lines and table structure are in scope for version 2. Vertical and rotated PDF text, wrapping inside one text box and text turned into outlines can already be edited.
+- The objects that Rebuild page splits off are only placed in the PDF; ReGlyph cannot yet select, move or delete them.
 - Editing a digitally signed PDF necessarily invalidates the signature (that is what signatures are for).
 
 ## Command line

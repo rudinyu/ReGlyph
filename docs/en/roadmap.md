@@ -208,8 +208,18 @@ Versions after 0.1.0 are mostly fixes, security hardening and small features; se
 - **Image editing, tested in the app** (0.1.12): editing one piece of a line no longer erases the piece before it, clicking image text picks the piece under the pointer, and magnified images are resampled with Lanczos so they look sharper.
 - **Clicking beside image text** (0.1.13): a click on a leading comma read as nothing, or just inside a line's edge, offers the nearest piece of that line instead of "No text found here" or the line above.
 
+## After release (0.1.14 – 0.1.42)
+
+See [`CHANGELOG.md`](../../CHANGELOG.md) for each version. Highlights:
+
+- **PDF editing**: text boxes with wrapping, width and height, dragging and snapping, vertical and rotated text, selection across operators, growth direction apart from alignment, Type 3 fonts, text turned into outlines, text inside form XObjects.
+- **Images and scans**: search in image text, small print edited enlarged, copying the page's own letters and parts of the image, deleting a line, turned scans, text under a stamp edited after confirming.
+- **Adding and rebuilding**: Add text, the formula plugin (ADR 0010), Rebuild page as PDF text (ADR 0012) with a preview first, splitting into objects with layout analysis (ADR 0015), images to searchable PDFs (ADR 0014).
+- **Speed**: slow computers detected (ADR 0011), denormal model weights set to 0, font-match and model caches, a slim OpenCV (ADR 0013).
+- **Tools**: one computer check for Windows and macOS (`tools/machine-check`).
+
 Current state:
 
 - macOS (Apple Silicon): signed with Developer ID and notarized by Apple.
-- Windows x64: opening, editing, OCR and saving tested by hand by the maintainer, not yet with 0.1.12 or 0.1.13 (0.1.13 has not been run on Windows at all); unsigned, no installer.
-- Not done yet: end-to-end acceptance with real documents (the quality report covers synthetic data only), an update signing key (so auto-update is not enabled), Windows signing, legal review of the licenses. No Intel Mac build for now (see above).
+- Windows x64: opening, editing, OCR and saving tested by hand by the maintainer, though not with the latest version; every release is checked automatically on a GitHub Windows runner before it is published. Unsigned, no installer.
+- Not done yet: replacing text in images in one batch, selecting and moving split-off objects in ReGlyph, end-to-end acceptance with real documents (the quality report covers synthetic data only), an update signing key (so auto-update is not enabled), Windows signing, HEIC, legal review of the licenses. No Intel Mac build for now.
