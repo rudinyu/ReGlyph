@@ -1549,6 +1549,32 @@ class Server:
                     return f.postscript_name
         return ""
 
+    def _rebuilt_size(self, pixels, x: dict, text: str, font: str,
+                      pt_per_px: float) -> tuple[float, float | None, float | None]:
+        """The size (pt) of a rebuilt line, where its ink starts and ends below (pixels): as wide as
+        the line's own letters in ``font``, and no taller than their ink. The box OCR
+        gives is taller than the letters, and by a different share for Chinese and for
+        Latin: sized from it, a table's Chinese lines grew out of their cells."""
+        import cv2
+        import numpy as np
+
+        from ..fonts.embed import measure
+
+        ink = _line_ink(pixels, x)
+        if ink is None:
+            return (x["bottom"] - x["top"]) * pt_per_px * 0.72, None, None
+        x0, y0, x1, y1 = ink
+        # ink height per em: a Chinese character fills about 0.88 of it, Latin capitals and figures 0.72
+        tall = (y1 - y0) * pt_per_px / (0.88 if _mostly_han(list(text.replace(" ", ""))) else 0.72)
+        face = self.fonts.by_postscript_name(font) if font else None
+        widths = measure(face, text) if face is not None else None
+        if widths:
+            em = sum(widths[c] for c in text) / 1000
+            if em > 0:
+                wide = (x1 - x0) * pt_per_px / em
+                return min(wide, tall * 1.15), x0, y1
+        return tall, x0, y1
+
     def _line_fonts(self, pixels, plans: list[dict], script: str, ctx: RequestContext) -> None:
         """Each rebuilt line's font, as for an image edit: the font matcher's best
         candidate for the line (``x["font"]``, "" when none could be told); a typewritten
@@ -1682,7 +1708,8 @@ class Server:
         # a typewriter's pitch: the one step that puts the most letters of the page on whole columns
         unit = _page_pitch([x["xs"] for x in plans], statistics.median(x["bottom"] - x["top"] for x in plans))
         for x in plans:
-            x["cols"] = _on_grid(x["xs"], unit) if unit and mono else None
+            # full-width Chinese is evenly spaced by nature: it is not typewriting set in Courier
+            x["cols"] = _on_grid(x["xs"], unit) if unit and mono and not _mostly_han(x["chars"]) else None
         # the font most like the page's own: a few of its longest lines matched (the same
         # matcher as an image edit), one font for the page so that the lines agree
         self._line_fonts(pixels, plans, d.script.script, ctx)
@@ -1699,7 +1726,12 @@ class Server:
                 continue
             else:
                 text, left = _with_gaps(x["text"], x["chars"], x["xs"]), x["left"]
-                font, size = x.get("font", ""), (x["bottom"] - x["top"]) * pt_per_px * 0.72
+                font = x.get("font", "")
+                size, ink_left, ink_bottom = self._rebuilt_size(pixels, x, text, font, pt_per_px)
+                left = ink_left if ink_left is not None else left
+                if ink_bottom is not None and _mostly_han(x["chars"]):
+                    # a Chinese character reaches about 0.12 em below its baseline
+                    x["base"] = ink_bottom - 0.12 * size / pt_per_px
             if not text:
                 continue
             ux, uy = s.px_rect_to_user(p.page, (left, x["base"], left + 1, x["base"] + 1), xref)[:2]
@@ -2395,6 +2427,39 @@ def _on_grid(xs: list[float], unit: float):
     if (ks[-1] + 1 - len(ks)) > 0.4 * (ks[-1] + 1):
         return None
     return a, ks
+
+
+def _mostly_han(chars: list[str]) -> bool:
+    """At least half of a line's characters are Chinese (or other full-width ones)."""
+    wide = sum(1 for c in chars if "\u3000" <= c <= "\u9fff" or "\uff00" <= c <= "\uffef")
+    return wide * 2 >= max(1, len(chars))
+
+
+def _line_ink(pixels, x: dict) -> tuple[int, int, int, int] | None:
+    """The box of a line's own ink (pixels): around its characters, without the table
+    lines that run along or across it (rows or columns that are mostly ink)."""
+    import cv2
+    import numpy as np
+
+    h = x["bottom"] - x["top"]
+    pad = h * 0.5
+    H, W = pixels.shape[:2]
+    left = int(max(0, min(b[0] for _c, b in x["boxes"]) - pad))
+    right = int(min(W, max(b[2] for _c, b in x["boxes"]) + pad))
+    top, bottom = int(max(0, x["top"])), int(min(H, x["bottom"] + 1))
+    if right - left < 4 or bottom - top < 4:
+        return None
+    gray = cv2.cvtColor(pixels[top:bottom, left:right], cv2.COLOR_BGR2GRAY).astype(np.float32)
+    paper, dark = float(np.percentile(gray, 90)), float(np.percentile(gray, 2))
+    if paper - dark < 40:
+        return None
+    on = gray < paper - 0.4 * (paper - dark)
+    on[on.mean(axis=1) > 0.6, :] = False  # a table line along the text
+    on[:, on.mean(axis=0) > 0.6] = False  # ... or across it
+    ys, xs = np.nonzero(on)
+    if not len(xs):
+        return None
+    return left + int(xs.min()), top + int(ys.min()), left + int(xs.max()) + 1, top + int(ys.max()) + 1
 
 
 def _page_pitch(lines: list[list[float]], h: float) -> float:

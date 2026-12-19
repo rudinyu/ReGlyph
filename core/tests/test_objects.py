@@ -109,3 +109,49 @@ def test_a_rebuilt_page_shows_its_objects_and_undoes_exactly(tmp_path):
     assert a[50, 50].min() > 250  # the paper is white
     orig = pymupdf.open(str(src))[0].get_pixmap(dpi=100).samples
     assert pymupdf.open(str(undone))[0].get_pixmap(dpi=100).samples == orig
+
+
+@pytest.mark.skipif(find_models() is None, reason="run tools/convert_models/convert.py first")
+def test_rebuilt_lines_stay_in_their_cells(tmp_path):
+    """A table as a screenshot: thin grid, text against the cell borders. Sized from
+    OCR's boxes (taller than the letters), its Chinese lines grew out of their cells."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    rows = ["均合兴（厦门）进出口有限公司", "新阳工行", "¥100,000.00元", "冠名费", "89560789"]
+    font = ImageFont.truetype(str(BUNDLED / "NotoSansCJKtc-Regular.otf"), 26)
+    w, h = 600, 44 * len(rows) + 8
+    im = Image.new("RGB", (w, h), "white")
+    dr = ImageDraw.Draw(im)
+    for k in range(len(rows) + 1):
+        dr.line([(4, 4 + 44 * k), (w - 4, 4 + 44 * k)], fill="black", width=2)
+    for x in (4, w - 4):
+        dr.line([(x, 4), (x, h - 4)], fill="black", width=2)
+    for k, text in enumerate(rows):
+        dr.text((9, 4 + 44 * k + 4), text, font=font, fill="black")
+    src = tmp_path / "table.png"
+    im.save(src)
+    c = Client(tmp_path / "cache" / "tiles", {"REGLYPH_FONT_DIRS": str(BUNDLED)})
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        c.call("fonts.rebuild", timeout=120)
+        doc = c.call("session.open", path=str(src))["result"]["doc_id"]
+        out = c.call("session.to_pdf", doc_id=doc, searchable=False)["result"]["path"]
+        pdf = c.call("session.open", path=out)["result"]["doc_id"]
+        r = c.call("page.rebuild", doc_id=pdf, page=0, objects=True, timeout=180)["result"]
+        assert r["lines"] >= 4
+        saved = tmp_path / "rebuilt.pdf"
+        c.call("session.save_as", doc_id=pdf, path=str(saved))
+    finally:
+        c.close()
+    page = pymupdf.open(str(saved))[0]
+    s = page.rect.width / w  # pt per pixel
+    spans = [sp for b in page.get_text("dict")["blocks"] for ln in b.get("lines", []) for sp in ln["spans"]
+             if sp["text"].strip()]
+    assert len(spans) >= 4
+    for sp in spans:
+        base, size = sp["origin"][1], sp["size"]
+        k = int(base / s - 4) // 44  # the row its baseline is in
+        top, bottom = (4 + 44 * k) * s, (4 + 44 * (k + 1)) * s
+        # the letters (not the font's line spacing): up to about 0.88 em above the baseline, 0.12 below
+        assert top - 1 <= base - 0.88 * size and base + 0.12 * size <= bottom + 1, (sp["text"], base, size, top, bottom)
+        assert sp["bbox"][2] <= (w - 4) * s, sp["text"]  # not past the right border, nor off the page
