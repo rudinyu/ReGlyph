@@ -1,101 +1,99 @@
 # ReGlyph
 
-[English](README.en.md)
+[繁體中文](README.zh-TW.md)
 
-跨平台（macOS／Windows）的 PDF 與圖片文字編輯器：開啟檔案、點擊文字或數字、輸入新內容，系統自動匹配原本的字型與排版，預覽後另存新檔。全部在本機離線執行。
+A cross-platform (macOS / Windows) editor for text in PDFs and images: open a file, click a word or number, type the new content. The app matches the original font and layout automatically, shows a preview and saves to a new file. Everything runs offline on your computer.
 
 > **Open → Click → Edit → Preview → Save**
 
-*English: ReGlyph edits text in PDFs, scans and images while matching the original font and layout. It runs fully offline on macOS and Windows. Licensed AGPL-3.0-or-later. Documentation in English: [README](README.en.md) and [Python core reading guide](docs/python/en/guide.md).*
+Current version: **0.1.43 (public preview)**. Changes in each version are listed in [`CHANGELOG.md`](CHANGELOG.md). For what each phase contains and measured results see [`docs/roadmap.md`](docs/en/roadmap.md), for quality measurements [`docs/quality-report.md`](docs/en/quality-report.md), and for the full design [`docs/architecture-plan.md`](docs/en/architecture-plan.md). The Python core has a [reading guide and per-function reference](docs/python/en/guide.md).
 
-目前版本：**0.1.13（公開預覽版）**。各版的變更見 [`CHANGELOG.md`](CHANGELOG.md)。各階段的內容與實測見 [`docs/roadmap.md`](docs/roadmap.md)，品質量測見 [`docs/quality-report.md`](docs/quality-report.md)，完整設計見 [`docs/architecture-plan.md`](docs/architecture-plan.md)。Python 核心的導讀與逐函式說明見 [`docs/python/`](docs/python/guide.md)。
+## Features
 
-## 功能
+- **Native PDF**: rewrites text and numbers directly in the content stream, keeping the original embedded font and spacing; missing characters are filled in from local fonts, and a preferred fallback font can be chosen. Numbers keep their original format (thousands separators, decimals, currency symbols), and alignment can be chosen. TrueType, CID, Type 1 and Type 3 fonts are supported (Chrome often writes a web page's fonts as Type 3 when printing); annotations, form fields and fake-bold (fill and stroke) text on a page do not make the whole page uneditable.
+- **Scans and images**: OCR (PP-OCRv5; Traditional Chinese, Simplified Chinese, English) finds the text, the closest local font is picked, inverse rendering estimates size, width, rotation, blur and colour, the background is repaired and the new text drawn; all other pixels stay as they were. A PDF may mix native and scanned pages; each page is judged by itself. A searchable scan (an image under an invisible OCR text layer, as Acrobat or a scanner's software often save it) counts as a scan: the image is edited, the hidden text follows, and search and copy find what the page now shows. Text in a picture on an ordinary PDF page (a logo in a web page printed from Chrome, say) can be edited too: at the picture's own pixels, written back to that picture alone, keeping its colour space, bits per component and transparency; light text on a dark ground as well. A picture that is rotated, used on other pages too, or masked in a way that cannot be kept is refused with the reason.
+- **Document fonts**: lists the fonts a PDF uses and marks those not installed on this computer, says whether the file carries a subset, that the font has to be downloaded or bought, and copies its name; a stand-in is always called a similar font, not guaranteed to be the original. Nothing goes online.
+- **Hidden text**: text hidden under an image, an opaque shape, a thick line or an annotation drawn after it (a white box over an amount, say) can be previewed and then shown with "Send behind text", like Word's command of that name; only the order of drawing changes, and it can be undone. An annotation becomes part of the page; the annotation itself stays in the file, hidden.
+- **Find and replace all**: every occurrence is checked first and only those that can be replaced safely are replaced, as a single undo step. A command-line version is available. Text in images and scans is found too and replaced on its own: each edited line is read again, and one that does not read as the new text is left alone, as are doubtful readings.
+- **Safety**: always saves to a new file and never overwrites the original; warns before editing digitally signed PDFs; unsaved edits can be recovered after a crash or forced quit; exported PDFs record the changes in XMP metadata.
+- **No Traditional / Simplified swapping**: characters that OCR reads in the other writing system are flagged for you to confirm, never silently converted.
+- **New text and formulas**: add text to blank places on a page; with the formula plugin, installed separately, also formulas of mathematics, physics and chemistry. The plugin has its own version number, in its file name (such as `ReGlyph-formula-1.0.0.rgplugin`), and one file serves Windows and macOS; download it from the same release page as your ReGlyph. How to install and use it, and which versions go together: [`docs/en/plugins.md`](docs/en/plugins.md).
+- **Images to PDF**: an image saved as a PDF carries what OCR read as an invisible text layer in place, so the PDF can be searched and copied (Traditional and Simplified exactly as read). A slow computer (no AVX2, or two CPUs) does not read while saving: press Text boxes to read the page first. Adding text or rebuilding the page on an image first turns it into a PDF copy to edit; the image does not change. See [ADR 0014](docs/en/adr/0014-images-to-pdf.md).
+- **Rebuild page previews first**: the result is shown first; Apply keeps it, Cancel puts the page back, and Show original compares the two.
+- **Split into objects**: Rebuild page can split what is not text: table lines become vector lines, logos, photos, seals and signatures pictures of their own (the paper transparent), and the page turns white. macOS has a layout model built in that keeps each photo, chart and seal one object; on Windows install the layout plugin (about 130 MB), and without it the parts are grouped by how close they are. See [ADR 0015](docs/en/adr/0015-split-into-objects.md).
+- The interface is available in Traditional Chinese, Simplified Chinese and English.
 
-- **原生 PDF**：直接改寫內容串流中的文字與數字，保留原本的嵌入字型與字距；缺字時自動用本機字型補上，也可以指定偏好的補字字型。數字保留原本的格式（千分位、小數位數、貨幣符號），可選擇對齊方式。支援 TrueType、CID、Type 1 與 Type 3 字型（Chrome 列印網頁時常把字型寫成 Type 3）；頁面上的註解、表單欄位與假粗體（填色加描邊）文字不會讓整頁無法編輯。
-- **掃描檔與圖片**：OCR（PP-OCRv5，繁中／簡中／英文）找到文字，從本機字型中找出最像的字型，以 Inverse Rendering 推算字級、字寬、旋轉、模糊與顏色，修補背景後畫上新文字，其餘像素維持原樣。同一份 PDF 裡原生頁與掃描頁可以混合，每一頁各自判斷。可搜尋的掃描檔（影像上疊一層隱形的 OCR 文字，Acrobat 或掃描器軟體常這樣存）也算掃描頁：改的是影像，隱形文字跟著改，搜尋與複製會得到畫面上的新內容。一般 PDF 頁上的圖片（例如 Chrome 列印網頁時的 logo）裡的文字也能改：在圖片自己的像素上修改，只寫回那張圖片，保留它的色彩空間、位元數與透明度；深色底上的淺色字也行。圖片旋轉、同一張圖也用在其他頁、或遮罩無法保留時，會說明原因。
-- **文件字型**：列出 PDF 用到的字型，標出本機沒有安裝的，說明檔案內是否帶有子集、要去下載或購買，並可複製字型名稱；替代字型一律標示為「相似字型，不保證是原字型」。不連網。
-- **被蓋住的文字**：被之後畫上的圖片、不透明色塊、粗線條或註解（例如蓋在金額上的白色方塊）遮住的字，點選後可以預覽，再「移到文字後面」，和 Word 的同名指令一樣；只改變繪製順序，其餘不變，也可以復原。註解會變成頁面的一部分，註解本身留在檔案裡但隱藏。
-- **尋找與全部取代**：先逐一檢查每一處，只取代可以安全取代的部分，整批算一步 Undo；也有命令列版本。圖片與掃描檔中的文字也能一起找到並另外取代：每一行改完會重新辨識，讀不出新字的就不改，讀法不確定的也略過。
-- **安全**：永遠另存新檔，不覆蓋原檔；有數位簽章的 PDF 先警告；未儲存的編輯在當機或強制結束後可以還原；匯出的 PDF 在 XMP 中繼資料記錄修改。
-- **繁簡不互換**：OCR 讀成另一種書寫系統的字會標示出來讓使用者確認，絕不靜默轉換。
-- **新增文字與公式**：在頁面空白處加上文字；另外安裝公式外掛後，可以加入數學、物理、化學公式。外掛有自己的版本號碼（寫在檔名裡，例如 `ReGlyph-formula-1.0.0.rgplugin`），Windows 和 macOS 共用同一個檔案；請從與你的 ReGlyph 相同版本的下載頁下載。安裝、使用與版本對照見 [`docs/plugins.md`](docs/plugins.md)。
-- **圖片轉成 PDF**：圖片另存成 PDF 時，辨識出的文字會以看不見的文字層放在原位置，PDF 可以搜尋與複製（繁體、簡體照原樣，不轉換）。慢的電腦（沒有 AVX2 或只有 2 個 CPU）存檔時不辨識，要先按「文字框」讀這一頁。圖片要新增文字或重建本頁時，會先轉成一份 PDF 副本再編輯，原圖不變。見 [ADR 0014](docs/adr/0014-images-to-pdf.md)。
-- **重建本頁先預覽**：重建完先顯示結果，按「套用」保留，按「取消」回到原狀，也可以切換「看原本的」對照。
-- **拆成物件**：重建本頁時可以把文字以外的部分拆開：表格線變成向量線，標誌、照片、印章、簽名各自變成獨立的圖片（紙張透明），頁面變成白紙。macOS 內建版面分析模型，讓照片、圖表與印章各自保持成一個物件；Windows 要另外安裝版面分析外掛（約 130 MB），沒有時依筆畫遠近分組。見 [ADR 0015](docs/adr/0015-split-into-objects.md)。
-- 介面提供繁體中文、簡體中文與英文。
+## Installation
 
-## 安裝
+Download from [GitHub Releases](https://github.com/rudinyu/ReGlyph/releases). The current releases are previews without auto-update:
 
-從 [GitHub Releases](https://github.com/rudinyu/ReGlyph/releases) 下載。目前是預覽版，沒有自動更新：
+- macOS (Apple Silicon): a DMG, signed with Developer ID and notarized by Apple. There is no Intel build: PyMuPDF 2.x and current onnxruntime are no longer published for Intel Macs.
+- Windows x64: an unsigned zip that runs without installation — unzip it completely and run `ReGlyph\reglyph.exe` (WebView2 required; see [ADR 0005](docs/en/adr/0005-windows-build-on-macos-with-py2bin.md)). Every release's zip is checked on a GitHub Windows runner: the core edits a PDF, runs a regex search, edits an image, runs OCR, saves and runs the command line under a Chinese folder name, the app starts its core, and the core tests of that release's source run on Windows (those that need the maintainer's test fonts skip); the results are in each release's notes. The maintainer has tested opening, editing, OCR and saving on Windows by hand, but not on the latest release. Windows on ARM runs this x64 build through Windows' own emulation; on 2026-12-05 starting the core, rendering a page, OCR and starting the app were confirmed on a Windows 11 ARM64 runner, nothing more. There is no native ARM64 build.
 
-- macOS（Apple Silicon）：DMG，已用 Developer ID 簽章並經 Apple 公證。沒有 Intel 版：PyMuPDF 2.x 與 onnxruntime 新版已不提供 Intel Mac 版本。
-- Windows x64：未簽章的免安裝 zip，完整解壓後執行 `ReGlyph\reglyph.exe`（需要 WebView2；見 [ADR 0005](docs/adr/0005-windows-build-on-macos-with-py2bin.md)）。每次發行都用發行的這個 zip 在 GitHub 的 Windows 執行器上檢查：核心在中文名稱的資料夾裡編輯 PDF、正規表示式搜尋、編輯圖片、OCR、另存新檔與命令列，App 能啟動核心，並在 Windows 上執行該版原始碼的核心測試（需要維護者測試字型的測試略過）；結果寫在每一版的發行說明。維護者曾在 Windows 上手動測過開檔、編輯、OCR 與存檔，但不是在最新版上。Windows on ARM 透過 Windows 內建的模擬執行這個 x64 版；2026-12-05 在 Windows 11 ARM64 執行器上只確認過啟動核心、渲染頁面、OCR 與啟動程式。沒有原生 ARM64 版。
+You can also build from source as described below.
 
-也可依下方說明從原始碼建置。
+## Privacy
 
-## 隱私
+- Documents are processed only on your computer; nothing about their content or your usage is uploaded or collected.
+- Update checking is off by default; when enabled it downloads only the version file from GitHub, at most once a day, and sends no data.
+- Only fonts installed on the computer are read; no operating-system proprietary fonts are bundled.
 
-- 文件只在本機處理，不上傳、不收集任何文件內容或使用資料。
-- 檢查更新預設關閉；開啟後每天最多一次，只下載 GitHub 上的版本檔（不送出任何資料）。
-- 字型只讀取電腦上已安裝的字型；不內附任何作業系統專有字型。
+## Limitations
 
-## 限制
+Not every document can be edited without a visible trace. ReGlyph tells you when it cannot do well (confidence, flags, export report) instead of producing a result that looks successful but is flawed. The main limitations (see section 17 of the plan and the quality report):
 
-無法每一份文件都改得看不出痕跡。ReGlyph 會在做不好時告知（信心度、標示、匯出報告），不會輸出看似成功但有瑕疵的結果。主要限制（詳見計畫書第 17 節與品質報告）：
+- With fewer than 5 Chinese characters, or scans below 200 dpi, similar sans (Hei) or serif (Song) typefaces cannot be told apart reliably.
+- When the original font is not on the computer, the glyph design and stroke style of the substitute Chinese font may differ visibly.
+- Plain, gradient and ordinary paper-texture backgrounds can be repaired; text on photographs or busy backgrounds is refused. Text covered by a stamp or seal is not edited by default; when that judgment is wrong you can confirm and edit it anyway ([ADR 0004](docs/en/adr/0004-user-override-of-stamp-check.md)).
+- Vertical text in images and scans, reflowing paragraphs across lines and table structure are in scope for version 2. Vertical and rotated PDF text, wrapping inside one text box and text turned into outlines can already be edited.
+- The objects that Rebuild page splits off are only placed in the PDF; ReGlyph cannot yet select, move or delete them.
+- Editing a digitally signed PDF necessarily invalidates the signature (that is what signatures are for).
 
-- 中文字少於 5 個字、或掃描低於 200 dpi 時，相近的黑體或宋體無法可靠區分。
-- 原字型不在本機時，替代字型的中文字面與筆畫風格可能看得出差異。
-- 單色、漸層與一般紙張紋理背景可以修補；照片或雜亂背景上的文字會拒絕修改。印章或印鑑覆蓋的文字預設不修改；若判斷有誤，使用者可確認後照常修改（[ADR 0004](docs/adr/0004-user-override-of-stamp-check.md)）。
-- 圖片與掃描檔的直排文字、多行段落重排與表格結構屬第 2 版範圍。PDF 的直排與旋轉文字、單一文字框內的自動換行、轉成外框的文字已經可以修改。
-- 「重建本頁」拆出的物件只放進 PDF，在 ReGlyph 裡還不能選取、移動或刪除。
-- 修改有數位簽章的 PDF 必然使簽章失效（這是簽章的用途）。
+## Command line
 
-## 命令列
-
-核心可以不開視窗使用（開發環境：`uv run --project core reglyph …`；打包後：App 內的 `reglyph-core` 執行檔帶子指令）：
+The core can be used without a window (development: `uv run --project core reglyph …`; packaged: the `reglyph-core` executable inside the app, with a subcommand):
 
 ```bash
-reglyph find  報價單.pdf "NT$"
-reglyph edit  報價單.pdf --find "12,345.67" --replace "12,500.00" -o 報價單-修改.pdf --dry-run
-reglyph edit  報價單.pdf --find "12,345.67" --replace "12,500.00" -o 報價單-修改.pdf
-reglyph edit  報價單.pdf --regex --find "A-(\d{4})(\d{4})" --replace "A-\2\1" -o 報價單-修改.pdf
-reglyph edit  報價單資料夾 --find "2025" --replace "2026" -o 修改後資料夾 --verify
-reglyph compare 報價單.pdf 報價單-修改.pdf
-reglyph covers 報價單.pdf
-reglyph send-behind 報價單.pdf --text "12,500" -o 報價單-露出.pdf --verify
+reglyph find  quote.pdf "NT$"
+reglyph edit  quote.pdf --find "12,345.67" --replace "12,500.00" -o quote-edited.pdf --dry-run
+reglyph edit  quote.pdf --find "12,345.67" --replace "12,500.00" -o quote-edited.pdf
+reglyph edit  quote.pdf --regex --find "A-(\d{4})(\d{4})" --replace "A-\2\1" -o quote-edited.pdf
+reglyph edit  quotes/ --find "2025" --replace "2026" -o edited/ --verify
+reglyph compare quote.pdf quote-edited.pdf
+reglyph covers quote.pdf
+reglyph send-behind quote.pdf --text "12,500" -o quote-shown.pdf --verify
 ```
 
-`edit` 不會覆蓋原檔，先檢查每一處，只取代可以安全取代的部分；結束碼 0 = 全部取代，2 = 有略過或找不到，1 = 錯誤。`--regex` 以 Python 的規則運算式搜尋，取代文字中的 `\1`、`\g<名稱>` 會填入對應群組。給多個檔案或資料夾（資料夾內直接的 PDF）時是批次：每個輸出沿用原檔名寫到 `-o` 資料夾，一個檔案失敗不影響其他檔案。目前只處理 PDF 本身的文字；可搜尋掃描檔上的隱形 OCR 文字不會只改文字層而讓圖片留著舊字，會略過並說明原因（請在 App 裡點那一行改圖片）。`--verify` 會把寫出的檔案讀回來比對：修改的文字以外若有改變，或修改的文字沒有改變，結束碼為 1。`compare` 逐頁列出兩個檔案渲染不同的地方。`covers` 列出蓋住文字的圖片、色塊、線條與註解；`send-behind` 把蓋住 `--text` 那段字的東西移到文字後面（或用 `--all` 全部移，可再以 `--kind`、`--page` 縮小範圍；全部移也可能露出原本刻意遮住的內容，所以兩者必須擇一）。App 在另存之後也會自動做同樣的檢查，結果顯示在存檔訊息中。
+`edit` does not overwrite the original; it checks every occurrence first and replaces only the safe ones. Exit code 0 = all replaced, 2 = some skipped or nothing found, 1 = error. `--regex` searches with a Python regular expression; `\1` or `\g<name>` in the replacement inserts a group. Several files or a folder (the PDFs directly in it) make a batch: each output keeps its name in the `-o` folder, and a failed file does not stop the others. Only the PDF's own text is handled for now; the invisible OCR text of a searchable scan is skipped with the reason rather than changed while the picture keeps the old text (click the line in the app to edit the image). `--verify` reads each written file back and compares it with the original: if anything changed outside the edited text, or the edited text did not change, the exit code is 1. `compare` lists, page by page, where two files render differently. `covers` lists the images, shapes, lines and annotations that hide text; `send-behind` moves what hides the `--text` behind it (or everything with `--all`, narrowed by `--kind` and `--page`; moving everything can also show text hidden on purpose, so one of the two must be given). The app runs the same check after every Save As and shows the result with the save message.
 
-## 從原始碼建置
+## Building from source
 
-macOS 與 Windows 的逐步說明見[如何建置](docs/building.md)。簡述如下：
+Step-by-step guide for macOS and Windows: [How to build](docs/en/building.md). In short:
 
-需要 [uv](https://docs.astral.sh/uv/)、pnpm、Node.js、Rust（rustup）。OCR 模型與測試字型的取得方式見 [`docs/dependencies.md`](docs/dependencies.md)。
+Requires [uv](https://docs.astral.sh/uv/), pnpm, Node.js and Rust (rustup). How to obtain the OCR models and test fonts is described in [`docs/dependencies.md`](docs/en/dependencies.md).
 
 ```bash
-python3 tools/fetch_fonts.py   # 下載內建的開源字型（約 104 MB，驗證 SHA-256）
-tools/check.sh                 # 本機檢查（核心、介面、外殼、版本、授權），並把結果回報到 GitHub
-packaging/build_app.sh         # 建置 App（macOS：ReGlyph.app）
-packaging/release.sh           # 發行用的安裝檔、SBOM、授權文件與原始碼壓縮檔
+python3 tools/fetch_fonts.py   # download the bundled open-source fonts (about 104 MB, SHA-256 verified)
+tools/check.sh                 # local checks (core, UI, shell, version, licenses); reports the result to GitHub
+packaging/build_app.sh         # build the app (macOS: ReGlyph.app)
+packaging/release.sh           # release installers, SBOM, license documents and source archive
 ```
 
-品質量測：`tools/gen_testset/gen_dataset.py` 產生合成測試資料集，`core/bench/eval_dataset.py` 依計畫書第 14 節的指標評估（見品質報告）。
+Quality measurement: `tools/gen_testset/gen_dataset.py` generates a synthetic test set and `core/bench/eval_dataset.py` evaluates it against the metrics in section 14 of the plan (see the quality report).
 
-## 技術
+## Technology
 
-| 項目 | 選擇 |
+| Item | Choice |
 | --- | --- |
-| 介面 | Tauri 2 + React + TypeScript |
-| 核心 | Python 3.12，以 Tauri sidecar 執行，JSON-RPC 2.0 溝通 |
-| PDF | PyMuPDF（MuPDF） |
-| 文字渲染 | FreeType + HarfBuzz，預覽與匯出共用 |
+| UI | Tauri 2 + React + TypeScript |
+| Core | Python 3.12, run as a Tauri sidecar, talking JSON-RPC 2.0 |
+| PDF | PyMuPDF (MuPDF) |
+| Text rendering | FreeType + HarfBuzz, shared by preview and export |
 | OCR | PaddleOCR PP-OCRv5 → ONNX Runtime |
-| 字型 | fontTools、FreeType 與 SQLite 本機字型索引 |
+| Fonts | fontTools, FreeType and a SQLite index of local fonts |
 
-## 參與與授權
+## Contributing and license
 
-歡迎參與，請先讀 [`CONTRIBUTING.md`](CONTRIBUTING.md)（採 DCO，不使用 CLA）。安全問題請依 [`SECURITY.md`](SECURITY.md) 私下回報。
+Contributions are welcome; please read [`CONTRIBUTING.md`](CONTRIBUTING.en.md) first (DCO, no CLA). Report security issues privately as described in [`SECURITY.md`](SECURITY.md).
 
-本專案以 GNU Affero General Public License v3.0 或更新版本發布（見 `LICENSE`）；內含的第三方元件與授權見 `THIRD_PARTY_NOTICES.md`，安裝檔另附完整授權文字（`THIRD_PARTY_LICENSES.txt`）。
+This project is released under the GNU Affero General Public License v3.0 or later (see `LICENSE`). Third-party components and their licenses are listed in `THIRD_PARTY_NOTICES.md`, and installers include the full license texts (`THIRD_PARTY_LICENSES.txt`).

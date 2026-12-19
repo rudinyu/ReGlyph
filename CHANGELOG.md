@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- The GitHub front page is the English README; the Traditional Chinese one is `README.zh-TW.md`. Both said the current version was 0.1.13: `tools/version.py --set` now writes it in both READMEs too, and `--check` fails when they disagree.
+
 ## 0.1.43
 
 - Text found in images and scans can be replaced in a batch: below the image matches of Search, "Check replacements in images" fits each line as a single image edit is fitted, and "Replace N in images" applies those that pass, as one undo step. With no preview to look at, each line is also read again by OCR after the edit, in memory; one that does not read as the new text (letters drawn badly, or text beside them wiped out) is left alone and marked "Did not read back". Doubtful readings, lines drawn as shapes and text under stamps are left alone too; a regex search does not replace in images.
