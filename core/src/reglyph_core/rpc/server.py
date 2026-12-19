@@ -59,6 +59,25 @@ _OCR_CACHE_FORMAT = 3  # 3: places on pages with /Rotate
 _SURROGATE = re.compile("[\ud800-\udfff]")
 
 
+CONVERTED_KEEP_S = 7 * 86400
+
+
+def prune_converted(folder: Path, keep_s: float = CONVERTED_KEEP_S) -> int:
+    """Drop the PDFs made from images that were not touched for a week (the copies
+    the user meant to keep were saved elsewhere with Save As)."""
+    gone, now = 0, time.time()
+    for f in folder.glob("*/*.pdf") if folder.is_dir() else ():
+        try:
+            if now - f.stat().st_mtime > keep_s:
+                f.unlink()
+                gone += 1
+                if not any(f.parent.iterdir()):
+                    f.parent.rmdir()
+        except OSError:
+            pass
+    return gone
+
+
 def default_cache_dir() -> Path:
     if sys.platform == "darwin":
         base = Path.home() / "Library" / "Caches"
@@ -195,6 +214,8 @@ class Server:
         self.recovery_dir.mkdir(parents=True, exist_ok=True)
         self.ocr_dir = root.parent / "ocr"
         self.ocr_dir.mkdir(parents=True, exist_ok=True)
+        self.converted_dir = root.parent / "converted"  # images turned into PDFs to edit
+        prune_converted(self.converted_dir)
         self.ocr_cache_limit = default_ocr_cache_bytes() if ocr_cache_limit_bytes is None else ocr_cache_limit_bytes
         self._ocr_writes = 0
         prune_ocr_cache(self.ocr_dir, self.ocr_cache_limit)
@@ -863,6 +884,20 @@ class Server:
 
         return [Line(ln.text, view(ln.quad), [view(ch.quad) for ch in ln.chars] if len(ln.chars) == len(ln.text) else [])
                 for ln in sorted(lines, key=lambda ln: ln.reading_order)]
+
+    def rpc_session_to_pdf(self, p: P.ToPdfParams, ctx: RequestContext):
+        d, s = self._session(p.doc_id)
+        if d.kind != "image":
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, "only an image document is turned into a PDF")
+        folder = self.converted_dir / d.key[:16]
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / f"{Path(d.path).stem}.pdf"
+        lines = self._text_layer_lines(d, False, ctx) if p.searchable else None
+        try:
+            s.save_as(target, True, lines)
+        except SessionError as e:
+            raise _failure(e) from e
+        return P.PathResult(path=str(target))
 
     def rpc_session_verify(self, p: P.VerifyParams, ctx: RequestContext):
         d, s = self._session(p.doc_id)

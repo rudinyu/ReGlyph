@@ -346,5 +346,9 @@
  "savedSearchable": "The PDF carries searchable text ({lines} lines; check what was read).",
  "savedNoText": "No text was read in the image, so the PDF cannot be searched.",
  "savedNotSearchableSlow": "This computer is slow, so saving does not read text: press Text boxes to read the page, then save as PDF again to make it searchable.",
- "saveCancelled": "Save As cancelled; no file was written."
+ "saveCancelled": "Save As cancelled; no file was written.",
+ "toPdfTitle": "Turn into a PDF",
+ "toPdfAsk": "Adding text and rebuilding the page work on PDFs: the image is turned into a PDF copy that keeps your edits so far. The image itself does not change. Save the copy with Save As when you are done. Turn it into a PDF?",
+ "toPdfDone": "Turned into a PDF: {name}. This copy is not saved yet; use Save As when you are done.",
+ "toPdfHint": "The image is first turned into a PDF (the image itself does not change)"
 }

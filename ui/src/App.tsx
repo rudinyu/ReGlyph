@@ -128,7 +128,8 @@ export function App() {
   const current = useRef<{ info: DocumentInfo | null; path: string | null }>({ info: null, path: null });
   current.current = { info, path };
 
-  const openPath = useCallback(async (p: string, quiet = false) => {
+  const openPath = useCallback(async (p: string, quiet = false): Promise<DocumentInfo | null> => {
+    let opened: DocumentInfo | null = null;
     const name = baseName(p);
     const abort = new AbortController();
     setOpening((prev) => { prev?.abort.abort(); return { name, pct: null, abort }; });
@@ -142,6 +143,7 @@ export function App() {
       if (prev && prev.doc_id !== d.doc_id) void core.close(prev.doc_id).catch(() => undefined);
       setInfo(d);
       setPath(p);
+      opened = d;
       if (!quiet) {
         setBanner(null); setPage(0); setPageInput("1"); setMode({ kind: "fit-width" });
         setSelection(null); setCovers(null); setHistory(EMPTY_HISTORY); setRevs({}); setDirty(false);
@@ -164,6 +166,7 @@ export function App() {
     } finally {
       setOpening((o) => (o && o.abort === abort ? null : o));
     }
+    return opened;
   }, []);
 
   const applyChangesRef = useRef<(c: Changes) => void>(() => undefined);
@@ -319,6 +322,27 @@ export function App() {
 
   // ADR 0012: the page's text lines taken off the picture and added as PDF text, one edit
   const [rebuilding, setRebuilding] = useState(false);
+  // Adding text and rebuilding are PDF features: an image is first turned into a PDF
+  // copy with its edits (in ReGlyph's cache; the image itself never changes), then the
+  // asked-for action runs on it once it is on screen.
+  const [afterConvert, setAfterConvert] = useState<"add" | "rebuild" | null>(null);
+  const convertImage = useCallback(async (then: "add" | "rebuild") => {
+    const d = current.current.info;
+    if (!d || d.kind !== "image") return;
+    if (!(await ask(t("toPdfAsk"), { title: t("toPdfTitle"), kind: "info" }))) return;
+    try {
+      // not searchable when about to be rebuilt: the rebuilt text is the PDF's own
+      const r = await call("session.to_pdf", { doc_id: d.doc_id, searchable: then !== "rebuild" });
+      const pdf = await openPath(r.path);
+      if (!pdf) return;  // the error is shown
+      setDirty(true);  // the copy is in the cache until it is saved with Save As
+      setBanner({ kind: "info", text: t("toPdfDone", { name: pdf.name }) });
+      setAfterConvert(then);
+    } catch (e) {
+      setBanner({ kind: "error", text: describe(e, d.name) });
+    }
+  }, [openPath]);
+
   const rebuildPage = useCallback(async () => {
     const d = current.current.info;
     if (!d) return;
@@ -436,6 +460,13 @@ export function App() {
     const d = current.current.info;
     if (d) void historyCall(() => call("edit.redo", { doc_id: d.doc_id }));
   }, [historyCall]);
+
+  useEffect(() => {
+    if (!afterConvert || info?.kind !== "pdf") return;
+    setAfterConvert(null);
+    if (afterConvert === "add") setPlacing(true);
+    else void rebuildPage();
+  }, [afterConvert, info, rebuildPage]);
 
   const saveAs = useCallback(async () => {
     const d = current.current.info;
@@ -703,15 +734,17 @@ export function App() {
             title={t(boxesNeedOcr ? "textBoxesOcr" : showBoxes ? "textBoxesHide" : "textBoxesHint")}>
             {t("textBoxes")}</button>
         )}
-        {info?.kind === "pdf" && (
-          <button onClick={() => setPlacing((v) => !v)} aria-pressed={placing} title={t("addTextHint")}>{t("addText")}</button>
+        {info && (
+          <button onClick={() => { if (info.kind === "image") void convertImage("add"); else setPlacing((v) => !v); }}
+            aria-pressed={placing} title={t(info.kind === "image" ? "toPdfHint" : "addTextHint")}>{t("addText")}</button>
         )}
         {info && (
           <button onClick={() => { setClipping((v) => !v); setOcr(null); setSelection(null); setPlacing(false); }}
             aria-pressed={clipping} title={t("clipHint")}>{t("clip")}</button>
         )}
-        {info?.kind === "pdf" && (
-          <button onClick={() => void rebuildPage()} disabled={rebuilding} title={t("rebuildHint")}>
+        {info && (
+          <button onClick={() => { if (info.kind === "image") void convertImage("rebuild"); else void rebuildPage(); }}
+            disabled={rebuilding} title={t(info.kind === "image" ? "toPdfHint" : "rebuildHint")}>
             {t("rebuild")}</button>
         )}
         {info && (

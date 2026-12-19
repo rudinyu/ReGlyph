@@ -346,5 +346,9 @@
  "savedSearchable": "PDF 加上了可搜索的文字（{lines} 行，请核对识别结果）。",
  "savedNoText": "图片里没有识别出文字，PDF 不能搜索。",
  "savedNotSearchableSlow": "这台电脑较慢，另存时不会识别文字：先按“文本框”读这一页，再另存为 PDF，就能搜索。",
- "saveCancelled": "已取消另存，没有写入文件。"
+ "saveCancelled": "已取消另存，没有写入文件。",
+ "toPdfTitle": "转成 PDF",
+ "toPdfAsk": "图片要先转成 PDF，才能添加文字或重建本页。会打开一份 PDF 副本，包含目前的修改；原来的图片不会改变。完成后请用“另存为”保存。要转成 PDF 吗？",
+ "toPdfDone": "已转成 PDF：{name}。这份副本还没保存，完成后请用“另存为”。",
+ "toPdfHint": "图片会先转成 PDF（原图不变），才能使用这个功能"
 }

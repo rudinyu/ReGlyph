@@ -61,16 +61,7 @@ def test_a_page_without_text_gets_no_layer():
 
 @pytest.mark.skipif(find_models() is None, reason="run tools/convert_models/convert.py first")
 def test_an_image_saved_as_a_pdf_can_be_searched(tmp_path):
-    from PIL import Image, ImageDraw, ImageFont
-
-    font = ImageFont.truetype(str(BUNDLED / "NotoSansCJKtc-Regular.otf"), 46)
-    im = Image.new("RGB", (1400, 420), "white")
-    dr = ImageDraw.Draw(im)
-    dr.text((120, 100), "臺灣營業收入報告", font=font, fill="black")
-    dr.text((120, 240), "Total NT$ 12,345", font=font, fill="black")
-    src = tmp_path / "scan.png"
-    cv2.imwrite(str(src), cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2BGR))
-
+    src = _scan_png(tmp_path)
     c = Client(tmp_path / "cache" / "tiles")
     try:
         c.wait(lambda m: m.get("method") == "core.ready")
@@ -95,3 +86,55 @@ def test_an_image_saved_as_a_pdf_can_be_searched(tmp_path):
     assert hit.x0 == pytest.approx(120 * s, abs=4) and hit.y0 == pytest.approx(115 * s, abs=4)
     assert hit.y1 == pytest.approx(159 * s, abs=4)
     assert pymupdf.open(str(tmp_path / "plain.pdf"))[0].get_text() == ""
+
+
+def _scan_png(tmp_path):
+    from PIL import Image, ImageDraw, ImageFont
+
+    font = ImageFont.truetype(str(BUNDLED / "NotoSansCJKtc-Regular.otf"), 46)
+    im = Image.new("RGB", (1400, 420), "white")
+    dr = ImageDraw.Draw(im)
+    dr.text((120, 100), "臺灣營業收入報告", font=font, fill="black")
+    dr.text((120, 240), "Total NT$ 12,345", font=font, fill="black")
+    src = tmp_path / "scan.png"
+    cv2.imwrite(str(src), cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2BGR))
+    return src
+
+
+def test_an_image_becomes_a_pdf_to_edit_and_the_image_is_untouched(tmp_path):
+    src = _scan_png(tmp_path)
+    before = src.read_bytes()
+    c = Client(tmp_path / "cache" / "tiles")
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        doc = c.call("session.open", path=str(src))["result"]["doc_id"]
+        out = Path(c.call("session.to_pdf", doc_id=doc)["result"]["path"])
+        assert out.name == "scan.pdf" and (tmp_path / "cache") in out.parents  # never beside the user's file
+        pdf = c.call("session.open", path=str(out))["result"]
+        assert pdf["kind"] == "pdf" and pdf["page_count"] == 1
+        page = pymupdf.open(str(out))[0]
+        assert page.rect.width == pytest.approx(1050, abs=1)  # the image's own size
+        refused = c.call("session.to_pdf", doc_id=pdf["doc_id"])
+        assert "error" in refused  # a PDF is one already
+    finally:
+        c.close()
+    assert src.read_bytes() == before
+
+
+@pytest.mark.skipif(find_models() is None, reason="run tools/convert_models/convert.py first")
+def test_the_pdf_made_from_an_image_can_be_rebuilt_as_text(tmp_path):
+    src = _scan_png(tmp_path)
+    c = Client(tmp_path / "cache" / "tiles", {"REGLYPH_FONT_DIRS": str(BUNDLED)})
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        c.call("fonts.rebuild", timeout=120)  # the rebuilt lines are written with a font found here
+        doc = c.call("session.open", path=str(src))["result"]["doc_id"]
+        out = c.call("session.to_pdf", doc_id=doc, searchable=False)["result"]["path"]
+        pdf = c.call("session.open", path=out)["result"]["doc_id"]
+        r = c.call("page.rebuild", doc_id=pdf, page=0, timeout=180)["result"]
+        assert r["lines"] >= 2
+        saved = tmp_path / "rebuilt.pdf"
+        assert c.call("session.save_as", doc_id=pdf, path=str(saved))["result"]["conflicts"] == []
+    finally:
+        c.close()
+    assert "臺灣營業收入報告" in pymupdf.open(str(saved))[0].get_text()

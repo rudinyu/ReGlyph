@@ -1153,6 +1153,12 @@ export interface TileResult {
   h: number | null;
 }
 
+export interface ToPdfParams {
+  doc_id: string;
+  /** add what OCR read on the page before as invisible text (never reads the page: off when the page is about to be rebuilt) */
+  searchable?: boolean;
+}
+
 export interface ToggleParams {
   doc_id: string;
   edit_id: string;
@@ -1256,6 +1262,8 @@ export interface Methods {
   "edit.replace_all": { params: ReplaceAllParams; result: ReplaceAllResult };
   /** export to a new file */
   "session.save_as": { params: SaveAsParams; result: ExportReport };
+  /** a PDF copy of an image document with its edits, in ReGlyph's cache, to go on editing as a PDF */
+  "session.to_pdf": { params: ToPdfParams; result: PathResult };
   /** compare a saved copy with the original: changes outside the edits, text that did not change */
   "session.verify": { params: VerifyParams; result: VerifyResult };
   /** save edits as a .reglyph project */

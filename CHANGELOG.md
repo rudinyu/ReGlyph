@@ -2,6 +2,11 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- An image saved as a PDF can be searched: what OCR read is written over the picture as invisible text (ADR 0014), every script exactly as read, at a cost of a few kilobytes. A fast computer reads the page while saving (with Cancel); a slow one (ADR 0011) uses a page read before and says how to make the PDF searchable.
+- Add text and Rebuild page work on images: the image is first turned into a PDF copy with its edits (the image itself does not change), to be kept with Save As.
+
 ## 0.1.39
 
 - Smaller download: the Windows zip is 34 MB smaller (305 to 271 MB) and the Mac core 53 MB smaller. The apps carry an OpenCV built with only what ReGlyph uses (ADR 0013), with the same results; the Windows folder no longer carries packages nothing loads, OpenCV's video plugin, or TLS, which an offline app never opens.

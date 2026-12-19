@@ -601,6 +601,12 @@ class ExportReport(Model):
     ms: float
 
 
+class ToPdfParams(Model):
+    doc_id: str
+    searchable: bool = Field(True, description="add what OCR read on the page before as invisible text "
+                             "(never reads the page: off when the page is about to be rebuilt)")
+
+
 class VerifyParams(Model):
     doc_id: str
     path: str = Field(description="a file written by session.save_as")
@@ -1037,6 +1043,8 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("edit.find", FindParams, FindResult, "thread", "find native text (normalised matching)"),
     Method("edit.replace_all", ReplaceAllParams, ReplaceAllResult, "thread", "check or apply a batch replace"),
     Method("session.save_as", SaveAsParams, ExportReport, "thread", "export to a new file"),
+    Method("session.to_pdf", ToPdfParams, PathResult, "thread",
+           "a PDF copy of an image document with its edits, in ReGlyph's cache, to go on editing as a PDF"),
     Method("session.verify", VerifyParams, VerifyResult, "thread",
            "compare a saved copy with the original: changes outside the edits, text that did not change"),
     Method("project.save", ProjectSaveParams, PathResult, "thread", "save edits as a .reglyph project"),
