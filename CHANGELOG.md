@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.39
 
 - Smaller download: the Windows zip is 34 MB smaller (305 to 271 MB) and the Mac core 53 MB smaller. The apps carry an OpenCV built with only what ReGlyph uses (ADR 0013), with the same results; the Windows folder no longer carries packages nothing loads, OpenCV's video plugin, or TLS, which an offline app never opens.
 
