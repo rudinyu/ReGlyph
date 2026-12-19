@@ -356,5 +356,7 @@
  "rebuildKeepPicture": "Keep as one picture",
  "rebuildObjectsDone": "The rest was split into {n} objects.",
  "pluginLayout": "Layout analysis",
- "pluginLayoutHint": "When a scanned page is rebuilt and split into objects, tells photos, charts and seals apart so that each stays one object. About 130 MB; needed on Windows only."
+ "pluginLayoutHint": "When a scanned page is rebuilt and split into objects, tells photos, charts and seals apart so that each stays one object. About 130 MB; needed on Windows only.",
+ "addTextFontPage": "Use this font for all text on the page",
+ "addTextFontPageHint": "When applied, the page's other added or rebuilt text takes this font too; a line it lacks letters for keeps its own. Undone at once."
 }

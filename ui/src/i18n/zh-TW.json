@@ -356,5 +356,7 @@
  "rebuildKeepPicture": "保持一張圖",
  "rebuildObjectsDone": "其餘部分拆成 {n} 個物件。",
  "pluginLayout": "版面分析",
- "pluginLayoutHint": "重建掃描頁並拆成物件時，認出照片、圖表與印章，讓它們各自保持成一個物件。檔案約 130 MB；只有 Windows 需要安裝。"
+ "pluginLayoutHint": "重建掃描頁並拆成物件時，認出照片、圖表與印章，讓它們各自保持成一個物件。檔案約 130 MB；只有 Windows 需要安裝。",
+ "addTextFontPage": "這一頁的文字都用這個字型",
+ "addTextFontPageHint": "套用時，這一頁其他新增或重建的文字也改用這個字型；這個字型缺字的那一行保留原本的字型。一次復原。"
 }

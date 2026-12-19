@@ -179,10 +179,11 @@ class Selection:
 
 @dataclass
 class _Cmd:
-    kind: str  # "add" | "replace" | "toggle" | "batch"
+    kind: str  # "add" | "replace" | "toggle" | "batch" | "many"
     before: EditRecord | None
     after: EditRecord | None
-    batch: list[EditRecord] = field(default_factory=list)  # "batch": records added together
+    batch: list[EditRecord] = field(default_factory=list)  # "batch": records added together; "many": records after
+    befores: list[EditRecord] = field(default_factory=list)  # "many": the same records before
 
 
 @dataclass
@@ -1765,8 +1766,11 @@ class EditSession:
             return dict(res, file=str(f), rect=self._rect_to_user(pno, area), w=pix.width, h=pix.height,
                         text_rect=self._rect_to_user(pno, d.area))
 
-    def insert_commit(self, pno: int, box: dict, text: str, edit_id: str | None = None) -> tuple[dict, ApplyReport]:
-        """Add a text, or change the added text ``edit_id``."""
+    def insert_commit(self, pno: int, box: dict, text: str, edit_id: str | None = None,
+                      whole_page: bool = False) -> tuple[dict, ApplyReport]:
+        """Add a text, or change the added text ``edit_id``; ``whole_page``: the other added
+        texts of the page take its font too (those the font cannot draw keep theirs). One
+        edit either way, undone at once."""
         at, text = self._added_check(pno, box, text)
         if not text.strip():
             raise SessionError("invalid_params", "there is no text to add")
@@ -1786,17 +1790,40 @@ class EditSession:
                 new = EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", text, Layout.ALIGN_LEFT.value,
                                  engine="insert", box=at.plain())
                 cmd = _Cmd("add", None, new)
+            restyled = 0
+            if whole_page and prev is not None and not at.formula:
+                befores, afters = [prev], [new]
+                for r in self.records:
+                    if r.page != pno or r.engine != "insert" or not r.enabled or r.id == prev.id:
+                        continue
+                    other = AddedText.of(r.box)
+                    if other.formula or other.font == at.font:
+                        continue
+                    moved = replace(other, font=at.font)
+                    got = draw(self.doc[pno], self.editor.fallback, moved, r.new_text)
+                    if got.status != "ok" or got.font != at.font:
+                        continue  # the font lacks some of its letters (another would stand in): it keeps its own
+                    befores.append(r)
+                    afters.append(replace(r, box=moved.plain(), timestamp=_now()))
+                restyled = len(afters) - 1
+                if restyled:
+                    cmd = _Cmd("many", None, None, afters, befores)
             self._do(cmd)
             self._undo.append(cmd)
             self._redo.clear()
             report = self._replay({pno})
-            return dict(self._drawn_dict(d, text), status=report.statuses.get(new.id, "ok"), edit_id=new.id), report
+            return dict(self._drawn_dict(d, text), status=report.statuses.get(new.id, "ok"), edit_id=new.id,
+                        restyled=restyled), report
 
     # ------------------------------------------------------------ history
 
     def _do(self, cmd: _Cmd) -> None:
         if cmd.kind == "batch":
             self.records.extend(cmd.batch)
+            return
+        if cmd.kind == "many":
+            new = {r.id: r for r in cmd.batch}
+            self.records = [new.get(r.id, r) for r in self.records]
             return
         if cmd.kind == "add":
             self.records.append(cmd.after)
@@ -1808,6 +1835,10 @@ class EditSession:
         if cmd.kind == "batch":
             ids = {r.id for r in cmd.batch}
             self.records = [r for r in self.records if r.id not in ids]
+            return
+        if cmd.kind == "many":
+            old = {r.id: r for r in cmd.befores}
+            self.records = [old.get(r.id, r) for r in self.records]
             return
         if cmd.kind == "add":
             self.records = [r for r in self.records if r.id != cmd.after.id]
@@ -1835,7 +1866,7 @@ class EditSession:
 
     @staticmethod
     def _cmd_pages(cmd: _Cmd) -> set[int]:
-        if cmd.kind == "batch":
+        if cmd.kind in ("batch", "many"):
             return {r.page for r in cmd.batch}
         return {(cmd.after or cmd.before).page}
 

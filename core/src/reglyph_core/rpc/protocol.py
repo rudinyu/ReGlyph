@@ -416,10 +416,13 @@ class InsertCommitParams(Model):
     text: str
     edit_id: str | None = None
     acknowledge_signature: bool = False
+    whole_page: bool = Field(False, description="give the box's font to every other added text of the page too "
+                             "(a rebuilt page, ADR 0012); those it cannot draw keep theirs")
 
 
 class InsertCommitResult(InsertCheck):
     edit_id: str | None = None
+    restyled: int = Field(0, description="other added texts of the page that took the font")
     changes: Changes
 
 

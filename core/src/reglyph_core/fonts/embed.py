@@ -101,7 +101,8 @@ def _subset(face: FontFace, chars: set[str], vertical: bool = False) -> tuple[by
     upm = font["head"].unitsPerEm
     order = font.getGlyphOrder()
     cff = "CFF " in font
-    cid_keyed = cff and font["CFF "].cff.topDictIndex[0].ROS is not None if cff else False
+    # a CID-keyed CFF has a ROS; a name-keyed one has none (the attribute is then missing)
+    cid_keyed = cff and getattr(font["CFF "].cff.topDictIndex[0], "ROS", None) is not None
     hmtx = font["hmtx"].metrics
     names = {c: cmap.get(ord(c), ".notdef") for c in chars}
     if vertical:

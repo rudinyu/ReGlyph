@@ -356,5 +356,7 @@
  "rebuildKeepPicture": "保持一张图",
  "rebuildObjectsDone": "其余部分拆成 {n} 个对象。",
  "pluginLayout": "版面分析",
- "pluginLayoutHint": "重建扫描页并拆成对象时，识别照片、图表与印章，让它们各自保持成一个对象。文件约 130 MB；只有 Windows 需要安装。"
+ "pluginLayoutHint": "重建扫描页并拆成对象时，识别照片、图表与印章，让它们各自保持成一个对象。文件约 130 MB；只有 Windows 需要安装。",
+ "addTextFontPage": "这一页的文字都用这个字体",
+ "addTextFontPageHint": "应用时，这一页其他添加或重建的文字也改用这个字体；这个字体缺字的那一行保留原来的字体。一次撤销。"
 }

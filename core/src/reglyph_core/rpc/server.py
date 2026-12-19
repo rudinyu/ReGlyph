@@ -734,7 +734,7 @@ class Server:
                 return P.InsertCommitResult(status="seal", changes=self._changes(d, s, {}))
             if s.is_signed:
                 s.signature_warning_acknowledged = True
-            res, rep = s.insert_commit(p.page, p.box.model_dump(), p.text, p.edit_id)
+            res, rep = s.insert_commit(p.page, p.box.model_dump(), p.text, p.edit_id, p.whole_page)
         except SessionError as e:
             raise _failure(e) from e
         return P.InsertCommitResult(**res, changes=self._changes(d, s, rep.page_revs))
@@ -1537,7 +1537,8 @@ class Server:
                                     overflow_px=0.0, changes=self._changes(d, s, rep.page_revs))
 
     MONO_FAMILIES = ("Courier New", "Courier", "Liberation Mono", "Nimbus Mono PS", "Nimbus Mono", "Cousine",
-                     "DejaVu Sans Mono", "Menlo", "Consolas")
+                     "DejaVu Sans Mono", "Menlo", "Consolas", "Monaco", "Andale Mono", "PT Mono", "Lucida Console",
+                     "SF Mono", "Noto Sans Mono")
 
     def _mono_face(self) -> str:
         """An installed monospaced face for typewritten lines (regular, upright), or ""."""
@@ -1547,6 +1548,48 @@ class Server:
                 if f.family == fam:
                     return f.postscript_name
         return ""
+
+    def _line_fonts(self, pixels, plans: list[dict], script: str, ctx: RequestContext) -> None:
+        """Each rebuilt line's font, as for an image edit: the font matcher's best
+        candidate for the line (``x["font"]``, "" when none could be told); a typewritten
+        line's among the monospaced families, so that its columns stay. A slow computer
+        (ADR 0011) matches only the longest line and gives its font to the page."""
+        import cv2
+
+        from ..fonts.match import CharBox, match
+        from ..ocr.machine import read_ahead
+
+        def best(x: dict, allow=None) -> str:
+            ctx.check()
+            pad = (x["bottom"] - x["top"]) * 0.3
+            x0 = max(0, int(min(b[0] for _c, b in x["boxes"]) - pad))
+            x1 = min(pixels.shape[1], int(max(b[2] for _c, b in x["boxes"]) + pad))
+            y0, y1 = max(0, int(x["top"] - pad)), min(pixels.shape[0], int(x["bottom"] + pad))
+            if x1 - x0 < 8 or y1 - y0 < 8:
+                return ""
+            gray = cv2.cvtColor(pixels[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+            chars = [CharBox(c, (b[0] - x0, b[1] - y0, b[2] - x0, b[3] - y0)) for c, b in x["boxes"]]
+            try:
+                r = match(self.fonts, cv2.GaussianBlur(gray, (3, 3), 0), chars, script,
+                          embeddable_only=True, cancelled=ctx.cancelled, snap_boxes=True, allow=allow)
+            except InterruptedError:
+                raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
+            return r.candidates[0].face.postscript_name if r.candidates else ""
+
+        mono = lambda f: f.family in self.MONO_FAMILIES  # noqa: E731
+        todo = [x for x in plans if not x["tall"] or x["cols"] is not None]
+        if not read_ahead():
+            longest = max(todo, key=lambda x: len(x["boxes"]), default=None)
+            prop = best(longest) if longest is not None and longest["cols"] is None else ""
+            typed = next((best(x, mono) for x in todo if x["cols"] is not None), "")
+            for x in todo:
+                x["font"] = typed if x["cols"] is not None else prop
+            return
+        # the lines are matched side by side: about a second each, a minute for a full page in turn
+        with cf.ThreadPoolExecutor(max(1, min(4, (os.cpu_count() or 2) - 1)), thread_name_prefix="rebuild-font") as pool:
+            fonts = pool.map(lambda x: best(x, mono if x["cols"] is not None else None) if x["boxes"] else "", todo)
+            for x, f in zip(todo, fonts):
+                x["font"] = f
 
     def rpc_page_rebuild(self, p: P.RebuildParams, ctx: RequestContext):
         """ADR 0012: the page's body lines erased from the picture and added as PDF text."""
@@ -1632,25 +1675,31 @@ class Server:
             pitch = statistics.median(steps) if steps else (bottom - top) * 0.6
             cs = [(c, (b[0] + b[2]) / 2) for c, b, _f in geo["chars"] if c.strip()]
             plans.append({"quad": q, "chars": [c for c, _x in cs], "xs": [x for _c, x in cs], "tall": h(ln) > 1.6 * med,
+                          "boxes": [(c, b) for c, b, _f in geo["chars"] if c.strip()], "conf": ln.get("confidence", 1),
                           "text": "".join(c for c, _b, _f in geo["chars"]).strip(), "left": geo["chars"][0][1][0],
                           "base": _baseline(pixels, geo["chars"], centres, pitch, top, bottom) or bottom,
                           "top": top, "bottom": bottom})
         # a typewriter's pitch: the one step that puts the most letters of the page on whole columns
         unit = _page_pitch([x["xs"] for x in plans], statistics.median(x["bottom"] - x["top"] for x in plans))
         for x in plans:
-            cols = _on_grid(x["xs"], unit) if unit and mono else None
+            x["cols"] = _on_grid(x["xs"], unit) if unit and mono else None
+        # the font most like the page's own: a few of its longest lines matched (the same
+        # matcher as an image edit), one font for the page so that the lines agree
+        self._line_fonts(pixels, plans, d.script.script, ctx)
+        for x in plans:
+            cols = x["cols"]
             if cols is not None:  # one text, spaces where the typewriter left columns empty
                 first, ks = cols
                 row = [" "] * (max(ks) + 1)
                 for c, k in zip(x["chars"], ks):
                     row[k] = c
                 text, left = "".join(row).rstrip(), first - unit / 2
-                font, size = mono, unit * pt_per_px / 0.6  # Courier's advance is 0.6 em: the columns stay
+                font, size = x.get("font") or mono, unit * pt_per_px / 0.6  # monospaced: 0.6 em, the columns stay
             elif x["tall"]:
                 continue
             else:
                 text, left = _with_gaps(x["text"], x["chars"], x["xs"]), x["left"]
-                font, size = "", (x["bottom"] - x["top"]) * pt_per_px * 0.72
+                font, size = x.get("font", ""), (x["bottom"] - x["top"]) * pt_per_px * 0.72
             if not text:
                 continue
             ux, uy = s.px_rect_to_user(p.page, (left, x["base"], left + 1, x["base"] + 1), xref)[:2]

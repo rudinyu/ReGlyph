@@ -55,6 +55,8 @@ export function AddTextPopover({ info, adding, zoom, scale, formulas, notations,
   const [seal, setSeal] = useState(false);
   const [check, setCheck] = useState<InsertPreviewResult | null>(null);
   const [busy, setBusy] = useState(false);
+  // a rebuilt page (ADR 0012): the font chosen here for all its lines at once
+  const [wholePage, setWholePage] = useState(false);
   const [sizeText, setSizeText] = useState(String(box.size));
   const touched = useRef({ place: !!given, size: !!given, font: !!given, color: !!given });
   const composing = useRef(false);
@@ -104,7 +106,8 @@ export function AddTextPopover({ info, adding, zoom, scale, formulas, notations,
     return () => { clearTimeout(timer); abort.abort(); };
   }, [text, written, box, scale, info.doc_id, page, existing, onError, composed]);
 
-  const changed = written && (!existing || text !== existing.text || JSON.stringify(box) !== JSON.stringify(existing.box));
+  // (the line's font may be the one to give the whole page: ticking the box is a change too)
+  const changed = written && (!existing || wholePage || text !== existing.text || JSON.stringify(box) !== JSON.stringify(existing.box));
   // a formula has to have been seen before it can be applied
   const canApply = changed && !busy && !seal && (box.formula === "" ? !check || check.status === "ok"
                                                                     : check?.status === "ok" && seen === now);
@@ -113,7 +116,7 @@ export function AddTextPopover({ info, adding, zoom, scale, formulas, notations,
     setBusy(true);
     try {
       const r = await call("insert.commit", { doc_id: info.doc_id, page, box, text, edit_id: existing?.edit_id ?? null,
-                                              acknowledge_signature: acknowledge });
+                                              acknowledge_signature: acknowledge, whole_page: !!existing && wholePage });
       if (r.status === "ok") { onCommitted(r.changes); return true; }
       if (r.status === "seal") setSeal(true);
       setCheck({ ...r, file: null, rect: null, w: null, h: null, text_rect: null, off_page: false, formula_file: null });
@@ -127,7 +130,7 @@ export function AddTextPopover({ info, adding, zoom, scale, formulas, notations,
       setBusy(false);
     }
     return false;
-  }, [info.doc_id, page, box, text, existing, onCommitted, onError]);
+  }, [info.doc_id, page, box, text, existing, wholePage, onCommitted, onError]);
 
   useImperativeHandle(handle, () => ({
     // a formula is applied only when the user says so, after looking at it
@@ -270,6 +273,11 @@ export function AddTextPopover({ info, adding, zoom, scale, formulas, notations,
         {written && notation === "" && (
           <FallbackFontSelect text={text} preferredFont={box.font || null} disabled={busy} label={t("addTextFont")}
             onChange={(f) => { touched.current.font = true; setBox((b) => ({ ...b, font: f ?? "" })); }} />
+        )}
+        {written && notation === "" && existing && (
+          <label className="row small" title={t("addTextFontPageHint")}>
+            <input type="checkbox" checked={wholePage} disabled={busy} onChange={(e) => setWholePage(e.target.checked)} />
+            {" "}{t("addTextFontPage")}</label>
         )}
         {check?.status === "ok" && notation === "" && box.font !== "" && check.font !== box.font && (
           <div className="row small muted">{t("addTextSubstitute", { font: check.font })}</div>

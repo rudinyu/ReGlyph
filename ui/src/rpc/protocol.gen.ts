@@ -378,6 +378,8 @@ export interface InsertCommitParams {
   text: string;
   edit_id?: string | null;
   acknowledge_signature?: boolean;
+  /** give the box's font to every other added text of the page too (a rebuilt page, ADR 0012); those it cannot draw keep theirs */
+  whole_page?: boolean;
 }
 
 export interface InsertCommitResult {
@@ -392,6 +394,8 @@ export interface InsertCommitResult {
   /** a formula as LaTeX */
   latex: string;
   edit_id: string | null;
+  /** other added texts of the page that took the font */
+  restyled: number;
   changes: Changes;
 }
 

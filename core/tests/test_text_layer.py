@@ -157,3 +157,41 @@ def test_a_searchable_copy_can_still_be_rebuilt(tmp_path):
         assert r.get("result", {}).get("lines", 0) >= 2, r
     finally:
         c.close()
+
+
+@pytest.mark.skipif(find_models() is None, reason="run tools/convert_models/convert.py first")
+def test_one_font_for_every_line_of_a_rebuilt_page(tmp_path):
+    src = _scan_png(tmp_path)
+    c = Client(tmp_path / "cache" / "tiles", {"REGLYPH_FONT_DIRS": str(BUNDLED)})
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        c.call("fonts.rebuild", timeout=120)
+        doc = c.call("session.open", path=str(src))["result"]["doc_id"]
+        out = c.call("session.to_pdf", doc_id=doc, searchable=False)["result"]["path"]
+        pdf = c.call("session.open", path=out)["result"]["doc_id"]
+        r = c.call("page.rebuild", doc_id=pdf, page=0, timeout=180)["result"]
+        added = [e for e in r["changes"]["history"]["edits"] if e["engine"] == "insert"]
+        assert len(added) == 2
+
+        def at(x, y):  # the added text clicked at user-space (x, y)
+            return c.call("edit.select", doc_id=pdf, page=0, x=x, y=y)["result"]["added"]
+
+        # the image is 1400 x 420 px on a 1050 x 315 pt page; "Total ..." stands at 120-482 x 256-303 px
+        latin, chinese = at(225, 315 - 210), at(225, 315 - 103)
+        assert latin["text"].startswith("Total") and chinese["text"].startswith("臺灣")
+        box = latin["box"]
+        latin = {"id": latin["edit_id"], "new_text": latin["text"]}
+
+        def commit(font):
+            return c.call("insert.commit", doc_id=pdf, page=0, box={**box, "font": font}, text=latin["new_text"],
+                          edit_id=latin["id"], whole_page=True, timeout=60)["result"]
+
+        # a Latin font cannot draw the Chinese line: that line keeps its own
+        assert commit("LiberationSerif")["restyled"] == 0
+        assert commit("NotoSerifCJKtc-Regular")["restyled"] == 1  # covers both lines: both take it
+        assert at(225, 315 - 210)["box"]["font"] == at(225, 315 - 103)["box"]["font"] == "NotoSerifCJKtc-Regular"
+        c.call("edit.undo", doc_id=pdf)  # one undo: both lines go back
+        assert at(225, 315 - 210)["box"]["font"] == "LiberationSerif"
+        assert at(225, 315 - 103)["box"]["font"] == chinese["box"]["font"]
+    finally:
+        c.close()
