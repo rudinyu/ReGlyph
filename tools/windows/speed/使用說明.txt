@@ -1,0 +1,15 @@
+ReGlyph 速度測試（Windows）
+
+1. 建一個資料夾，例如 D:\speed。
+2. 把 reglyph-speed.bat 和 reglyph-speed.py 放進去。
+3. 把要比較的 ReGlyph 版本各解壓到裡面的子資料夾，例如：
+     D:\speed\0.1.34\ReGlyph\...
+     D:\speed\0.1.35\ReGlyph\...
+   只放一個版本也可以。
+4. 先關掉 ReGlyph，再雙擊 reglyph-speed.bat。
+   也想測你自己的檔案：把那個 PDF 或圖片拖到 reglyph-speed.bat 上。
+5. 每個版本跑 4 輪、輪流進行，慢的電腦大約要 10～30 分鐘。
+   跑完後同一個資料夾會有 reglyph-speed-results.txt，把它傳給我。
+
+結果只有步驟名稱、秒數、CPU 與記憶體，不含檔名和文件內容。
+測試用的檔案放在暫存資料夾，跑完會刪除；不會動到你的文件和 ReGlyph 的設定。
