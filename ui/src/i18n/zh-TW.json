@@ -358,5 +358,12 @@
  "pluginLayout": "版面分析",
  "pluginLayoutHint": "重建掃描頁並拆成物件時，認出照片、圖表與印章，讓它們各自保持成一個物件。檔案約 130 MB；只有 Windows 需要安裝。",
  "addTextFontPage": "這一頁的文字都用這個字型",
- "addTextFontPageHint": "套用時，這一頁其他新增或重建的文字也改用這個字型；這個字型缺字的那一行保留原本的字型。一次復原。"
+ "addTextFontPageHint": "套用時，這一頁其他新增或重建的文字也改用這個字型；這個字型缺字的那一行保留原本的字型。一次復原。",
+ "rebuildReview": "預覽：還沒套用。",
+ "rebuildApply": "套用",
+ "rebuildCancel": "取消",
+ "rebuildShowOriginal": "看原本的",
+ "rebuildShowRebuilt": "看重建後",
+ "rebuildShowingOriginal": "這是原本的頁面。按「套用」保留重建，按「取消」維持原狀。",
+ "rebuildCancelled": "已取消重建，頁面維持原狀。"
 }

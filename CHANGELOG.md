@@ -10,6 +10,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - Rebuild page writes each line in the installed font most like it, as an image edit does (the font matcher's first choice; typewritten lines among monospaced fonts). Before, a font was picked from the text alone, often a serif face for a sans-serif fax. It takes about 0.5 s a line; a slow computer matches only the longest line and uses its font for the page.
 - Rebuilt lines stand where the old ones did: each is as wide as the line's own letters in its font and no taller than their ink, and Chinese lines sit on their true baseline. Sized from OCR's boxes, which are taller than the letters, a table's Chinese lines grew out of their cells and its table lines crossed them; Chinese lines were also taken for typewriting and set as Courier columns.
 - One font for a whole page: in the box of an added or rebuilt line, "Use this font for all text on the page" gives the chosen font to every added text of the page (a line it lacks letters for keeps its own), undone at once.
+- Rebuild page shows its result first: Apply keeps it, Cancel puts the page back as it was, and Show original switches between the two to compare. Until one is chosen the page cannot be edited or saved. Before, the rebuild was applied at once and taken back with Undo.
 - A searchable scan (an invisible text layer, as made by ADR 0014 or by scanners) can be rebuilt: invisible text no longer counts as text already on the page.
 
 ## 0.1.39

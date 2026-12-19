@@ -103,6 +103,11 @@ export function App() {
   const [adding, setAdding] = useState<Adding | null>(null);
   const [placing, setPlacing] = useState(false);
   const [clipping, setClipping] = useState(false);  // copying or moving a part of a scanned page
+  // a rebuild shown before it is kept: Apply keeps it, Cancel undoes it; "original" shows the page as it was
+  type Review = { doc_id: string; steps: number; text: string; original: boolean; busy: boolean };
+  const [review, setReview] = useState<Review | null>(null);
+  const reviewing = useRef(false);
+  reviewing.current = !!review;
   const addText = useRef<AddTextHandle>(null);
   const addingKey = useRef(0);
   // the optional parts of the core: whether formulas can be set
@@ -290,6 +295,7 @@ export function App() {
 
   const onPick = useCallback(async (pg: number, xPt: number, yPt: number, mode: PickMode) => {
     if (clickState.current.clipping) return;  // Copy part takes the page's clicks: a click must not open a line
+    if (reviewing.current) return;  // a rebuild is waiting for Apply or Cancel
     const d = current.current.info;
     if (!d) return;
     clickAbort.current?.abort();  // only the last click counts; the one before would hold up the OCR
@@ -377,9 +383,12 @@ export function App() {
         ? t(font ? "rebuildDoneMono" : "rebuildDone", { n: pages[0] + 1, lines, font })
         : t(font ? "rebuildDonePagesMono" : "rebuildDonePages", { pages: done, lines, font });
       const split = objects && done ? ` ${t("rebuildObjectsDone", { n: parts })}` : "";
-      setBanner(done
-        ? { kind: "info", text: (failed.length ? `${head} ${t("rebuildSkipped", { which: failed.join("; ") })}` : head) + split }
-        : { kind: "error", text: failed.join("; ") });
+      if (done) {
+        // each rebuilt page is one step of the history: Cancel undoes them all
+        setBanner(null);
+        setReview({ doc_id: d.doc_id, steps: done, original: false, busy: false,
+          text: (failed.length ? `${head} ${t("rebuildSkipped", { which: failed.join("; ") })}` : head) + split });
+      } else setBanner({ kind: "error", text: failed.join("; ") });
     } finally {
       setRebuilding(false);
     }
@@ -464,6 +473,38 @@ export function App() {
     const d = current.current.info;
     if (d) void historyCall(() => call("edit.redo", { doc_id: d.doc_id }));
   }, [historyCall]);
+
+  /** Step the rebuild under review back (undo) or forward (redo), every page of it. */
+  const stepReview = useCallback(async (r: Review, method: "edit.undo" | "edit.redo") => {
+    for (let i = 0; i < r.steps; i++) applyChanges(await call(method, { doc_id: r.doc_id }));
+  }, [applyChanges]);
+  const finishReview = useCallback(async (keep: boolean) => {
+    const r = review;
+    if (!r || r.busy) return;
+    setReview({ ...r, busy: true });
+    try {
+      if (keep && r.original) await stepReview(r, "edit.redo");
+      if (!keep && !r.original) await stepReview(r, "edit.undo");
+      setReview(null);
+      setBanner({ kind: "info", text: keep ? r.text : t("rebuildCancelled") });
+    } catch (e) {
+      setReview(null);
+      setBanner({ kind: "error", text: describe(e, current.current.info?.name ?? "") });
+    }
+  }, [review, stepReview]);
+  const compareReview = useCallback(async () => {
+    const r = review;
+    if (!r || r.busy) return;
+    setReview({ ...r, busy: true });
+    try {
+      await stepReview(r, r.original ? "edit.redo" : "edit.undo");
+      setReview({ ...r, original: !r.original, busy: false });
+    } catch (e) {
+      setReview(null);
+      setBanner({ kind: "error", text: describe(e, current.current.info?.name ?? "") });
+    }
+  }, [review, stepReview]);
+  useEffect(() => { if (review && info?.doc_id !== review.doc_id) setReview(null); }, [info, review]);
 
   useEffect(() => {
     if (!afterConvert || info?.kind !== "pdf") return;
@@ -638,6 +679,7 @@ export function App() {
       if (!mod) return;
       const k = e.key.toLowerCase();
       const inField = (e.target as HTMLElement).closest("input, select, textarea") !== null;
+      if (reviewing.current && (k === "z" || k === "s")) { e.preventDefault(); return; }  // Apply or Cancel first
       if (k === "z" && !inField) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
       if (k === "s") { e.preventDefault(); if (e.shiftKey) void saveAs(); else void saveProject(); return; }
       if (k === "f") { e.preventDefault(); if (current.current.info) setSearching(true); return; }
@@ -705,8 +747,8 @@ export function App() {
       <div className="toolbar" role="toolbar">
         <button onClick={pickFile} title={`${t("open")} (${MOD}O)`}>{t("open")}</button>
         <button onClick={() => void closeFile()} disabled={!info}>{t("closeFile")}</button>
-        <button onClick={saveAs} disabled={!info} title={`${t("saveAs")} (${MOD}⇧S)`}>{t("saveAs")}</button>
-        <button onClick={saveProject} disabled={!info || !history.edits.length} title={`${t("saveProject")} (${MOD}S)`}>{t("saveProject")}</button>
+        <button onClick={saveAs} disabled={!info || !!review} title={`${t("saveAs")} (${MOD}⇧S)`}>{t("saveAs")}</button>
+        <button onClick={saveProject} disabled={!info || !history.edits.length || !!review} title={`${t("saveProject")} (${MOD}S)`}>{t("saveProject")}</button>
         <span className="sep" />
         <button onClick={() => zoomBy(-1)} disabled={!info} title={`${t("zoomOut")} (${MOD}-)`} aria-label={t("zoomOut")}>−</button>
         <span className="zoom">{info ? `${Math.round(zoom * 100)}%` : ""}</span>
@@ -740,15 +782,15 @@ export function App() {
         )}
         {info && (
           <button onClick={() => { if (info.kind === "image") void convertImage("add"); else setPlacing((v) => !v); }}
-            aria-pressed={placing} title={t(info.kind === "image" ? "toPdfHint" : "addTextHint")}>{t("addText")}</button>
+            aria-pressed={placing} disabled={!!review} title={t(info.kind === "image" ? "toPdfHint" : "addTextHint")}>{t("addText")}</button>
         )}
         {info && (
           <button onClick={() => { setClipping((v) => !v); setOcr(null); setSelection(null); setPlacing(false); }}
-            aria-pressed={clipping} title={t("clipHint")}>{t("clip")}</button>
+            aria-pressed={clipping} disabled={!!review} title={t("clipHint")}>{t("clip")}</button>
         )}
         {info && (
           <button onClick={() => { if (info.kind === "image") void convertImage("rebuild"); else void rebuildPage(); }}
-            disabled={rebuilding} title={t(info.kind === "image" ? "toPdfHint" : "rebuildHint")}>
+            disabled={rebuilding || !!review} title={t(info.kind === "image" ? "toPdfHint" : "rebuildHint")}>
             {t("rebuild")}</button>
         )}
         {info && (
@@ -768,6 +810,15 @@ export function App() {
           {LANGUAGES.map((l) => <option key={l.value} value={l.value} lang={l.value}>{l.name}</option>)}
         </select>
       </div>
+      {review && (
+        <div className="banner review" role="status">
+          <span>{review.original ? t("rebuildShowingOriginal") : `${t("rebuildReview")} ${review.text}`}</span>
+          <button onClick={() => void finishReview(true)} disabled={review.busy}>{t("rebuildApply")}</button>
+          <button onClick={() => void finishReview(false)} disabled={review.busy}>{t("rebuildCancel")}</button>
+          <button className="link" onClick={() => void compareReview()} disabled={review.busy}>
+            {t(review.original ? "rebuildShowRebuilt" : "rebuildShowOriginal")}</button>
+        </div>
+      )}
       {banner && (
         <div className={`banner ${banner.kind}`} role={banner.kind === "error" ? "alert" : "status"}>
           <span>{banner.text}</span>

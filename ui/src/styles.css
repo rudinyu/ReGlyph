@@ -29,6 +29,8 @@ button.link { background: none; border: none; color: inherit; text-decoration: u
 .banner.info { background: #dcebff; color: #0b2f5c; }
 .banner.error { background: #ffd9d6; color: #6b0f08; }
 .banner.warn { background: #fff3c4; color: #5a4500; }
+.banner.review { background: #fff3c4; color: #5a4500; }
+.banner.review span { flex: 1; }
 .toolbar .language { flex: none; width: 7.5em; }
 .empty { flex: 1; display: grid; place-items: center; opacity: .6; font-size: 14px; padding: 24px; text-align: center; }
 .drop-overlay { position: fixed; inset: 8px; border: 3px dashed #4a7dff; border-radius: 10px; display: grid; place-items: center;
