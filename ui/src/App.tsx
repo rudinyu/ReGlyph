@@ -93,6 +93,8 @@ export function App() {
   const [showBoxes, setShowBoxes] = useState(true);
   // false on a slow computer (no AVX2, or two CPUs): a scanned page is read only when asked
   const [readAhead, setReadAhead] = useState(true);
+  const readAheadRef = useRef(true);
+  readAheadRef.current = readAhead;
   const [dirty, setDirty] = useState(false);
   const [ocr, setOcr] = useState<{ page: number; line: OcrLine; script: string } | null>(null);
   // where the text of scanned pages stands: the lines, or boxes with no text until they are read
@@ -448,17 +450,34 @@ export function App() {
     const out = await saveDialog({ title: t("saveAs"), defaultPath: `${stem}-${t("editedSuffix")}.${d.kind === "image" ? ext : "pdf"}`,
                                    filters });
     if (!out) return;
+    // An image saved as a PDF carries what OCR read as invisible text, so the PDF can be
+    // searched. A slow computer (ADR 0011) only uses a page read before: reading it
+    // there takes half a minute or more, so it is never done unasked.
+    const toPdf = d.kind === "image" && /\.pdf$/i.test(out);
+    const read = toPdf && readAheadRef.current;
+    const abort = new AbortController();
+    if (read) setRecognizing({ page: 0, abort });
     try {
-      const r = await call("session.save_as", { doc_id: d.doc_id, path: out, xmp: true });
+      const r = await call("session.save_as",
+                           { doc_id: d.doc_id, path: out, xmp: true, text_layer: !toPdf ? "off" : read ? "read" : "cached" },
+                           { signal: abort.signal });
       setDirty(false);
       const msg = t("savedTo", { n: r.edits, path: baseName(r.path) }) +
-        (r.conflicts.length ? " " + t("savedConflicts", { n: r.conflicts.length }) : "");
+        (r.conflicts.length ? " " + t("savedConflicts", { n: r.conflicts.length }) : "") +
+        (!toPdf ? "" : r.text_lines ? " " + t("savedSearchable", { lines: r.text_lines })
+          : read ? " " + t("savedNoText") : " " + t("savedNotSearchableSlow"));
       setBanner({ kind: r.conflicts.length ? "error" : "info", text: msg });
       // Read the written file back and compare it with the original.
       const check = await verifySaved(d.doc_id, r.path);
       setBanner({ kind: r.conflicts.length || check.kind === "error" ? "error" : "info", text: `${msg} ${check.text}` });
     } catch (e) {
-      setBanner({ kind: "error", text: describe(e, d.name) });
+      if (abort.signal.aborted || (e instanceof RpcError && e.code === ErrorCode.CANCELLED)) {
+        setBanner({ kind: "info", text: t("saveCancelled") });
+      } else {
+        setBanner({ kind: "error", text: describe(e, d.name) });
+      }
+    } finally {
+      setRecognizing((now) => (now?.abort === abort ? null : now));
     }
   }, []);
 

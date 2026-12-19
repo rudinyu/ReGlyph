@@ -584,6 +584,9 @@ class SaveAsParams(Model):
     doc_id: str
     path: str
     xmp: bool = Field(True, description="record the edit in the file's XMP metadata")
+    text_layer: Literal["off", "cached", "read"] = Field(
+        "off", description="an image saved as a PDF: add what OCR read as invisible text, so the PDF can be "
+        "searched; cached = only from a page read before, read = read the page first if it was not (slow)")
 
 
 class ExportReport(Model):
@@ -594,6 +597,7 @@ class ExportReport(Model):
     incremental: bool
     xmp: bool
     is_signed: bool
+    text_lines: int = Field(0, description="lines written as invisible, searchable text")
     ms: float
 
 

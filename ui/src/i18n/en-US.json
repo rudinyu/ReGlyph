@@ -342,5 +342,9 @@
  "rebuildDonePages": "{pages} pages, {lines} lines rebuilt as text. Check them: click a line to fix what was read wrongly.",
  "rebuildDonePagesMono": "{pages} pages, {lines} lines rebuilt as text (typewritten lines in {font}). Check them: click a line to fix what was read wrongly.",
  "rebuildSkipped": "Not rebuilt: page {which}.",
- "rebuilt": "Rebuilt as text"
+ "rebuilt": "Rebuilt as text",
+ "savedSearchable": "The PDF carries searchable text ({lines} lines; check what was read).",
+ "savedNoText": "No text was read in the image, so the PDF cannot be searched.",
+ "savedNotSearchableSlow": "This computer is slow, so saving does not read text: press Text boxes to read the page, then save as PDF again to make it searchable.",
+ "saveCancelled": "Save As cancelled; no file was written."
 }

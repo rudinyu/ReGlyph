@@ -53,7 +53,7 @@ _OCR_FILE = re.compile(r"[0-9a-f]{20}\.(json|tmp)")
 # pipeline's lexicon and restored-punctuation flags and their alternatives are kept).
 SLOW_S = 0.1  # requests that take longer are noted in the log
 # requests that may wait for the OCR worker: they run on threads of their own
-WAITS_FOR_OCR = frozenset({"page.rebuild", "ocr.at", "ocr.boxes", "ocr.page", "ocr.find", "insert.fields", "insert.suggest",
+WAITS_FOR_OCR = frozenset({"page.rebuild", "session.save_as", "ocr.at", "ocr.boxes", "ocr.page", "ocr.find", "insert.fields", "insert.suggest",
                            "raster.preview", "raster.commit"})
 _OCR_CACHE_FORMAT = 3  # 3: places on pages with /Rotate
 _SURROGATE = re.compile("[\ud800-\udfff]")
@@ -827,10 +827,42 @@ class Server:
             if src.resolve() == target or (target.exists() and src.exists() and target.samefile(src)):
                 raise RpcFailure(ErrorCode.REFUSED,
                                  f"{src.name} is open in ReGlyph; ReGlyph never overwrites an open document")
+        lines = None
+        if p.text_layer != "off" and d.kind == "image" and target.suffix.lower() == ".pdf":
+            lines = self._text_layer_lines(d, p.text_layer == "read", ctx)
         try:
-            return P.ExportReport(**s.save_as(Path(p.path), p.xmp))
+            return P.ExportReport(**s.save_as(Path(p.path), p.xmp, lines))
         except SessionError as e:
             raise _failure(e) from e
+
+    def _text_layer_lines(self, d: _Doc, read: bool, ctx: RequestContext) -> list:
+        """What OCR read on an image document, for its PDF's invisible text: from the
+        page read before, or (``read``) by reading it now. None when there is nothing."""
+        from ..ocr.models import find_models
+        from ..render.text_layer import Line
+
+        models = find_models()
+        if models is None:
+            if read:
+                raise RpcFailure(ErrorCode.UNSUPPORTED, "OCR models are not installed")
+            return None
+        cache = self._ocr_cache_path(d, 0, models.id)
+        res = self._read_ocr_cache(cache)
+        if res is None:
+            if not read:
+                return None
+            ctx.progress(0, 1, "ocr")
+            res = self._ocr_page_to(d, d.render_path, 0, cache, ctx)
+            ctx.progress(1, 1, "ocr")
+        ctx.check()  # cancelled while reading: nothing is written
+        lines, _script = self._flag(d, res["lines"])
+        a, b, c, dd, e, f = d.pages[0][3]  # user space -> the page's MuPDF space
+
+        def view(quad):
+            return [[a * x + c * y + e, b * x + dd * y + f] for x, y in quad]
+
+        return [Line(ln.text, view(ln.quad), [view(ch.quad) for ch in ln.chars] if len(ln.chars) == len(ln.text) else [])
+                for ln in sorted(lines, key=lambda ln: ln.reading_order)]
 
     def rpc_session_verify(self, p: P.VerifyParams, ctx: RequestContext):
         d, s = self._session(p.doc_id)

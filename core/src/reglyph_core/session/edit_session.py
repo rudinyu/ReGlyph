@@ -2220,7 +2220,9 @@ class EditSession:
 
     # ------------------------------------------------------------ export
 
-    def save_as(self, out: Path, xmp: bool = True) -> dict:
+    def save_as(self, out: Path, xmp: bool = True, text_lines: list | None = None) -> dict:
+        """Write the edited document to ``out``. ``text_lines`` (an image saved as a
+        PDF): what OCR read, added as invisible text so the PDF can be searched."""
         out = Path(out).expanduser().resolve()
         if out == self.source or (out.exists() and os.path.samefile(out, self.source)):
             raise SessionError("refused", "ReGlyph never overwrites the original file; choose another name")
@@ -2230,7 +2232,7 @@ class EditSession:
         tmp = out.with_name(f".{out.name}.reglyph-tmp")
         t0 = time.perf_counter()
         if self.is_image:
-            return self._save_image_as(out, tmp, enabled, xmp, t0)
+            return self._save_image_as(out, tmp, enabled, xmp, t0, text_lines)
         with self._open():
             if self.is_signed:
                 # Keep the signed revision byte-for-byte; append the edits as an
@@ -2366,11 +2368,13 @@ class EditSession:
                 "text": rep.text, "mismatch": rep.mismatch, "unchecked": rep.unchecked,
                 "cancelled": rep.cancelled, "edits": n}
 
-    def _save_image_as(self, out: Path, tmp: Path, enabled, xmp: bool, t0: float) -> dict:
+    def _save_image_as(self, out: Path, tmp: Path, enabled, xmp: bool, t0: float,
+                       text_lines: list | None = None) -> dict:
         """Image documents: PNG / JPEG (with the original dpi), TIFF / WebP / BMP, or PDF."""
         import cv2
 
         ext = out.suffix.lower()
+        written = 0
         with self._open():
             pix = self._image_pixmap()
             if ext == ".png":
@@ -2386,6 +2390,10 @@ class EditSession:
                 r = self.doc[0].rect
                 page = d.new_page(width=r.width, height=r.height)
                 page.insert_image(page.rect, stream=pix.tobytes("png"))
+                if text_lines:
+                    from ..render.text_layer import add_text_layer
+
+                    written = add_text_layer(d, page, text_lines)
                 if xmp:
                     d.set_xml_metadata(add_edit_record("", __version__, len(enabled), _now()))
                 d.save(str(tmp), garbage=3, deflate=True)
@@ -2399,7 +2407,8 @@ class EditSession:
         conflicts = [r.id for r in enabled if self.statuses.get(r.id) not in (None, "ok")]
         return {"path": str(out), "edits": len(enabled) - len(conflicts), "conflicts": conflicts,
                 "overflow": [r.id for r in enabled if r.allow_overflow], "incremental": False,
-                "xmp": xmp and ext == ".pdf", "is_signed": False, "ms": round((time.perf_counter() - t0) * 1000, 1)}
+                "xmp": xmp and ext == ".pdf", "is_signed": False, "text_lines": written,
+                "ms": round((time.perf_counter() - t0) * 1000, 1)}
 
     # ------------------------------------------------------------ project file
 

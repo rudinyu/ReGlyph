@@ -342,5 +342,9 @@
  "rebuildDonePages": "{pages} 頁、共 {lines} 行已重建成文字。請檢查一遍，辨識錯的地方點一下就能修改。",
  "rebuildDonePagesMono": "{pages} 頁、共 {lines} 行已重建成文字（打字機的字用 {font}）。請檢查一遍，辨識錯的地方點一下就能修改。",
  "rebuildSkipped": "沒有重建：第 {which} 頁。",
- "rebuilt": "重建成文字"
+ "rebuilt": "重建成文字",
+ "savedSearchable": "PDF 加上了可搜尋的文字（{lines} 行，請核對辨識結果）。",
+ "savedNoText": "圖片裡沒有辨識出文字，PDF 不能搜尋。",
+ "savedNotSearchableSlow": "這台電腦較慢，另存時不會辨識文字：先按「文字框」讀這一頁，再另存成 PDF，就能搜尋。",
+ "saveCancelled": "已取消另存，沒有寫入檔案。"
 }

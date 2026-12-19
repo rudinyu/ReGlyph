@@ -279,6 +279,8 @@ export interface ExportReport {
   incremental: boolean;
   xmp: boolean;
   is_signed: boolean;
+  /** lines written as invisible, searchable text */
+  text_lines: number;
   ms: number;
 }
 
@@ -975,6 +977,8 @@ export interface SaveAsParams {
   path: string;
   /** record the edit in the file's XMP metadata */
   xmp?: boolean;
+  /** an image saved as a PDF: add what OCR read as invisible text, so the PDF can be searched; cached = only from a page read before, read = read the page first if it was not (slow) */
+  text_layer?: "off" | "cached" | "read";
 }
 
 export interface SelectParams {
