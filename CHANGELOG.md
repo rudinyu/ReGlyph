@@ -5,6 +5,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## Unreleased
 
 - On macOS the Plugins panel lists the layout model as Built in, with nothing to install. Before, it was left out, and the plugin for Windows could be thought missing.
+- On Windows without the layout plugin, the question of Rebuild page about splitting into objects says that photos, charts and seals are then grouped only by how close their strokes are, and which file to install.
 
 ## 0.1.40
 

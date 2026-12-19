@@ -367,5 +367,6 @@
  "rebuildShowingOriginal": "This is the page as it was. Apply keeps the rebuild; Cancel leaves the page as it was.",
  "rebuildCancelled": "Rebuild cancelled; the page is as it was.",
  "pluginBuiltIn": "Built in",
- "pluginLayoutBuiltInHint": "When a scanned page is rebuilt with Split into objects, tells photos, charts and seals apart so that each stays one object. This version has it built in: nothing to install. Only the Windows version needs the plugin."
+ "pluginLayoutBuiltInHint": "When a scanned page is rebuilt with Split into objects, tells photos, charts and seals apart so that each stays one object. This version has it built in: nothing to install. Only the Windows version needs the plugin.",
+ "rebuildObjectsNoLayout": "The layout plugin is not installed: photos, charts and seals are grouped only by how close their strokes are, and may come out in pieces. To keep each whole, install {file} in Plugins."
 }

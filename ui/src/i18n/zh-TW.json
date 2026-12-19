@@ -367,5 +367,6 @@
  "rebuildShowingOriginal": "這是原本的頁面。按「套用」保留重建，按「取消」維持原狀。",
  "rebuildCancelled": "已取消重建，頁面維持原狀。",
  "pluginBuiltIn": "已內建",
- "pluginLayoutBuiltInHint": "重建掃描頁並選「拆成物件」時，認出照片、圖表與印章，讓它們各自保持成一個物件。這個版本已內建，不需要安裝；只有 Windows 版要另外安裝。"
+ "pluginLayoutBuiltInHint": "重建掃描頁並選「拆成物件」時，認出照片、圖表與印章，讓它們各自保持成一個物件。這個版本已內建，不需要安裝；只有 Windows 版要另外安裝。",
+ "rebuildObjectsNoLayout": "沒有安裝版面分析外掛：照片、圖表、印章只依筆畫遠近分組，可能被切成好幾塊。要讓它們各自完整，請在「外掛」安裝 {file}。"
 }
