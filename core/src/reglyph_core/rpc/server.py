@@ -65,7 +65,7 @@ SLOW_S = 0.1  # requests that take longer are noted in the log
 PDF_PERM_MODIFY = 8  # pymupdf.PDF_PERM_MODIFY: may change the document
 
 WAITS_FOR_OCR = frozenset({"page.rebuild", "session.save_as", "ocr.at", "ocr.boxes", "ocr.page", "ocr.find", "insert.fields", "insert.suggest",
-                           "raster.preview", "raster.commit", "raster.replace_all"})
+                           "raster.preview", "raster.commit", "raster.replace_all", "glyphs.scan"})
 _OCR_CACHE_FORMAT = 3  # 3: places on pages with /Rotate
 _SURROGATE = re.compile("[\ud800-\udfff]")
 
@@ -2204,7 +2204,10 @@ class Server:
 
     def rpc_glyphs_set(self, p: P.GlyphsSetParams, ctx: RequestContext):
         try:
-            self.glyphs.set_enabled(p.enabled)
+            if p.enabled is not None:
+                self.glyphs.set_enabled(p.enabled)
+            if p.folders is not None:
+                self.glyphs.set_folders(p.folders)
         except OSError as e:
             raise RpcFailure(ErrorCode.REFUSED, f"cannot save the setting: {e}") from e
         return self._glyphs_info()
@@ -2226,6 +2229,46 @@ class Server:
         except OSError as e:
             raise RpcFailure(ErrorCode.REFUSED, f"cannot take in the glyph library: {e}") from e
         return self._glyphs_info()
+
+    def rpc_glyphs_find(self, p: P.GlyphsFindParams, ctx: RequestContext):
+        from ..render.glyph_library import find_documents
+
+        t = time.perf_counter()
+        missing = [f for f in p.folders if not Path(f).expanduser().exists()]
+        if missing:
+            raise RpcFailure(ErrorCode.NOT_FOUND, f"not found: {', '.join(missing)}")
+        r = find_documents(self.glyphs, p.folders, lambda done, total: ctx.progress(done, total, "find"),
+                           ctx.cancelled)
+        ctx.check()
+        return P.GlyphsFindResult(files=[P.GlyphsFile(**f) for f in r["files"]], skipped=P.GlyphsSkipped(**r["skipped"]),
+                                  ms=round((time.perf_counter() - t) * 1000, 1))
+
+    def rpc_glyphs_scan(self, p: P.GlyphsScanParams, ctx: RequestContext):
+        """Each page is read by the core's OCR behind any page the user asks for
+        (``BACKGROUND``), so the app stays as quick while the library is built."""
+        from ..ocr.models import find_models
+        from ..render.glyph_library import collect_documents
+
+        if find_models() is None:
+            raise RpcFailure(ErrorCode.UNSUPPORTED, "OCR models are not installed")
+        t = time.perf_counter()
+
+        def read(path: str, page: int) -> dict:
+            fut = self._ocr().submit(ocr_worker.run, ocr_worker.OcrJob(path, page, None, None), priority=BACKGROUND)
+            try:
+                return self._wait(fut, ctx)
+            except RpcFailure:
+                fut.cancel()
+                raise
+
+        try:
+            r = collect_documents(self.glyphs, p.files, read, lambda done, total, _name: ctx.progress(done, total, "ocr"),
+                                  ctx.cancelled)
+        except OSError as e:
+            raise RpcFailure(ErrorCode.REFUSED, f"cannot write the glyph library: {e}") from e
+        ctx.check()
+        return P.GlyphsScanResult(pages=r["pages"], kept=r["kept"], failed=r["failed"], info=self._glyphs_info(),
+                                  ms=round((time.perf_counter() - t) * 1000, 1))
 
     def rpc_corrections_export(self, p: P.CorrectionsExportParams, ctx: RequestContext):
         try:

@@ -1,8 +1,8 @@
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ask } from "../dialogs";
-import { call } from "../rpc/client";
-import type { CorrectionsInfo, GlyphsInfo, LexiconInfo, Plugin } from "../rpc/protocol.gen";
+import { call, ErrorCode, RpcError } from "../rpc/client";
+import type { CorrectionsInfo, GlyphsFindResult, GlyphsInfo, LexiconInfo, Plugin } from "../rpc/protocol.gen";
 import { coreText, errorText, pluginText, t } from "../i18n";
 
 export const PLUGIN_EXT = "rgplugin";
@@ -203,8 +203,118 @@ function GlyphLibrary({ onError }: { onError: (m: string) => void }) {
             <button disabled={info.samples === 0} onClick={() => void clear()}>{t("recordClear")}</button>
             {note && <span className="muted">{note}</span>}
           </div>
+          <GlyphFolders info={info} onInfo={setInfo} onError={onError} />
         </>
       )}
     </section>
   );
 }
+
+const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
+const SKIPS = ["native", "locked", "small", "unreadable"] as const;
+
+/** Old documents read into the glyph library: the folders (kept in the library's
+ * settings, which the batch tool reads too), the files found in them, and reading
+ * them with progress and a stop. */
+function GlyphFolders({ info, onInfo, onError }: { info: GlyphsInfo; onInfo: (i: GlyphsInfo) => void; onError: (m: string) => void }) {
+  const [found, setFound] = useState<GlyphsFindResult | null>(null);
+  const [busy, setBusy] = useState<{ stage: "find" | "scan"; done: number; total: number } | null>(null);
+  const [note, setNote] = useState("");
+  const abort = useRef<AbortController | null>(null);
+  useEffect(() => () => abort.current?.abort(), []);
+  const folders = info.folders;
+  const save = (list: string[]) => {
+    setFound(null); setNote("");
+    return call("glyphs.set", { folders: list }).then(onInfo).catch((e) => onError(errorText(e)));
+  };
+  const add = async () => {
+    const f = await openDialog({ title: t("glyphsFolderAdd"), directory: true, multiple: true });
+    const picked = typeof f === "string" ? [f] : Array.isArray(f) ? f : [];
+    if (picked.length) await save([...folders, ...picked.filter((p) => !folders.includes(p))]);
+  };
+  async function run<R>(stage: "find" | "scan", work: (o: { signal: AbortSignal; onProgress: (p: { done: number; total: number }) => void }) => Promise<R>): Promise<R | null> {
+    const mine = new AbortController();
+    abort.current = mine;
+    setBusy({ stage, done: 0, total: 0 }); setNote("");
+    try {
+      return await work({ signal: mine.signal, onProgress: (p) => setBusy({ stage, done: p.done, total: p.total }) });
+    } catch (e) {
+      if (mine.signal.aborted || (e instanceof RpcError && e.code === ErrorCode.CANCELLED)) setNote(t("glyphsStopped"));
+      else onError(errorText(e));
+      return null;
+    } finally {
+      if (abort.current === mine) abort.current = null;
+      setBusy(null);
+    }
+  }
+  const find = async () => {
+    const r = await run("find", (o) => call("glyphs.find", { folders }, o));
+    if (r) setFound(r);
+  };
+  const scan = async () => {
+    const files = found?.files.filter((f) => f.new > 0).map((f) => f.path) ?? [];
+    if (!files.length) return;
+    const r = await run("scan", (o) => call("glyphs.scan", { files }, o));
+    if (r) {
+      onInfo(r.info);
+      setNote(t("glyphsScanned", { pages: r.pages, kept: r.kept }) + (r.failed ? t("glyphsScanFailed", { n: r.failed }) : ""));
+    } else void call("glyphs.info", {}).then(onInfo).catch(() => undefined);  // what was kept before the stop
+    void call("glyphs.find", { folders }).then(setFound).catch(() => setFound(null));
+  };
+  const newPages = found?.files.reduce((n, f) => n + f.new, 0) ?? 0;
+  const skipped = found ? SKIPS.filter((k) => found.skipped[k] > 0) : [];
+  return (
+    <div className="glyph-folders">
+      <p><strong>{t("glyphsFolders")}</strong></p>
+      <p className="muted">{t("glyphsFoldersHint")}</p>
+      {folders.length > 0 && (
+        <ul>
+          {folders.map((f) => (
+            <li key={f} className="row">
+              <code title={f}>{f}</code>
+              <button className="link" disabled={!!busy} onClick={() => void save(folders.filter((x) => x !== f))}>{t("glyphsFolderRemove")}</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="row">
+        <button disabled={!!busy} onClick={() => void add()}>{t("glyphsFolderAdd")}</button>
+        <button disabled={!!busy || folders.length === 0} onClick={() => void find()}>{t("glyphsFind")}</button>
+        <button className="primary" disabled={!!busy || newPages === 0} onClick={() => void scan()}>
+          {t("glyphsScan", { pages: newPages })}</button>
+      </div>
+      {busy && (
+        <div className="row" role="status">
+          <progress max={busy.total || 1} value={busy.total ? busy.done : 0} />
+          <span className="muted">{busy.total
+            ? t(busy.stage === "find" ? "glyphsFinding" : "glyphsReading",
+              { n: busy.stage === "find" ? busy.done : Math.min(busy.done + 1, busy.total), total: busy.total })
+            : t("glyphsStarting")}</span>
+          <button className="link" onClick={() => abort.current?.abort()}>{t("glyphsStop")}</button>
+        </div>
+      )}
+      {found && !busy && (
+        <>
+          <p className="muted">{t("glyphsFound", { files: found.files.length, pages: newPages })}
+            {skipped.length > 0 && t("glyphsSkipped", { list: skipped.map((k) => t(`glyphsSkip_${k}`, { n: found.skipped[k] })).join(t("glyphsListSep")) })}</p>
+          {found.files.length > 0 && (
+            <details>
+              <summary>{t("glyphsFiles", { n: found.files.length })}</summary>
+              <table><tbody>
+                {found.files.map((f) => (
+                  <tr key={f.path} title={f.path}>
+                    <td>{baseName(f.path)}</td>
+                    <td className="muted">{f.new ? t("glyphsFileNew", { n: f.new, pages: f.pages }) : t("glyphsFileDone")}</td>
+                  </tr>
+                ))}
+              </tbody></table>
+            </details>
+          )}
+        </>
+      )}
+      {note && <p className="muted">{note}</p>}
+      {!info.enabled && info.samples > 0 && <p className="muted">{t("glyphsOffNote")}</p>}
+    </div>
+  );
+}
+

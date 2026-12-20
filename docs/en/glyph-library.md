@@ -12,6 +12,7 @@ Status: implemented 2026-12-20.
 - Once it is on, ReGlyph is used as before. Each scanned page or picture that is read lends the letters recognition is sure of, in the background.
 - When text in a picture is changed by copying the page's letters and the new text has a character the page lacks, ReGlyph looks for it among letters of the same style in the library. The preview says "7 from the glyph library"; hovering explains that they are copied from letters of the same style on your other pages.
 - With the library off, a missing character reads: "the page has no 7 to copy: frame one with Take from the page, or turn on the glyph library in Plugins".
+- In the same section, "Collect from old documents": "Add a folder…" (several at once; the list is kept, in the library's `settings.json`), "Remove" beside each folder, "Find files" (how many files have scanned pages and how many pages are not collected yet, and the PDFs of text, PDFs that need a password, pictures too small to be a page and unreadable files passed over; the files can be unfolded) and "Collect (N pages)". Finding and collecting show progress and a Stop; after a stop, or closing the panel, what was kept stays and the next time goes on with the pages not read yet. ReGlyph stays usable meanwhile: these pages are read after anything the user clicks.
 - The batch tool `tools/glyph-library/` collects a whole folder of old faxes and scans at once. It can run on another computer (an office Windows PC, say); its `glyphs` folder is then copied over and merged.
 
 ### Where it is kept
@@ -95,12 +96,25 @@ apply_ops: a png is laid as 255 − alpha × (255 − ink), darker wins
 ### Batch tool
 
 ```
-build_glyphs.py FOLDER... [--library DIR] [--merge OTHER] [--list]
-  for each PDF and picture:
-    each scanned page (page_is_scan), each page of a picture
-      key = page_key(content_key(file) + "_v0", page); skipped when collected
-      workers.ocr.run (the app's own OCR) → collect_page
+build_glyphs.py FOLDER... | --saved [--find] [--library DIR] [--merge OTHER] [--list]
+  the folders join the library's folder list (--saved reads that list, shared with the Plugins panel)
+  find_documents → the files to read and why others are passed over (--find stops here)
+  collect_documents, each page by workers.ocr.run (the app's own OCR)
   then the groups (id, line height, stroke, lines, glyphs, characters)
+```
+
+### Collecting from old documents (the app)
+
+```
+Plugins panel "Find files" → glyphs.find(folders) (request thread, progress "find", cancellable)
+  find_documents: walks the folders (hidden folders, .app and other bundles, glyphs passed over)
+    each PDF / picture → scanned_pages: the scanned pages, or why it is passed over
+      native (PDF of text), locked (password), small (picture under 600 px on its short side), unreadable
+    new = pages not collected yet (page_key(doc_key(file), page), the key the app's own collecting uses)
+"Collect" → glyphs.scan(files with new pages) (OCR request thread, progress "ocr", cancellable)
+  collect_documents: each page goes to the core's OCR queue at BACKGROUND priority (after clicks and pages)
+    → collect_page; a page that fails is counted, the rest go on; a cancel takes effect between pages
+  returns pages read, glyphs kept, pages failed and the new GlyphsInfo; the panel finds files again to update "not collected"
 ```
 
 ## 3. Code walkthrough
@@ -116,6 +130,9 @@ build_glyphs.py FOLDER... [--library DIR] [--merge OTHER] [--list]
 - `scaled_piece`: a sample scaled by its `scale`, with its ink box.
 - `page_key`: a page's key, shared by the app and the batch tool.
 
+- `find_documents`, `scanned_pages`, `doc_key`, `collect_documents`: finding files and collecting in bulk, shared by the app (`glyphs.find` / `glyphs.scan`) and the batch tool. `collect_documents` is given the function that reads a page: the app's goes through the OCR queue, the batch tool calls `workers.ocr.run`.
+- `GlyphLibrary.settings()` holds `enabled` and `folders`; `set_folders` keeps each folder once, in order.
+
 ### `core/src/reglyph_core/render/glyph_copy.py`
 
 - `plan(..., library=None)`: characters found nowhere on the page are asked of the library last; their paste is a PNG, not a piece of the page.
@@ -128,19 +145,19 @@ build_glyphs.py FOLDER... [--library DIR] [--merge OTHER] [--list]
 
 ### `core/src/reglyph_core/rpc/protocol.py`, `server.py`, `session/edit_session.py`
 
-- `GlyphsInfo`, `GlyphsSetParams`, `GlyphsMergeParams`; `RasterPreviewResult.library`.
-- `Server.glyphs`, `_glyph_pool`, `_collect_glyphs`, `rpc_glyphs_info/set/clear/merge`; `_glyph_rec` passes the library to the last plan only.
+- `GlyphsInfo` (with `folders`), `GlyphsSetParams` (`enabled` and `folders` both optional), `GlyphsMergeParams`, `GlyphsFindParams` / `GlyphsFindResult` (`GlyphsFile`, `GlyphsSkipped`), `GlyphsScanParams` / `GlyphsScanResult`; `RasterPreviewResult.library`.
+- `Server.glyphs`, `_glyph_pool`, `_collect_glyphs`, `rpc_glyphs_info/set/clear/merge/find/scan` (`glyphs.scan` is in `WAITS_FOR_OCR`; `glyphs.find` answers NOT_FOUND for a missing folder); `_glyph_rec` passes the library to the last plan only.
 - `EditSession.glyph_plan(..., library)`; `glyph_preview` returns `library`.
 
 ### UI
 
-- `ui/src/edit/PluginsPanel.tsx`: the `GlyphLibrary` section.
+- `ui/src/edit/PluginsPanel.tsx`: the `GlyphLibrary` section; `GlyphFolders`: the folder list, finding, collecting, progress and Stop (`AbortController` → `rpc.cancel`; closing the panel stops too).
 - `ui/src/edit/OcrPopover.tsx`: "… from the glyph library" below the preview.
 - `ui/src/i18n/*.json`, `ui/src/i18n/core/*.json`: strings in three languages and the new message.
 
 ### Tool: `tools/glyph-library/`
 
-- `build_glyphs.py`: collects, merges and lists. The library may not lie inside ReGlyph's source folder.
+- `build_glyphs.py`: collects (`--find` only lists, `--saved` reads the kept folders), merges and lists. The library may not lie inside ReGlyph's source folder.
 - `glyph-library.bat` (Windows): drag a folder onto it, or double-click and type or drag the folder in.
 - `glyph-library.command` (macOS): double-click and choose a folder.
 - `使用說明.txt`, `HOW-TO-USE.txt`.
@@ -154,5 +171,6 @@ build_glyphs.py FOLDER... [--library DIR] [--merge OTHER] [--list]
   - lookup finds the same style only, nothing without shared letters, and keeps typefaces apart (Hershey Simplex and Triplex);
   - size and baseline come from the letters, not the box;
   - a missing digit comes from the library and replays without it; the page comes first;
+  - finding files: subfolders, hidden folders, PDFs of text, PDFs that need a password, pictures too small, pages collected before; through the core, keeping folders, finding and collecting, with nothing new the second time;
   - settings, clearing and merging; the whole flow through the core (off collects nothing, on collects, a letter lent across documents, off again gives the old message).
 - `.github/workflows/windows-release-check.yml`: runs `glyph-library.bat` with the zip's own Python over two pictures and a scanned PDF, checks the pages, groups and glyphs, and runs it again to check nothing is collected twice.

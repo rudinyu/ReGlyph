@@ -12,6 +12,7 @@
 - 打開後照常使用 ReGlyph。每辨識一頁掃描頁或圖片，ReGlyph 就在背景保留辨識有把握的字。
 - 用「從頁面複製字」改圖片上的文字時，如果新文字有這一頁沒有的字，ReGlyph 會到字形庫找同樣字樣的字。預覽下方寫「『7』取自字形庫」，滑鼠停在上面會說明這些字從你其他頁面同樣字樣的字複製而來。
 - 字形庫關閉時找不到字，訊息是「頁面上找不到可以複製的「7」：請用「從頁面取用」框一個，或在「外掛」面板打開字形庫」。
+- 同一段的「從舊文件收字」：「加入資料夾…」（可一次選多個，清單會記住，存在字形庫的 `settings.json`）、每個資料夾旁的「移除」、「找檔案」（列出幾個檔案有掃描頁、幾頁還沒收，以及略過的文字 PDF、要密碼的 PDF、太小的圖片、讀不了的檔案；可展開檔案清單）、「開始收字（N 頁）」。找檔案和收字都有進度條和「停止」；停止或關掉面板時，已收的字保留，下次從還沒讀的頁繼續。收字時 App 照常可用：辨識排在使用者點選之後。
 - 批次工具 `tools/glyph-library/`：把一整個資料夾的舊傳真、掃描檔一次收進字形庫。可以在別台電腦（例如公司的 Windows 電腦）執行，再把 `glyphs` 資料夾拷過來合併。
 
 ### 存在哪裡
@@ -94,12 +95,25 @@ apply_ops：png 的貼法 = 255 − alpha × (255 − 墨色)，深的蓋淺的
 ### 批次工具
 
 ```
-build_glyphs.py 資料夾… [--library 資料夾] [--merge 別的字形庫] [--list]
-  對每個 PDF 與圖片：
-    掃描頁（page_is_scan）或圖片的每一頁
-      鍵 = page_key(content_key(檔案) + "_v0", 頁)；收過就跳過
-      workers.ocr.run（和 App 相同的辨識流程）→ collect_page
+build_glyphs.py 資料夾… | --saved [--find] [--library 資料夾] [--merge 別的字形庫] [--list]
+  資料夾加進字形庫的資料夾清單（--saved 讀這份清單，和「外掛」面板共用）
+  find_documents → 列出要讀的檔案與略過的原因（--find 到此為止）
+  collect_documents，每頁用 workers.ocr.run（和 App 相同的辨識流程）
   最後列出各組（代號、行高、粗細、行數、字形數、字）
+```
+
+### 從舊文件收字（App）
+
+```
+外掛面板「找檔案」→ glyphs.find(folders)（請求執行緒，進度 "find"，可取消）
+  find_documents：走資料夾（略過隱藏資料夾、.app 等套件、glyphs）
+    每個 PDF／圖片 → scanned_pages：掃描頁的頁碼，或略過原因
+      native（文字 PDF）、locked（要密碼）、small（圖片短邊 < 600 px）、unreadable
+    new = 還沒收過的頁數（page_key(doc_key(檔案), 頁)，和 App 自動收字同一個鍵）
+「開始收字」→ glyphs.scan(有新頁的檔案)（OCR 請求執行緒，進度 "ocr"，可取消）
+  collect_documents：每頁送進核心的 OCR 佇列，優先度 BACKGROUND（排在點選與頁面之後）
+    → collect_page；一頁失敗只計數，不停下；取消在頁與頁之間生效
+  回傳讀了幾頁、收了幾個字、失敗幾頁與最新的 GlyphsInfo；面板再找一次檔案，更新「還沒收」
 ```
 
 ## 3. 程式碼解說
@@ -114,6 +128,8 @@ build_glyphs.py 資料夾… [--library 資料夾] [--merge 別的字形庫] [--
 - `GlyphLibrary`：設定、`index.json`（另一個程式改過時自動重讀）、`info`、`groups`、`clear`、`seen`、`add`、`_group_for`、`_measure`、`_keep`（每字 5 個）、`_trim`（100 MB）、`merge`、`lookup`。
 - `scaled_piece`：依 `scale` 縮放樣本，傳回墨框。
 - `page_key`：一頁的鍵，App 和批次工具共用。
+- `find_documents`、`scanned_pages`、`doc_key`、`collect_documents`：找檔案與批次收字，App（`glyphs.find`／`glyphs.scan`）和批次工具共用。`collect_documents` 由呼叫端提供讀頁的函式：App 用 OCR 佇列，批次工具直接呼叫 `workers.ocr.run`。
+- `GlyphLibrary.settings()` 有 `enabled` 與 `folders`；`set_folders` 去重複、保留順序。
 
 ### `core/src/reglyph_core/render/glyph_copy.py`
 
@@ -127,19 +143,19 @@ build_glyphs.py 資料夾… [--library 資料夾] [--merge 別的字形庫] [--
 
 ### `core/src/reglyph_core/rpc/protocol.py`、`server.py`、`session/edit_session.py`
 
-- `GlyphsInfo`、`GlyphsSetParams`、`GlyphsMergeParams`；`RasterPreviewResult.library`。
-- `Server.glyphs`、`_glyph_pool`、`_collect_glyphs`、`rpc_glyphs_info/set/clear/merge`；`_glyph_rec` 在最後一次規劃才傳入字形庫。
+- `GlyphsInfo`（含 `folders`）、`GlyphsSetParams`（`enabled`、`folders` 都可省略）、`GlyphsMergeParams`、`GlyphsFindParams`／`GlyphsFindResult`（`GlyphsFile`、`GlyphsSkipped`）、`GlyphsScanParams`／`GlyphsScanResult`；`RasterPreviewResult.library`。
+- `Server.glyphs`、`_glyph_pool`、`_collect_glyphs`、`rpc_glyphs_info/set/clear/merge/find/scan`（`glyphs.scan` 在 `WAITS_FOR_OCR`，資料夾不存在時 `glyphs.find` 回 NOT_FOUND）；`_glyph_rec` 在最後一次規劃才傳入字形庫。
 - `EditSession.glyph_plan(..., library)`、`glyph_preview` 回傳 `library`。
 
 ### 介面
 
-- `ui/src/edit/PluginsPanel.tsx`：`GlyphLibrary` 一段。
+- `ui/src/edit/PluginsPanel.tsx`：`GlyphLibrary` 一段；`GlyphFolders`：資料夾清單、找檔案、收字、進度與停止（`AbortController` → `rpc.cancel`；面板關閉時也會停止）。
 - `ui/src/edit/OcrPopover.tsx`：預覽下方「『…』取自字形庫」。
 - `ui/src/i18n/*.json`、`ui/src/i18n/core/*.json`：三種語言的字串與新的錯誤訊息。
 
 ### 工具：`tools/glyph-library/`
 
-- `build_glyphs.py`：批次收字、合併、列出。字形庫不能放在 ReGlyph 的原始碼資料夾裡。
+- `build_glyphs.py`：批次收字（`--find` 只列出、`--saved` 讀已記住的資料夾）、合併、列出。字形庫不能放在 ReGlyph 的原始碼資料夾裡。
 - `glyph-library.bat`（Windows）：把資料夾拖到檔案上，或雙擊後輸入或拖入資料夾。
 - `glyph-library.command`（macOS）：雙擊後選資料夾。
 - `使用說明.txt`、`HOW-TO-USE.txt`。
@@ -153,5 +169,6 @@ build_glyphs.py 資料夾… [--library 資料夾] [--merge 別的字形庫] [--
   - 只有同一字樣才查得到；沒有共同的字不查；不同字型（Hershey Simplex 與 Triplex）不混用。
   - 大小與基線依字而不是行框。
   - 缺的數字從字形庫補，刪掉字形庫後重播結果相同；本頁有的字優先。
+  - 找檔案：子資料夾、隱藏資料夾、文字 PDF、要密碼的 PDF、太小的圖片、已收過的頁；透過 RPC 記住資料夾、找檔案、收字，第二次沒有新頁。
   - 設定、刪除與合併；透過 RPC 的完整流程（關閉不收、打開後收、跨文件補字、關閉後恢復原本的錯誤）。
 - `.github/workflows/windows-release-check.yml`：用 zip 內附的 Python 執行 `glyph-library.bat`，讀兩張圖片和一份掃描 PDF，檢查收到的頁數、組數與字形數，再執行一次確認不重複收字。

@@ -5,6 +5,9 @@ When you then change text by copying the page's letters, a character the page la
 copied from letters of the same style in these documents. ReGlyph also collects letters as it
 reads scanned pages (turn on the glyph library in the Plugins panel first); this tool builds the
 library from many older documents in one go.
+On the same computer this can also be done in ReGlyph itself: Plugins panel > Glyph library >
+Collect from old documents (add folders, find files, collect). This tool suits building a library
+on another computer to merge, or the command line.
 
 1. Run it
 1. Unzip this folder somewhere, for example ReGlyph-glyph-library on the desktop.
@@ -14,7 +17,8 @@ library from many older documents in one go.
    or double-click glyph-library.bat, type the folder (or drag it into the window) and press Enter.
    macOS: double-click glyph-library.command (if it is blocked the first time, right-click it and
    choose Open) and choose the folder.
-3. Subfolders are read too. In PDFs only scanned pages are read; PDFs that need a password are skipped.
+3. Subfolders are read too. In PDFs only scanned pages are read; PDFs of text, PDFs that need a password
+   and pictures too small to be a page (under 600 pixels on the short side) are skipped.
    A page is collected once: running it again over the same folder reads only new files.
 4. At the end it lists the styles in the library and the characters of each.
 5. Turn on Glyph library in ReGlyph's Plugins panel for these letters to be used.
@@ -41,3 +45,7 @@ Notes
 - To delete it: ReGlyph's Plugins panel > Glyph library > Delete all. Documents already changed are
   not affected.
 - build_glyphs.py --list shows what the library holds without reading any document.
+- build_glyphs.py FOLDER --find only lists the files that would be read and the pages not collected
+  yet, without reading any page.
+- The folders read are kept in the library's folder list (the same list as the Plugins panel's);
+  build_glyphs.py --saved reads the new files of every folder in it again.

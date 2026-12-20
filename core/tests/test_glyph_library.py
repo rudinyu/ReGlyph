@@ -3,13 +3,15 @@ style, and lent to a line whose page lacks a character."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import cv2
 import numpy as np
 import pytest
 
 from reglyph_core.render import glyph_library as gl
 from reglyph_core.render.glyph_copy import MissingGlyphs, apply_ops, plan
-from reglyph_core.render.glyph_library import GlyphLibrary, cut_samples, line_glyphs, line_style
+from reglyph_core.render.glyph_library import GlyphLibrary, cut_samples, line_glyphs, line_style, page_key
 
 PITCH, H = 24, 40
 
@@ -241,5 +243,77 @@ def test_through_the_core(tmp_path):
                       copy_glyphs=True, timeout=240)
         assert "error" in m and "has no 0 to copy" in m["error"]["message"]
         assert ok(core.call("glyphs.clear"))["samples"] == 0
+    finally:
+        core.close()
+
+
+def test_find_documents(tmp_path):
+    import cv2
+    import pymupdf
+
+    from reglyph_core.render.glyph_library import find_documents
+
+    docs = tmp_path / "docs"
+    (docs / "sub").mkdir(parents=True)
+    (docs / ".hidden").mkdir()
+    page = np.full((900, 700), 255, np.uint8)
+    cv2.putText(page, "Receipt 13579", (40, 200), cv2.FONT_HERSHEY_SIMPLEX, 1.2, 0, 2)
+    cv2.imwrite(str(docs / "sub" / "fax.png"), page)
+    cv2.imwrite(str(docs / ".hidden" / "skip.png"), page)
+    cv2.imwrite(str(docs / "icon.png"), page[:64, :64])  # too small to be a page
+    d = pymupdf.open()
+    d.new_page().insert_text((72, 72), "typed text")
+    d.save(docs / "native.pdf")
+    d = pymupdf.open()
+    p = d.new_page(width=700, height=900)
+    p.insert_image(p.rect, filename=str(docs / "sub" / "fax.png"))
+    d.save(docs / "scan.pdf")
+    d.save(docs / "locked.pdf", encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="pw", owner_pw="pw")
+    (docs / "notes.txt").write_text("not a document")
+
+    seen = []
+    lib = GlyphLibrary(tmp_path / "lib")
+    r = find_documents(lib, [docs], lambda done, total: seen.append((done, total)))
+    assert sorted(Path(f["path"]).name for f in r["files"]) == ["fax.png", "scan.pdf"]
+    assert all(f["pages"] == 1 and f["new"] == 1 for f in r["files"])
+    assert r["skipped"] == {"native": 1, "locked": 1, "small": 1, "unreadable": 0}
+    assert seen[-1] == (5, 5)
+    # a page collected before is no longer new
+    from reglyph_core.render.glyph_library import doc_key
+
+    lib.add(page_key(doc_key(docs / "scan.pdf"), 0), [])
+    r = find_documents(lib, [docs / "scan.pdf"])
+    assert r["files"][0]["new"] == 0
+
+
+def test_folders_through_the_core(tmp_path):
+    import pymupdf
+
+    from .test_ocr_search import SANS, Client, find_models, ok, scan_page
+
+    if find_models() is None or not SANS.exists():
+        pytest.skip("needs the OCR models and test font")
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    for name, text in (("a", "Receipt 13579 paid"), ("b", "Receipt 2468 paid")):
+        d = pymupdf.open()
+        scan_page(d, text)
+        d.save(docs / f"{name}.pdf")
+    core = Client(tmp_path / "cache" / "tiles")
+    try:
+        core.wait(lambda m: m.get("method") == "core.ready")
+        m = core.call("glyphs.find", folders=[str(tmp_path / "nowhere")])
+        assert m["error"]["code"] == -32003
+        info = ok(core.call("glyphs.set", folders=[str(docs), str(docs)]))
+        assert info["folders"] == [str(docs)] and not info["enabled"]  # kept once; the switch untouched
+        assert ok(core.call("glyphs.set", enabled=True))["folders"] == [str(docs)]
+        found = ok(core.call("glyphs.find", folders=info["folders"]))
+        assert [f["new"] for f in found["files"]] == [1, 1]
+        r = ok(core.call("glyphs.scan", files=[f["path"] for f in found["files"]], timeout=480))
+        assert r["pages"] == 2 and r["failed"] == 0 and r["kept"] >= 10
+        assert r["info"]["pages"] == 2 and r["info"]["samples"] == r["kept"]
+        # read already: nothing to do the second time
+        assert [f["new"] for f in ok(core.call("glyphs.find", folders=[str(docs)]))["files"]] == [0, 0]
+        assert ok(core.call("glyphs.scan", files=[str(docs / "a.pdf")]))["pages"] == 0
     finally:
         core.close()

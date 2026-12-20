@@ -166,7 +166,10 @@ jobs:
           # again: every page was collected already
           $again = cmd /c "echo.| `"$dir\glyph-library.bat`" `"$docs`""
           $again
-          if (-not ($again -match "0 pages read")) { throw "pages were collected twice" }
+          if (-not ($again -match "Nothing new to read")) { throw "pages were collected twice" }
+          # the folder is kept in the library's list, which the Plugins panel shows
+          $set = Get-Content -Raw -Encoding utf8 (Join-Path $env:LOCALAPPDATA "ReGlyph/glyphs/settings.json") | ConvertFrom-Json
+          if (@($set.folders).Count -ne 1) { throw "the folder was not kept: $($set.folders)" }
 
   tests:
     needs: fetch

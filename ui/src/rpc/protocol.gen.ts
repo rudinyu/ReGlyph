@@ -393,6 +393,25 @@ export interface FontsStatus {
   error: string;
 }
 
+export interface GlyphsFile {
+  path: string;
+  /** scanned pages (every page of a picture) */
+  pages: number;
+  /** pages not collected yet */
+  new: number;
+}
+
+export interface GlyphsFindParams {
+  /** folders (or files) to look in, subfolders included */
+  folders: string[];
+}
+
+export interface GlyphsFindResult {
+  files: GlyphsFile[];
+  skipped: GlyphsSkipped;
+  ms: number;
+}
+
 export interface GlyphsInfo {
   /** letters of scanned pages are kept, for characters a page lacks */
   enabled: boolean;
@@ -406,6 +425,8 @@ export interface GlyphsInfo {
   /** pages collected */
   pages: number;
   folder: string;
+  /** folders of old documents to read (kept for the next time) */
+  folders: string[];
 }
 
 export interface GlyphsMergeParams {
@@ -413,8 +434,36 @@ export interface GlyphsMergeParams {
   folder: string;
 }
 
+export interface GlyphsScanParams {
+  /** files to read (from glyphs.find) */
+  files: string[];
+}
+
+export interface GlyphsScanResult {
+  /** pages read */
+  pages: number;
+  /** glyphs kept */
+  kept: number;
+  /** pages that could not be read */
+  failed: number;
+  info: GlyphsInfo;
+  ms: number;
+}
+
 export interface GlyphsSetParams {
-  enabled: boolean;
+  enabled?: boolean | null;
+  /** the folders of old documents to read */
+  folders?: string[] | null;
+}
+
+export interface GlyphsSkipped {
+  /** PDFs of text: their letters are a font's */
+  native: number;
+  /** PDFs that need a password */
+  locked: number;
+  /** pictures too small to be a page */
+  small: number;
+  unreadable: number;
 }
 
 export interface History {
@@ -1496,6 +1545,10 @@ export interface Methods {
   "glyphs.clear": { params: Empty; result: GlyphsInfo };
   /** take in a glyph library made on another computer */
   "glyphs.merge": { params: GlyphsMergeParams; result: GlyphsInfo };
+  /** the files in folders whose scanned pages can lend letters (progress; cancellable) */
+  "glyphs.find": { params: GlyphsFindParams; result: GlyphsFindResult };
+  /** read files' scanned pages into the glyph library, behind the user's own OCR (progress; cancellable) */
+  "glyphs.scan": { params: GlyphsScanParams; result: GlyphsScanResult };
   /** write the record to a zip (a private test set, or training) */
   "corrections.export": { params: CorrectionsExportParams; result: CorrectionsExportResult };
 }

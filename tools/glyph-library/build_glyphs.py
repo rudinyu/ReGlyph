@@ -2,13 +2,17 @@
 the letters OCR is sure of, as ReGlyph does for the pages it reads (plan B1,
 ADR 0019, docs/glyph-library.md).
 
-    python build_glyphs.py FOLDER [FOLDER ...] [--library DIR]
+    python build_glyphs.py FOLDER [FOLDER ...] [--find] [--library DIR]
+    python build_glyphs.py --saved [--find] [--library DIR]
     python build_glyphs.py --merge OTHER [--library DIR]
     python build_glyphs.py --list [--library DIR]
 
 FOLDER is searched with its subfolders for PDFs and pictures (PNG, JPEG, TIFF,
 WebP, BMP). In a PDF only scanned pages are read (a page of text has a font, not
-print). A PDF that needs a password is passed over.
+print). A PDF that needs a password is passed over, and so are pictures too small
+to be a page. --find only lists what would be read. The folders read are kept in
+the library's list, which ReGlyph's Plugins panel shows; --saved reads that list
+(the folders added there, or read here before).
 
 The library is kept in DIR/glyphs (default: ReGlyph's own data folder on this
 computer, which the app uses at once). A library built on another computer is
@@ -29,9 +33,6 @@ import sys
 import time
 from pathlib import Path
 
-SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp"}
-
-
 def bootstrap() -> None:
     """Make ``reglyph_core`` importable when started with the Mac app's own Python
     (``ReGlyph.app/Contents/Resources/reglyph-core/runtime/bin/python3``); in the
@@ -48,78 +49,50 @@ def bootstrap() -> None:
         os.environ["REGLYPH_BUNDLE_DIR"] = os.environ.get("REGLYPH_BUNDLE_DIR") or str(core)
 
 
-def files_in(folders: list[Path]) -> list[Path]:
-    out = []
-    for f in folders:
-        if f.is_file():
-            out.append(f)
-            continue
-        for root, dirs, names in os.walk(f):
-            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "glyphs")
-            out += [Path(root) / n for n in sorted(names) if Path(n).suffix.lower() in SUFFIXES
-                    and not n.startswith(".")]
-    return out
+REASONS = {"native": "PDFs of text (their letters are a font's)", "locked": "need a password",
+           "small": "pictures too small to be a page", "unreadable": "cannot be read"}
 
 
-def scanned_pages(path: Path) -> list[int] | str:
-    """The pages to read, or why the file is passed over."""
-    import pymupdf
+def find(folders: list[Path], lib) -> list[dict]:
+    """The files whose scanned pages can lend letters, as the Plugins panel finds them."""
+    from reglyph_core.render.glyph_library import find_documents
 
-    from reglyph_core.document.opener import page_is_scan
+    def tick(done: int, total: int) -> None:
+        print(f"\rLooking through {done}/{total} files", end="", flush=True)
 
-    try:
-        doc = pymupdf.open(str(path))
-    except Exception as e:  # noqa: BLE001
-        return f"cannot open: {e}"
-    try:
-        if doc.needs_pass:
-            return "needs a password"
-        if not doc.is_pdf:
-            return list(range(doc.page_count))
-        return [i for i in range(doc.page_count) if page_is_scan(doc[i])]
-    finally:
-        doc.close()
+    r = find_documents(lib, folders, tick)
+    print()
+    new = sum(f["new"] for f in r["files"])
+    for f in r["files"]:
+        state = f"{f['new']} of {f['pages']} pages new" if f["new"] else "collected already"
+        print(f"  {f['path']}: {state}")
+    print(f"{len(r['files'])} files with scanned pages, {new} pages not collected yet")
+    for why, n in r["skipped"].items():
+        if n:
+            print(f"  passed over: {n} {REASONS[why]}")
+    return r["files"]
 
 
-def collect(folders: list[Path], lib) -> int:
-    from reglyph_core.document.opener import content_key
-    from reglyph_core.render.glyph_library import collect_page, page_key
+def collect(files: list[dict], lib) -> int:
+    from reglyph_core.render.glyph_library import collect_documents
     from reglyph_core.workers import ocr as ocr_worker
 
-    files = files_in(folders)
-    if not files:
-        print("No PDFs or pictures found.")
+    todo = [f["path"] for f in files if f["new"]]
+    if not todo:
+        print("Nothing new to read.")
         return 0
-    print(f"{len(files)} files")
-    total_pages = total = 0
     t0 = time.monotonic()
-    for n, path in enumerate(files, 1):
-        pages = scanned_pages(path)
-        if isinstance(pages, str):
-            print(f"[{n}/{len(files)}] {path.name}: skipped ({pages})")
-            continue
-        if not pages:
-            print(f"[{n}/{len(files)}] {path.name}: no scanned pages")
-            continue
-        key = content_key(path) + "_v0"  # as ReGlyph opens it: one page is not collected twice
-        kept = read = 0
-        for pno in pages:
-            pk = page_key(key, pno)
-            if lib.seen(pk):
-                continue
-            try:
-                res = ocr_worker.run(ocr_worker.OcrJob(str(path), pno, None, None))
-            except Exception as e:  # noqa: BLE001  one bad page does not stop the rest
-                print(f"    page {pno + 1}: {type(e).__name__}: {e}")
-                continue
-            kept += collect_page(lib, pk, str(path), pno, res["lines"])
-            read += 1
-        total_pages += read
-        total += kept
-        done = "already collected" if not read else f"{read} pages read, {kept} glyphs kept"
-        print(f"[{n}/{len(files)}] {path.name}: {done}")
-    print(f"\n{total_pages} pages read, {total} glyphs kept in {time.monotonic() - t0:.0f} s")
-    return total
+
+    def read(path: str, page: int) -> dict:
+        return ocr_worker.run(ocr_worker.OcrJob(path, page, None, None))
+
+    def tick(done: int, total: int, name: str) -> None:
+        print(f"[{done}/{total}] {name}", flush=True)
+
+    r = collect_documents(lib, todo, read, tick)
+    failed = f", {r['failed']} pages could not be read" if r["failed"] else ""
+    print(f"\n{r['pages']} pages read, {r['kept']} glyphs kept in {time.monotonic() - t0:.0f} s{failed}")
+    return r["kept"]
 
 
 def show(lib) -> None:
@@ -140,6 +113,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--library", type=Path, help="where to keep the library (default: ReGlyph's data folder)")
     ap.add_argument("--merge", type=Path, help="take in a library built on another computer")
     ap.add_argument("--list", action="store_true", help="only show what the library holds")
+    ap.add_argument("--find", action="store_true", help="only list the files that would be read")
+    ap.add_argument("--saved", action="store_true", help="read the folders kept in the library's list")
     args = ap.parse_args(argv)
     bootstrap()
     from reglyph_core.render.glyph_library import GlyphLibrary
@@ -161,24 +136,34 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{args.merge} holds no glyph library", file=sys.stderr)
             return 1
         print(f"Merged {lib.merge(GlyphLibrary(other))} glyphs from {other / 'glyphs'}")
-    if args.folders:
+    folders = list(args.folders)
+    if args.saved:
+        folders += [Path(f) for f in lib.settings()["folders"]]
+        if not folders:
+            print("No folders kept yet: name one, or add one in ReGlyph's Plugins panel.", file=sys.stderr)
+            return 1
+    if folders:
         from reglyph_core.ocr.models import find_models
 
-        if find_models() is None:
-            print("OCR models not found", file=sys.stderr)
-            return 1
-        missing = [f for f in args.folders if not f.exists()]
+        missing = [f for f in folders if not f.exists()]
         if missing:
             print(f"Not found: {', '.join(map(str, missing))}", file=sys.stderr)
             return 1
-        collect(args.folders, lib)
+        if not args.find and find_models() is None:
+            print("OCR models not found", file=sys.stderr)
+            return 1
+        lib.set_folders(lib.settings()["folders"] + [str(f.resolve()) for f in folders])
+        files = find(folders, lib)
+        if args.find:
+            return 0
+        collect(files, lib)
     elif not args.merge and not args.list:
         ap.print_help()
         return 1
     show(lib)
-    if args.folders and not lib.enabled:
+    if folders and not lib.enabled:
         print("\nTo use it, turn on the glyph library in ReGlyph's Plugins panel.")
-    if args.folders:
+    if folders:
         print("To use it on another computer: copy the glyphs folder above, then in ReGlyph there choose "
               "Plugins > Glyph library > Merge a library from another computer.")
     return 0

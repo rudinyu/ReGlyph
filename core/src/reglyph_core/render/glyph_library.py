@@ -387,16 +387,26 @@ class GlyphLibrary:
             s = json.loads((self.root / "settings.json").read_text("utf-8"))
         except (OSError, ValueError):
             s = {}
-        return {"enabled": bool(s.get("enabled", False))}
+        folders = s.get("folders", [])
+        return {"enabled": bool(s.get("enabled", False)),
+                "folders": [str(f) for f in folders if isinstance(f, str)] if isinstance(folders, list) else []}
 
     @property
     def enabled(self) -> bool:
         return self.settings()["enabled"]
 
     def set_enabled(self, on: bool) -> None:
+        self._set(enabled=bool(on))
+
+    def set_folders(self, folders: list[str]) -> None:
+        """The folders to read old documents from (the Plugins panel's list, which
+        the batch tool reads too); kept in order, each once."""
+        self._set(folders=list(dict.fromkeys(str(f) for f in folders if str(f).strip())))
+
+    def _set(self, **changes) -> None:
         with self._lock:
             self.root.mkdir(parents=True, exist_ok=True)
-            self._write(self.root / "settings.json", {"enabled": bool(on)})
+            self._write(self.root / "settings.json", {**self.settings(), **changes})
 
     # -- index
     def _file_stamp(self) -> tuple | None:
@@ -439,7 +449,7 @@ class GlyphLibrary:
             chars = len({c for g in groups.values() for c in g["chars"]})
             return {"enabled": self.enabled, "groups": len(groups), "chars": chars, "samples": samples,
                     "bytes": sum(g.get("bytes", 0) for g in groups.values()), "pages": len(ix["seen"]),
-                    "folder": str(self.root)}
+                    "folder": str(self.root), "folders": self.settings()["folders"]}
 
     def groups(self) -> list[dict]:
         """Each group's id, style, lines, characters (most samples first) and size."""
@@ -453,7 +463,7 @@ class GlyphLibrary:
             return sorted(out, key=lambda g: -g["samples"])
 
     def clear(self) -> None:
-        """Delete every group and sample (the setting stays)."""
+        """Delete every group and sample (the settings stay)."""
         with self._lock:
             for p in self.root.iterdir() if self.root.exists() else ():
                 if p.is_dir():
@@ -681,6 +691,129 @@ def collect_page(lib: GlyphLibrary, key: str, path: str, pno: int, ocr_lines) ->
         return 0
     pixels, lines = got
     return lib.add(key, cut_samples(pixels, lines))
+
+
+# ------------------------------------------------------------------ folders
+
+SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp"}
+MIN_IMAGE_PX = 600  # pictures smaller than this (icons, small screenshots) hold no page of print
+
+
+def _walk(folders) -> list[Path]:
+    """The PDFs and pictures in ``folders`` (or files named), subfolders included;
+    hidden folders, app bundles and glyph libraries are passed over."""
+    out, seen = [], set()
+    for f in folders:
+        f = Path(f).expanduser()
+        if f.is_file():
+            items = [f]
+        else:
+            items = []
+            for root, dirs, names in os.walk(f):
+                dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "glyphs"
+                                 and not d.endswith((".app", ".bundle", ".framework", ".rgplugin")))
+                items += [Path(root) / n for n in sorted(names) if not n.startswith(".")]
+        for p in items:
+            if p.suffix.lower() in SUFFIXES and p.resolve() not in seen:
+                seen.add(p.resolve())
+                out.append(p)
+    return out
+
+
+def scanned_pages(path: Path) -> list[int] | str:
+    """The pages of a file whose letters are print (scanned pages, pictures), or why
+    it lends none: "locked" (needs a password), "native" (a PDF of text), "small" (a
+    picture too small to be a page), "unreadable"."""
+    import pymupdf
+
+    from ..document.opener import page_is_scan
+
+    try:
+        doc = pymupdf.open(str(path))
+    except Exception:  # noqa: BLE001
+        return "unreadable"
+    try:
+        if doc.needs_pass:
+            return "locked"
+        if not doc.is_pdf:
+            try:  # the picture's own pixels, not its size at its stated resolution
+                pix = pymupdf.Pixmap(str(path))
+                w, h = pix.width, pix.height
+            except Exception:  # noqa: BLE001
+                w, h = doc[0].rect.width, doc[0].rect.height
+            return list(range(doc.page_count)) if min(w, h) >= MIN_IMAGE_PX else "small"
+        pages = [i for i in range(doc.page_count) if page_is_scan(doc[i])]
+        return pages or "native"
+    except Exception:  # noqa: BLE001
+        return "unreadable"
+    finally:
+        doc.close()
+
+
+def doc_key(path: Path) -> str:
+    """A file's key as the core opens it (content hash and edit version)."""
+    from ..document.opener import content_key
+
+    return content_key(Path(path)) + "_v0"
+
+
+def find_documents(lib: GlyphLibrary | None, folders, progress=None, cancelled=None) -> dict:
+    """The files in ``folders`` whose pages can lend letters: {"files": [{"path",
+    "pages" (scanned pages), "new" (not collected yet)}], "skipped": {reason: count}}.
+    ``progress(done, total)`` after each file; ``cancelled()`` stops the search."""
+    paths = _walk(folders)
+    files, skipped = [], {"native": 0, "locked": 0, "small": 0, "unreadable": 0}
+    for n, p in enumerate(paths, 1):
+        if cancelled and cancelled():
+            break
+        pages = scanned_pages(p)
+        if isinstance(pages, str):
+            skipped[pages] += 1
+        else:
+            new = len(pages)
+            if lib is not None:
+                try:
+                    key = doc_key(p)
+                    new = sum(not lib.seen(page_key(key, i)) for i in pages)
+                except OSError:
+                    skipped["unreadable"] += 1
+                    continue
+            files.append({"path": str(p), "pages": len(pages), "new": new})
+        if progress:
+            progress(n, len(paths))
+    return {"files": files, "skipped": skipped}
+
+
+def collect_documents(lib: GlyphLibrary, paths, read, progress=None, cancelled=None) -> dict:
+    """Read the scanned pages of ``paths`` not collected yet and keep their letters.
+    ``read(path, page)`` gives OCR's result of a page (the core's OCR, as for any
+    page); ``progress(done, total, name)`` after each page; ``cancelled()`` stops
+    between pages (what was kept stays). Returns {"pages", "kept", "files", "failed"}."""
+    todo = []
+    for p in paths:
+        pages = scanned_pages(Path(p))
+        if isinstance(pages, str):
+            continue
+        try:
+            key = doc_key(Path(p))
+        except OSError:
+            continue
+        todo += [(str(p), i, page_key(key, i)) for i in pages if not lib.seen(page_key(key, i))]
+    out = {"pages": 0, "kept": 0, "files": len({p for p, _i, _k in todo}), "failed": 0, "total": len(todo)}
+    for n, (p, i, key) in enumerate(todo, 1):
+        if cancelled and cancelled():
+            break
+        try:
+            res = read(p, i)
+            out["kept"] += collect_page(lib, key, p, i, res["lines"])
+            out["pages"] += 1
+        except Exception as e:  # noqa: BLE001  one bad page does not stop the rest
+            if type(e).__name__ in ("RpcFailure", "InterruptedError"):
+                raise
+            out["failed"] += 1
+        if progress:
+            progress(n, len(todo), Path(p).name)
+    return out
 
 
 def scaled_piece(sample: dict) -> tuple[np.ndarray, tuple[int, int, int, int]]:
