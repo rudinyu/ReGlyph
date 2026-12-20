@@ -27,6 +27,10 @@ ReGlyph.app/Contents/
 
 核心的 stderr 寫入 App 的記錄目錄（macOS：`~/Library/Logs/org.reglyph.app/core.log`），超過 5 MB 時輪替一次。核心意外結束時，外殼在一分鐘內最多自動重啟 3 次，並通知介面重新開啟文件。
 
+### 字形庫工具（ADR 0019）
+
+`ReGlyph Glyph Library.app`（Windows：`ReGlyph-Glyph-Library\reglyph-glyphs.exe`）是獨立的字形庫工具：同一個外殼和核心，用 `src-tauri/tauri.glyphs.conf.json` 疊在發行設定上建出（名稱、`mainBinaryName` `reglyph-glyphs`、識別碼 `org.reglyph.glyphs`、視窗載入 `ui/glyphs.html`、沒有檔案關聯與自動更新）。外殼以識別碼判斷（`is_glyph_tool`）：選單用工具的名稱、不放更新項目、不開文件。每個工具都帶自己的一份核心，不需要另外安裝 ReGlyph。`packaging/build_app.sh` 在 ReGlyph 之後建它，`packaging/release.sh` 另做一個 DMG 並公證；Windows 由 `packaging/build_windows_on_mac.sh` 另組一個免安裝 zip。
+
 ## 建置
 
 ```bash

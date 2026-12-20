@@ -784,14 +784,15 @@ class EditSession:
             return res
 
     def glyph_plan(self, pno: int, geo: dict, old_text: str, new_text: str, anchor: str | None,
-                   picked_px: dict, page_lines_px) -> dict:
+                   picked_px: dict, page_lines_px, library=None) -> dict:
         """The cells to erase and the letters to copy (``render.glyph_copy``), measured on the
         picture as it is now, with the edits made."""
         from ..render.glyph_copy import plan
 
         with self._open():
             im = self.page_image(pno, xref=geo.get("xref", 0))
-            return plan(im.pixels, geo["quad"], geo["chars"], old_text, new_text, anchor, picked_px, page_lines_px)
+            return plan(im.pixels, geo["quad"], geo["chars"], old_text, new_text, anchor, picked_px, page_lines_px,
+                        library)
 
     def glyph_preview(self, pno: int, rec: dict, old_text: str, new_text: str, out_dir: Path) -> dict:
         import cv2
@@ -802,7 +803,7 @@ class EditSession:
             im = self.page_image(pno, xref=xref)
             o, pix = self._raster_apply(im, rec, old_text, new_text, "align_left", True)
             res = {"status": o.status, "detail": o.detail, "overflow_px": 0.0, "banked": len(rec["glyphs"]["paste"]),
-                   "layout": "align_left"}
+                   "layout": "align_left", "library": rec["glyphs"].get("library", "")}
             if pix is None or o.bbox is None:
                 return res
             self.raster_cache.put(self._next_key(pno, rec, old_text, new_text, "align_left"), pix, "ok")

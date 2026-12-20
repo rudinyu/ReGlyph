@@ -8,7 +8,7 @@
 
 *English: ReGlyph edits text in PDFs, scans and images while matching the original font and layout. It runs fully offline on macOS and Windows. Licensed AGPL-3.0-or-later. Documentation in English: [README](README.md) and [Python core reading guide](docs/python/en/guide.md).*
 
-目前版本：**0.1.46（公開預覽版）**。各版的變更見 [`CHANGELOG.md`](CHANGELOG.md)。各階段的內容與實測見 [`docs/roadmap.md`](docs/roadmap.md)，品質量測見 [`docs/quality-report.md`](docs/quality-report.md)，完整設計見 [`docs/architecture-plan.md`](docs/architecture-plan.md)。Python 核心的導讀與逐函式說明見 [`docs/python/`](docs/python/guide.md)。
+目前版本：**0.1.47（公開預覽版）**。各版的變更見 [`CHANGELOG.md`](CHANGELOG.md)。各階段的內容與實測見 [`docs/roadmap.md`](docs/roadmap.md)，品質量測見 [`docs/quality-report.md`](docs/quality-report.md)，完整設計見 [`docs/architecture-plan.md`](docs/architecture-plan.md)。Python 核心的導讀與逐函式說明見 [`docs/python/`](docs/python/guide.md)。
 
 ## 功能
 
@@ -21,6 +21,7 @@
 - **繁簡不互換**：OCR 讀成另一種書寫系統的字會標示出來讓使用者確認，絕不靜默轉換。
 - **個人詞庫**：一個文字檔，一行一個詞（公司名、品名、料號）。辨識讀錯一兩個字時改成詞庫的寫法，改過的字會標出來；在「外掛」面板開啟，或在辨識文字框按「加入詞庫」。詞庫只在你的電腦上。見 [ADR 0016](docs/adr/0016-user-word-list.md)。
 - **修正辨識**：改掃描檔一行辨識出的文字，不改圖片；搜尋、複製和可搜尋 PDF 都用修正後的文字。可選的修正記錄會把修正過的行和圖片留在你的電腦，用來測試、日後訓練辨識；`tools/private-eval/private_eval.py` 用它們量 ReGlyph 讀得多準（[私人測試集](docs/private-testset.md)）。見 [ADR 0018](docs/adr/0018-ocr-corrections.md)。
+- **字形庫**：逐字取代時頁面上沒有的字，可以從你其他同樣字樣的掃描檔和傳真複製過來；字形依字樣分組，只存在你的電腦，獨立的「ReGlyph 字形庫」App（macOS、Windows，自帶辨識，不用裝 ReGlyph）或 `tools/glyph-library/` 可以一次讀進整個資料夾的舊文件（[字形庫](docs/glyph-library.md)、[ADR 0019](docs/adr/0019-glyph-library.md)）。
 - **新增文字與公式**：在頁面空白處加上文字；另外安裝公式外掛後，可以加入數學、物理、化學公式。外掛有自己的版本號碼（寫在檔名裡，例如 `ReGlyph-formula-1.0.0.rgplugin`），Windows 和 macOS 共用同一個檔案；請從與你的 ReGlyph 相同版本的下載頁下載。安裝、使用與版本對照見 [`docs/plugins.md`](docs/plugins.md)。
 - **圖片轉成 PDF**：圖片另存成 PDF 時，辨識出的文字會以看不見的文字層放在原位置，PDF 可以搜尋與複製（繁體、簡體照原樣，不轉換）。慢的電腦（沒有 AVX2 或只有 2 個 CPU）存檔時不辨識，要先按「文字框」讀這一頁。圖片要新增文字或重建本頁時，會先轉成一份 PDF 副本再編輯，原圖不變。見 [ADR 0014](docs/adr/0014-images-to-pdf.md)。
 - **重建本頁先預覽**：重建完先顯示結果，按「套用」保留，按「取消」回到原狀，也可以切換「看原本的」對照。

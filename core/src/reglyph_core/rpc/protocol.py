@@ -749,6 +749,62 @@ class CorrectionsExportResult(Model):
     lines: int
 
 
+class GlyphsInfo(Model):
+    enabled: bool = Field(description="letters of scanned pages are kept, for characters a page lacks")
+    groups: int = Field(description="styles (a fax machine, a typeface at one size)")
+    chars: int = Field(description="different characters kept")
+    samples: int
+    bytes: int
+    limit_bytes: int
+    pages: int = Field(description="pages collected")
+    folder: str
+    folders: list[str] = Field(description="folders of old documents to read (kept for the next time)")
+
+
+class GlyphsSetParams(Model):
+    enabled: bool | None = None
+    folders: list[str] | None = Field(None, description="the folders of old documents to read")
+
+
+class GlyphsMergeParams(Model):
+    folder: str = Field(description="a glyph library made elsewhere (the batch tool's folder, or its glyphs folder)")
+
+
+class GlyphsFindParams(Model):
+    folders: list[str] = Field(min_length=1, description="folders (or files) to look in, subfolders included")
+
+
+class GlyphsFile(Model):
+    path: str
+    pages: int = Field(description="scanned pages (every page of a picture)")
+    new: int = Field(description="pages not collected yet")
+
+
+class GlyphsSkipped(Model):
+    native: int = Field(description="PDFs of text: their letters are a font's")
+    locked: int = Field(description="PDFs that need a password")
+    small: int = Field(description="pictures too small to be a page")
+    unreadable: int
+
+
+class GlyphsFindResult(Model):
+    files: list[GlyphsFile]
+    skipped: GlyphsSkipped
+    ms: float
+
+
+class GlyphsScanParams(Model):
+    files: list[str] = Field(min_length=1, description="files to read (from glyphs.find)")
+
+
+class GlyphsScanResult(Model):
+    pages: int = Field(description="pages read")
+    kept: int = Field(description="glyphs kept")
+    failed: int = Field(description="pages that could not be read")
+    info: GlyphsInfo
+    ms: float
+
+
 class OcrAtParams(Model):
     doc_id: str
     page: int = Field(ge=0)
@@ -1073,6 +1129,7 @@ class RasterPreviewResult(Model):
     detail: str
     overflow_px: float
     banked: int = Field(0, description="characters copied from the image itself (glyph bank)")
+    library: str = Field("", description="copy_glyphs: the characters taken from the glyph library")
     file: str | None = None
     rect: list[float] | None = None
     w: int | None = None
@@ -1196,6 +1253,15 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("corrections.info", Empty, CorrectionsInfo, "thread", "the record of corrections"),
     Method("corrections.set", CorrectionsSetParams, CorrectionsInfo, "thread", "turn the record on or off"),
     Method("corrections.clear", Empty, CorrectionsInfo, "thread", "delete the record and every corrected reading"),
+    Method("glyphs.info", Empty, GlyphsInfo, "thread", "the glyph library (letters of the user's scanned pages)"),
+    Method("glyphs.set", GlyphsSetParams, GlyphsInfo, "thread", "turn the glyph library on or off"),
+    Method("glyphs.clear", Empty, GlyphsInfo, "thread", "delete every letter in the glyph library"),
+    Method("glyphs.merge", GlyphsMergeParams, GlyphsInfo, "thread",
+           "take in a glyph library made on another computer"),
+    Method("glyphs.find", GlyphsFindParams, GlyphsFindResult, "thread",
+           "the files in folders whose scanned pages can lend letters (progress; cancellable)"),
+    Method("glyphs.scan", GlyphsScanParams, GlyphsScanResult, "thread",
+           "read files' scanned pages into the glyph library, behind the user's own OCR (progress; cancellable)"),
     Method("corrections.export", CorrectionsExportParams, CorrectionsExportResult, "thread",
            "write the record to a zip (a private test set, or training)"),
 ]}

@@ -63,7 +63,8 @@ jobs:
           path: zip
       - name: Unzip
         shell: pwsh
-        run: Expand-Archive -Path (Get-Item zip/*.zip) -DestinationPath portable
+        # ReGlyph and the glyph library tool, each in a folder of its own
+        run: Get-ChildItem zip/*.zip | ForEach-Object { Expand-Archive -Path $_.FullName -DestinationPath portable }
       - name: Use the built core - PDF and image edits, formula plugin, OCR, Save As, CLI
         timeout-minutes: 10
         shell: bash
@@ -83,6 +84,23 @@ jobs:
           Stop-Process -Name reglyph, reglyph-core -Force -ErrorAction SilentlyContinue
           if (-not ($core -and $alive)) { throw "the app did not start its core (running: $alive)" }
           "app started its core"
+      - name: Start the glyph library tool; it must reach the core in its own folder
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $dir = (Resolve-Path portable/ReGlyph-Glyph-Library).Path
+          if (-not (Test-Path "$dir/reglyph-core/reglyph-core.exe")) { throw "the tool's folder holds no core" }
+          $app = Start-Process "$dir/reglyph-glyphs.exe" -PassThru
+          $core = $null
+          foreach ($i in 1..60) {
+            Start-Sleep -Seconds 1
+            $core = Get-Process reglyph-core -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dir*" }
+            if ($core -or $app.HasExited) { break }
+          }
+          $alive = -not $app.HasExited
+          Stop-Process -Name reglyph-glyphs, reglyph-core -Force -ErrorAction SilentlyContinue
+          if (-not ($core -and $alive)) { throw "the glyph library tool did not start its core (running: $alive)" }
+          "glyph library tool started its own core"
       - name: Private test set through its .bat, with the zip's own Python
         timeout-minutes: 5
         shell: pwsh
@@ -122,6 +140,57 @@ jobs:
           if ($all.lines -ne 3 -or $all.cer_recorded -lt 0.1 -or $all.cer_now -gt 0.05 -or $r.compare.same -ne 3) {
             throw "unexpected private test set result"
           }
+      - name: Glyph library through its .bat, with the zip's own Python
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          # a folder of two pictures and a scanned PDF dragged onto the .bat; the library
+          # goes to ReGlyph's data folder (LOCALAPPDATA, here a folder of its own)
+          $dir = Join-Path $env:RUNNER_TEMP "字形庫"
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item tools/glyph-library/* $dir
+          Copy-Item -Recurse (Join-Path $env:RUNNER_TEMP "私人測試集/ReGlyph") $dir
+          $docs = Join-Path $env:RUNNER_TEMP "傳真"
+          New-Item -ItemType Directory $docs | Out-Null
+          $make = @'
+          import cv2, numpy as np, pymupdf, sys
+          from pathlib import Path
+          out = Path(sys.argv[1])
+          def page(lines):
+              # as tall as a page of print: smaller pictures are passed over
+              img = np.full((max(700, 90 + 80 * len(lines)), 1100, 3), 245, np.uint8)
+              for i, t in enumerate(lines):
+                  cv2.putText(img, t, (30, 80 + 80 * i), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (25, 25, 25), 3, cv2.LINE_AA)
+              return img
+          # cv2.imwrite cannot open a Chinese path on Windows (and says nothing): encode, then write
+          (out / "a.png").write_bytes(cv2.imencode(".png", page(["INVOICE 13579 TOTAL", "AMOUNT 24680 PAID"]))[1].tobytes())
+          (out / "b.jpg").write_bytes(cv2.imencode(".jpg", page(["ORDER 97531 DATE", "ITEM 86420 BOX"]))[1].tobytes())
+          d = pymupdf.open()
+          img = page(["RECEIPT 11223 CASH", "CHANGE 44556 BACK"])
+          p = d.new_page(width=595, height=595 * img.shape[0] / img.shape[1])  # a scan: the picture fills the page
+          ok, png = cv2.imencode(".png", img)
+          p.insert_image(p.rect, stream=png.tobytes())
+          d.save(out / "c.pdf")
+          '@
+          $make | Set-Content -Encoding utf8 make_docs.py
+          & "$dir/ReGlyph/reglyph-core/reglyph-core.exe" -c "import runpy, sys; sys.argv = ['make_docs.py', r'$docs']; runpy.run_path('make_docs.py', run_name='__main__')"
+          if ($LASTEXITCODE) { throw "making the documents failed" }
+          if (@(Get-ChildItem $docs).Count -ne 3) { throw "the documents were not all made" }
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "appdata"
+          cmd /c "echo.| `"$dir\glyph-library.bat`" `"$docs`""
+          $ix = Get-Content -Raw -Encoding utf8 (Join-Path $env:LOCALAPPDATA "ReGlyph/glyphs/index.json") | ConvertFrom-Json
+          $groups = @($ix.groups.PSObject.Properties).Count
+          $samples = 0
+          foreach ($g in $ix.groups.PSObject.Properties) { foreach ($c in $g.Value.chars.PSObject.Properties) { $samples += @($c.Value).Count } }
+          "pages $($ix.seen.Count), styles $groups, glyphs $samples"
+          if ($ix.seen.Count -ne 3 -or $groups -lt 1 -or $samples -lt 20) { throw "unexpected glyph library" }
+          # again: every page was collected already
+          $again = cmd /c "echo.| `"$dir\glyph-library.bat`" `"$docs`""
+          $again
+          if (-not ($again -match "Nothing new to read")) { throw "pages were collected twice" }
+          # the folder is kept in the library's list, which the Plugins panel shows
+          $set = Get-Content -Raw -Encoding utf8 (Join-Path $env:LOCALAPPDATA "ReGlyph/glyphs/settings.json") | ConvertFrom-Json
+          if (@($set.folders).Count -ne 1) { throw "the folder was not kept: $($set.folders)" }
 
   tests:
     needs: fetch
@@ -141,7 +210,7 @@ jobs:
       - name: Take the OCR models and fonts from the zip
         shell: pwsh
         run: |
-          Expand-Archive -Path (Get-Item zip/*.zip) -DestinationPath portable
+          Get-ChildItem zip/*.zip | ForEach-Object { Expand-Archive -Path $_.FullName -DestinationPath portable }
           Copy-Item portable/ReGlyph/reglyph-core/models/* models/
           New-Item -ItemType Directory -Force fonts/bundled | Out-Null
           Copy-Item portable/ReGlyph/reglyph-core/fonts/* fonts/bundled/

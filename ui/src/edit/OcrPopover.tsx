@@ -179,7 +179,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
                                               acknowledge_signature: acknowledge });
       if (r.status === "ok") onCommitted?.(r.changes, r.detail);
       else setEdit({ status: r.status as RasterPreviewResult["status"], detail: r.detail, overflow_px: r.overflow_px,
-                     layout: null, banked: 0, file: null, rect: null, w: null, h: null, page_glyphs: "none" });
+                     layout: null, banked: 0, library: "", file: null, rect: null, w: null, h: null, page_glyphs: "none" });
     } catch (e) {
       if (e instanceof RpcError && e.code === ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED) {
         if (await ask(t("signedConfirm"), { title: t("signedConfirmTitle"), kind: "warning" })) {
@@ -434,6 +434,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             {edit === "busy" && <span className="muted">{t("rasterFitting")}</span>}
             {editOk && typeof edit === "object" && edit && edit.banked > 0 &&
               <span className="muted">{t("rasterBanked", { n: edit.banked })}</span>}
+            {editOk && typeof edit === "object" && edit && edit.library &&
+              <span className="muted" title={t("rasterLibraryHint")}>{t("rasterLibrary", { chars: edit.library })}</span>}
             {edit === "busy" && pageGlyphs === "read" && <span className="muted">{t("pageGlyphsReading")}</span>}
             {editOk && typeof edit === "object" && edit && edit.page_glyphs === "available" && pageGlyphs === "auto" &&
               <button title={t("pageGlyphsHint")} onClick={() => setPageGlyphs("read")}>{t("pageGlyphsRead")}</button>}

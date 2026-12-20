@@ -172,6 +172,7 @@
  "the text on this page is already PDF text: nothing to rebuild": "這一頁的字已經是 PDF 文字，不需要重建",
  "{name} does not allow changes: open it with the owner password to edit it": "{name} 不允許修改：要修改請用擁有者密碼開啟",
  "the password for {name} is not right": "{name} 的密碼不對",
+ "the page has no {chars} to copy: frame one with Take from the page, or turn on the glyph library in Plugins": "頁面上找不到可以複製的「{chars}」：請用「從頁面取用」框一個，或在「外掛」面板打開字形庫",
  "the part to erase is empty": "要擦掉的範圍是空的",
  "there is nothing in the part that can be erased": "框起來的範圍裡沒有可以擦掉的東西",
  "the text there cannot be edited": "那裡的文字無法編輯",

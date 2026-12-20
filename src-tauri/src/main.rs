@@ -28,6 +28,14 @@ struct Tags {
 
 type SharedTags = Arc<Mutex<Tags>>;
 
+/// The glyph library tool (tauri.glyphs.conf.json): the same shell and core, its own
+/// window (ui/glyphs.html), name and identifier; it opens no documents and has no updates.
+pub const GLYPHS_IDENTIFIER: &str = "org.reglyph.glyphs";
+
+pub fn is_glyph_tool(app: &AppHandle) -> bool {
+    app.config().identifier == GLYPHS_IDENTIFIER
+}
+
 fn host(app: &AppHandle) -> Result<Arc<CoreHost>, Value> {
     app.try_state::<Arc<CoreHost>>()
         .map(|s| s.inner().clone())
@@ -290,7 +298,9 @@ fn main() {
             });
             // Windows/Linux pass the files to open on the command line.
             #[cfg(not(target_os = "macos"))]
-            if let Ok(cwd) = std::env::current_dir() {
+            if is_glyph_tool(app.handle()) {
+                // opens no documents
+            } else if let Ok(cwd) = std::env::current_dir() {
                 for p in open_files::paths_from_args(std::env::args(), &cwd) {
                     open_files::request(app.handle(), p);
                 }

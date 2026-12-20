@@ -5,7 +5,9 @@ Small print on a fax or a 150 dpi scan is a typewriter's or a printer's: no inst
 font drawn that small matches its shapes, weight and grey, so redrawn digits looked
 thinner and fainter than the ones beside them. Here every character that changes is
 the pixels of the same character elsewhere: on the line itself first, else one the
-user framed, else on another line of the page of about the same height.
+user framed, else on another line of the page of about the same height, else, when
+the user keeps one, from the glyph library (``render.glyph_library``: letters of other
+pages printed the same way, carried in the edit as pictures).
 
 Where a character's cell is: a typewriter's line (and a fax printer's) is monospaced,
 characters on cells one pitch apart, and OCR's boxes are rough, so such a line's cells
@@ -44,6 +46,17 @@ class MissingGlyphs(ValueError):
     def __init__(self, chars: str):
         super().__init__(f"the page has no {chars} to copy: frame one with Take from the page")
         self.chars = chars
+
+    def library_hint(self) -> str:
+        """The message when the user keeps no glyph library: turning it on may find them later."""
+        chars = self.chars
+        return f"the page has no {chars} to copy: frame one with Take from the page, or turn on the glyph library in Plugins"
+
+
+def _b64(a: bytes) -> str:
+    import base64
+
+    return base64.b64encode(a).decode("ascii")
 
 
 def _centre(box) -> float:
@@ -279,10 +292,11 @@ def _held(pixels, chars, centres, pitch, top, bottom, cells) -> bool:
 
 
 def plan(pixels: np.ndarray, quad, chars, old_text: str, new_text: str, anchor: str | None = None,
-         picked: dict | None = None, page_lines=()) -> dict:
+         picked: dict | None = None, page_lines=(), library=None) -> dict:
     """``quad``/``chars``: the line in the picture's pixels (chars as (char, box, conf));
-    ``picked``: char -> box the user framed; ``page_lines``: other lines as (quad, chars).
-    Gives the operations, or raises MissingGlyphs naming the characters found nowhere."""
+    ``picked``: char -> box the user framed; ``page_lines``: other lines as (quad, chars);
+    ``library``: (chars, Style, line glyphs) -> char -> sample, the glyph library's ``lookup``, asked
+    last. Gives the operations, or raises MissingGlyphs naming the characters found nowhere."""
     if len(chars) != len(old_text) or len(chars) < 2:
         raise ValueError("the line's characters were not read one by one: change it as text instead")
     q = np.array(quad, np.float32)
@@ -394,12 +408,35 @@ def plan(pixels: np.ndarray, quad, chars, old_text: str, new_text: str, anchor: 
             missing.append(c)
         else:
             sources[c] = found
+    lib = {}
+    if missing and library is not None:
+        from .glyph_library import line_glyphs, line_ink, line_style
+
+        style = line_style(pixels, quad, chars)
+        glyphs = line_glyphs(pixels, quad, chars)
+        if style is not None and glyphs:
+            lib = library("".join(missing), style, glyphs)
+        missing = [c for c in missing if c not in lib]
     if missing:
         raise MissingGlyphs("".join(missing))
+    ink = line_ink(pixels, quad) if lib else None
 
     pastes = []
     for j, c in enumerate(new_text):
         if not c.strip() or old_index(j) in keep:
+            continue
+        if c in lib:  # a letter of another page: its picture, at this line's size, on this line's baseline
+            import cv2
+
+            from .glyph_library import scaled_piece
+
+            a, (ix0, _iy0, ix1, iy1) = scaled_piece(lib[c])  # as big as this line's letters
+            ok, buf = cv2.imencode(".png", np.round(a * 255).astype(np.uint8))
+            if not ok:
+                raise MissingGlyphs(c)
+            x = centre_of(j) - (ix0 + ix1) / 2
+            y = lib[c]["bottom"] - iy1  # on this line's baseline
+            pastes.append({"png": _b64(buf.tobytes()), "to": [round(x, 2), round(y, 2)], "ink": ink})
             continue
         (x0, y0, x1, y1), src, src_bases = sources[c]
         cx = centre_of(j)
@@ -412,6 +449,8 @@ def plan(pixels: np.ndarray, quad, chars, old_text: str, new_text: str, anchor: 
     ops = {"erase": erase, "paste": pastes, "anchor": anchor, "pitch": round(pitch, 3)}
     if kept:  # the letters beside the erased ones: the erasing's soft edge leaves them be
         ops["keep"] = kept
+    if lib:
+        ops["library"] = "".join(lib)
     return ops
 
 
@@ -422,6 +461,21 @@ def apply_ops(pixels: np.ndarray, ops: dict, dry_run: bool = False) -> tuple[Ras
     H, W = pixels.shape[:2]
     pieces = []
     for p in ops["paste"]:
+        if "png" in p:  # from the glyph library: alpha laid on in the line's ink
+            import base64
+
+            import cv2
+
+            a = cv2.imdecode(np.frombuffer(base64.b64decode(p["png"]), np.uint8), cv2.IMREAD_GRAYSCALE)
+            if a is None:
+                continue
+            a = a.astype(np.float32)[..., None] / 255.0
+            ink = np.array(p.get("ink") or [0, 0, 0], np.float32)
+            piece = np.clip(np.round(255.0 - a * (255.0 - ink)), 0, 255).astype(np.uint8)
+            if pixels.ndim == 2:
+                piece = piece[..., 0]
+            pieces.append((piece, int(round(p["to"][0])), int(round(p["to"][1]))))
+            continue
         x0, y0, x1, y1 = (int(round(v)) for v in p["src"])
         x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
         if x1 - x0 >= 1 and y1 - y0 >= 1:

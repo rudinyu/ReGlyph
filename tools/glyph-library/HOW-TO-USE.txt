@@ -1,0 +1,51 @@
+ReGlyph glyph library batch tool (Windows, macOS)
+
+Reads a whole folder of scans, faxes and pictures into ReGlyph's glyph library at once.
+When you then change text by copying the page's letters, a character the page lacks can be
+copied from letters of the same style in these documents. ReGlyph also collects letters as it
+reads scanned pages (turn on the glyph library in the Plugins panel first); this tool builds the
+library from many older documents in one go.
+On the same computer this can also be done in ReGlyph itself: Plugins panel > Glyph library >
+Collect from old documents (add folders, find files, collect). This tool suits building a library
+on another computer to merge, or the command line.
+
+1. Run it
+1. Unzip this folder somewhere, for example ReGlyph-glyph-library on the desktop.
+   Windows: put the unzipped ReGlyph folder in it too.
+   macOS: the installed ReGlyph is used; to use another version, put that ReGlyph.app in it.
+2. Windows: drag the folder holding your documents onto glyph-library.bat,
+   or double-click glyph-library.bat, type the folder (or drag it into the window) and press Enter.
+   macOS: double-click glyph-library.command (if it is blocked the first time, right-click it and
+   choose Open) and choose the folder.
+3. Subfolders are read too. In PDFs only scanned pages are read; PDFs of text, PDFs that need a password
+   and pictures too small to be a page (under 600 pixels on the short side) are skipped.
+   A page is collected once: running it again over the same folder reads only new files.
+4. At the end it lists the styles in the library and the characters of each.
+5. Turn on Glyph library in ReGlyph's Plugins panel for these letters to be used.
+
+2. Where it is kept
+- By default in ReGlyph's data folder on this computer:
+  Windows: %LOCALAPPDATA%\ReGlyph\glyphs
+  macOS: ~/Library/Application Support/ReGlyph/glyphs
+  ReGlyph on this computer uses it at once.
+- To keep it elsewhere (a USB stick, say), from a command line:
+  build_glyphs.py FOLDER --library WHERE
+
+3. Build it on another computer, use it on this one
+1. On that computer (the office Windows PC with the faxes, say) run it as above.
+2. Copy its glyphs folder (see above) to a USB stick.
+3. On this computer, in ReGlyph's Plugins panel > Glyph library > "Merge a library from another
+   computer...", choose that glyphs folder. Letters of the same style join, and pages collected
+   already are not taken twice. From a command line: build_glyphs.py --merge THAT_GLYPHS_FOLDER
+
+Notes
+- The library holds small pictures of the letters in your documents. It stays on your computer and
+  is never uploaded. Think before giving it to anyone.
+- Do not keep the library in ReGlyph's source folder; the tool refuses.
+- To delete it: ReGlyph's Plugins panel > Glyph library > Delete all. Documents already changed are
+  not affected.
+- build_glyphs.py --list shows what the library holds without reading any document.
+- build_glyphs.py FOLDER --find only lists the files that would be read and the pages not collected
+  yet, without reading any page.
+- The folders read are kept in the library's folder list (the same list as the Plugins panel's);
+  build_glyphs.py --saved reads the new files of every folder in it again.
