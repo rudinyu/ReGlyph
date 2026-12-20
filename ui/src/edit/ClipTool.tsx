@@ -3,84 +3,223 @@ import { ask } from "../dialogs";
 import { previewUrl } from "../canvas/tiles";
 import { coreText, errorText, t } from "../i18n";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
-import type { Changes, RasterPreviewResult } from "../rpc/protocol.gen";
+import type { Changes, ClipCommitParams, RasterPreviewResult } from "../rpc/protocol.gen";
 import { BoxPicker } from "./BoxPicker";
+import { clipKey } from "./clipKeys";
 import { userRectToCss, viewToUser } from "./geometry";
+
+const isMac = navigator.userAgent.includes("Mac");
+const MOD = isMac ? "⌘" : "Ctrl+";
+
+/** What Copy or Cut holds: a part of a page (user space), until it is pasted or let go. */
+export interface Clip {
+  page: number;
+  src: number[];
+  kind: "copy" | "cut";
+}
 
 interface Props {
   info: DocumentInfo;
   page: number;
   zoom: number;
+  /** held across pages: the tool is made again on each page it is used on */
+  clipboard: Clip | null;
+  onClipboard: (c: Clip | null) => void;
   onCommitted: (changes: Changes) => void;
   onClose: () => void;
 }
 
-/** Copy (or cut) a part of a scanned page or picture and paste it elsewhere on it:
- * frame the part, drag the copy where it goes, check the preview, Apply. */
-export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
-  const [src, setSrc] = useState<number[] | null>(null);
-  const [offset, setOffset] = useState<[number, number]>([0, 0]);  // CSS px the copy is moved by
-  const [cut, setCut] = useState(false);  // move: the part's own place is filled like the paper; else a copy
-  const [pasted, setPasted] = useState(0);  // copies applied from this source: it stays for the next one
+type Params = Omit<ClipCommitParams, "doc_id" | "acknowledge_signature">;
+
+/** Copy, cut or erase a part of a page, the way a clipboard does: frame the part, Copy (⌘C)
+ * or Cut (⌘X), point where it goes, on this page or another, and Paste (⌘V, or a click),
+ * check the preview, Apply (Enter). Delete erases the part; a cut never pasted is erased on
+ * Done. On a scan the pixels change; on a page of PDF text its characters are deleted and the
+ * part is pasted as a picture. Nothing on the page changes before Apply (or Delete). */
+export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted, onClose }: Props) {
+  const [src, setSrc] = useState<number[] | null>(null);  // the part framed on this page
+  const [picking, setPicking] = useState(!clipboard);  // framing a part (with one held: framing another)
+  const [place, setPlace] = useState<[number, number] | null>(null);  // pasted here, CSS px, not yet applied
+  const [pointer, setPointer] = useState<[number, number] | null>(null);  // on the page, CSS px
+  const [pasted, setPasted] = useState(0);
   // one character for another (the smallest unit): the character framed second is replaced by the first
   const [replacing, setReplacing] = useState(false);
   const [target, setTarget] = useState<number[] | null>(null);
   const [align, setAlign] = useState<"left" | "center" | "right">("center");  // the user's choice, not a guess
   const [nudge, setNudge] = useState<[number, number]>([0, 0]);  // CSS px the replacement is moved by
+  const [preview, setPreview] = useState<RasterPreviewResult | "busy" | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const drag = useRef<{ x: number; y: number; from: [number, number] } | null>(null);
+  const layer = useRef<HTMLDivElement>(null);
+
   const shift = (): number[] => {
     const [ax, ay] = viewToUser(info, page, 0, 0);
     const [bx, by] = viewToUser(info, page, nudge[0] / zoom, nudge[1] / zoom);
     return [bx - ax, by - ay];
   };
-  const [preview, setPreview] = useState<RasterPreviewResult | "busy" | null>(null);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const drag = useRef<{ x: number; y: number; from: [number, number] } | null>(null);
-
+  const held = clipboard;
+  const heldHere = !!held && held.page === page;
+  const heldBox = held ? userRectToCss(info, held.page, held.src, zoom) : null;  // its size; its place on its own page
   const box = src ? userRectToCss(info, page, src, zoom) : null;
-  const moved = box ? { ...box, left: box.left + offset[0], top: box.top + offset[1] } : null;
+  const following = !!held && !place && !replacing;
+  const ghost = heldBox && !replacing
+    ? place ? { ...heldBox, left: place[0], top: place[1] }
+      : pointer ? { ...heldBox, left: pointer[0] - heldBox.width / 2, top: pointer[1] - heldBox.height / 2 } : null
+    : null;
   const dst = (): number[] | null => {
-    if (!moved) return null;
-    const [ax, ay] = viewToUser(info, page, moved.left / zoom, moved.top / zoom);
-    const [bx, by] = viewToUser(info, page, (moved.left + moved.width) / zoom, (moved.top + moved.height) / zoom);
+    if (!ghost) return null;
+    const [ax, ay] = viewToUser(info, page, ghost.left / zoom, ghost.top / zoom);
+    const [bx, by] = viewToUser(info, page, (ghost.left + ghost.width) / zoom, (ghost.top + ghost.height) / zoom);
     return [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)];
   };
-  const still = replacing ? target === null : offset[0] === 0 && offset[1] === 0;
+  const still = replacing ? target === null : !place;
+  const cutShown = heldHere && held!.kind === "cut" && !place && !replacing;  // its place shown as paper until pasted
+
+  const pasteParams = (): Params | null => {
+    const d = dst();
+    return held && d ? { page, from_page: held.page, src: held.src, dst: d, cut: held.kind === "cut" } : null;
+  };
 
   useEffect(() => {
-    const d = replacing ? target : dst();
-    if (!src || !d || still) { setPreview(null); return; }
+    let params: Params | null = null;
+    if (replacing && src && target) params = { page, src, dst: target, replace: true, align, shift: shift() };
+    else if (cutShown) params = { page, src: held!.src, dst: held!.src, erase: true };
+    else if (place) params = pasteParams();
+    if (!params) { setPreview(null); return; }
     const abort = new AbortController();
     const timer = setTimeout(() => {
       setPreview("busy");
-      call("raster.clip_preview", { doc_id: info.doc_id, page, src, dst: d, cut, replace: replacing, align, shift: shift() },
-           { signal: abort.signal })
-        .then((r) => { if (!abort.signal.aborted) { setPreview(r); setError(""); } })
+      call("raster.clip_preview", { doc_id: info.doc_id, ...params }, { signal: abort.signal })
+        .then((r) => { if (!abort.signal.aborted) { setPreview(r); setError(r.status === "ok" ? "" : coreText(r.detail || r.status)); } })
         .catch((e) => { if (!abort.signal.aborted) { setPreview(null); setError(errorText(e)); } });
     }, 250);
     return () => { clearTimeout(timer); abort.abort(); };
-  }, [src, offset, cut, zoom, replacing, target, align, nudge]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [src, place, held, zoom, replacing, target, align, nudge]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** Copy or Cut: the part framed here is held; the copy follows the pointer, on any page. */
+  function hold(kind: Clip["kind"]) {
+    if (!src || replacing) return;
+    onClipboard({ page, src, kind });
+    setPlace(null);
+    setError("");
+  }
+
+  /** Paste where the pointer is, or (from the button, the pointer being on it) beside the part. */
+  function paste(here: [number, number] | null) {
+    if (!heldBox || replacing) return;
+    const at = here ?? pointer;
+    if (at) setPlace([at[0] - heldBox.width / 2, at[1] - heldBox.height / 2]);
+    else setPlace(heldHere ? [heldBox.left, heldBox.top + heldBox.height + 8] : [24, 24]);
+  }
+
+  async function commit(params: Params, acknowledge = false): Promise<boolean> {
+    setBusy(true);
+    try {
+      const r = await call("raster.clip_commit", { doc_id: info.doc_id, ...params, acknowledge_signature: acknowledge });
+      if (r.status === "ok") {
+        onCommitted(r.changes);
+        setError(r.detail ? coreText(r.detail) : "");
+        return true;
+      }
+      setError(coreText(r.detail || r.status));
+    } catch (e) {
+      if (e instanceof RpcError && e.code === ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED) {
+        if (await ask(t("signedConfirm"), { title: t("signedConfirmTitle"), kind: "warning" })) {
+          setBusy(false);
+          return commit(params, true);
+        }
+      } else setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+    return false;
+  }
+
+  async function apply() {
+    if (still || busy) return;
+    if (replacing) {
+      if (!src || !target) return;
+      if (await commit({ page, src, dst: target, replace: true, align, shift: shift() })) {
+        setPreview(null); setTarget(null); setNudge([0, 0]); setPasted((n) => n + 1);
+      }
+      return;
+    }
+    const params = pasteParams();
+    if (!params || !(await commit(params))) return;
+    setPasted((n) => n + 1);
+    setPreview(null);
+    setPlace(null);  // a copy: the next one follows the pointer
+    if (held!.kind === "cut") {  // moved: nothing is left there to paste again
+      onClipboard(null);
+      if (heldHere) setSrc(null);
+      setPicking(true);
+    }
+  }
+
+  /** Delete: the part framed is erased, nothing pasted. */
+  async function erase() {
+    if (!src || busy || replacing) return;
+    if (await commit({ page, src, dst: src, erase: true })) {
+      setSrc(null);
+      if (heldHere) onClipboard(null);  // what it held is gone
+      setPicking(!held || heldHere);
+    }
+  }
+
+  /** Done: a part cut and never pasted is taken off its page, as a cut would. */
+  async function finish() {
+    if (held?.kind === "cut" && !(await commit({ page: held.page, src: held.src, dst: held.src, erase: true }))) return;
+    onClipboard(null);
+    onClose();
+  }
+
+  function close() {
+    onClipboard(null);
+    onClose();
+  }
+
+  const keys = useRef({ hold, paste, erase, apply, close, pointer });
+  keys.current = { hold, paste, erase, apply, close, pointer };
   useEffect(() => {
-    if (!src) return;
+    if (picking || (replacing && !target)) return undefined;  // the box picker has the keys
     const key = (e: KeyboardEvent) => {
+      const inField = (e.target as HTMLElement | null)?.closest?.("input, select, textarea") != null;
+      const k = keys.current;
+      const what = clipKey(e, isMac, inField);
+      if (what === "close") { e.stopPropagation(); k.close(); return; }
+      if (what) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (what === "copy") k.hold("copy");
+        else if (what === "cut") k.hold("cut");
+        else if (what === "paste") k.paste(k.pointer);
+        else if (what === "erase") void k.erase();
+        else if (what === "apply") void k.apply();
+        return;
+      }
+      if (inField) return;
       const step = e.shiftKey ? 10 : 1;
       const by: Record<string, [number, number]> = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
-      if (by[e.key]) {
+      if (by[e.key] && (replacing || place)) {
         e.preventDefault();
         const move = ([x, y]: [number, number]): [number, number] => [x + by[e.key][0], y + by[e.key][1]];
-        if (replacing) setNudge(move); else setOffset(move);
+        if (replacing) setNudge(move); else setPlace((p) => (p ? move(p) : p));
       }
-      else if (e.key === "Escape") { e.stopPropagation(); onClose(); }
     };
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
-  }, [src, onClose, replacing]);
+  }, [picking, replacing, target, place]);
 
-  if (!src || !box || !moved) {
-    return <BoxPicker info={info} page={page} zoom={zoom} hint={t("clipPickHint")} onPick={setSrc} onCancel={onClose} />;
+  if (picking) {
+    return <>
+      {heldHere && heldBox && <div className={`clip-source ${held!.kind === "cut" ? "cut" : ""}`} style={heldBox} />}
+      <BoxPicker info={info} page={page} zoom={zoom} hint={t("clipPickHint")}
+        onPick={(r) => { setSrc(r); setPicking(false); setPlace(null); }}
+        onCancel={() => { if (held) setPicking(false); else onClose(); }} />
+    </>;
   }
-  if (replacing && !target) {
+  if (replacing && !target && box) {
     return <>
       <div className="clip-source" style={box} />
       <BoxPicker info={info} page={page} zoom={zoom} hint={t("clipTargetHint")} onPick={setTarget}
@@ -88,68 +227,63 @@ export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
     </>;
   }
 
-  const down = (e: PointerEvent<HTMLDivElement>) => {
+  const onPage = (e: PointerEvent): [number, number] => {
+    const r = layer.current!.getBoundingClientRect();
+    return [e.clientX - r.left, e.clientY - r.top];
+  };
+  const down = (e: PointerEvent<HTMLDivElement>, onPart = false) => {
     e.stopPropagation();
     e.preventDefault();
+    if (following) { paste(onPage(e)); return; }  // a click pastes, as ⌘V does
+    if (!replacing && !place) {
+      if (!onPart || !src || !box) return;  // nothing held: the page is not dragged
+      onClipboard({ page, src, kind: "copy" });  // dragging the part itself copies it
+      setPlace([box.left, box.top]);
+      e.currentTarget.setPointerCapture(e.pointerId);
+      drag.current = { x: e.clientX, y: e.clientY, from: [box.left, box.top] };
+      return;
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { x: e.clientX, y: e.clientY, from: replacing ? nudge : offset };
+    drag.current = { x: e.clientX, y: e.clientY, from: replacing ? nudge : place! };
   };
   const move = (e: PointerEvent<HTMLDivElement>) => {
+    setPointer(onPage(e));
     const g = drag.current;
     if (!g) return;
     const to: [number, number] = [g.from[0] + e.clientX - g.x, g.from[1] + e.clientY - g.y];
-    if (replacing) setNudge(to); else setOffset(to);
+    if (replacing) setNudge(to); else setPlace(to);
   };
   const up = (e: PointerEvent<HTMLDivElement>) => { e.stopPropagation(); drag.current = null; };
 
-  async function apply(acknowledge = false) {
-    const d = replacing ? target : dst();
-    if (!d) return;
-    setBusy(true);
-    try {
-      const r = await call("raster.clip_commit", { doc_id: info.doc_id, page, src: src!, dst: d, cut,
-                                                   replace: replacing, align, shift: shift(),
-                                                   acknowledge_signature: acknowledge });
-      if (r.status === "ok") {
-        onCommitted(r.changes);
-        setPasted((n) => n + 1);
-        setPreview(null);
-        setTarget(null);
-        setNudge([0, 0]);
-        setOffset([0, 0]);
-        if (cut) setSrc(null);  // moved: nothing is left there to paste again
-      }
-      else setError(coreText(r.detail || r.status));
-    } catch (e) {
-      if (e instanceof RpcError && e.code === ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED) {
-        if (await ask(t("signedConfirm"), { title: t("signedConfirmTitle"), kind: "warning" })) {
-          setBusy(false);
-          return apply(true);
-        }
-      } else setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   const shown = typeof preview === "object" && preview?.file && preview.rect
     ? userRectToCss(info, page, preview.rect, zoom) : null;
+  const status = preview === "busy" ? t("clipPreviewing")
+    : replacing ? ""
+    : following ? t(held!.kind === "cut" ? "clipCutHeld" : "clipCopyHeld", { mod: MOD })
+      + (heldHere ? "" : " " + t("clipFromPage", { n: held!.page + 1 }))
+    : place ? t("clipPlacedHint")
+    : pasted > 0 ? t("clipPasted", { n: pasted, mod: MOD })
+    : t("clipChooseHint", { mod: MOD });
   return (
     <>
       {shown && typeof preview === "object" && preview?.file &&
         <img className="edit-preview" src={previewUrl(preview.file)} alt="" draggable={false} style={shown} />}
-      {/* the whole page drags the copy (or nudges the replacement): the copy is as small as a letter */}
-      <div className="clip-drag-layer" title={t("clipDragHint")}
-        onPointerDown={down} onPointerMove={move} onPointerUp={up} onClick={(e) => e.stopPropagation()} />
-      <div className="clip-source" style={box} />
+      {/* the whole page takes the pointer: the copy follows it, a click pastes, a drag moves the pasted copy */}
+      <div ref={layer} className={`clip-drag-layer ${following ? "pasting" : ""}`}
+        title={following ? t("clipPasteHere", { mod: MOD }) : t("clipDragHint")}
+        onPointerDown={(e) => down(e)} onPointerMove={move} onPointerUp={up} onClick={(e) => e.stopPropagation()} />
+      {heldHere && heldBox && <div className={`clip-source ${held!.kind === "cut" ? "cut" : ""}`} style={heldBox} />}
+      {box && !(heldHere && held!.src === src) && <div className="clip-source" style={box} />}
       {replacing && target
         ? <div className="clip-target" style={userRectToCss(info, page, target, zoom)} />
-        : <div className="clip-copy" style={moved} title={t("clipDragHint")}
-            onPointerDown={down} onPointerMove={move} onPointerUp={up} onClick={(e) => e.stopPropagation()} />}
+        : ghost
+          ? <div className={`clip-copy ${following ? "following" : ""}`} style={ghost} title={t("clipDragHint")}
+              onPointerDown={(e) => down(e, true)} onPointerMove={move} onPointerUp={up} onClick={(e) => e.stopPropagation()} />
+          : !held && box && <div className="clip-copy" style={box} title={t("clipDragHint")}
+              onPointerDown={(e) => down(e, true)} onPointerMove={move} onPointerUp={up} onClick={(e) => e.stopPropagation()} />}
       <div className="edit-popover clip-panel"
         onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
-        <div className="row small muted clip-status">{preview === "busy" ? t("clipPreviewing")
-          : still && pasted > 0 ? t("clipPasted", { n: pasted }) : still ? t("clipDragHint") : ""}</div>
+        <div className="row small muted clip-status">{status}</div>
         {replacing && target && (
           <div className="row small">
             {(["left", "center", "right"] as const).map((a) => (
@@ -160,22 +294,32 @@ export function ClipTool({ info, page, zoom, onCommitted, onClose }: Props) {
             {(nudge[0] !== 0 || nudge[1] !== 0) && <button onClick={() => setNudge([0, 0])}>{t("moveBack")}</button>}
           </div>
         )}
+        {!replacing && (
+          <div className="row small">
+            <button disabled={!src} aria-pressed={heldHere && held!.kind === "copy" && held!.src === src}
+              onClick={() => hold("copy")} title={t("clipCopyHint", { mod: MOD })}>{t("clipCopy")} <kbd>{MOD}C</kbd></button>
+            <button disabled={!src} aria-pressed={heldHere && held!.kind === "cut" && held!.src === src}
+              onClick={() => hold("cut")} title={t("clipCutHint", { mod: MOD })}>{t("clipCutShort")} <kbd>{MOD}X</kbd></button>
+            <button disabled={!held} onClick={() => paste(null)}
+              title={t("clipPasteHint", { mod: MOD })}>{t("clipPaste")} <kbd>{MOD}V</kbd></button>
+            <button disabled={busy || !src} onClick={() => void erase()}
+              title={t("clipEraseHint")}>{t("clipErase")} <kbd>Delete</kbd></button>
+          </div>
+        )}
         <div className="row small">
           {replacing
             ? <button onClick={() => { setReplacing(false); setTarget(null); setNudge([0, 0]); }}>{t("clipMoveInstead")}</button>
-            : <button title={t("clipReplaceHint")} onClick={() => { setReplacing(true); setTarget(null); setOffset([0, 0]); setNudge([0, 0]); }}>
+            : <button title={t("clipReplaceHint")} disabled={!src}
+                onClick={() => { setReplacing(true); setTarget(null); setPlace(null); setNudge([0, 0]); }}>
                 {t("clipReplace")}</button>}
-        </div>
-        <div className="row small">
-          <button aria-pressed={!cut} onClick={() => setCut(false)} title={t("clipCopyHint")}>{t("clipCopy")}</button>
-          <button aria-pressed={cut} onClick={() => setCut(true)} title={t("clipMoveHint")}>{t("clipMove")}</button>
         </div>
         {error && <div className="row small status">{error}</div>}
         <div className="row">
-          <button className="primary" disabled={busy || still}
-            onClick={() => void apply()}>{t("apply")}</button>
-          <button onClick={() => setSrc(null)}>{t("clipAgain")}</button>
-          <button onClick={onClose}>{t(pasted > 0 ? "clipDone" : "cancel")}</button>
+          <button className="primary" disabled={busy || still} onClick={() => void apply()} title="Enter">{t("apply")}</button>
+          <button onClick={() => { setSrc(null); setPlace(null); setPicking(true); }}>{t("clipAgain")}</button>
+          <button disabled={busy} onClick={() => void finish()}
+            title={held?.kind === "cut" ? t("clipCutDoneHint") : undefined}>
+            {t(pasted > 0 || held ? "clipDone" : "cancel")}</button>
         </div>
       </div>
     </>

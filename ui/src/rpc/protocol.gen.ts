@@ -100,8 +100,12 @@ export interface ClipCommitParams {
   src: number[];
   /** where it goes: the same box moved, user space */
   dst: number[];
+  /** the page src is on, when it is not page: the part is taken from that page (as it shows now) and pasted on this one; with cut, its own place there is erased in the same step */
+  from_page?: number | null;
   /** the part's own place is filled like the paper around it */
   cut?: boolean;
+  /** nothing is pasted: src is only filled like the paper around it (cut and not pasted, or erased); dst is not used */
+  erase?: boolean;
   /** one character for another: src and dst frame one each; the one in dst is removed and the copy set on its bottom, centred where it stood */
   replace?: boolean;
   /** replace: where on the old ones the copy stands */
@@ -118,8 +122,12 @@ export interface ClipParams {
   src: number[];
   /** where it goes: the same box moved, user space */
   dst: number[];
+  /** the page src is on, when it is not page: the part is taken from that page (as it shows now) and pasted on this one; with cut, its own place there is erased in the same step */
+  from_page?: number | null;
   /** the part's own place is filled like the paper around it */
   cut?: boolean;
+  /** nothing is pasted: src is only filled like the paper around it (cut and not pasted, or erased); dst is not used */
+  erase?: boolean;
   /** one character for another: src and dst frame one each; the one in dst is removed and the copy set on its bottom, centred where it stood */
   replace?: boolean;
   /** replace: where on the old ones the copy stands */
@@ -287,7 +295,7 @@ export interface EditInfo {
   enabled: boolean;
   kind: "text" | "number" | "image" | "shape" | "line" | "annotation";
   status: string;
-  engine: "pdf_text" | "raster" | "outline" | "send_behind" | "insert" | "objects";
+  engine: "pdf_text" | "raster" | "outline" | "send_behind" | "insert" | "objects" | "paste" | "drop";
   /** send_behind of a shape or line: its colour, RGB 0..1 */
   colour: number[] | null;
   style: TextStyleOutput | null;

@@ -661,10 +661,16 @@ class EditSession:
             from ..render.glyph_copy import apply_ops
 
             return apply_ops(im.pixels, rec_raster["glyphs"], dry_run)
-        if rec_raster.get("clip"):  # a part of the picture copied (or cut) and pasted
+        if rec_raster.get("piece"):  # a part of another page (or of PDF text) pasted, kept in the edit
+            from ..render.raster_edit import paste_piece
+            from .clipboard import unpng
+
+            p = rec_raster["piece"]
+            return paste_piece(im.pixels, unpng(p["png"]), tuple(p["at"]), dry_run)
+        if rec_raster.get("clip"):  # a part of the picture copied (or cut) and pasted, or erased
             c = rec_raster["clip"]
             return paste_clip(im.pixels, c["src"], c["dst"], c.get("cut", False), c.get("replace", False), dry_run,
-                              c.get("align", "center"), tuple(c.get("shift", (0.0, 0.0))))
+                              c.get("align", "center"), tuple(c.get("shift", (0.0, 0.0))), c.get("erase", False))
         geo = LineGeometry(tuple(tuple(p) for p in rec_raster["quad"]),
                            tuple((c, tuple(b), conf) for c, b, conf in rec_raster["chars"]))
         if rec_raster.get("transform"):
@@ -1733,6 +1739,97 @@ class EditSession:
             ops.append(f"q {n(r)} {n(g)} {n(b)} RG {n(w * unit)} w 0 J {n(s.x)} {n(s.y)} m {n(e.x)} {n(e.y)} l S Q")
         return "\n".join(ops).encode("ascii")
 
+    def _apply_drops(self, editor: PdfEditor, pno: int) -> dict[str, str]:
+        """Annotations taken off the page and forms made to draw nothing (``session.clipboard``)."""
+        from .clipboard import drop_objects
+
+        statuses = {}
+        for r in self.records:
+            if r.page != pno or not r.enabled or r.engine != "drop" or self.is_image:
+                continue
+            raster = r.raster or {}
+            n = drop_objects(editor.doc, pno, raster.get("annots", ()), raster.get("forms", ()),
+                             lambda x, k: editor.keep_key(pno, x, k), self.__dict__.setdefault("_empty_forms", {}))
+            editor.invalidate(pno)
+            statuses[r.id] = EditStatus.OK.value if n else EditStatus.CONFLICT.value
+            if editor is self.editor and n and raster.get("rect"):
+                self.areas[r.id] = tuple(raster["rect"])
+        return statuses
+
+    def _pastes_on(self, editor: PdfEditor, pno: int, statuses: dict) -> bytes:
+        """The operators that draw the parts pasted on the page (``session.clipboard``):
+        each an image with its paper transparent, over the page's own content."""
+        from ..document.pdf.added_text import put_xobject
+        from ..render.objects import Block, cut, paper_colour
+        from .clipboard import unpng
+
+        inv = ~pymupdf.Matrix(editor.doc[pno].transformation_matrix)  # page space -> the content's own
+
+        def n(v: float) -> str:
+            return f"{v:.3f}".rstrip("0").rstrip(".")
+
+        ops = []
+        for r in self.records:
+            if r.page != pno or not r.enabled or r.engine != "paste":
+                continue
+            if "pdf" in (r.raster or {}):  # the part's own text, lines and pictures, in a form
+                try:
+                    xref = self._pasted_form(editor.doc, r.raster["pdf"])
+                    mx = [float(v) for v in r.raster["matrix"]]
+                    cx0, cy0, cx1, cy1 = (float(v) for v in r.raster["clip"])
+                    x0, y0, x1, y1 = r.raster["rect"]
+                except (KeyError, TypeError, ValueError, RuntimeError):
+                    statuses[r.id] = EditStatus.CONFLICT.value
+                    continue
+                name = f"RgPf{xref}"
+                put_xobject(editor.doc, pno, name, xref, lambda hold, k: editor.keep_key(pno, hold, k))
+                ops.append(f"q {' '.join(f'{v:.6f}'.rstrip('0').rstrip('.') for v in mx)} cm "
+                           f"{n(cx0)} {n(cy0)} {n(cx1 - cx0)} {n(cy1 - cy0)} re W n /{name} Do Q")
+                statuses[r.id] = EditStatus.OK.value
+                if editor is self.editor:
+                    self.areas[r.id] = (x0, y0, x1, y1)
+                continue
+            try:
+                pixels = unpng((r.raster or {})["png"])
+                x0, y0, x1, y1 = (r.raster or {})["rect"]
+            except (KeyError, TypeError, ValueError):
+                statuses[r.id] = EditStatus.CONFLICT.value
+                continue
+            h, w = pixels.shape[:2]
+            rgb, alpha = cut(pixels, Block((0, 0, w, h)), paper_colour(pixels))
+            xref = self._object_image(editor.doc, rgb, alpha, False)
+            name = f"RgPs{xref}"
+            put_xobject(editor.doc, pno, name, xref, lambda hold, k: editor.keep_key(pno, hold, k))
+            # the picture stands upright as the page is shown: its corners there, back to the content's space
+            page = editor.doc[pno]
+            seen = pymupdf.Rect(pymupdf.Rect(x0, y0, x1, y1) * page.rotation_matrix).normalize()
+            tl, tr, bl = (pymupdf.Point(x, y) * page.derotation_matrix * inv
+                          for x, y in ((seen.x0, seen.y0), (seen.x1, seen.y0), (seen.x0, seen.y1)))
+            m = (tr.x - tl.x, tr.y - tl.y, tl.x - bl.x, tl.y - bl.y, bl.x, bl.y)
+            ops.append(f"q {' '.join(n(v) for v in m)} cm /{name} Do Q")
+            statuses[r.id] = EditStatus.OK.value
+            if editor is self.editor:
+                self.areas[r.id] = (x0, y0, x1, y1)
+        return ("\n" + "\n".join(ops)).encode("ascii") if ops else b""  # after a split picture's objects
+
+    def _pasted_form(self, doc: pymupdf.Document, data: str) -> int:
+        """A form in ``doc`` that draws the page of a pasted PDF (base64); the same in the
+        same document reuses the one made before, so replaying adds nothing."""
+        import base64
+
+        from pymupdf import mupdf
+
+        key = (id(doc), hashlib.sha1(data.encode("ascii")).hexdigest())
+        cache = self.__dict__.setdefault("_pasted_forms", {})
+        if key not in cache:
+            with pymupdf.open("pdf", base64.b64decode(data, validate=True)) as part:
+                if part.page_count != 1:
+                    raise ValueError("a pasted part that cannot be read")
+                out = pymupdf._as_pdf_document(doc)
+                obj = pymupdf.JM_xobject_from_page(out, part[0], 0, mupdf.PdfGraftMap(out))
+                cache[key] = mupdf.pdf_to_num(obj)
+        return cache[key]
+
     def _object_image(self, doc: pymupdf.Document, rgb, alpha, jpeg: bool) -> int:
         """An image object (with its soft mask) for one block, JPEG when the scan was;
         the same pixels in the same document reuse the one made before, so replaying adds
@@ -2294,7 +2391,7 @@ class EditSession:
                         if editor is self.editor:
                             self.layer_statuses[r.id] = o.status.value
                     continue
-                if r.engine in ("send_behind", "insert", "objects"):
+                if r.engine in ("send_behind", "insert", "objects", "paste", "drop"):
                     continue  # done below
                 if r.engine == "outline":
                     statuses[r.id] = self._replay_outline(editor, pno, r)
@@ -2308,6 +2405,7 @@ class EditSession:
                             self.areas[r.id] = tuple(o.rect_mu)
                         else:
                             self.areas.pop(r.id, None)
+            statuses.update(self._apply_drops(editor, pno))
             drawn, blank = b"", set()
             if not self.is_image:
                 for r in self.records:
@@ -2320,6 +2418,7 @@ class EditSession:
                     drawn += self._objects_on(editor, pno, im, r.raster or {})
                     statuses[r.id] = EditStatus.OK.value
                     blank.add(_xref(r))
+                drawn += self._pastes_on(editor, pno, statuses)
                 for xref, im in ims.items():
                     if xref in blank:  # the objects now show what the picture did: its paper is left white
                         raster.write_back(editor.doc, pno, replace(im, pixels=im.pixels * 0 + 255))
@@ -2521,6 +2620,7 @@ class EditSession:
         """What a copy written now should show (call with the document lock held):
         the areas of the applied edits, the text checks of PDF text edits, and
         how many edits were applied."""
+        from .clipboard import unpng
         from .verify import Band, TextCheck
 
         applied = [r for r in self.records if r.enabled and self.statuses.get(r.id, "ok") == "ok"]
@@ -2546,18 +2646,27 @@ class EditSession:
                 tl = r.raster.get("text_layer")
                 if tl and self.layer_statuses.get(r.id) == "ok":
                     texts.append(TextCheck(r.page, tl["old"], tl["new"]))
+            elif r.engine == "raster" and r.raster and r.raster.get("piece"):
+                to_page = self.page_image(r.page, xref=_xref(r)).to_page
+                p = r.raster["piece"]
+                h, w = unpng(p["png"]).shape[:2]
+                pts = [pymupdf.Point(x, y) * to_page for x, y in ((p["at"][0], p["at"][1]), (p["at"][0] + w, p["at"][1] + h))]
+                bands.append(Band(r.page, min(q.x for q in pts), min(q.y for q in pts),
+                                  max(q.x for q in pts), max(q.y for q in pts)))
             elif r.engine == "raster" and r.raster and r.raster.get("clip"):
                 to_page = self.page_image(r.page, xref=_xref(r)).to_page
                 c = r.raster["clip"]
                 x0, y0, x1, y1 = c["src"]
                 dx, dy = c["dst"][:2]
                 land = tuple(c["dst"]) if len(c["dst"]) == 4 else (dx, dy, dx + x1 - x0, dy + y1 - y0)
+                if c.get("erase"):  # nothing pasted: only its own place changed
+                    land = (x0, y0, x1, y1)
                 if c.get("replace"):  # the new character sits on the old one's bottom, centred on it
                     w, h = x1 - x0, y1 - y0
                     sx, sy = (abs(v) for v in c.get("shift", (0.0, 0.0)))
                     land = (min(land[0], land[2]) - w - sx, min(land[1], land[3]) - h - sy,
                             max(land[0], land[2]) + w + sx, max(land[1], land[3]) + h + sy)
-                for bx0, by0, bx1, by1 in [land] + ([(x0, y0, x1, y1)] if c.get("cut") else []):
+                for bx0, by0, bx1, by1 in [land] + ([(x0, y0, x1, y1)] if c.get("cut") and not c.get("erase") else []):
                     pts = [pymupdf.Point(x, y) * to_page for x, y in ((bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1))]
                     bands.append(Band(r.page, min(p.x for p in pts), min(p.y for p in pts),
                                       max(p.x for p in pts), max(p.y for p in pts)))
@@ -2585,7 +2694,7 @@ class EditSession:
                 if r.engine == "insert":
                     if self._added_plain.get(r.id):
                         texts.append(TextCheck(r.page, "", self._added_plain[r.id], True))
-                elif r.engine not in ("send_behind", "outline"):  # drawings: they hold no characters
+                elif r.engine not in ("send_behind", "outline", "paste", "drop"):  # they hold no characters to check
                     boxed = "\n" in r.new_text or TextStyle.of(r.style).box_width_pt is not None
                     texts.append(TextCheck(r.page, r.old_text, r.new_text, boxed))
         return bands, texts, len(applied)

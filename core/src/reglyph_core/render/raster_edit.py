@@ -2235,8 +2235,10 @@ def _ink_box(pixels: np.ndarray, box) -> tuple[int, int, int, int] | None:
     return ax0 + int(bx0), ay0 + int(by0), ax0 + int(bx1), ay0 + int(by1)
 
 
-def _erase_box(out: np.ndarray, box, seed: int, ink_only: bool) -> None:
-    """Fill ``box`` (or only the ink in it) like the paper around it, in place."""
+def _erase_box(out: np.ndarray, box, seed: int, ink_only: bool, keep=()) -> None:
+    """Fill ``box`` (or only the ink in it) like the paper around it, in place.
+    ``keep``: boxes (x0, y0, x1, y1) whose pixels must not change, such as the
+    letters beside it that the erasing's soft edge would touch."""
     H, W = out.shape[:2]
     x0, y0, x1, y1 = (int(v) for v in box)
     h = float(max(y1 - y0, 8))
@@ -2249,14 +2251,22 @@ def _erase_box(out: np.ndarray, box, seed: int, ink_only: bool) -> None:
     region[y0 - cy0:y1 - cy0, x0 - cx0:x1 - cx0] = 255
     if ink_only:
         region = cv2.bitwise_and(region, cv2.dilate(ink, np.ones((3, 3), np.uint8)))
-    cleaned = _erase_with_context(out, crop, cv2.dilate(region, _margin(3)), ink, h, seed, None,
+    kept = None
+    for k in keep:
+        kx0, ky0 = max(cx0, int(k[0])), max(cy0, int(k[1]))
+        kx1, ky1 = min(cx1, int(k[2])), min(cy1, int(k[3]))
+        if kx1 > kx0 and ky1 > ky0:
+            if kept is None:
+                kept = np.zeros(crop.shape[:2], np.uint8)
+            kept[ky0 - cy0:ky1 - cy0, kx0 - cx0:kx1 - cx0] = 255
+    cleaned = _erase_with_context(out, crop, cv2.dilate(region, _margin(3)), ink, h, seed, kept,
                                   (cx0, cy0), ink_threshold, ink_inverted)
     out[cy0:cy1, cx0:cx1] = cleaned
 
 
 def paste_clip(pixels: np.ndarray, src, dst, cut: bool = False, replace: bool = False,
                dry_run: bool = False, align: str = "center",
-               shift=(0.0, 0.0)) -> tuple[RasterOutcome, np.ndarray | None]:
+               shift=(0.0, 0.0), erase: bool = False) -> tuple[RasterOutcome, np.ndarray | None]:
     """Copy a part of a picture (``src``: x0, y0, x1, y1 in pixels) to another place,
     the way copy and paste would: what was there shows through the copy's paper
     (darker wins: ink over paper), so no box edge is seen on a page of dark print
@@ -2267,8 +2277,21 @@ def paste_clip(pixels: np.ndarray, src, dst, cut: bool = False, replace: bool = 
     repaired from the paper around it, and the copy, at the old ink's height, is set
     on its bottom (the line's baseline), ``align``-ed to it (left, center, right),
     then moved by ``shift`` (pixels) as the user nudged it. ``cut``: the part's own
-    place is repaired too."""
+    place is repaired too. ``erase``: only that, nothing is pasted (a part cut and
+    not pasted, or taken off the page: several lines, a cell, a stamp); ``dst`` is
+    not used."""
     H, W = pixels.shape[:2]
+    if erase:
+        x0, y0 = int(max(0, round(min(src[0], src[2])))), int(max(0, round(min(src[1], src[3]))))
+        x1, y1 = int(min(W, round(max(src[0], src[2])))), int(min(H, round(max(src[1], src[3]))))
+        if x1 - x0 < 2 or y1 - y0 < 2:
+            raise ValueError("the part to erase is empty")
+        out = pixels.copy()
+        try:
+            _erase_box(out, (x0, y0, x1, y1), zlib.crc32(f"erase|{x0},{y0},{x1},{y1}".encode()), ink_only=False)
+        except inpaint.ComplexBackground as e:
+            return RasterOutcome("complex_background", str(e)), None
+        return RasterOutcome("ok", bbox=(x0, y0, x1, y1)), (None if dry_run else out)
     if replace:
         s_ink = _ink_box(pixels, src)
         d_ink = _ink_box(pixels, dst) if len(dst) == 4 else None
@@ -2340,6 +2363,26 @@ def paste_clip(pixels: np.ndarray, src, dst, cut: bool = False, replace: bool = 
     boxes.append((px0, py0, px1, py1))
     bbox = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
     return RasterOutcome("ok", bbox=bbox), (None if dry_run else out)
+
+
+def paste_piece(pixels: np.ndarray, piece: np.ndarray, at, dry_run: bool = False) -> tuple[RasterOutcome, np.ndarray | None]:
+    """A part of another page (``session.clipboard``) pasted with its top-left at ``at``
+    (pixels), as a copy on its own page is: darker wins, so its paper does not show
+    as a box."""
+    H, W = pixels.shape[:2]
+    dx, dy = int(round(at[0])), int(round(at[1]))
+    h, w = piece.shape[:2]
+    x0, y0, x1, y1 = max(0, dx), max(0, dy), min(W, dx + w), min(H, dy + h)
+    if x1 - x0 < 1 or y1 - y0 < 1:
+        raise ValueError("the place to paste is outside the picture")
+    if dry_run:
+        return RasterOutcome("ok", bbox=(x0, y0, x1, y1)), None
+    out = pixels.copy()
+    part = piece[y0 - dy:y1 - dy, x0 - dx:x1 - dx]
+    if part.ndim == 3 and out.ndim == 3 and part.shape[2] != out.shape[2]:
+        part = part[:, :, :out.shape[2]]
+    out[y0:y1, x0:x1] = np.minimum(out[y0:y1, x0:x1], part)
+    return RasterOutcome("ok", bbox=(x0, y0, x1, y1)), out
 
 
 def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams,

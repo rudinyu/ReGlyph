@@ -1,0 +1,602 @@
+"""The clip tool beyond one scanned page: a part copied or cut from one page and
+pasted on another, and parts of pages of PDF text copied, cut and erased.
+
+A part of a scan copied on its own page stays a ``clip`` raster edit
+(``render.raster_edit.paste_clip``), which reads the page's pixels as they are
+when it is replayed. A part taken to another page, or from or to a page of PDF
+text, is a picture of the part as the page shows it when it is pasted, kept in
+the edit itself, so that changing the page it came from later does not change
+it:
+
+- on a scan (or a picture's own image) it is a ``piece`` raster edit: darker
+  wins, as with a copy on its own page;
+- on a page of PDF text it is a ``paste`` edit: an image with its paper
+  transparent, drawn over the page's own content and under added text.
+
+Erasing a part of a page of PDF text deletes the characters whose middle lies
+in it (each run of them a PDF text edit that deletes it, the rest of its line
+staying where it is) and fills the part of each picture in it like the paper
+around it. Lines and shapes stay: a table keeps its rules. A cut is the paste
+and the erasing of its own place, one edit to undo.
+"""
+
+from __future__ import annotations
+
+import base64
+import uuid
+from pathlib import Path
+
+import numpy as np
+import pymupdf
+
+PDF_DPI = 300  # a part pasted on a page of PDF text is kept at this resolution
+MAX_SIDE = 4000  # pixels, the longest side of a part kept
+PREVIEW_SCALE = 2.0
+
+
+class ClipError(Exception):
+    """Why a part cannot be copied or erased there (``code``: an RPC error kind)."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _png(pixels: np.ndarray) -> str:
+    import cv2
+
+    ok, buf = cv2.imencode(".png", pixels)
+    if not ok:
+        raise ClipError("internal", "the part could not be kept")
+    return base64.b64encode(buf.tobytes()).decode("ascii")
+
+
+def unpng(data: str) -> np.ndarray:
+    import cv2
+
+    pixels = cv2.imdecode(np.frombuffer(base64.b64decode(data), np.uint8), cv2.IMREAD_COLOR)
+    if pixels is None:
+        raise ValueError("a pasted part that cannot be read")
+    return pixels
+
+
+def name_at(doc: pymupdf.Document, pno: int, name: str) -> tuple[int, str] | None:
+    """Where the page names XObject ``name`` in its own resources: (object, key), or None
+    (resources inherited from the page tree)."""
+    page = doc.page_xref(pno)
+    kind, value = doc.xref_get_key(page, "Resources")
+    if kind not in ("xref", "dict"):
+        return None
+    holder, prefix = (int(value.split()[0]), "") if kind == "xref" else (page, "Resources/")
+    kind, value = doc.xref_get_key(holder, prefix + "XObject")
+    if kind == "xref":
+        holder, prefix = int(value.split()[0]), ""
+    elif kind == "dict":
+        prefix += "XObject/"
+    else:
+        return None
+    return (holder, prefix + name) if doc.xref_get_key(holder, prefix + name)[0] == "xref" else None
+
+
+def empty_form(doc: pymupdf.Document, cache: dict) -> int:
+    """A form that draws nothing (one per document)."""
+    key = id(doc)
+    if key not in cache:
+        x = doc.get_new_xref()
+        doc.update_object(x, "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] >>")
+        doc.update_stream(x, b" ")
+        cache[key] = x
+    return cache[key]
+
+
+def drop_objects(doc: pymupdf.Document, pno: int, annots, forms, keep_key, cache: dict) -> int:
+    """Take annotations (object numbers) off the page and make its forms (names) draw
+    nothing; ``keep_key`` remembers each key before it is changed. How many were found."""
+    import re
+
+    found = 0
+    page = doc.page_xref(pno)
+    gone = {int(x) for x in annots}
+    if gone:
+        kind, value = doc.xref_get_key(page, "Annots")
+        arr = doc.xref_object(int(value.split()[0])) if kind == "xref" else value if kind == "array" else ""
+        refs = [int(x) for x in re.findall(r"(\d+)\s+0\s+R", arr)]
+        left = [x for x in refs if x not in gone]
+        if len(left) < len(refs):
+            keep_key(page, "Annots")
+            doc.xref_set_key(page, "Annots", "[" + " ".join(f"{x} 0 R" for x in left) + "]")
+            found += len(refs) - len(left)
+    for name in forms:
+        at = name_at(doc, pno, name)
+        if at is None:
+            continue
+        keep_key(*at)
+        doc.xref_set_key(*at, f"{empty_form(doc, cache)} 0 R")
+        found += 1
+    return found
+
+
+def _bgr(pix: pymupdf.Pixmap) -> np.ndarray:
+    import cv2
+
+    a = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, pix.n)
+    if pix.n == 1:
+        return cv2.cvtColor(a, cv2.COLOR_GRAY2BGR)
+    return cv2.cvtColor(a[:, :, :3], cv2.COLOR_RGB2BGR)
+
+
+class Clipboard:
+    """Copy, cut and erase on ``session`` (an ``EditSession``) where ``clip`` edits cannot."""
+
+    def __init__(self, session):
+        self.s = session
+
+    # ------------------------------------------------------------ the pages
+
+    def scanned(self, pno: int) -> bool:
+        """Whether the page is a scan (or an image document): its pixels are edited."""
+        from .edit_session import SessionError
+
+        try:
+            self.s.page_image(pno)
+            return True
+        except SessionError:
+            return False
+
+    def _mu(self, pno: int, user) -> pymupdf.Rect:
+        """A box in user space -> MuPDF page space, unrotated (where text, pictures and
+        annotations are), within the page."""
+        if not 0 <= pno < len(self.s.doc):
+            raise ClipError("invalid_params", f"page {pno} out of range")
+        page = self.s.doc[pno]
+        r = pymupdf.Rect(self.s._user_box_to_mu(pno, user))
+        r.normalize()
+        r &= pymupdf.Rect(page.rect * page.derotation_matrix).normalize()
+        if r.is_empty or r.width < 1 or r.height < 1:
+            raise ValueError("the part to copy is empty")
+        return r
+
+    def _shown(self, pno: int, mu: pymupdf.Rect) -> pymupdf.Rect:
+        """A box of the page as it is shown (turned with the page): where it is rendered."""
+        return pymupdf.Rect(mu * self.s.doc[pno].rotation_matrix).normalize()
+
+    def _px_box(self, pno: int, mu: pymupdf.Rect) -> tuple[int, int, int, int]:
+        """A box of the page in the pixels of its image."""
+        im = self.s.page_image(pno)
+        pts = [p * im.to_pixel for p in (mu.tl, mu.tr, mu.bl, mu.br)]
+        h, w = im.pixels.shape[:2]
+        x0, y0 = max(0, round(min(p.x for p in pts))), max(0, round(min(p.y for p in pts)))
+        x1, y1 = min(w, round(max(p.x for p in pts))), min(h, round(max(p.y for p in pts)))
+        return x0, y0, x1, y1
+
+    def _render(self, pno: int, mu: pymupdf.Rect, width: int, height: int) -> np.ndarray:
+        """The part of the page as it is shown now (turned with the page), ``width`` x
+        ``height`` pixels."""
+        import cv2
+
+        shown = self._shown(pno, mu)
+        pix = self.s.doc[pno].get_pixmap(matrix=pymupdf.Matrix(width / shown.width, height / shown.height),
+                                         clip=shown, alpha=False)
+        out = _bgr(pix)
+        if out.shape[:2] != (height, width):
+            out = cv2.resize(out, (width, height), interpolation=cv2.INTER_AREA)
+        return out
+
+    def _px_per_pt(self, pno: int) -> float:
+        m = self.s.page_image(pno).to_page
+        return 1 / max(1e-9, abs(m.a * m.d - m.b * m.c)) ** 0.5
+
+    def _shown_to_pixels(self, pno: int, mu: pymupdf.Rect, scale: float) -> pymupdf.Matrix:
+        """Pixels of a picture of the box as shown, ``scale`` pixels a point -> pixels of
+        the page's image (which a turned page shows turned)."""
+        shown = self._shown(pno, mu)
+        page = self.s.doc[pno]
+        return (pymupdf.Matrix(1 / scale, 0, 0, 1 / scale, shown.x0, shown.y0) * page.derotation_matrix
+                * self.s.page_image(pno).to_pixel)
+
+    @staticmethod
+    def _warp(pixels: np.ndarray, out_to_in: pymupdf.Matrix, width: int, height: int) -> np.ndarray:
+        """``width`` x ``height`` pixels taken from ``pixels`` (out pixel -> ``pixels`` pixel)."""
+        import cv2
+
+        m = np.array([[out_to_in.a, out_to_in.c, out_to_in.e], [out_to_in.b, out_to_in.d, out_to_in.f]], np.float64)
+        return cv2.warpAffine(pixels, m, (width, height), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                              borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255))
+
+    def _view(self, pno: int, pixels: np.ndarray, mu: pymupdf.Rect) -> np.ndarray:
+        """The box of the page's image ``pixels`` as it is shown, at the image's resolution."""
+        k = self._px_per_pt(pno)
+        shown = self._shown(pno, mu)
+        w, h = max(2, round(shown.width * k)), max(2, round(shown.height * k))
+        return self._warp(pixels, self._shown_to_pixels(pno, mu, k), w, h)
+
+    # ------------------------------------------------------------ the edits
+
+    def _piece(self, src_page: int, src: pymupdf.Rect, dst_page: int, dst: pymupdf.Rect, scan_dst: bool):
+        """(raster record or paste record, the part's pixels as shown, where it lands in the
+        image's pixels) for a paste. The part is taken as it is shown on its page and put on
+        the other as it is shown there, whichever way each page is turned."""
+        shown = self._shown(dst_page, dst)
+        if scan_dst:
+            x0, y0, x1, y1 = self._px_box(dst_page, dst)
+            if x1 - x0 < 2 or y1 - y0 < 2:
+                raise ValueError("the place to paste is outside the picture")
+            k = self._px_per_pt(dst_page)
+            seen = self._render(src_page, src, max(2, round(shown.width * k)), max(2, round(shown.height * k)))
+            # out pixel (in the box) -> the image's pixel -> the picture as shown
+            to_seen = ~self._shown_to_pixels(dst_page, dst, k)
+            piece = self._warp(seen, pymupdf.Matrix(1, 0, 0, 1, x0, y0) * to_seen, x1 - x0, y1 - y0)
+            return {"piece": {"png": _png(piece), "at": [x0, y0]}}, piece, (x0, y0, x1, y1)
+        k = min(PDF_DPI / 72, MAX_SIDE / max(shown.width, shown.height))
+        piece = self._render(src_page, src, max(2, round(shown.width * k)), max(2, round(shown.height * k)))
+        return {"png": _png(piece), "rect": [round(v, 3) for v in dst]}, piece, None
+
+    def _shared(self, pno: int, holder: int) -> bool:
+        """Whether another page names its XObjects in the same object."""
+        doc = self.s.doc
+        if holder == doc.page_xref(pno):
+            return False
+        for n in range(len(doc)):
+            if n == pno:
+                continue
+            kind, value = doc.xref_get_key(doc.page_xref(n), "Resources")
+            if kind == "xref" and int(value.split()[0]) == holder:
+                return True
+            own = doc.page_xref(n) if kind == "dict" else int(value.split()[0]) if kind == "xref" else None
+            if own is not None:
+                k, v = doc.xref_get_key(own, ("Resources/" if kind == "dict" else "") + "XObject")
+                if k == "xref" and int(v.split()[0]) == holder:
+                    return True
+        return False
+
+    def _form_extent(self, pno: int, at: tuple[int, str]) -> pymupdf.Rect | None:
+        """Where a form the page draws stands (page space): what the page draws without it."""
+        from collections import Counter
+
+        doc = self.s.doc
+        key = lambda log: Counter((t, tuple(round(v, 1) for v in r)) for t, r in log)  # noqa: E731
+        before = key(doc[pno].get_bboxlog())
+        old = doc.xref_get_key(*at)
+        doc.xref_set_key(*at, f"{empty_form(doc, self.s.__dict__.setdefault('_empty_forms', {}))} 0 R")
+        try:
+            after = key(doc[pno].get_bboxlog())
+        finally:
+            doc.xref_set_key(*at, old[1])
+        lost = before - after
+        if not lost:
+            return None
+        out = pymupdf.Rect()
+        for (_, r) in lost:
+            out |= pymupdf.Rect(r)
+        return out
+
+    def _objects_inside(self, pno: int, mu: pymupdf.Rect):
+        """(annotations, form names, their boxes) wholly in the part: comments, form fields,
+        stamps, and objects drawn from forms (a seal, a logo) that the part holds."""
+        doc = self.s.doc
+        page = doc[pno]
+        tm = page.transformation_matrix
+        annots, boxes, popups = [], [], {}
+        for x, kind, _ in page.annot_xrefs():
+            k, v = doc.xref_get_key(x, "Rect")
+            if k != "array":
+                continue
+            try:
+                r = pymupdf.Rect(pymupdf.Rect([float(n) for n in v.strip("[]").split()]) * tm).normalize()
+            except (ValueError, IndexError):
+                continue
+            if kind == pymupdf.PDF_ANNOT_POPUP:
+                pk, pv = doc.xref_get_key(x, "Parent")
+                popups[x] = int(pv.split()[0]) if pk == "xref" else None
+                continue
+            if not r.is_empty and mu.contains(r):
+                annots.append(x)
+                boxes.append(r)
+        annots += [x for x, parent in popups.items() if parent in annots]  # a comment's popup goes with it
+        forms = []
+        for xref, name, invoker, _ in page.get_xobjects():
+            if invoker != 0 or doc.xref_get_key(xref, "Subtype") != ("name", "/Form"):
+                continue
+            at = name_at(doc, pno, name)
+            if at is None or self._shared(pno, at[0]):
+                continue
+            extent = self._form_extent(pno, at)
+            if extent is not None and not extent.is_empty and mu.contains(extent):
+                forms.append(name)
+                boxes.append(extent)
+        return annots, forms, boxes
+
+    def _between(self, src_page: int, src: pymupdf.Rect, dst_page: int, dst: pymupdf.Rect) -> pymupdf.Matrix:
+        """The source page's content space -> the other page's, so that the part stands at
+        ``dst`` as it is shown on its own page."""
+        a, b = self.s.doc[src_page], self.s.doc[dst_page]
+        s_shown, d_shown = self._shown(src_page, src), self._shown(dst_page, dst)
+        return (a.transformation_matrix * a.rotation_matrix
+                * pymupdf.Matrix(1, 0, 0, 1, d_shown.x0 - s_shown.x0, d_shown.y0 - s_shown.y0)
+                * b.derotation_matrix * ~pymupdf.Matrix(b.transformation_matrix))
+
+    def _texts(self, src_page: int, src: pymupdf.Rect, dst_page: int, move: pymupdf.Matrix):
+        """(added-text edits for the other page, boxes of the characters they take over):
+        the lines of PDF text in the part, where they can be written again with the same
+        font (installed) at the same size, so that they stay text that can be edited."""
+        from ..document.pdf.added_text import AddedText, draw
+        from .edit_session import EditRecord, _now
+
+        s = self.s
+        if s.doc[src_page].rotation or s.doc[dst_page].rotation or s.editor.fallback is None:
+            return [], []
+        m = s.editor.page_model(src_page)
+        if m.problem:
+            return [], []
+        look = {id(g): v for g, v in zip(m.glyphs, m.span_of)}
+        inv = ~pymupdf.Matrix(s.doc[src_page].transformation_matrix)
+        recs, taken = [], []
+        for run in s.editor.runs(src_page):
+            segments, cur = [], []
+            for g in run.glyphs:
+                c = pymupdf.Point((g.bbox[0] + g.bbox[2]) / 2, (g.bbox[1] + g.bbox[3]) / 2)
+                flat = not g.wmode and abs(g.dir[0] - 1) < 1e-3 and abs(g.dir[1]) < 1e-3
+                if src.contains(c) and flat and g.painted:
+                    cur.append(g)
+                elif cur:
+                    segments.append(cur)
+                    cur = []
+            if cur:
+                segments.append(cur)
+            for seg in segments:
+                inked = [g for g in seg if not g.char.isspace()]
+                if not inked:
+                    continue
+                _si, font, size, color = look[id(inked[0])]
+                if any(look[id(g)][1:3] != (font, size) for g in inked):
+                    continue  # more than one look: kept as it is drawn
+                start = seg.index(inked[0])
+                text = s._added_text("".join(g.char for g in seg[start:]))
+                at = pymupdf.Point(inked[0].origin) * inv * move
+                colour = [color[0]] * 3 if len(color) == 1 else list(color) if len(color) == 3 else [0.0] * 3
+                name = font.split("+")[-1]
+                try:
+                    box = AddedText.of({"x": at.x, "y": at.y, "size": size, "font": name,
+                                        "color": [min(1.0, max(0.0, float(v))) for v in colour]})
+                    d = draw(s.doc[dst_page], s.editor.fallback, box, text)
+                except Exception:  # noqa: BLE001 - this line is kept as it is drawn
+                    continue
+                if d.status != "ok" or d.font.lower() != name.lower():
+                    continue  # the font is not installed: another would stand in, so it is kept as drawn
+                recs.append(EditRecord(uuid.uuid4().hex[:12], _now(), dst_page, -1, 0, 0, "", text, "align_left",
+                                       engine="insert", box=box.plain()))
+                taken += [g.bbox for g in inked]
+        return recs, taken
+
+    def _drawing(self, src_page: int, src: pymupdf.Rect, taken) -> bytes:
+        """The source page as a PDF of its own, without the characters ``taken`` (they become
+        added text) and without the pictures that lie wholly outside the part."""
+        s = self.s
+        mini = pymupdf.open()
+        try:
+            mini.insert_pdf(s.doc, from_page=src_page, to_page=src_page, annots=False, widgets=False, links=False)
+            page = mini[0]
+            for b in taken:
+                cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+                page.add_redact_annot(pymupdf.Rect(cx - 0.1, cy - 0.1, cx + 0.1, cy + 0.1), fill=False)
+            inside = [pymupdf.Rect(i["bbox"]) for i in page.get_image_info() if pymupdf.Rect(i["bbox"]).intersects(src)]
+            for i in page.get_image_info():
+                r = pymupdf.Rect(i["bbox"])
+                if not r.intersects(src) and not any(r.intersects(k) for k in inside):
+                    page.add_redact_annot(r, fill=False)
+            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_REMOVE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+                                  text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+            return mini.tobytes(garbage=3, deflate=True)
+        finally:
+            mini.close()
+
+    def _vector(self, src_page: int, src: pymupdf.Rect, dst_page: int, dst: pymupdf.Rect):
+        """(the paste edit's data, added-text edits): PDF to PDF, the part's own text, lines
+        and pictures, not a picture of them."""
+        import base64
+
+        move = self._between(src_page, src, dst_page, dst)
+        texts, taken = self._texts(src_page, src, dst_page, move)
+        data = self._drawing(src_page, src, taken)
+        inv = ~pymupdf.Matrix(self.s.doc[src_page].transformation_matrix)
+        clip = pymupdf.Rect(src * inv).normalize()  # the part in the source's content space
+        return {"pdf": base64.b64encode(data).decode("ascii"), "clip": [round(v, 3) for v in clip],
+                "matrix": [round(v, 6) for v in move], "rect": [round(v, 3) for v in dst]}, texts
+
+    def _erase_pdf(self, pno: int, mu: pymupdf.Rect):
+        """(edits, characters left, pictures left) that take the part of a page of PDF text off it."""
+        from .edit_session import EditRecord, SessionError, _now, _plain
+
+        m = self.s.editor.page_model(pno)
+        if m.problem:
+            raise ClipError("unsupported", m.problem)
+        inside = lambda b: mu.contains(pymupdf.Point((b[0] + b[2]) / 2, (b[1] + b[3]) / 2))  # noqa: E731
+        runs: dict[int, list[int]] = {}
+        for g in m.glyphs:
+            if inside(g.bbox):
+                runs.setdefault(g.op, []).append(g.index)
+        spans = []
+        for op, idx in runs.items():
+            chars = {g.index: g.char for g in m.by_op.get(op, [])}
+            idx.sort()
+            a = prev = idx[0]
+            for i in idx[1:] + [None]:
+                if i is not None and i == prev + 1:
+                    prev = i
+                    continue
+                spans.append((op, a, prev + 1, "".join(chars.get(j, "") for j in range(a, prev + 1))))
+                if i is not None:
+                    a = prev = i
+        recs = []
+        # the last first: a deletion never moves what comes before it in its operator
+        for op, a, b, text in sorted(spans, key=lambda t: (t[0], t[1]), reverse=True):
+            recs.append(EditRecord(uuid.uuid4().hex[:12], _now(), pno, op, a, b, text, "", "align_left", True))
+        annots, forms, dropped = self._objects_inside(pno, mu)
+        if annots or forms:
+            union = pymupdf.Rect()
+            for b in dropped:
+                union |= b
+            recs.append(EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", "", "align_left", True, True,
+                                   "text", "drop", {"annots": annots, "forms": forms,
+                                                    "rect": [round(v, 3) for v in union]}))
+        gone = lambda b: any(d.contains(pymupdf.Point((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)) for d in dropped)  # noqa: E731
+        locked = sum(1 for g, *_ in m.locked if inside(g.bbox) and g.painted and not g.char.isspace() and not gone(g.bbox))
+        pictures = 0
+        for info in self.s.doc[pno].get_image_info(xrefs=True):
+            part = pymupdf.Rect(info["bbox"]) & mu
+            if not info.get("xref") or part.is_empty or any(d.contains(pymupdf.Rect(info["bbox"])) for d in dropped):
+                continue
+            try:
+                im = self.s.page_image(pno, xref=info["xref"])
+            except SessionError:
+                pictures += 1  # (an inline image, a picture used twice)
+                continue
+            pts = [p * im.to_pixel for p in (part.tl, part.tr, part.bl, part.br)]
+            h, w = im.pixels.shape[:2]
+            box = [max(0, round(min(p.x for p in pts))), max(0, round(min(p.y for p in pts))),
+                   min(w, round(max(p.x for p in pts))), min(h, round(max(p.y for p in pts)))]
+            if box[2] - box[0] < 2 or box[3] - box[1] < 2:
+                continue
+            raster = _plain({"clip": {"src": box, "dst": box[:2], "cut": True, "erase": True}, "xref": info["xref"]})
+            recs.append(EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", "", "align_left", True, True,
+                                   "text", "raster", raster))
+        return recs, locked, pictures
+
+    def _erase(self, pno: int, user):
+        """The edits that erase the part ``user`` of the page, and what is left (characters, pictures)."""
+        from .edit_session import EditRecord, _now
+
+        if self.scanned(pno):
+            x0, y0, x1, y1 = self._px_box(pno, self._mu(pno, user))
+            if x1 - x0 < 2 or y1 - y0 < 2:
+                raise ValueError("the part to erase is empty")
+            raster = {"clip": {"src": [x0, y0, x1, y1], "dst": [x0, y0], "cut": True, "erase": True}}
+            return [EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", "", "align_left", True, True,
+                               "text", "raster", raster)], 0, 0
+        return self._erase_pdf(pno, self._mu(pno, user))
+
+    def _plan(self, page: int, src_page: int, src_user, dst_user, cut: bool, erase: bool):
+        """(edits, what to show: (page, mu rect, pixels or None), notes)."""
+        from .edit_session import EditRecord, _now
+
+        if erase:
+            recs, locked, pictures = self._erase(page, src_user)
+            if not recs:
+                raise ClipError("unsupported", "there is nothing in the part that can be erased"
+                                if not locked else "the text there cannot be edited")
+            return recs, None, (locked, pictures)
+        src = self._mu(src_page, src_user)
+        dst = self._mu(page, dst_user)
+        scan_dst = self.scanned(page)
+        rec, piece, px = self._piece(src_page, src, page, dst, scan_dst)
+        texts = []
+        if not scan_dst and not self.scanned(src_page):
+            rec, texts = self._vector(src_page, src, page, dst)
+        if scan_dst:
+            paste = EditRecord(uuid.uuid4().hex[:12], _now(), page, -1, 0, 0, "", "", "align_left", True, True,
+                               "text", "raster", rec)
+        else:
+            paste = EditRecord(uuid.uuid4().hex[:12], _now(), page, -1, 0, 0, "", "", "align_left", True, True,
+                               "text", "paste", rec)
+        recs, left = [paste, *texts], (0, 0)
+        if cut:  # its own place, as the page was before the paste
+            gone, locked, pictures = self._erase(src_page, src_user)
+            recs = gone + recs if src_page == page else recs + gone
+            left = (locked, pictures)
+        return recs, (page, dst, piece, px), left
+
+    # ------------------------------------------------------------ preview and commit
+
+    def preview(self, page: int, src_page: int, src_user, dst_user, cut: bool, erase: bool, out_dir: Path) -> dict:
+        import cv2
+
+        from ..render.objects import Block, cut as cut_out, paper_colour
+
+        s = self.s
+        with s._open():
+            recs, shown, _ = self._plan(page, src_page, src_user, dst_user, cut, erase)
+            res = {"status": "ok", "detail": "", "overflow_px": 0.0, "banked": 0, "layout": "align_left"}
+            if erase:
+                mu = self._mu(page, src_user)
+                img = self._erased_view(page, mu, recs)
+                rect = mu
+            else:
+                pno, rect, piece, px = shown
+                if px is not None:  # on a scan: darker wins, as the edit will do
+                    x0, y0, x1, y1 = px
+                    pixels = s.page_image(pno).pixels.copy()
+                    pixels[y0:y1, x0:x1] = np.minimum(pixels[y0:y1, x0:x1], piece)
+                    img = self._view(pno, pixels, rect)
+                else:
+                    seen = self._shown(pno, rect)
+                    w, h = max(2, round(seen.width * PREVIEW_SCALE)), max(2, round(seen.height * PREVIEW_SCALE))
+                    under = self._render(pno, rect, w, h).astype(np.float32)
+                    rgb, alpha = cut_out(piece, Block((0, 0, piece.shape[1], piece.shape[0])), paper_colour(piece))
+                    over = cv2.resize(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), (w, h), interpolation=cv2.INTER_AREA)
+                    a = cv2.resize(alpha, (w, h), interpolation=cv2.INTER_AREA).astype(np.float32)[..., None] / 255
+                    img = (under * (1 - a) + over.astype(np.float32) * a).clip(0, 255).astype(np.uint8)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
+            cv2.imwrite(str(f), img)
+            res.update(file=str(f), rect=s._rect_to_user(page, tuple(rect)), w=int(img.shape[1]), h=int(img.shape[0]))
+            return res
+
+    def _erased_view(self, pno: int, mu: pymupdf.Rect, recs) -> np.ndarray:
+        """The part as erasing it will leave it: on a scan the erasing itself, on PDF text
+        the page with those characters and the pictures' part redacted (the pictures'
+        fill is the paper's colour only once applied)."""
+        s = self.s
+        if self.scanned(pno):
+            o, pix = s._raster_apply(s.page_image(pno), recs[0].raster, "", "", "align_left", True)
+            if o.status != "ok" or pix is None:
+                raise ClipError("complex_background", o.detail or "the paper around it is too varied to fill")
+            return self._view(pno, pix, mu)
+        tmp = pymupdf.open()
+        try:
+            tmp.insert_pdf(s.doc, from_page=pno, to_page=pno)
+            page = tmp[0]
+            m = s.editor.page_model(pno)
+            for r in recs:
+                if r.engine == "pdf_text":
+                    for g in m.by_op.get(r.op, []):
+                        if r.start <= g.index < r.end:
+                            cx, cy = (g.bbox[0] + g.bbox[2]) / 2, (g.bbox[1] + g.bbox[3]) / 2
+                            page.add_redact_annot(pymupdf.Rect(cx - 0.1, cy - 0.1, cx + 0.1, cy + 0.1), fill=False)
+            for info in page.get_image_info(xrefs=True):
+                part = pymupdf.Rect(info["bbox"]) & mu
+                if not part.is_empty:
+                    page.add_redact_annot(part, fill=False)
+            for r in recs:
+                if r.engine == "drop":  # (the copy has its own object numbers: found again by place and name)
+                    for a in list(page.annots()) + list(page.widgets()):
+                        if mu.contains(pymupdf.Rect(a.rect * page.derotation_matrix).normalize()
+                                       if page.rotation else a.rect):
+                            (page.delete_widget if isinstance(a, pymupdf.Widget) else page.delete_annot)(a)
+                    drop_objects(tmp, 0, (), r.raster.get("forms", ()), lambda *a: None, {})
+            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(PREVIEW_SCALE, PREVIEW_SCALE), clip=self._shown(pno, mu),
+                                  alpha=False)
+            return _bgr(pix)
+        finally:
+            tmp.close()
+
+    def commit(self, page: int, src_page: int, src_user, dst_user, cut: bool, erase: bool):
+        """Add the edits as one step. (result dict, ApplyReport)."""
+        from .edit_session import _Cmd
+
+        s = self.s
+        with s._open():
+            recs, _, (locked, pictures) = self._plan(page, src_page, src_user, dst_user, cut, erase)
+            cmd = _Cmd("batch", None, None, recs)
+            s._do(cmd)
+            s._undo.append(cmd)
+            s._redo.clear()
+            report = s._replay({r.page for r in recs})
+            bad = [r for r in recs if report.statuses.get(r.id, "ok") != "ok"]
+            if bad:
+                note = f"{len(bad)} of the {len(recs)} changes could not be made"
+            elif locked or pictures:
+                note = f"{locked} characters and {pictures} pictures there cannot be edited and stay"
+            else:
+                note = ""
+            return {"status": "ok", "detail": note, "edit_id": recs[0].id, "overflow_px": 0.0}, report

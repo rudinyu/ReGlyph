@@ -332,7 +332,7 @@ class EditInfo(Model):
     enabled: bool
     kind: Literal["text", "number", "image", "shape", "line", "annotation"]
     status: str
-    engine: Literal["pdf_text", "raster", "outline", "send_behind", "insert", "objects"] = "pdf_text"
+    engine: Literal["pdf_text", "raster", "outline", "send_behind", "insert", "objects", "paste", "drop"] = "pdf_text"
     colour: list[float] | None = Field(None, description="send_behind of a shape or line: its colour, RGB 0..1")
     style: TextStyle | None = None
     rebuilt: bool = Field(False, description="a page's text lines taken off the picture to be written again as text")
@@ -1058,7 +1058,12 @@ class ClipParams(Model):
     page: int = Field(ge=0)
     src: list[float] = Field(min_length=4, max_length=4, description="x0, y0, x1, y1, PDF user space: the part to copy")
     dst: list[float] = Field(min_length=4, max_length=4, description="where it goes: the same box moved, user space")
+    from_page: int | None = Field(None, ge=0, description=(
+        "the page src is on, when it is not page: the part is taken from that page (as it shows now) and pasted on "
+        "this one; with cut, its own place there is erased in the same step"))
     cut: bool = Field(False, description="the part's own place is filled like the paper around it")
+    erase: bool = Field(False, description=(
+        "nothing is pasted: src is only filled like the paper around it (cut and not pasted, or erased); dst is not used"))
     replace: bool = Field(False, description=(
         "one character for another: src and dst frame one each; the one in dst is removed and the copy set on "
         "its bottom, centred where it stood"))

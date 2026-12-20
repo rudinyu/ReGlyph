@@ -19,7 +19,7 @@ import { EditPopover } from "./edit/EditPopover";
 import { FontsPanel } from "./edit/FontsPanel";
 import { HistoryPanel } from "./edit/HistoryPanel";
 import { OcrPopover } from "./edit/OcrPopover";
-import { ClipTool } from "./edit/ClipTool";
+import { ClipTool, type Clip } from "./edit/ClipTool";
 import { PLUGIN_EXT, PluginsPanel } from "./edit/PluginsPanel";
 import { PasswordDialog, withPassword, type AskPassword, type PasswordRequest } from "./PasswordDialog";
 import { SearchPanel } from "./edit/SearchPanel";
@@ -103,7 +103,8 @@ export function App() {
   // text being added where there was none, and the tool that adds it wherever is clicked next
   const [adding, setAdding] = useState<Adding | null>(null);
   const [placing, setPlacing] = useState(false);
-  const [clipping, setClipping] = useState(false);  // copying or moving a part of a scanned page
+  const [clipping, setClipping] = useState(false);  // copying, cutting or erasing a part of a page
+  const [clipboard, setClipboard] = useState<Clip | null>(null);  // what Copy or Cut holds, across pages
   // a rebuild shown before it is kept: Apply keeps it, Cancel undoes it; "original" shows the page as it was
   type Review = { doc_id: string; steps: number; text: string; original: boolean; busy: boolean };
   const [review, setReview] = useState<Review | null>(null);
@@ -372,7 +373,7 @@ export function App() {
     const noLayout = layout && !layout.built_in && !(layout.installed && layout.enabled && layout.available);
     const objects = await ask(t("rebuildObjectsAsk") + (noLayout ? `\n\n${t("rebuildObjectsNoLayout", { file: layout.file })}` : ""), {
       title: t("rebuildTitle"), okLabel: t("rebuildObjects"), cancelLabel: t("rebuildKeepPicture") });
-    setOcr(null); setSelection(null); setClipping(false); setPlacing(false);
+    setOcr(null); setSelection(null); setClipping(false); setClipboard(null); setPlacing(false);
     setRebuilding(true);
     let lines = 0, done = 0, font = "", parts = 0;
     const failed: string[] = [];
@@ -797,8 +798,8 @@ export function App() {
             aria-pressed={placing} disabled={!!review} title={t(info.kind === "image" ? "toPdfHint" : "addTextHint")}>{t("addText")}</button>
         )}
         {info && (
-          <button onClick={() => { setClipping((v) => !v); setOcr(null); setSelection(null); setPlacing(false); }}
-            aria-pressed={clipping} disabled={!!review} title={t("clipHint")}>{t("clip")}</button>
+          <button onClick={() => { setClipping((v) => !v); setClipboard(null); setOcr(null); setSelection(null); setPlacing(false); }}
+            aria-pressed={clipping} disabled={!!review} title={t("clipHint", { mod: MOD })}>{t("clip")}</button>
         )}
         {info && (
           <button onClick={() => { if (info.kind === "image") void convertImage("rebuild"); else void rebuildPage(); }}
@@ -844,7 +845,8 @@ export function App() {
               onPageChange={onPageChange} onZoom={setZoom} revs={revs} onPick={onPick}
               overlayFor={(pg) => <>
                 {clipping && pg === page && <ClipTool key={`${info.doc_id}:${pg}`} info={info} page={pg} zoom={zoom}
-                  onCommitted={applyChanges} onClose={() => setClipping(false)} />}
+                  clipboard={clipboard} onClipboard={setClipboard}
+                  onCommitted={applyChanges} onClose={() => { setClipping(false); setClipboard(null); }} />}
                 {showBoxes && !clipping && info.kind === "pdf" && <TextBoxes info={info} page={pg} rev={revs[pg] ?? 0} zoom={zoom} />}
                 {showBoxes && pg === page && blanks.map((r) => (
                   <div key={r.join("_")} className="fill-in" style={userRectToCss(info, pg, r, zoom)} />

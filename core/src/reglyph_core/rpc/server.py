@@ -1612,6 +1612,13 @@ class Server:
         changes = None if p.dry_run or not any(r.get("edit_id") for r in results) else self._changes(d, s, rep.page_revs)
         return P.ImageReplaceResult(results=[o for o in outs if o is not None], changes=changes)
 
+    def _signature_ok(self, s, acknowledged: bool) -> None:
+        if s.is_signed and not (acknowledged or s.signature_warning_acknowledged):
+            raise RpcFailure(ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED,
+                             "this document is digitally signed; editing invalidates the signature")
+        if s.is_signed:
+            s.signature_warning_acknowledged = True
+
     def _clip_args(self, p: P.ClipParams):
         """The session and the clip in the pixels of the page's picture."""
         d, s = self._session(p.doc_id)
@@ -1627,13 +1634,52 @@ class Server:
             return [min(x for x, _ in pts), min(y for _, y in pts), max(x for x, _ in pts), max(y for _, y in pts)]
 
         src, dst = box(p.src), box(p.dst)
+        if p.erase:
+            return d, s, {"src": [round(v, 2) for v in src], "dst": [round(src[0], 2), round(src[1], 2)], "cut": True,
+                          "erase": True}
         if p.replace:
             (ax, ay), (bx, by) = s.user_to_px(p.page, [(0.0, 0.0), (p.shift[0], p.shift[1])])
             return d, s, {"src": [round(v, 2) for v in src], "dst": [round(v, 2) for v in dst], "cut": p.cut,
                           "replace": True, "align": p.align, "shift": [round(bx - ax, 2), round(by - ay, 2)]}
         return d, s, {"src": [round(v, 2) for v in src], "dst": [round(dst[0], 2), round(dst[1], 2)], "cut": p.cut}
 
+    def _clipboard(self, p: P.ClipParams):
+        """The session and its clipboard when the part goes beyond a scan's own page
+        (another page, or PDF text: ``session.clipboard``); None for a ``clip`` edit."""
+        d, s = self._session(p.doc_id)
+        if p.page >= len(d.pages) or (p.from_page is not None and p.from_page >= len(d.pages)):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {max(p.page, p.from_page or 0)} out of range")
+        if p.replace:
+            return None
+        from ..session.clipboard import Clipboard
+
+        board = Clipboard(s)
+        src = p.page if p.from_page is None else p.from_page
+        with s._open():
+            own = src == p.page and board.scanned(p.page)
+        return None if own else (d, s, board, src)
+
+    def _clipboard_call(self, fn):
+        from ..session.clipboard import ClipError
+
+        try:
+            return fn()
+        except ClipError as e:
+            code = {"unsupported": ErrorCode.UNSUPPORTED, "invalid_params": ErrorCode.INVALID_PARAMS}.get(e.code)
+            if code is None:
+                return {"status": "complex_background", "detail": str(e), "overflow_px": 0.0, "banked": 0}
+            raise RpcFailure(code, str(e)) from None
+        except ValueError as e:
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from None
+
     def rpc_raster_clip_preview(self, p: P.ClipParams, ctx: RequestContext):
+        board = self._clipboard(p)
+        if board is not None:
+            _d, s, b, src = board
+            r = self._clipboard_call(lambda: b.preview(p.page, src, p.src, p.dst, p.cut, p.erase, self.preview_dir))
+            self._prune_previews()
+            rect = r.pop("rect", None)
+            return P.RasterPreviewResult(**r, rect=list(rect) if rect else None)
         _d, s, clip = self._clip_args(p)
         try:
             r = s.clip_preview(p.page, clip, self.preview_dir)
@@ -1644,6 +1690,17 @@ class Server:
         return P.RasterPreviewResult(**r, rect=list(rect) if rect else None)
 
     def rpc_raster_clip_commit(self, p: P.ClipCommitParams, ctx: RequestContext):
+        board = self._clipboard(p)
+        if board is not None:
+            d, s, b, src = board
+            self._signature_ok(s, p.acknowledge_signature)
+            res = self._clipboard_call(lambda: b.commit(p.page, src, p.src, p.dst, p.cut, p.erase))
+            if isinstance(res, dict):  # it could not be made: nothing was added
+                return P.RasterCommitResult(status=res["status"], detail=res["detail"], edit_id=None, overflow_px=0.0,
+                                            changes=self._changes(d, s, {}))
+            res, rep = res
+            return P.RasterCommitResult(status=res["status"], detail=res["detail"], edit_id=res["edit_id"],
+                                        overflow_px=0.0, changes=self._changes(d, s, rep.page_revs))
         d, s, clip = self._clip_args(p)
         if s.is_signed and not (p.acknowledge_signature or s.signature_warning_acknowledged):
             raise RpcFailure(ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED,
