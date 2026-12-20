@@ -172,6 +172,12 @@ label.inline { margin-left: 8px; font-weight: normal; }
 .plugins code { overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .plugins summary { cursor: pointer; font-weight: 600; margin-top: 8px; }
 .plugins td { vertical-align: top; padding: 3px 6px 3px 0; }
+.glyph-folders { margin-top: 10px; }
+.glyph-folders ul { list-style: none; padding: 0; margin: 4px 0; }
+.glyph-folders li.row { margin: 2px 0; }
+.glyph-folders li code { flex: 1; min-width: 0; }
+.glyph-folders progress { flex: 1; min-width: 80px; max-width: 220px; }
+.glyph-folders details { max-height: 220px; overflow: auto; }
 .box-picker { position: absolute; inset: 0; pointer-events: auto; cursor: crosshair; z-index: 20; background: rgba(74, 125, 255, .06); }
 .box-picker-rect { position: absolute; outline: 2px solid #4a7dff; background: rgba(74, 125, 255, .12); }
 .box-picker-hint { position: sticky; top: 8px; margin: 8px auto 0; width: max-content; max-width: 90%; padding: 4px 10px;

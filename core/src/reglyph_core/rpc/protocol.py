@@ -758,14 +758,51 @@ class GlyphsInfo(Model):
     limit_bytes: int
     pages: int = Field(description="pages collected")
     folder: str
+    folders: list[str] = Field(description="folders of old documents to read (kept for the next time)")
 
 
 class GlyphsSetParams(Model):
-    enabled: bool
+    enabled: bool | None = None
+    folders: list[str] | None = Field(None, description="the folders of old documents to read")
 
 
 class GlyphsMergeParams(Model):
     folder: str = Field(description="a glyph library made elsewhere (the batch tool's folder, or its glyphs folder)")
+
+
+class GlyphsFindParams(Model):
+    folders: list[str] = Field(min_length=1, description="folders (or files) to look in, subfolders included")
+
+
+class GlyphsFile(Model):
+    path: str
+    pages: int = Field(description="scanned pages (every page of a picture)")
+    new: int = Field(description="pages not collected yet")
+
+
+class GlyphsSkipped(Model):
+    native: int = Field(description="PDFs of text: their letters are a font's")
+    locked: int = Field(description="PDFs that need a password")
+    small: int = Field(description="pictures too small to be a page")
+    unreadable: int
+
+
+class GlyphsFindResult(Model):
+    files: list[GlyphsFile]
+    skipped: GlyphsSkipped
+    ms: float
+
+
+class GlyphsScanParams(Model):
+    files: list[str] = Field(min_length=1, description="files to read (from glyphs.find)")
+
+
+class GlyphsScanResult(Model):
+    pages: int = Field(description="pages read")
+    kept: int = Field(description="glyphs kept")
+    failed: int = Field(description="pages that could not be read")
+    info: GlyphsInfo
+    ms: float
 
 
 class OcrAtParams(Model):
@@ -1216,6 +1253,10 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("glyphs.clear", Empty, GlyphsInfo, "thread", "delete every letter in the glyph library"),
     Method("glyphs.merge", GlyphsMergeParams, GlyphsInfo, "thread",
            "take in a glyph library made on another computer"),
+    Method("glyphs.find", GlyphsFindParams, GlyphsFindResult, "thread",
+           "the files in folders whose scanned pages can lend letters (progress; cancellable)"),
+    Method("glyphs.scan", GlyphsScanParams, GlyphsScanResult, "thread",
+           "read files' scanned pages into the glyph library, behind the user's own OCR (progress; cancellable)"),
     Method("corrections.export", CorrectionsExportParams, CorrectionsExportResult, "thread",
            "write the record to a zip (a private test set, or training)"),
 ]}
