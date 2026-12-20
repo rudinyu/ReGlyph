@@ -18,7 +18,7 @@
  "coreFailed": "ReGlyph 核心一再停止（{reason}），請重新啟動 ReGlyph。",
  "errNotFound": "找不到檔案：{name}",
  "errUnsupported": "ReGlyph 無法開啟這個檔案：{name}",
- "errPassword": "{name} 有密碼保護，目前尚不支援有密碼的檔案。",
+ "errPassword": "{name} 有密碼保護。",
  "error": "錯誤：{msg}",
  "signedWarning": "此文件已數位簽章，修改後簽章將失效。",
  "emptyHint": "把 PDF 或圖片拖曳到這裡，或按 {key} 開啟檔案。",
@@ -397,5 +397,12 @@
  "lexiconHint": "一個文字檔，一行一個詞。辨識讀錯時（例如 Prepald、NIPP0N）會改成詞庫的寫法，改過的字會標出來。四個字以上的詞會自動比對；較短的詞寫成「錯讀 => 正確」。存檔後就生效，詞庫只在這台電腦上。",
  "lexiconOpen": "開啟詞庫檔",
  "lexiconReload": "重新整理",
- "lexiconSkipped": "這些行無法使用：{lines}（「=>」兩邊的字數要相同，詞至少兩個字）"
+ "lexiconSkipped": "這些行無法使用：{lines}（「=>」兩邊的字數要相同，詞至少兩個字）",
+ "passwordTitle": "需要密碼",
+ "passwordPrompt": "「{name}」有密碼保護，請輸入密碼開啟。",
+ "passwordWrong": "密碼不對，請再試一次。",
+ "passwordLabel": "密碼",
+ "passwordOpen": "開啟",
+ "passwordNote": "另存的檔案會用同一個密碼加密。密碼只在這次開啟時使用，不會儲存。",
+ "savedEncrypted": "已用原本的密碼加密。"
 }

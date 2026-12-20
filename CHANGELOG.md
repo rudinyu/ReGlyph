@@ -5,6 +5,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## Unreleased
 
 - A personal word list: `lexicon.txt` in ReGlyph's data folder, one word per line, or `wrong => right`. A word of four or more characters that OCR misreads by one character in four (only where that character was uncertain or looks alike) is written as in the list, and marked; digits are never changed into other digits. It applies when results are shown, so saving the file is enough. Open it from the Plugins panel; Add to word list in the recognised-text box adds a line or the selected text. See ADR 0016.
+- Password-protected PDFs open: ReGlyph asks for the password (and again when it is wrong), edits an unlocked copy kept in its cache only while the file is open, and encrypts a saved copy with the same password (AES-256, the original's permissions). Opened with the password for reading, a file that allows no changes can be viewed and searched but not edited. The password is never stored. See ADR 0017.
 - The GitHub front page is the English README; the Traditional Chinese one is `README.zh-TW.md`. Both said the current version was 0.1.13: `tools/version.py --set` now writes it in both READMEs too, and `--check` fails when they disagree.
 
 ## 0.1.43

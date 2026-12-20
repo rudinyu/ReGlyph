@@ -118,6 +118,8 @@ class Ok(Model):
 
 class OpenParams(Model):
     path: str
+    password: str | None = Field(None, max_length=1024,
+                                 description="for a PDF that needs one to open (NEEDS_PASSWORD); kept in memory only")
 
 
 class PageSize(Model):
@@ -619,6 +621,7 @@ class ExportReport(Model):
     xmp: bool
     is_signed: bool
     text_lines: int = Field(0, description="lines written as invisible, searchable text")
+    encrypted: bool = Field(False, description="written with the password the original was opened with")
     ms: float
 
 
@@ -668,6 +671,7 @@ class PathResult(Model):
 class ProjectOpenParams(Model):
     path: str
     source_path: str | None = Field(None, description="use this file if the original moved")
+    password: str | None = Field(None, max_length=1024, description="the original's password, when it needs one")
 
 
 class ProjectOpened(Model):

@@ -18,7 +18,7 @@
  "coreFailed": "ReGlyph 核心反复停止（{reason}），请重新启动 ReGlyph。",
  "errNotFound": "找不到文件：{name}",
  "errUnsupported": "ReGlyph 无法打开这个文件：{name}",
- "errPassword": "{name} 有密码保护，目前尚不支持有密码的文件。",
+ "errPassword": "{name} 有密码保护。",
  "error": "错误：{msg}",
  "signedWarning": "此文档已数字签名，修改后签名将失效。",
  "emptyHint": "把 PDF 或图片拖到这里，或按 {key} 打开文件。",
@@ -397,5 +397,12 @@
  "lexiconHint": "一个文本文件，一行一个词。识别读错时（例如 Prepald、NIPP0N）会改成词库的写法，改过的字会标出来。四个字以上的词会自动比对；较短的词写成「错读 => 正确」。保存后就生效，词库只在这台电脑上。",
  "lexiconOpen": "打开词库文件",
  "lexiconReload": "刷新",
- "lexiconSkipped": "这些行无法使用：{lines}（「=>」两边的字数要相同，词至少两个字）"
+ "lexiconSkipped": "这些行无法使用：{lines}（「=>」两边的字数要相同，词至少两个字）",
+ "passwordTitle": "需要密码",
+ "passwordPrompt": "「{name}」有密码保护，请输入密码打开。",
+ "passwordWrong": "密码不对，请再试一次。",
+ "passwordLabel": "密码",
+ "passwordOpen": "打开",
+ "passwordNote": "另存的文件会用同一个密码加密。密码只在这次打开时使用，不会保存。",
+ "savedEncrypted": "已用原来的密码加密。"
 }

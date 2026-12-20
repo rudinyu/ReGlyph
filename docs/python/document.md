@@ -38,12 +38,22 @@ def content_key(path: Path, progress: Callable[[int, int], None] | None=None, ca
 ### `probe`
 
 ```python
-def probe(path: Path) -> dict
+def probe(path: Path, password: str | None=None) -> dict
 ```
 
-檢查檔案類型與密碼，回傳各頁尺寸與座標矩陣、是否簽章，以及第一頁是否為掃描（只用來提早預熱 OCR）；不支援時丟 `RpcFailure`。
+檢查檔案類型與密碼，回傳各頁尺寸與座標矩陣、是否簽章，以及第一頁是否為掃描（只用來提早預熱 OCR）；不支援時丟 `RpcFailure`。需要密碼的 PDF 用 `password` 開啟：沒有或不對時丟 `NEEDS_PASSWORD`（`data.wrong`），成功時多回傳 `locked` 與 `permissions`。見 [有密碼的 PDF](../pdf-password.md)。
 
 呼叫：`protocol.RpcFailure`、`page_is_scan`
+
+### `unlock`
+
+```python
+def unlock(path: Path, password: str, out: Path) -> None
+```
+
+把有密碼的 PDF 存成沒有加密的工作副本 `out`（先寫暫存檔再換名），編輯時用它代替原檔；原檔永不寫入。
+
+呼叫：`protocol.RpcFailure`
 
 ### `page_is_scan`
 

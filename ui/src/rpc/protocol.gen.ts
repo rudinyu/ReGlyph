@@ -281,6 +281,8 @@ export interface ExportReport {
   is_signed: boolean;
   /** lines written as invisible, searchable text */
   text_lines: number;
+  /** written with the password the original was opened with */
+  encrypted: boolean;
   ms: number;
 }
 
@@ -661,6 +663,8 @@ export interface Ok {
 
 export interface OpenParams {
   path: string;
+  /** for a PDF that needs one to open (NEEDS_PASSWORD); kept in memory only */
+  password?: string | null;
 }
 
 export interface PageKind {
@@ -849,6 +853,8 @@ export interface ProjectOpenParams {
   path: string;
   /** use this file if the original moved */
   source_path?: string | null;
+  /** the original's password, when it needs one */
+  password?: string | null;
 }
 
 export interface ProjectOpened {

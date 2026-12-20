@@ -21,6 +21,7 @@ import math
 import multiprocessing as mp
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -31,7 +32,7 @@ from pydantic import ValidationError
 
 from ..files import remove_scratch
 from .. import __version__
-from ..document.opener import content_key, probe
+from ..document.opener import content_key, probe, unlock
 from ..session.edit_session import EditSession, SessionError
 from ..text.script import CROSS_SCRIPT_MAX_CONF, FLAG, ScriptTally, counterparts, detect, suspect_chars
 from ..ocr.user_lexicon import UserLexicon
@@ -55,6 +56,8 @@ _OCR_FILE = re.compile(r"[0-9a-f]{20}\.(json|tmp)")
 # pipeline's lexicon and restored-punctuation flags and their alternatives are kept).
 SLOW_S = 0.1  # requests that take longer are noted in the log
 # requests that may wait for the OCR worker: they run on threads of their own
+PDF_PERM_MODIFY = 8  # pymupdf.PDF_PERM_MODIFY: may change the document
+
 WAITS_FOR_OCR = frozenset({"page.rebuild", "session.save_as", "ocr.at", "ocr.boxes", "ocr.page", "ocr.find", "insert.fields", "insert.suggest",
                            "raster.preview", "raster.commit", "raster.replace_all"})
 _OCR_CACHE_FORMAT = 3  # 3: places on pages with /Rotate
@@ -155,6 +158,11 @@ class _Doc:
     fields: dict[tuple, dict] = field(default_factory=dict)  # (page, its state) -> workers.ocr.blanks
     ocr_search: dict[int, str] = field(default_factory=dict)  # page -> "scan" | "pictures" | "" (``_searched_by_ocr``)
     script: ScriptTally = field(default_factory=ScriptTally)  # from OCR results (plan section 5)
+    # a PDF that needs a password: ``path`` is an unlocked copy of ``shown`` (the user's
+    # file), removed when the document is closed; the password stays in memory only
+    shown: str = ""
+    password: str | None = None
+    permissions: int = -1
 
     @property
     def render_path(self) -> str:
@@ -218,6 +226,9 @@ class Server:
         self.ocr_dir = root.parent / "ocr"
         self.ocr_dir.mkdir(parents=True, exist_ok=True)
         self.converted_dir = root.parent / "converted"  # images turned into PDFs to edit
+        # copies of password-protected PDFs without their encryption: only while open
+        self.unlocked_dir = root.parent / "unlocked"
+        shutil.rmtree(self.unlocked_dir, ignore_errors=True)  # left by a run that did not end well
         prune_converted(self.converted_dir)
         self.ocr_cache_limit = default_ocr_cache_bytes() if ocr_cache_limit_bytes is None else ocr_cache_limit_bytes
         self._ocr_writes = 0
@@ -423,8 +434,16 @@ class Server:
         with self._cv:
             d = self.docs.pop(p.doc_id, None)
             self._cv.notify()
-        if d is not None and d.session is not None:
-            self.requests.submit(d.session.close)
+        if d is not None and (d.session is not None or d.shown):
+            def close(d=d) -> None:
+                if d.session is not None:
+                    d.session.close()
+                if d.shown:  # the unlocked copy (a render worker may still hold it on Windows:
+                    try:     # then it goes at the next start)
+                        Path(d.path).unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            self.requests.submit(close)
         return P.Ok()
 
     def rpc_view_set_visible(self, mid, p: P.VisibleParams):
@@ -456,7 +475,7 @@ class Server:
 
     def rpc_session_open(self, p: P.OpenParams, ctx: RequestContext):
         path = Path(p.path).expanduser().resolve()
-        info = probe(path)
+        info = probe(path, p.password)
         ctx.check()
         size = path.stat().st_size
         key = content_key(path, lambda done, total: ctx.progress(done, total, "hash"), ctx.cancelled)
@@ -466,8 +485,19 @@ class Server:
         # shares the tile cache for unedited pages.
         doc_id = f"{key}_{hashlib.sha1(str(path).encode()).hexdigest()[:8]}"
         with self._cv:
+            known = doc_id in self.docs
+        unlocked = None
+        if info["locked"] and not known:
+            self.unlocked_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            unlocked = self.unlocked_dir / f"{doc_id}.pdf"
+            unlock(path, p.password or "", unlocked)
+        with self._cv:
             if doc_id not in self.docs:
-                self.docs[doc_id] = _Doc(doc_id, str(path), key, info["pages"], info["kind"])
+                if unlocked is not None:
+                    self.docs[doc_id] = _Doc(doc_id, str(unlocked), key, info["pages"], info["kind"], shown=str(path),
+                                             password=p.password, permissions=info["permissions"])
+                else:
+                    self.docs[doc_id] = _Doc(doc_id, str(path), key, info["pages"], info["kind"])
                 self._adopt_legacy_recovery(self.docs[doc_id])
             d = self.docs[doc_id]
         if d.kind == "image" or info["first_page_scan"]:  # a hint only: OCR is likely needed soon
@@ -529,13 +559,20 @@ class Server:
 
     # ------------------------------------------------------------ edit methods (phase 2)
 
-    def _session(self, doc_id: str) -> tuple[_Doc, EditSession]:
+    def _session(self, doc_id: str, write: bool = True) -> tuple[_Doc, EditSession]:
+        """``write``: the request may change the document (refused for one that allows no changes)."""
         d = self._doc(doc_id)
+        if write and d.shown and not d.permissions & PDF_PERM_MODIFY:
+            # opened with the password for reading: its "no changes" is respected (plan section 13)
+            raise RpcFailure(ErrorCode.REFUSED, f"{Path(d.shown).name} does not allow changes: "
+                             "open it with the owner password to edit it")
         with d.lock:
             if d.session is None:
                 try:
                     d.session = EditSession(Path(d.path), self.work_dir, font_index=self.fonts,
-                                            recovery_path=self._recovery_path(d), plugins=self.plugins)
+                                            recovery_path=self._recovery_path(d), plugins=self.plugins,
+                                            shown=Path(d.shown) if d.shown else None, password=d.password,
+                                            permissions=d.permissions)
                 except SessionError as e:
                     raise _failure(e) from e
         return d, d.session
@@ -547,7 +584,7 @@ class Server:
         return P.Changes(page_revs={str(k): v for k, v in page_revs.items()}, history=_history(s))
 
     def rpc_edit_select(self, p: P.SelectParams, ctx: RequestContext):
-        d, s = self._session(p.doc_id)
+        d, s = self._session(p.doc_id, write=False)
         try:
             added = s.added_at(p.page, p.x, p.y)
             if added is not None:
@@ -560,7 +597,7 @@ class Server:
                               covers=[P.Cover(**c) for c in covers])
 
     def rpc_edit_objects(self, p: P.TextObjectsParams, ctx: RequestContext):
-        _, s = self._session(p.doc_id)
+        _, s = self._session(p.doc_id, write=False)
         try:
             found = s.text_objects(p.page)
         except SessionError as e:
@@ -593,7 +630,7 @@ class Server:
         return hit
 
     def _insert_page(self, p) -> tuple[_Doc, EditSession]:
-        d, s = self._session(p.doc_id)
+        d, s = self._session(p.doc_id, write=False)
         if p.page >= len(d.pages):
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
         return d, s
@@ -806,7 +843,7 @@ class Server:
         return self._changes(d, s, rep.page_revs)
 
     def rpc_edit_find(self, p: P.FindParams, ctx: RequestContext):
-        d, s = self._session(p.doc_id)
+        d, s = self._session(p.doc_id, write=False)
         try:
             matches, truncated = s.find(p.query, p.case_sensitive, p.pages, cancelled=ctx.cancelled,
                                         regex=p.regex, replacement=p.replacement if p.regex else None)
@@ -846,7 +883,7 @@ class Server:
         # ReGlyph's to protect as well.
         target = Path(p.path).expanduser().resolve()
         with self._cv:
-            others = [Path(o.path) for o in self.docs.values() if o is not d]
+            others = [Path(x) for o in self.docs.values() if o is not d for x in (o.path, o.shown) if x]
         for src in others:
             if src.resolve() == target or (target.exists() and src.exists() and target.samefile(src)):
                 raise RpcFailure(ErrorCode.REFUSED,
@@ -903,7 +940,7 @@ class Server:
         return P.PathResult(path=str(target))
 
     def rpc_session_verify(self, p: P.VerifyParams, ctx: RequestContext):
-        d, s = self._session(p.doc_id)
+        d, s = self._session(p.doc_id, write=False)
         target = Path(p.path).expanduser()
         if not target.is_file():
             raise RpcFailure(ErrorCode.NOT_FOUND, f"no saved copy at {target.name}")
@@ -929,7 +966,7 @@ class Server:
                              {"source_path": str(src), "reason": "missing"})
         with self._cv:
             open_before = set(self.docs)
-        info = self.rpc_session_open(P.OpenParams(path=str(src)), ctx)
+        info = self.rpc_session_open(P.OpenParams(path=str(src), password=p.password), ctx)
         modified = RpcFailure(ErrorCode.SOURCE_CHANGED, f"{src.name} was modified after the project was saved",
                               {"source_path": str(src), "reason": "modified"})
 
@@ -943,7 +980,7 @@ class Server:
         if d.key[:16] != manifest["source_sha256"][:16]:
             raise refuse()
         d, s = self._session(info.doc_id)
-        if s.source_sha256 != manifest["source_sha256"]:  # the whole hash, not only the cache key's prefix
+        if s.project_sha256 != manifest["source_sha256"]:  # the whole hash, not only the cache key's prefix
             raise refuse()
         rep = s.load_records(records, manifest.get("signature_warning_acknowledged", False))
         return P.ProjectOpened(info=info, changes=self._changes(d, s, rep.page_revs))
@@ -1055,7 +1092,7 @@ class Server:
         from ..render.inverse import light_text, rerank
         from ..render.raster_edit import digit_aspect_error, params_to_dict
 
-        _d, s = self._session(d.doc_id)
+        _d, s = self._session(d.doc_id, write=False)
         xref = 0
         try:
             if not self._image_page(d, page):
@@ -2175,7 +2212,7 @@ class Server:
         def answer(line, reason, cached=False):
             if line is not None and not self._image_page(d, p.page):
                 # a click beside the page's own text reads that text: select it instead
-                _d, s = self._session(p.doc_id)
+                _d, s = self._session(p.doc_id, write=False)
                 at = s.native_in(p.page, line["quad"], p.x, p.y)
                 if at is not None:
                     return done(None, "native_text", cached, list(at))
@@ -2273,7 +2310,7 @@ class Server:
                 res = self._ocr_page_to(d, d.render_path, q, cache, ctx)
             lines, script = self._flag(d, res["lines"])
             if kind == "pictures" and lines:
-                _d, s = self._session(p.doc_id)
+                _d, s = self._session(p.doc_id, write=False)
                 lines = [lines[i] for i in s.picture_lines(q, [ln.quad for ln in lines])]
             found += [(q, ln) for ln in lines]
         if rx is not None:
@@ -2317,7 +2354,7 @@ class Server:
         if not allowed or target != Path(allowed).expanduser().resolve():
             raise RpcFailure(ErrorCode.REFUSED, "benchmark reports are written only to REGLYPH_BENCH_OUT")
         with self._cv:
-            sources = [Path(d.path) for d in self.docs.values()]
+            sources = [Path(x) for d in self.docs.values() for x in (d.path, d.shown) if x]
         if target.exists() and any(target.samefile(src) for src in sources if src.exists()):
             raise RpcFailure(ErrorCode.REFUSED, "ReGlyph never overwrites an open document")
         report = dict(p.report, core_stats=self.rpc_core_stats(None, P.Empty()).model_dump())

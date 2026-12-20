@@ -706,10 +706,10 @@ def _image_pixmap(self) -> pymupdf.Pixmap
 #### `EditSession.save_as`
 
 ```python
-def save_as(self, out: Path, xmp: bool=True) -> dict
+def save_as(self, out: Path, xmp: bool=True, text_lines: list | None=None) -> dict
 ```
 
-另存新檔：拒絕覆寫原檔；簽章 PDF 用增量更新保留原簽章版本，其他寫副本後整理壓縮；可寫 XMP 紀錄。記下這份副本應有的樣子（`_verify_plan`）供 `verify_saved` 使用。
+另存新檔：拒絕覆寫原檔（有密碼時也拒絕使用者的檔案 `shown`）；有密碼時以同一個密碼加密（`_encryption`，見[有密碼的 PDF](../pdf-password.md)）；簽章 PDF 用增量更新保留原簽章版本，其他寫副本後整理壓縮；可寫 XMP 紀錄。記下這份副本應有的樣子（`_verify_plan`）供 `verify_saved` 使用。
 
 呼叫：`SessionError`、`self._save_image_as`、`self._open`、`self.is_signed`、`editor.PdfEditor`、`self._fallbacks`、`self._apply_records`、`xmp.add_edit_record`、`_now`、`self._verify_plan`、`self.discard_recovery`
 
