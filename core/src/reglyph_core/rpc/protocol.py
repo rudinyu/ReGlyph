@@ -749,6 +749,25 @@ class CorrectionsExportResult(Model):
     lines: int
 
 
+class GlyphsInfo(Model):
+    enabled: bool = Field(description="letters of scanned pages are kept, for characters a page lacks")
+    groups: int = Field(description="styles (a fax machine, a typeface at one size)")
+    chars: int = Field(description="different characters kept")
+    samples: int
+    bytes: int
+    limit_bytes: int
+    pages: int = Field(description="pages collected")
+    folder: str
+
+
+class GlyphsSetParams(Model):
+    enabled: bool
+
+
+class GlyphsMergeParams(Model):
+    folder: str = Field(description="a glyph library made elsewhere (the batch tool's folder, or its glyphs folder)")
+
+
 class OcrAtParams(Model):
     doc_id: str
     page: int = Field(ge=0)
@@ -1068,6 +1087,7 @@ class RasterPreviewResult(Model):
     detail: str
     overflow_px: float
     banked: int = Field(0, description="characters copied from the image itself (glyph bank)")
+    library: str = Field("", description="copy_glyphs: the characters taken from the glyph library")
     file: str | None = None
     rect: list[float] | None = None
     w: int | None = None
@@ -1191,6 +1211,11 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("corrections.info", Empty, CorrectionsInfo, "thread", "the record of corrections"),
     Method("corrections.set", CorrectionsSetParams, CorrectionsInfo, "thread", "turn the record on or off"),
     Method("corrections.clear", Empty, CorrectionsInfo, "thread", "delete the record and every corrected reading"),
+    Method("glyphs.info", Empty, GlyphsInfo, "thread", "the glyph library (letters of the user's scanned pages)"),
+    Method("glyphs.set", GlyphsSetParams, GlyphsInfo, "thread", "turn the glyph library on or off"),
+    Method("glyphs.clear", Empty, GlyphsInfo, "thread", "delete every letter in the glyph library"),
+    Method("glyphs.merge", GlyphsMergeParams, GlyphsInfo, "thread",
+           "take in a glyph library made on another computer"),
     Method("corrections.export", CorrectionsExportParams, CorrectionsExportResult, "thread",
            "write the record to a zip (a private test set, or training)"),
 ]}

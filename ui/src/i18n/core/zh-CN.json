@@ -171,5 +171,6 @@
  "the OCR models are missing": "缺少文字识别模型",
  "the text on this page is already PDF text: nothing to rebuild": "这一页的字已经是 PDF 文字，不需要重建",
  "{name} does not allow changes: open it with the owner password to edit it": "{name} 不允许修改：要修改请用所有者密码打开",
- "the password for {name} is not right": "{name} 的密码不对"
+ "the password for {name} is not right": "{name} 的密码不对",
+ "the page has no {chars} to copy: frame one with Take from the page, or turn on the glyph library in Plugins": "页面上找不到可以复制的“{chars}”：请用“从页面取用”框一个，或在“插件”面板打开字形库"
 }

@@ -393,6 +393,30 @@ export interface FontsStatus {
   error: string;
 }
 
+export interface GlyphsInfo {
+  /** letters of scanned pages are kept, for characters a page lacks */
+  enabled: boolean;
+  /** styles (a fax machine, a typeface at one size) */
+  groups: number;
+  /** different characters kept */
+  chars: number;
+  samples: number;
+  bytes: number;
+  limit_bytes: number;
+  /** pages collected */
+  pages: number;
+  folder: string;
+}
+
+export interface GlyphsMergeParams {
+  /** a glyph library made elsewhere (the batch tool's folder, or its glyphs folder) */
+  folder: string;
+}
+
+export interface GlyphsSetParams {
+  enabled: boolean;
+}
+
 export interface History {
   edits: EditInfo[];
   can_undo: boolean;
@@ -1016,6 +1040,8 @@ export interface RasterPreviewResult {
   overflow_px: number;
   /** characters copied from the image itself (glyph bank) */
   banked: number;
+  /** copy_glyphs: the characters taken from the glyph library */
+  library: string;
   file: string | null;
   rect: number[] | null;
   w: number | null;
@@ -1462,6 +1488,14 @@ export interface Methods {
   "corrections.set": { params: CorrectionsSetParams; result: CorrectionsInfo };
   /** delete the record and every corrected reading */
   "corrections.clear": { params: Empty; result: CorrectionsInfo };
+  /** the glyph library (letters of the user's scanned pages) */
+  "glyphs.info": { params: Empty; result: GlyphsInfo };
+  /** turn the glyph library on or off */
+  "glyphs.set": { params: GlyphsSetParams; result: GlyphsInfo };
+  /** delete every letter in the glyph library */
+  "glyphs.clear": { params: Empty; result: GlyphsInfo };
+  /** take in a glyph library made on another computer */
+  "glyphs.merge": { params: GlyphsMergeParams; result: GlyphsInfo };
   /** write the record to a zip (a private test set, or training) */
   "corrections.export": { params: CorrectionsExportParams; result: CorrectionsExportResult };
 }
