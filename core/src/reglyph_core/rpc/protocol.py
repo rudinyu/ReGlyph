@@ -690,8 +690,9 @@ class OcrChar(Model):
     quad: UserQuad
     confidence: float
     # cross_script: read in the other script; lexicon: a look-alike fixed by the
-    # lexicon; restored_punctuation: a mark the model nearly dropped or misread
-    flags: list[Literal["low_confidence", "cross_script", "lexicon", "restored_punctuation"]] = Field(
+    # lexicon; restored_punctuation: a mark the model nearly dropped or misread;
+    # corrected: the reading the user corrected (``ocr.correct``)
+    flags: list[Literal["low_confidence", "cross_script", "lexicon", "restored_punctuation", "corrected"]] = Field(
         default_factory=list)
     alternatives: list[str] = Field(default_factory=list, description="candidates, e.g. the other script's form")
 
@@ -703,6 +704,49 @@ class OcrLine(Model):
     chars: list[OcrChar]
     orientation: Literal[0, 90] = 0
     reading_order: int = 0
+
+
+class OcrCorrectParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+    line: OcrLine = Field(description="the line as shown (after the word list and earlier corrections)")
+    text: str = Field(max_length=2000, description="the right reading of the whole line; the line's own text undoes")
+
+
+class WordListSuggestion(Model):
+    wrong: str
+    right: str
+    count: int = Field(description="times this misreading was corrected")
+    line: str = Field(description="the line to add to the word list")
+
+
+class OcrCorrectResult(Model):
+    line: OcrLine = Field(description="the line with its corrected reading")
+    recorded: bool = Field(description="the line's picture was kept in the record of corrections")
+    ask_record: bool = Field(description="the user was never asked whether to keep the record")
+    suggestions: list[WordListSuggestion]
+
+
+class CorrectionsInfo(Model):
+    enabled: bool = Field(description="corrected lines are kept with their pictures")
+    asked: bool
+    lines: int = Field(description="lines in the record")
+    bytes: int
+    limit_bytes: int
+    readings: int = Field(description="corrected readings kept (used by search, copy and searchable PDFs)")
+    folder: str
+
+
+class CorrectionsSetParams(Model):
+    enabled: bool
+
+
+class CorrectionsExportParams(Model):
+    path: str = Field(description="the zip to write")
+
+
+class CorrectionsExportResult(Model):
+    lines: int
 
 
 class OcrAtParams(Model):
@@ -1142,6 +1186,13 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("lexicon.open", Empty, LexiconInfo, "thread",
            "open the word list in the system text editor (created with an explanation when missing)"),
     Method("lexicon.add", LexiconAddParams, LexiconAddResult, "thread", "add one word to the word list"),
+    Method("ocr.correct", OcrCorrectParams, OcrCorrectResult, "thread",
+           "correct how a line was read, without changing the picture (kept for search, copy and searchable PDFs)"),
+    Method("corrections.info", Empty, CorrectionsInfo, "thread", "the record of corrections"),
+    Method("corrections.set", CorrectionsSetParams, CorrectionsInfo, "thread", "turn the record on or off"),
+    Method("corrections.clear", Empty, CorrectionsInfo, "thread", "delete the record and every corrected reading"),
+    Method("corrections.export", CorrectionsExportParams, CorrectionsExportResult, "thread",
+           "write the record to a zip (a private test set, or training)"),
 ]}
 
 NOTIFICATIONS: dict[str, type[Model]] = {"core.ready": CoreReady, "rpc.progress": Progress}

@@ -196,6 +196,32 @@ export interface CoreStats {
   tile_cache_limit_bytes: number;
 }
 
+export interface CorrectionsExportParams {
+  /** the zip to write */
+  path: string;
+}
+
+export interface CorrectionsExportResult {
+  lines: number;
+}
+
+export interface CorrectionsInfo {
+  /** corrected lines are kept with their pictures */
+  enabled: boolean;
+  asked: boolean;
+  /** lines in the record */
+  lines: number;
+  bytes: number;
+  limit_bytes: number;
+  /** corrected readings kept (used by search, copy and searchable PDFs) */
+  readings: number;
+  folder: string;
+}
+
+export interface CorrectionsSetParams {
+  enabled: boolean;
+}
+
 export interface Cover {
   /** names the drawing for edit.send_behind (opaque) */
   target: string;
@@ -563,7 +589,7 @@ export interface OcrCharInput {
   char: string;
   quad: number[][];
   confidence: number;
-  flags?: ("low_confidence" | "cross_script" | "lexicon" | "restored_punctuation")[];
+  flags?: ("low_confidence" | "cross_script" | "lexicon" | "restored_punctuation" | "corrected")[];
   /** candidates, e.g. the other script's form */
   alternatives?: string[];
 }
@@ -572,12 +598,31 @@ export interface OcrCharOutput {
   char: string;
   quad: number[][];
   confidence: number;
-  flags: ("low_confidence" | "cross_script" | "lexicon" | "restored_punctuation")[];
+  flags: ("low_confidence" | "cross_script" | "lexicon" | "restored_punctuation" | "corrected")[];
   /** candidates, e.g. the other script's form */
   alternatives: string[];
 }
 
 export type OcrChar = OcrCharOutput;
+
+export interface OcrCorrectParams {
+  doc_id: string;
+  page: number;
+  /** the line as shown (after the word list and earlier corrections) */
+  line: OcrLineInput;
+  /** the right reading of the whole line; the line's own text undoes */
+  text: string;
+}
+
+export interface OcrCorrectResult {
+  /** the line with its corrected reading */
+  line: OcrLineOutput;
+  /** the line's picture was kept in the record of corrections */
+  recorded: boolean;
+  /** the user was never asked whether to keep the record */
+  ask_record: boolean;
+  suggestions: WordListSuggestion[];
+}
 
 export interface OcrFindMatch {
   page: number;
@@ -1278,6 +1323,15 @@ export interface VisibleParams {
   last: number;
 }
 
+export interface WordListSuggestion {
+  wrong: string;
+  right: string;
+  /** times this misreading was corrected */
+  count: number;
+  /** the line to add to the word list */
+  line: string;
+}
+
 /** Request params and result type of every JSON-RPC method. */
 export interface Methods {
   /** liveness check */
@@ -1400,6 +1454,16 @@ export interface Methods {
   "lexicon.open": { params: Empty; result: LexiconInfo };
   /** add one word to the word list */
   "lexicon.add": { params: LexiconAddParams; result: LexiconAddResult };
+  /** correct how a line was read, without changing the picture (kept for search, copy and searchable PDFs) */
+  "ocr.correct": { params: OcrCorrectParams; result: OcrCorrectResult };
+  /** the record of corrections */
+  "corrections.info": { params: Empty; result: CorrectionsInfo };
+  /** turn the record on or off */
+  "corrections.set": { params: CorrectionsSetParams; result: CorrectionsInfo };
+  /** delete the record and every corrected reading */
+  "corrections.clear": { params: Empty; result: CorrectionsInfo };
+  /** write the record to a zip (a private test set, or training) */
+  "corrections.export": { params: CorrectionsExportParams; result: CorrectionsExportResult };
 }
 
 /** Notifications pushed by the core (no id). */

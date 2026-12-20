@@ -11,7 +11,7 @@ import {
   call, core, ErrorCode, exitApp, launchConfig, onCoreFailed, onCoreRestarted, RpcError, setMenuLocale, setUnsaved,
   takeOpenRequests, updates, type DocumentInfo,
 } from "./rpc/client";
-import type { AddedText, Changes, Plugin, Cover, FindMatch, History, OcrFindMatch, OcrLine, Selection } from "./rpc/protocol.gen";
+import type { AddedText, Changes, Plugin, Cover, FindMatch, History, OcrCorrectResult, OcrFindMatch, OcrLine, Selection } from "./rpc/protocol.gen";
 import { CoverPopover } from "./edit/CoverRows";
 import { TextBoxes } from "./edit/TextBoxes";
 import { AddTextPopover, type Adding, type AddTextHandle } from "./edit/AddTextPopover";
@@ -97,7 +97,7 @@ export function App() {
   const readAheadRef = useRef(true);
   readAheadRef.current = readAhead;
   const [dirty, setDirty] = useState(false);
-  const [ocr, setOcr] = useState<{ page: number; line: OcrLine; script: string } | null>(null);
+  const [ocr, setOcr] = useState<{ page: number; line: OcrLine; script: string; corrected?: OcrCorrectResult } | null>(null);
   // where the text of scanned pages stands: the lines, or boxes with no text until they are read
   const [ocrPages, setOcrPages] = useState<Record<number, Pick<OcrLine, "quad" | "text">[]>>({});
   // text being added where there was none, and the tool that adds it wherever is clicked next
@@ -897,6 +897,12 @@ export function App() {
                         setOcrPages((m) => (m[pg] ? { ...m, [pg]: m[pg].map((ln) => ({ ...ln, text: "" })) } : m));
                         if (note) setBanner({ kind: "info", text: t("textLayerStale", { reason: coreText(note) }) });
                       }}
+                      onCorrected={(r) => {
+                        setOcr({ ...ocr, line: r.line, corrected: r });
+                        setOcrPages((m) => (m[pg] ? { ...m, [pg]: m[pg].map((ln) => (ln.text === ocr.line.text
+                          && JSON.stringify(ln.quad) === JSON.stringify(ocr.line.quad) ? { ...ln, text: r.line.text } : ln)) } : m));
+                      }}
+                      corrected={ocr.corrected}
                       onError={(m) => setBanner({ kind: "error", text: t("error", { msg: m }) })} />
                   )}
                 </>

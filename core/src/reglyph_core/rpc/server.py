@@ -35,6 +35,10 @@ from .. import __version__
 from ..document.opener import content_key, probe, unlock
 from ..session.edit_session import EditSession, SessionError
 from ..text.script import CROSS_SCRIPT_MAX_CONF, FLAG, ScriptTally, counterparts, detect, suspect_chars
+from ..ocr.corrections import LIMIT_BYTES as CORRECTIONS_LIMIT
+from ..ocr.corrections import Corrections
+from ..ocr.corrections import apply as apply_corrections
+from ..ocr.corrections import apply_line as correct_line
 from ..ocr.user_lexicon import UserLexicon
 from ..ocr.user_lexicon import apply as apply_lexicon
 from ..plugins import PluginError, Plugins
@@ -217,6 +221,8 @@ class Server:
         own = cache_dir is not None or os.environ.get("REGLYPH_CACHE_DIR")
         self.plugins = Plugins(root.parent / "plugins" if own else default_data_dir() / "plugins")
         self.lexicon = UserLexicon((root.parent if own else default_data_dir()) / "lexicon.txt")
+        self.corrections = Corrections(root.parent if own else default_data_dir())
+        self._cache_keys: dict[Path, tuple[str, ...]] = {}  # OCR cache file -> its corrected readings' keys
         self._fonts_state = {"building": False, "last_ms": 0, "error": ""}
         self._fonts_lock = threading.Lock()
         if os.environ.get("REGLYPH_FONT_SCAN", "1") != "0":
@@ -1984,7 +1990,21 @@ class Server:
         edit_tag = "0" if original or d.session is None or not d.rev(page) else d.session.page_state(page) or "0"
         key = hashlib.sha1(f"{d.key}|{page}|{edit_tag}|{models}|{PIPELINE_VERSION}|{_OCR_CACHE_FORMAT}"
                            .encode()).hexdigest()[:20]
-        return self.ocr_dir / f"{key}.json"
+        path = self.ocr_dir / f"{key}.json"
+        if len(self._cache_keys) > 4096:
+            self._cache_keys.clear()
+        self._cache_keys[path] = self._reading_keys(d, page, edit_tag)
+        return path
+
+    @staticmethod
+    def _reading_keys(d: _Doc, page: int, edit_tag: str) -> tuple[str, ...]:
+        """Where a page's corrected readings are kept: this state of it first, then
+        the page as opened (a correction made before an edit holds for the lines it
+        left alone: one is applied only where its reading still is)."""
+        import hashlib
+
+        tags = (edit_tag,) if edit_tag == "0" else (edit_tag, "0")
+        return tuple(hashlib.sha1(f"{d.key}|{page}|{t}".encode()).hexdigest()[:20] for t in tags)
 
     def _read_ocr_cache(self, cache: Path) -> dict | None:
         """A cached page result, marked as just used (the cache drops the least
@@ -1999,11 +2019,14 @@ class Server:
             os.utime(cache)
         except OSError:
             pass
-        return self._lexed(res)
+        return self._served(res, cache)
 
-    def _lexed(self, res: dict | None) -> dict | None:
-        """``res`` with the user's word list applied (never the cached copy itself)."""
-        return apply_lexicon(res, self.lexicon.current())
+    def _served(self, res: dict | None, cache: Path | None) -> dict | None:
+        """``res`` as the user sees it: with the word list, then the user's corrected
+        readings of the page ``cache`` holds (never the cached copy itself)."""
+        res = apply_lexicon(res, self.lexicon.current())
+        keys = self._cache_keys.get(cache, ()) if cache is not None else ()
+        return apply_corrections(res, [f for k in keys for f in self.corrections.fixes(k)])
 
     def _lexicon_info(self) -> dict:
         lex = self.lexicon.current()
@@ -2037,6 +2060,109 @@ class Server:
         except OSError as e:
             raise RpcFailure(ErrorCode.REFUSED, f"cannot write {self.lexicon.path}: {e}") from e
         return P.LexiconAddResult(**self._lexicon_info(), added=added)
+
+
+    # ---------------------------------------------------------------- corrections (plan A2, ADR 0018)
+    def _corrections_info(self) -> P.CorrectionsInfo:
+        return P.CorrectionsInfo(**self.corrections.info(), limit_bytes=CORRECTIONS_LIMIT)
+
+    def rpc_ocr_correct(self, p: P.OcrCorrectParams, ctx: RequestContext):
+        from ..ocr.models import find_models
+
+        d = self._doc(p.doc_id)
+        if p.page >= len(d.pages):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        text = " ".join(p.text.split()) if "\n" in p.text else p.text.strip()
+        line = p.line.model_dump()
+        if not text:
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, "the reading is empty: delete the line to remove its text")
+        models = find_models()
+        if models is None:
+            raise RpcFailure(ErrorCode.UNSUPPORTED, "OCR models are not installed")
+        key = self._cache_keys[self._ocr_cache_path(d, p.page, models.id)][0]
+        read = line["text"]
+        try:
+            self.corrections.correct(key, line["quad"], read, text)
+        except OSError as e:
+            raise RpcFailure(ErrorCode.REFUSED, f"cannot keep the correction: {e}") from e
+        fix = {"quad": line["quad"], "read": read, "text": text}
+        new = correct_line(line, [fix]) if text != read else line
+        recorded = False
+        if text != read and self.corrections.settings()["enabled"]:
+            try:
+                png, height, kind, dpi = self._line_picture(d, p.page, line["quad"])
+                recorded = self.corrections.record(png, read, text, height, kind, dpi,
+                                                   Path(d.path).name, p.page) is not None
+            except Exception as e:  # noqa: BLE001 - the reading is kept; only its picture is missing
+                print(f"[core] correction not recorded: {e}", file=sys.stderr, flush=True)
+        lex = self.lexicon.current()
+        known = {*lex.words, *(f"{a} => {b}" for a, b in lex.pairs)}
+        sugg = self.corrections.suggestions(read, text, known) if text != read else []
+        return P.OcrCorrectResult(line=P.OcrLine(**new), recorded=recorded,
+                                  ask_record=not self.corrections.settings()["asked"],
+                                  suggestions=[P.WordListSuggestion(**x) for x in sugg])
+
+    def _line_picture(self, d: _Doc, page: int, quad) -> tuple[bytes, float, str, float]:
+        """The line as OCR sees it (PNG at the page's reading scale, a little margin),
+        its height in pixels, the page's kind (fax, scan, photo) and its resolution."""
+        import cv2
+        import numpy as np
+        import pymupdf
+
+        _w, _h, _to_user, to_view = d.pages[page]
+        a, b, c, dd, e, f = to_view
+        pts = [(a * x + c * y + e, b * x + dd * y + f) for x, y in quad]
+        xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+        pad = 0.15 * (max(ys) - min(ys))
+        with pymupdf.open(d.render_path) as doc:
+            pg = doc[page]
+            scale = ocr_worker._scale(doc, pg, ocr_worker.OcrJob(d.render_path, page, None, None))
+            dpi, one_bit = scale * 72, None
+            if doc.is_pdf:  # the page's picture: its resolution, and whether it is black and white only
+                big = [(info["width"] / (r.width / 72), info.get("bpc") == 1)
+                       for info in pg.get_image_info() for r in [pymupdf.Rect(info["bbox"])]
+                       if r.width > 0.5 * pg.rect.width]
+                if big:
+                    dpi, one_bit = max(big)
+            clip = pymupdf.Rect(min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad) & pg.rect
+            pix = pg.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip, alpha=False,
+                                colorspace=pymupdf.csRGB)
+        img = np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w, 3)
+        gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+        if one_bit is None:  # an image file: black and white when nearly every pixel is
+            one_bit = float(np.mean((gray < 16) | (gray > 239))) > 0.99
+        suffix = Path(d.path).suffix.lower()
+        kind = ("photo" if d.kind != "pdf" and suffix in (".jpg", ".jpeg", ".heic", ".heif")
+                else "fax" if dpi <= 210 and one_bit else "scan")
+        ok, buf = cv2.imencode(".png", cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
+        if not ok:
+            raise ValueError("the line's picture could not be written")
+        return buf.tobytes(), (max(ys) - min(ys)) * scale, kind, dpi
+
+    def rpc_corrections_info(self, p: P.Empty, ctx: RequestContext):
+        return self._corrections_info()
+
+    def rpc_corrections_set(self, p: P.CorrectionsSetParams, ctx: RequestContext):
+        try:
+            self.corrections.set_enabled(p.enabled)
+        except OSError as e:
+            raise RpcFailure(ErrorCode.REFUSED, f"cannot save the setting: {e}") from e
+        return self._corrections_info()
+
+    def rpc_corrections_clear(self, p: P.Empty, ctx: RequestContext):
+        try:
+            self.corrections.clear()
+        except OSError as e:
+            raise RpcFailure(ErrorCode.REFUSED, f"cannot delete the record: {e}") from e
+        return self._corrections_info()
+
+    def rpc_corrections_export(self, p: P.CorrectionsExportParams, ctx: RequestContext):
+        try:
+            return P.CorrectionsExportResult(lines=self.corrections.export(Path(p.path)))
+        except ValueError as e:
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from e
+        except OSError as e:
+            raise RpcFailure(ErrorCode.REFUSED, f"cannot write {p.path}: {e}") from e
 
     def _write_ocr_cache(self, cache: Path, res: dict) -> None:
         import json as _json
@@ -2143,7 +2269,7 @@ class Server:
             self._write_ocr_cache(cache, res)
         for ln in res["lines"]:
             d.script.add(ln["text"])
-        return self._lexed(res)
+        return self._served(res, cache)
 
     def rpc_ocr_boxes(self, p: P.OcrPageParams, ctx: RequestContext):
         from ..ocr.models import find_models
@@ -2232,7 +2358,7 @@ class Server:
                 return answer(line, "ok", cached=True)
         band = 72.0  # detect in a band one inch above and below; recognise only the clicked line
         job = ocr_worker.OcrJob(d.render_path, p.page, (0.0, my - band, w, my + band), None, (mx, my))
-        res = self._lexed(self._ocr_click(ctx, ocr_worker.run, job))
+        res = self._served(self._ocr_click(ctx, ocr_worker.run, job), cache)
         line = _piece_at(res["lines"], (p.x, p.y), row_slack=0.0)
         if line is None or _tilt(line["quad"]) > AT_MAX_TILT_DEG:
             # a slanted line leaves the band and comes back cut short, or not at
@@ -2243,7 +2369,7 @@ class Server:
             # page read before, its lines were already searched above.
             if hit is None:
                 job = ocr_worker.OcrJob(d.render_path, p.page, None, None, (mx, my), row=True)
-                row = self._lexed(self._ocr_click(ctx, ocr_worker.run, job))["lines"]
+                row = self._served(self._ocr_click(ctx, ocr_worker.run, job), cache)["lines"]
                 line = _piece_at(row, (p.x, p.y)) or line
         if line is None or not line["text"].strip():  # a mark read as nothing is not a line to edit
             return answer(None, "no_text")
