@@ -35,6 +35,8 @@ from .. import __version__
 from ..document.opener import content_key, probe, unlock
 from ..session.edit_session import EditSession, SessionError
 from ..text.script import CROSS_SCRIPT_MAX_CONF, FLAG, ScriptTally, counterparts, detect, suspect_chars
+from ..ocr.user_lexicon import UserLexicon
+from ..ocr.user_lexicon import apply as apply_lexicon
 from ..plugins import PluginError, Plugins
 from ..workers import ocr as ocr_worker
 from ..fonts.index import FontIndex
@@ -214,6 +216,7 @@ class Server:
         # beside the caches only when those were put somewhere else: a cache may be emptied
         own = cache_dir is not None or os.environ.get("REGLYPH_CACHE_DIR")
         self.plugins = Plugins(root.parent / "plugins" if own else default_data_dir() / "plugins")
+        self.lexicon = UserLexicon((root.parent if own else default_data_dir()) / "lexicon.txt")
         self._fonts_state = {"building": False, "last_ms": 0, "error": ""}
         self._fonts_lock = threading.Lock()
         if os.environ.get("REGLYPH_FONT_SCAN", "1") != "0":
@@ -1984,7 +1987,8 @@ class Server:
         return self.ocr_dir / f"{key}.json"
 
     def _read_ocr_cache(self, cache: Path) -> dict | None:
-        """A cached page result, marked as just used (the cache drops the least recently used)."""
+        """A cached page result, marked as just used (the cache drops the least
+        recently used), with the user's word list applied."""
         import json as _json
 
         try:
@@ -1995,7 +1999,44 @@ class Server:
             os.utime(cache)
         except OSError:
             pass
-        return res
+        return self._lexed(res)
+
+    def _lexed(self, res: dict | None) -> dict | None:
+        """``res`` with the user's word list applied (never the cached copy itself)."""
+        return apply_lexicon(res, self.lexicon.current())
+
+    def _lexicon_info(self) -> dict:
+        lex = self.lexicon.current()
+        return dict(path=str(self.lexicon.path), exists=self.lexicon.path.exists(), words=lex.all_words,
+                    pairs=len(lex.pairs), skipped=list(lex.skipped), error=self.lexicon.error)
+
+    def rpc_lexicon_info(self, p: P.Empty, ctx: RequestContext):
+        return P.LexiconInfo(**self._lexicon_info())
+
+    def rpc_lexicon_open(self, p: P.Empty, ctx: RequestContext):
+        import subprocess
+
+        try:
+            self.lexicon.ensure()
+            path = str(self.lexicon.path)
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", "-t", path])  # the default text editor
+            elif os.name == "nt":
+                os.startfile(path)  # type: ignore[attr-defined]  # noqa: S606
+            else:
+                subprocess.Popen(["xdg-open", path])
+        except OSError as e:
+            raise RpcFailure(ErrorCode.REFUSED, f"cannot open {self.lexicon.path}: {e}") from e
+        return P.LexiconInfo(**self._lexicon_info())
+
+    def rpc_lexicon_add(self, p: P.LexiconAddParams, ctx: RequestContext):
+        try:
+            added = self.lexicon.add(p.word)
+        except ValueError as e:
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from e
+        except OSError as e:
+            raise RpcFailure(ErrorCode.REFUSED, f"cannot write {self.lexicon.path}: {e}") from e
+        return P.LexiconAddResult(**self._lexicon_info(), added=added)
 
     def _write_ocr_cache(self, cache: Path, res: dict) -> None:
         import json as _json
@@ -2102,7 +2143,7 @@ class Server:
             self._write_ocr_cache(cache, res)
         for ln in res["lines"]:
             d.script.add(ln["text"])
-        return res
+        return self._lexed(res)
 
     def rpc_ocr_boxes(self, p: P.OcrPageParams, ctx: RequestContext):
         from ..ocr.models import find_models
@@ -2191,7 +2232,7 @@ class Server:
                 return answer(line, "ok", cached=True)
         band = 72.0  # detect in a band one inch above and below; recognise only the clicked line
         job = ocr_worker.OcrJob(d.render_path, p.page, (0.0, my - band, w, my + band), None, (mx, my))
-        res = self._ocr_click(ctx, ocr_worker.run, job)
+        res = self._lexed(self._ocr_click(ctx, ocr_worker.run, job))
         line = _piece_at(res["lines"], (p.x, p.y), row_slack=0.0)
         if line is None or _tilt(line["quad"]) > AT_MAX_TILT_DEG:
             # a slanted line leaves the band and comes back cut short, or not at
@@ -2202,7 +2243,7 @@ class Server:
             # page read before, its lines were already searched above.
             if hit is None:
                 job = ocr_worker.OcrJob(d.render_path, p.page, None, None, (mx, my), row=True)
-                row = self._ocr_click(ctx, ocr_worker.run, job)["lines"]
+                row = self._lexed(self._ocr_click(ctx, ocr_worker.run, job))["lines"]
                 line = _piece_at(row, (p.x, p.y)) or line
         if line is None or not line["text"].strip():  # a mark read as nothing is not a line to edit
             return answer(None, "no_text")

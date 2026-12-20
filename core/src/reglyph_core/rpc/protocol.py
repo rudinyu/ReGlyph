@@ -489,6 +489,23 @@ class PluginParams(Model):
     name: str
 
 
+class LexiconInfo(Model):
+    path: str = Field(description="the word list file (plain text, edited by the user)")
+    exists: bool
+    words: int = Field(description="words in the list")
+    pairs: int = Field(description="\"wrong => right\" lines")
+    skipped: list[str] = Field(description="lines that could not be used, as written")
+    error: str = Field("", description="why the file could not be read")
+
+
+class LexiconAddParams(Model):
+    word: str = Field(min_length=2, max_length=200, description="a word, or \"wrong => right\"")
+
+
+class LexiconAddResult(LexiconInfo):
+    added: bool = Field(description="false when the word was in the list already")
+
+
 class PluginInstallParams(Model):
     path: str = Field(description="a .rgplugin file")
 
@@ -1121,6 +1138,10 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("ocr.find", OcrFindParams, OcrFindResult, "thread", "find text in images (recognised pages)"),
     Method("ocr.boxes", OcrPageParams, OcrBoxesResult, "thread", "where the text of an image page is, without reading it"),
     Method("ocr.page", OcrPageParams, OcrPageResult, "thread", "recognise a whole page (cached)"),
+    Method("lexicon.info", Empty, LexiconInfo, "thread", "the user's word list that fixes OCR misreadings"),
+    Method("lexicon.open", Empty, LexiconInfo, "thread",
+           "open the word list in the system text editor (created with an explanation when missing)"),
+    Method("lexicon.add", LexiconAddParams, LexiconAddResult, "thread", "add one word to the word list"),
 ]}
 
 NOTIFICATIONS: dict[str, type[Model]] = {"core.ready": CoreReady, "rpc.progress": Progress}

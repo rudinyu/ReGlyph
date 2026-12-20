@@ -496,6 +496,41 @@ export interface InsertSuggestion {
   seal: boolean;
 }
 
+export interface LexiconAddParams {
+  /** a word, or "wrong => right" */
+  word: string;
+}
+
+export interface LexiconAddResult {
+  /** the word list file (plain text, edited by the user) */
+  path: string;
+  exists: boolean;
+  /** words in the list */
+  words: number;
+  /** "wrong => right" lines */
+  pairs: number;
+  /** lines that could not be used, as written */
+  skipped: string[];
+  /** why the file could not be read */
+  error: string;
+  /** false when the word was in the list already */
+  added: boolean;
+}
+
+export interface LexiconInfo {
+  /** the word list file (plain text, edited by the user) */
+  path: string;
+  exists: boolean;
+  /** words in the list */
+  words: number;
+  /** "wrong => right" lines */
+  pairs: number;
+  /** lines that could not be used, as written */
+  skipped: string[];
+  /** why the file could not be read */
+  error: string;
+}
+
 export interface LogParams {
   message: string;
   level?: "debug" | "info" | "warn" | "error";
@@ -1359,6 +1394,12 @@ export interface Methods {
   "ocr.boxes": { params: OcrPageParams; result: OcrBoxesResult };
   /** recognise a whole page (cached) */
   "ocr.page": { params: OcrPageParams; result: OcrPageResult };
+  /** the user's word list that fixes OCR misreadings */
+  "lexicon.info": { params: Empty; result: LexiconInfo };
+  /** open the word list in the system text editor (created with an explanation when missing) */
+  "lexicon.open": { params: Empty; result: LexiconInfo };
+  /** add one word to the word list */
+  "lexicon.add": { params: LexiconAddParams; result: LexiconAddResult };
 }
 
 /** Notifications pushed by the core (no id). */

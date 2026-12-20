@@ -223,3 +223,4 @@ GUI 實測（2026-12-02，打包後的 ReGlyph.app，經使用者同意開啟視
 - macOS（Apple Silicon）：Developer ID 簽章並經 Apple 公證。
 - Windows x64：開檔、編輯、OCR 與存檔已由維護者手動測過，但不是最新版；每個版本發行前在 GitHub 的 Windows 執行器上自動檢查。未簽章、沒有安裝程式。
 - 尚未完成：在 ReGlyph 裡選取與移動拆出的物件、以真實文件做端對端驗收（品質報告只涵蓋合成資料）、更新簽章金鑰（自動更新因此尚未啟用）、Windows 簽章、HEIC、律師複核授權。Intel Mac 版暫不發行。
+- 計畫中：用自己的資料加強辨識（個人詞庫、修正記錄、私人測試集、模型微調）與自己的字庫（字形庫、自製字型檔），全部只在本機；待辦清單見 [`personal-data-plan.md`](personal-data-plan.md)。
