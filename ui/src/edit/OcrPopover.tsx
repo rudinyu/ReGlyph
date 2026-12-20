@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ask } from "../dialogs";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
-import type { Changes, FontMatchResult, OcrLine, RasterPreviewResult, RenderFitResult } from "../rpc/protocol.gen";
+import type { Changes, FontMatchResult, OcrCorrectResult, OcrLine, RasterPreviewResult, RenderFitResult } from "../rpc/protocol.gen";
 
 import { previewUrl } from "../canvas/tiles";
 import { coreText, errorText, t } from "../i18n";
@@ -26,6 +26,10 @@ interface Props {
   onError?: (message: string) => void;
   /** Put a formula in place of the picture the line is in. */
   onFormula?: () => void;
+  /** The line's reading was corrected (``ocr.correct``): show it with ``corrected``. */
+  onCorrected?: (r: OcrCorrectResult) => void;
+  /** The answer to the last correction of this line, for what it asks or offers. */
+  corrected?: OcrCorrectResult;
 }
 
 function quadRect(q: number[][]): number[] {
@@ -41,8 +45,11 @@ const say = (r: Reason) =>
  * sure about, or that belong to the other Chinese script, are marked and
  * their candidates listed; nothing is replaced automatically.
  */
-export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitted, onError, onFormula }: Props) {
+export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitted, onError, onFormula, onCorrected, corrected }: Props) {
   const [copied, setCopied] = useState(false);
+  const [reading, setReading] = useState<string | null>(null);  // the corrected reading being written
+  const [askRecord, setAskRecord] = useState(corrected?.ask_record ?? false);
+  const [offered, setOffered] = useState(corrected?.suggestions ?? []);
   const [lexWord, setLexWord] = useState<string | null>(null);  // the word being added to the word list
   const [lexNote, setLexNote] = useState("");
   const [fonts, setFonts] = useState<FontMatchResult | "busy" | "error">("busy");
@@ -209,7 +216,26 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   const shown = objectOnScreen("align_left", "right", { ...box, left: box.left + shift, width: box.width * grown }, widthPct, heightPct, null, move, zoom);
   const low = Math.max(shown.top + shown.height, style && editBox ? editBox.top + editBox.height : 0);
   const pop = useInView({ ...box, top: shown.top, height: low - shown.top });
-  const flagged = line.chars.filter((c) => c.flags.length);
+  const flagged = line.chars.filter((c) => c.flags.some((f) => f !== "corrected"));
+  const isCorrected = line.chars.some((c) => c.flags.includes("corrected"));
+  const correct = async () => {
+    if (reading === null || !reading.trim()) return;
+    try {
+      const r = await call("ocr.correct", { doc_id: info.doc_id, page, line, text: reading });
+      setReading(null);
+      onCorrected?.(r);
+    } catch (e) { onError?.(errorText(e)); }
+  };
+  const keepRecord = async (on: boolean) => {
+    try { await call("corrections.set", { enabled: on }); setAskRecord(false); } catch (e) { onError?.(errorText(e)); }
+  };
+  const addOffered = async (word: string) => {
+    try {
+      const r = await call("lexicon.add", { word });
+      setOffered((o) => o.filter((s) => s.line !== word));
+      setLexNote(t(r.added ? "lexiconAdded" : "lexiconThere"));
+    } catch (e) { onError?.(errorText(e)); }
+  };
   const cross = line.chars.filter((c) => c.flags.includes("cross_script"));
   const listed = line.chars.filter((c) => c.flags.includes("lexicon") && !c.flags.includes("cross_script"));
   const startWord = () => {
@@ -274,8 +300,39 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
           </div>
         )}
         {flagged.length > cross.length + listed.length && <div className="row small muted">{t("ocrLowConfidence")}</div>}
+        {isCorrected && <div className="row small muted">{t("ocrCorrected")}{corrected?.recorded && <> · {t("ocrRecorded")}</>}</div>}
+        {askRecord && (
+          <div className="row small status">
+            <span>{t("recordAsk")}</span>
+            <button className="primary" onClick={() => void keepRecord(true)}>{t("recordKeep")}</button>
+            <button onClick={() => void keepRecord(false)}>{t("recordNo")}</button>
+          </div>
+        )}
+        {offered.map((s) => (
+          <div key={s.line} className="row small status">
+            <span>{t("lexiconOffer", { wrong: s.wrong, right: s.right, count: s.count })}</span>
+            <button className="primary" onClick={() => void addOffered(s.line)}>{t("lexiconAddOk")}</button>
+            <button onClick={() => setOffered((o) => o.filter((x) => x !== s))}>{t("no")}</button>
+          </div>
+        ))}
+        {reading !== null && (
+          <div className="row small">
+            <input value={reading} onChange={(e) => setReading(e.target.value)} aria-label={t("ocrCorrectLabel")} spellCheck={false}
+              lang={script === "und" ? undefined : script}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === "Enter") void correct();
+                if (e.key === "Escape") { e.stopPropagation(); setReading(null); }
+              }} autoFocus />
+            <button className="primary" disabled={!reading.trim() || reading === line.text} onClick={() => void correct()}>{t("ocrCorrectOk")}</button>
+            <button onClick={() => setReading(null)}>{t("cancel")}</button>
+          </div>
+        )}
         {lexWord === null ? (
           <div className="row small">
+            {reading === null && onCorrected && (
+              <button onClick={() => setReading(line.text)} title={t("ocrCorrectHint")}>{t("ocrCorrect")}</button>
+            )}
             <button onClick={startWord} title={t("lexiconAddHint")}>{t("lexiconAdd")}</button>
             {lexNote && <span className="muted">{lexNote}</span>}
           </div>

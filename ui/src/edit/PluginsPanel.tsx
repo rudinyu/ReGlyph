@@ -1,7 +1,8 @@
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
+import { ask } from "../dialogs";
 import { call } from "../rpc/client";
-import type { LexiconInfo, Plugin } from "../rpc/protocol.gen";
+import type { CorrectionsInfo, LexiconInfo, Plugin } from "../rpc/protocol.gen";
 import { coreText, errorText, pluginText, t } from "../i18n";
 
 export const PLUGIN_EXT = "rgplugin";
@@ -96,6 +97,7 @@ export function PluginsPanel({ plugins, onChange, onInstall, onClose, onError }:
       ))}
       <p className="muted">{t("pluginsNote")}</p>
       <WordList onError={onError} />
+      <CorrectionRecord onError={onError} />
     </aside>
   );
 }
@@ -119,6 +121,47 @@ function WordList({ onError }: { onError: (m: string) => void }) {
         <button className="primary" onClick={() => void open()}>{t("lexiconOpen")}</button>
         <button onClick={() => void load()}>{t("lexiconReload")}</button>
       </div>
+    </section>
+  );
+}
+
+const mb = (n: number) => (n / (1 << 20)).toFixed(n < 10 << 20 ? 1 : 0);
+
+/** Corrected readings, and the record of corrected lines kept for testing and training (ocr/corrections.py). */
+function CorrectionRecord({ onError }: { onError: (m: string) => void }) {
+  const [info, setInfo] = useState<CorrectionsInfo | null>(null);
+  const [note, setNote] = useState("");
+  useEffect(() => { call("corrections.info", {}).then(setInfo).catch((e) => onError(errorText(e))); }, []);  // eslint-disable-line react-hooks/exhaustive-deps
+  const toggle = (on: boolean) => call("corrections.set", { enabled: on }).then(setInfo).catch((e) => onError(errorText(e)));
+  const clear = async () => {
+    if (!info || !(await ask(t("recordClearAsk", { lines: info.lines, readings: info.readings }), { title: t("recordTitle"), kind: "warning" }))) return;
+    call("corrections.clear", {}).then((i) => { setInfo(i); setNote(""); }).catch((e) => onError(errorText(e)));
+  };
+  const exportZip = async () => {
+    const out = await saveDialog({ title: t("recordExport"), defaultPath: "reglyph-corrections.zip",
+      filters: [{ name: "zip", extensions: ["zip"] }] });
+    if (!out) return;
+    call("corrections.export", { path: out }).then((r) => setNote(t("recordExported", { lines: r.lines })))
+      .catch((e) => onError(errorText(e)));
+  };
+  return (
+    <section className="plugin">
+      <strong>{t("recordTitle")}</strong>{" "}
+      {info && <span className={`badge ${info.enabled ? "ok" : "warn"}`}>{t(info.enabled ? "pluginOn" : "recordOff")}</span>}
+      <p>{t("recordHint")}</p>
+      {info && (
+        <>
+          <label className="row"><input type="checkbox" checked={info.enabled} onChange={(e) => void toggle(e.target.checked)} />
+            {t("recordEnable")}</label>
+          <p className="muted">{t("recordCount", { lines: info.lines, mb: mb(info.bytes), limit: mb(info.limit_bytes), readings: info.readings })}</p>
+          <div className="row"><code>{info.folder}</code></div>
+          <div className="row">
+            <button disabled={info.lines === 0} onClick={() => void exportZip()}>{t("recordExport")}</button>
+            <button disabled={info.lines === 0 && info.readings === 0} onClick={() => void clear()}>{t("recordClear")}</button>
+            {note && <span className="muted">{note}</span>}
+          </div>
+        </>
+      )}
     </section>
   );
 }
