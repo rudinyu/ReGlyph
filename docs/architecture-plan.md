@@ -580,7 +580,7 @@ ReGlyph/
 
 **修正辨識與修正記錄（2026-12-20 實作，ADR 0018）**：辨識文字框的「修正辨識」改一行的讀法、不改圖片；修正存在資料夾的 `readings.json`（鍵為文件、頁與修改狀態），送出結果時在詞庫之後套用（`Server._served`），只套在框重疊一半以上、而且仍讀成原讀法的地方，所以搜尋、複製與可搜尋 PDF 拿到修正後的文字。修正記錄預設關閉；開啟後另存行圖、前後讀法、字高、頁面種類與解析度（`training/`，上限 500 MB），可匯出成 zip。同一錯讀修正兩次以上，建議加入詞庫。RPC：`ocr.correct`、`corrections.info`、`corrections.set`、`corrections.clear`、`corrections.export`。說明見 `docs/ocr-corrections.md`。
 
-**私人測試集（2026-12-20 實作）**：`tools/private_eval.py` 用目前的辨識流程重讀修正記錄（匯出的 zip 或資料夾裡的記錄），量修正時的讀法、現在的讀法、加上詞庫後的字元錯誤率，全部與傳真、掃描、相片分開；`--compare` 與之前的報告逐行比較。報告含使用者的文字，只寫到 repository 之外的資料夾。說明見 `docs/private-testset.md`。
+**私人測試集（2026-12-20 實作）**：`tools/private-eval/private_eval.py` 用目前的辨識流程重讀修正記錄（匯出的 zip 或資料夾裡的記錄），量修正時的讀法、現在的讀法、加上詞庫後的字元錯誤率，全部與傳真、掃描、相片分開；`--compare` 與之前的報告逐行比較。報告含使用者的文字，只寫到 repository 之外的資料夾。Windows 與 macOS 都可以雙擊 `tools/private-eval/` 裡的 `.bat`、`.command`，用 ReGlyph 自己的 Python 執行。說明見 `docs/private-testset.md`。
 
 **用圖形畫的文字（2026-12-16 實作）**：轉成外框的文字沒有字型與字元，由 `document/pdf/outline_text.py` 處理。`read_paints` 讀出頁面內容串流的每個路徑與其圖形狀態；`find_line` 取出 OCR 行框內大小像字的子路徑，依順序與距離（動態規劃）配給辨識出的字，配不出來就拒絕。`fit_face` 以外框尺寸（不是像素）比對候選字型，得出字級、字寬、基線與字距。改字時，不動的字保留原位元組；要移動的字從原路徑取出，緊接在原運算子後以 `q … cm 路徑 f Q` 重畫，所以顏色與裁切不變；行內已有的字複製原形，沒有的字取字型外框（只用允許嵌入的字型）。剩餘空間以頁面上所有圖形、文字與圖片計算，包含表格線。超出裁切範圍時拒絕。紀錄的 `engine` 為 `outline`，專案檔為格式 5。介面沿用 `raster.check／preview／commit`，先認圖形再認圖片。限制：表單物件（Form XObject）內的圖形、整段重疊的字形、OCR 讀錯的字。
 

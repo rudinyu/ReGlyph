@@ -1,0 +1,40 @@
+ReGlyph private test set (Windows, macOS)
+
+Measures how well the current ReGlyph reads the lines you corrected in it.
+Run it again after each ReGlyph update or word list change to see whether it got better or worse.
+
+1. Build up a record of corrections in ReGlyph
+1. Open ReGlyph, click Plugins on the toolbar and tick "Keep corrected lines with their pictures" under "Record of corrections".
+   (ReGlyph also asks at your first correction whether to keep a record.)
+2. Open a scan, fax or image and click a line that was read wrong.
+3. In the recognised-text box click "Correct reading", type the right text and press Enter.
+   Each corrected line keeps its picture and both readings, on your computer only.
+   A few dozen lines or more give numbers worth reading.
+
+2. Run it
+1. Unzip this folder somewhere, for example ReGlyph-private-eval on the desktop.
+   Windows: put the unzipped ReGlyph folder in it too.
+   macOS: the installed ReGlyph is used; to use another version, put that ReGlyph.app in it.
+2. Windows: double-click private-eval.bat. macOS: double-click private-eval.command
+   (if it is blocked the first time, right-click it and choose Open).
+3. By default the record in this computer's ReGlyph data folder is read.
+   For another computer's record: click "Export..." in its Plugins panel and put
+   reglyph-corrections.zip in this folder (on Windows you can also drag the zip onto private-eval.bat).
+4. A new private-eval-<date>-<time> folder appears in this folder; report.md in it is the result
+   (open it with Notepad or any text editor).
+
+3. Read the result
+The table has all, fax, scan and photo lines, each with three error rates:
+  Recorded CER     OCR's error rate when you corrected the lines (always wrong; that is why you corrected them)
+  Now CER          the current ReGlyph reading them again
+  With word list   the same with your personal word list: what ReGlyph shows
+  Right as shown   lines read exactly right
+Lower is better. Below the table are the lines still read wrong.
+From the second run on, it is compared with the run before: lines better, worse, the same and new.
+
+Notes
+- The report holds text from your documents and stays in this folder; nothing is uploaded.
+  Look at it before sending it to anyone.
+- The tool does not change ReGlyph, its settings or the record.
+- Do not keep reports or reglyph-corrections.zip in ReGlyph's source folder; run there, the
+  reports go to "ReGlyph private test set" in Documents instead.

@@ -47,7 +47,7 @@ fonts/bundled/
 # The user's own data: exported record of corrections, private test set reports,
 # word lists and corrected readings (docs/private-testset.md). Never committed.
 reglyph-corrections*.zip
-private-eval*/
+private-eval-*/
 index.jsonl
 readings.json
 lexicon.txt

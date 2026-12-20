@@ -1,0 +1,39 @@
+ReGlyph 私人測試集（Windows、macOS）
+
+用你在 ReGlyph 裡修正過的行，量目前的 ReGlyph 讀得多準。
+每次更新 ReGlyph、改了個人詞庫，就再跑一次，看是變好還是變差。
+
+一、先在 ReGlyph 裡累積修正記錄
+1. 打開 ReGlyph，按工具列的「外掛」，在「修正記錄」那一段勾選「保留修正過的行和圖片」。
+   （第一次修正時 ReGlyph 也會問你要不要保存，選保存也可以。）
+2. 打開掃描檔、傳真或圖片，點一行讀錯的字。
+3. 在辨識文字框按「修正辨識」，打上正確的文字，按 Enter。
+   每修正一行，就存下那一行的圖片和前後兩種讀法，只在你的電腦上。
+   建議累積幾十行以上，數字才有意義。
+
+二、執行
+1. 把這個資料夾解壓到一個地方，例如桌面上的 ReGlyph-private-eval。
+   Windows：把解壓後的 ReGlyph 資料夾也放進來。
+   macOS：用已安裝的 ReGlyph；要用別的版本，把那個 ReGlyph.app 放進來。
+2. Windows 雙擊 private-eval.bat；macOS 雙擊 private-eval.command
+   （第一次被擋下的話，按右鍵選「打開」）。
+3. 預設讀這台電腦 ReGlyph 資料夾裡的修正記錄。
+   要量別台電腦的記錄：在那台的「外掛」面板按「匯出…」，
+   把 reglyph-corrections.zip 放進這個資料夾（Windows 也可以把 zip 拖到 private-eval.bat 上）。
+4. 跑完後，這個資料夾會多一個 private-eval-日期-時間 資料夾，
+   裡面的 report.md 是結果（用記事本或任何文字編輯器打開）。
+
+三、看結果
+表格分成 all（全部）、fax（傳真）、scan（掃描）、photo（相片），每組三種錯誤率：
+  Recorded CER     你修正當時 OCR 的錯誤率（一定有錯，所以才修正）
+  Now CER          用目前的 ReGlyph 重讀的錯誤率
+  With word list   再加上個人詞庫，也就是 ReGlyph 會顯示的結果
+  Right as shown   完全讀對的行數
+錯誤率越低越好。表格下面列出目前還讀錯的行。
+第二次以後執行，會自動和上一次比較：幾行變好、幾行變差、幾行相同、幾行是新的。
+
+注意
+- 報告裡有你文件上的文字，只放在這個資料夾，不會上傳。要傳給別人前請先看過內容。
+- 這個工具不會改動 ReGlyph、它的設定或修正記錄。
+- 不要把報告或 reglyph-corrections.zip 放進 ReGlyph 的程式碼資料夾；
+  在那裡執行時，報告會改放到「文件」裡的 ReGlyph private test set 資料夾。
