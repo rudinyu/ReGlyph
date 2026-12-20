@@ -116,6 +116,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--find", action="store_true", help="only list the files that would be read")
     ap.add_argument("--saved", action="store_true", help="read the folders kept in the library's list")
     args = ap.parse_args(argv)
+    # file names may be in any script; a Windows pipe or an old code page cannot print them all
+    # (the .bat switches its window to UTF-8 first)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     bootstrap()
     from reglyph_core.render.glyph_library import GlyphLibrary
     from reglyph_core.rpc.server import default_data_dir

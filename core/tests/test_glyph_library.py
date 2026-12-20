@@ -317,3 +317,23 @@ def test_folders_through_the_core(tmp_path):
         assert ok(core.call("glyphs.scan", files=[str(docs / "a.pdf")]))["pages"] == 0
     finally:
         core.close()
+
+
+def test_batch_tool_prints_any_file_name(tmp_path):
+    # a Windows pipe or an old code page (cp1252) cannot print Chinese file names
+    import os
+    import subprocess
+    import sys
+
+    docs = tmp_path / "傳真"
+    docs.mkdir()
+    page = np.full((900, 700), 255, np.uint8)
+    cv2.putText(page, "Receipt 13579", (40, 200), cv2.FONT_HERSHEY_SIMPLEX, 1.2, 0, 2)
+    cv2.imwrite(str(docs / "報價單.png"), page)
+    tool = Path(__file__).resolve().parents[2] / "tools" / "glyph-library" / "build_glyphs.py"
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+    r = subprocess.run([sys.executable, str(tool), "--find", "--library", str(tmp_path / "lib"), str(docs)],
+                       capture_output=True, env=env, timeout=120)
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+    out = r.stdout.decode("utf-8")
+    assert "報價單.png" in out and "1 files with scanned pages" in out
