@@ -171,5 +171,12 @@
  "the OCR models are missing": "缺少文字识别模型",
  "the text on this page is already PDF text: nothing to rebuild": "这一页的字已经是 PDF 文字，不需要重建",
  "{name} does not allow changes: open it with the owner password to edit it": "{name} 不允许修改：要修改请用所有者密码打开",
- "the password for {name} is not right": "{name} 的密码不对"
+ "the password for {name} is not right": "{name} 的密码不对",
+ "the part to erase is empty": "要擦掉的范围是空的",
+ "there is nothing in the part that can be erased": "框起来的范围里没有可以擦掉的东西",
+ "the text there cannot be edited": "那里的文字无法编辑",
+ "{n} characters and {m} pictures there cannot be edited and stay": "那里有 {n} 个字与 {m} 张图片无法编辑，保留不动",
+ "{n} of the {total} changes could not be made": "{total} 项修改中有 {n} 项无法完成",
+ "the part could not be kept": "无法保存这一块",
+ "a pasted part that cannot be read": "粘贴的这一块无法读取"
 }

@@ -4,6 +4,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## Unreleased
 
+- Copy part works like a clipboard, on any page: frame a part, Copy (⌘C / Ctrl+C) or Cut (⌘X), point where it goes, on the same page or another, and Paste (⌘V or a click); Enter applies. Delete (or Backspace) erases the framed part, so several lines, a table cell or a stamp can be taken off in one step, and a cut that is never pasted is erased on Done. On a page of PDF text the characters, comments, form fields and stamps in the part are deleted (the rest of their lines stays in place; lines and shapes stay). Pasted from PDF text onto PDF text, a part keeps its lines and pictures sharp, and its text becomes added text that can be edited when its font is installed. Turned pages work as they are shown. A cut to another page is one step to undo. See `docs/architecture-plan.md`, section 6.
 - Copy the page's own letters no longer cuts the characters beside the one it changes on lines that are not evenly spaced: Han beside digits (`¥100,000.00元`, `2026年11月16日`), proportional print, or digits set 1 px apart (a 19-digit account number). Such a line is measured character by character: only the changed character's own ink is erased, the ink beside it is kept from the erasing's soft edge, and the new character is set on the middle and bottom of the old one. Monospaced fax and typewriter lines are changed as before. See `docs/architecture-plan.md`, section 6.
 
 ## 0.1.46

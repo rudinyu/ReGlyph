@@ -186,3 +186,7 @@ label.inline { margin-left: 8px; font-weight: normal; }
 .clip-drag-layer { position: absolute; inset: 0; pointer-events: auto; cursor: move; z-index: 14; }
 .clip-panel button[aria-pressed="true"] { background: #4a7dff; border-color: #4a7dff; color: #fff; }
 .clip-panel .clip-status { min-height: 1.4em; }  /* the buttons stay where they are as the hint changes */
+.clip-source.cut { outline-color: #e0623b; }
+.clip-copy.following { pointer-events: none; cursor: copy; }
+.clip-drag-layer.pasting { cursor: copy; }
+.clip-panel kbd { font: inherit; font-size: 11px; opacity: .7; margin-left: 2px; }

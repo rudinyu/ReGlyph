@@ -111,3 +111,48 @@ def test_a_word_replaces_a_word_aligned_as_chosen_and_nudged():
     assert ink_cols(right).max() >= ink_cols(base).max()  # right-aligned ends at the old word's right
     # all three letters were taken, not only the middle one
     assert ink_cols(base).max() - ink_cols(base).min() > 60
+
+
+def test_a_part_is_erased_and_nothing_pasted():
+    page = np.full((200, 400, 3), 240, np.uint8)
+    cv2.putText(page, "42", (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (20, 20, 20), 3)
+    cv2.putText(page, "7", (20, 150), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (20, 20, 20), 3)  # two lines, one box
+    cv2.putText(page, "9", (300, 60), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (20, 20, 20), 3)  # outside it
+    o, out = paste_clip(page, (10, 15, 120, 165), (300, 110), erase=True)
+    assert o.status == "ok" and o.bbox == (10, 15, 120, 165)
+    assert (out[20:160, 15:115] > 200).all()  # both lines are paper now
+    assert np.array_equal(out[:, 200:], page[:, 200:])  # nothing pasted at dst, the 9 untouched
+    o, none = paste_clip(page, (10, 15, 120, 165), (0, 0), erase=True, dry_run=True)
+    assert o.status == "ok" and none is None
+    with pytest.raises(ValueError):
+        paste_clip(page, (10, 20, 11, 21), (0, 0), erase=True)
+
+
+@pytest.mark.skipif(not TIMES.exists(), reason="Times New Roman not installed")
+def test_a_part_of_a_picture_is_erased_over_rpc_and_undone(tmp_path):
+    png = write_png(tmp_path / "cells.png", _page(CELLS))
+    d = tmp_path / "fonts"
+    d.mkdir()
+    for f in (TIMES, SANS):
+        (d / f.name).symlink_to(f)
+    c = Client(tmp_path / "cache" / "tiles", {"REGLYPH_FONT_DIRS": str(d)})
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        info = ok(c.call("session.open", path=str(png)))
+        doc, k = info["doc_id"], info["pages"][0]["w"] / 1100
+        box = lambda x0, y0, x1, y1: [v * k for v in (x0, y0, x1, y1)]  # noqa: E731  image pixels -> page
+        src = box(70, 190, 230, 240)  # 8372.16
+        pv = ok(c.call("raster.clip_preview", doc_id=doc, page=0, src=src, dst=src, erase=True))
+        assert pv["status"] == "ok" and pv["file"]
+        assert ok(c.call("raster.clip_commit", doc_id=doc, page=0, src=src, dst=src, erase=True))["status"] == "ok"
+        out = tmp_path / "out.png"
+        ok(c.call("session.save_as", doc_id=doc, path=str(out)))
+        back = ok(c.call("session.open", path=str(out)))["doc_id"]
+        texts = [x["text"] for x in ok(c.call("ocr.page", doc_id=back, page=0, timeout=300))["lines"]]
+        assert not any("8372" in t for t in texts) and any("306.45" in t for t in texts)
+        ok(c.call("edit.undo", doc_id=doc))
+        again = tmp_path / "again.png"
+        ok(c.call("session.save_as", doc_id=doc, path=str(again)))
+        assert np.abs(cv2.imread(str(again)).astype(int) - cv2.imread(str(png)).astype(int)).max() <= 2
+    finally:
+        c.close()
