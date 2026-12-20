@@ -8,6 +8,7 @@
 #
 # Produces, as applicable:
 #   ReGlyph-X.Y.Z-macos-arm64.dmg            signed + notarized when credentials are set
+#   ReGlyph-Glyph-Library-X.Y.Z-macos-arm64.dmg  the glyph library tool, a self-contained app (ADR 0019)
 #   ReGlyph_*.app.tar.gz + .sig              update packages (only with an updater key)
 #   latest.json                              update manifest (merged across platforms)
 #
@@ -84,6 +85,9 @@ if [ "$OS" = macos ]; then
   DMG="$OUT/ReGlyph-$VERSION-macos-$ARCH.dmg"
   packaging/macos/make_dmg.sh "$BUNDLE/macos/ReGlyph.app" "$DMG"
   packaging/macos/notarize.sh "$DMG"
+  GDMG="$OUT/ReGlyph-Glyph-Library-$VERSION-macos-$ARCH.dmg"
+  packaging/macos/make_dmg.sh "$BUNDLE/macos/ReGlyph Glyph Library.app" "$GDMG"
+  packaging/macos/notarize.sh "$GDMG"
   if [ $UPDATER = 1 ]; then
     PKG="$OUT/ReGlyph-$VERSION-macos-$ARCH.app.tar.gz"
     packaging/sign_update.sh "$BUNDLE/macos/ReGlyph.app" "$PKG" "$VERSION"

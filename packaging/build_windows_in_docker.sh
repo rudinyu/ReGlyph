@@ -41,5 +41,6 @@ fi
   -v "$ROOT/release/docker:/out" \
   -v reglyph-windows-cache:/cache -v reglyph-windows-cargo:/usr/local/cargo/registry \
   "$IMAGE"
-python3 "$ROOT/tools/check_local_paths.py" "$ROOT/release/docker/ReGlyph-windows-x64-portable.zip"
+python3 "$ROOT/tools/check_local_paths.py" "$ROOT/release/docker/ReGlyph-windows-x64-portable.zip" \
+  "$ROOT/release/docker/ReGlyph-Glyph-Library-windows-x64-portable.zip"
 ls -lh "$ROOT/release/docker/"

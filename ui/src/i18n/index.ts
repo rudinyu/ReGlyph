@@ -77,8 +77,11 @@ function subscribe(listener: () => void) {
 /** The chosen language; a component using it is drawn again when it changes. */
 export const useLanguage = (): Language => useSyncExternalStore(subscribe, () => language, () => language);
 
+/** {name} is a value; {n|one|other} picks a word by whether n is 1 (English plurals). */
 export function t(key: Key, vars: Record<string, string | number> = {}): string {
-  return tables[locale][key].replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ""));
+  return tables[locale][key]
+    .replace(/\{(\w+)\|([^|}]*)\|([^}]*)\}/g, (_, k, one, other) => (Number(vars[k]) === 1 ? one : other))
+    .replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ""));
 }
 
 /** A message in the core's own (English) words, in the UI language when it is a known one. */

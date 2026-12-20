@@ -63,7 +63,8 @@ jobs:
           path: zip
       - name: Unzip
         shell: pwsh
-        run: Expand-Archive -Path (Get-Item zip/*.zip) -DestinationPath portable
+        # ReGlyph and the glyph library tool, each in a folder of its own
+        run: Get-ChildItem zip/*.zip | ForEach-Object { Expand-Archive -Path $_.FullName -DestinationPath portable }
       - name: Use the built core - PDF and image edits, formula plugin, OCR, Save As, CLI
         timeout-minutes: 10
         shell: bash
@@ -83,6 +84,23 @@ jobs:
           Stop-Process -Name reglyph, reglyph-core -Force -ErrorAction SilentlyContinue
           if (-not ($core -and $alive)) { throw "the app did not start its core (running: $alive)" }
           "app started its core"
+      - name: Start the glyph library tool; it must reach the core in its own folder
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $dir = (Resolve-Path portable/ReGlyph-Glyph-Library).Path
+          if (-not (Test-Path "$dir/reglyph-core/reglyph-core.exe")) { throw "the tool's folder holds no core" }
+          $app = Start-Process "$dir/reglyph-glyphs.exe" -PassThru
+          $core = $null
+          foreach ($i in 1..60) {
+            Start-Sleep -Seconds 1
+            $core = Get-Process reglyph-core -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dir*" }
+            if ($core -or $app.HasExited) { break }
+          }
+          $alive = -not $app.HasExited
+          Stop-Process -Name reglyph-glyphs, reglyph-core -Force -ErrorAction SilentlyContinue
+          if (-not ($core -and $alive)) { throw "the glyph library tool did not start its core (running: $alive)" }
+          "glyph library tool started its own core"
       - name: Private test set through its .bat, with the zip's own Python
         timeout-minutes: 5
         shell: pwsh
@@ -189,7 +207,7 @@ jobs:
       - name: Take the OCR models and fonts from the zip
         shell: pwsh
         run: |
-          Expand-Archive -Path (Get-Item zip/*.zip) -DestinationPath portable
+          Get-ChildItem zip/*.zip | ForEach-Object { Expand-Archive -Path $_.FullName -DestinationPath portable }
           Copy-Item portable/ReGlyph/reglyph-core/models/* models/
           New-Item -ItemType Directory -Force fonts/bundled | Out-Null
           Copy-Item portable/ReGlyph/reglyph-core/fonts/* fonts/bundled/

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ReGlyph Glyph Library",
+  "mainBinaryName": "reglyph-glyphs",
+  "identifier": "org.reglyph.glyphs",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "ReGlyph Glyph Library",
+        "url": "glyphs.html",
+        "width": 760,
+        "height": 860,
+        "minWidth": 520,
+        "minHeight": 480,
+        "acceptFirstMouse": true
+      }
+    ]
+  },
+  "bundle": {
+    "shortDescription": "Collect the letters of old scans for ReGlyph's glyph library",
+    "longDescription": "Reads folders of scans, faxes and pictures and keeps the letters recognition is sure of, grouped by style, for ReGlyph to copy into scans that lack them. Works offline.",
+    "fileAssociations": null
+  }
+}
