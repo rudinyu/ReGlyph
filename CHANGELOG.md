@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Copy the page's own letters no longer cuts the characters beside the one it changes on lines that are not evenly spaced: Han beside digits (`¥100,000.00元`, `2026年11月16日`), proportional print, or digits set 1 px apart (a 19-digit account number). Such a line is measured character by character: only the changed character's own ink is erased, the ink beside it is kept from the erasing's soft edge, and the new character is set on the middle and bottom of the old one. Monospaced fax and typewriter lines are changed as before. See `docs/architecture-plan.md`, section 6.
+
 ## 0.1.46
 
 - A private test set: `tools/private-eval/private_eval.py` reads the record of corrections (the exported zip, or the record in ReGlyph's data folder) again with the current OCR pipeline and gives the character error rate of the recorded reading, the current reading and the current reading with the word list, for all lines and for fax, scan and photo lines apart; `--compare` compares with an earlier report line by line. The report holds the user's own text, so it is written only to a folder outside the repository, and `.gitignore` covers the usual names of exported records and reports. ReGlyph's own Python runs it: on Windows double-click `private-eval.bat` beside an unzipped ReGlyph folder, on a Mac `private-eval.command`; each run writes a dated report beside it and is compared with the run before. The Windows release check runs the `.bat` with the zip's own Python. The user's guide is `使用說明.txt` / `HOW-TO-USE.txt` in `tools/private-eval/`; see `docs/private-testset.md`.

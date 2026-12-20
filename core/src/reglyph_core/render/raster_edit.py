@@ -2228,8 +2228,10 @@ def _ink_box(pixels: np.ndarray, box) -> tuple[int, int, int, int] | None:
     return ax0 + int(bx0), ay0 + int(by0), ax0 + int(bx1), ay0 + int(by1)
 
 
-def _erase_box(out: np.ndarray, box, seed: int, ink_only: bool) -> None:
-    """Fill ``box`` (or only the ink in it) like the paper around it, in place."""
+def _erase_box(out: np.ndarray, box, seed: int, ink_only: bool, keep=()) -> None:
+    """Fill ``box`` (or only the ink in it) like the paper around it, in place.
+    ``keep``: boxes (x0, y0, x1, y1) whose pixels must not change, such as the
+    letters beside it that the erasing's soft edge would touch."""
     H, W = out.shape[:2]
     x0, y0, x1, y1 = (int(v) for v in box)
     h = float(max(y1 - y0, 8))
@@ -2242,7 +2244,15 @@ def _erase_box(out: np.ndarray, box, seed: int, ink_only: bool) -> None:
     region[y0 - cy0:y1 - cy0, x0 - cx0:x1 - cx0] = 255
     if ink_only:
         region = cv2.bitwise_and(region, cv2.dilate(ink, np.ones((3, 3), np.uint8)))
-    cleaned = _erase_with_context(out, crop, cv2.dilate(region, _margin(3)), ink, h, seed, None,
+    kept = None
+    for k in keep:
+        kx0, ky0 = max(cx0, int(k[0])), max(cy0, int(k[1]))
+        kx1, ky1 = min(cx1, int(k[2])), min(cy1, int(k[3]))
+        if kx1 > kx0 and ky1 > ky0:
+            if kept is None:
+                kept = np.zeros(crop.shape[:2], np.uint8)
+            kept[ky0 - cy0:ky1 - cy0, kx0 - cx0:kx1 - cx0] = 255
+    cleaned = _erase_with_context(out, crop, cv2.dilate(region, _margin(3)), ink, h, seed, kept,
                                   (cx0, cy0), ink_threshold, ink_inverted)
     out[cy0:cy1, cx0:cx1] = cleaned
 

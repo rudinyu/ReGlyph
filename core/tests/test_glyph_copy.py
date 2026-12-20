@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import unicodedata
+
 import cv2
 import numpy as np
 import pytest
@@ -29,6 +31,7 @@ def test_changed_digits_are_the_lines_own_and_the_rest_stays_put():
     other = _typed(page, "JUNE 7, 2026", 20, 160)
     ops = plan(page, quad, chars, "1,358,440.-", "  565,110.-", page_lines=[other])
     assert ops["anchor"] == "right"  # numbers keep their right
+    assert "keep" not in ops  # a typewriter's line: cells on its even grid, as always
     o, out = apply_ops(page, ops)
     assert o.status == "ok"
     # ",110.-" right of the change: ",", "0", ".-" stay exactly as they were
@@ -50,3 +53,104 @@ def test_a_character_found_nowhere_is_named():
     with pytest.raises(MissingGlyphs) as e:
         plan(page, quad, chars, "1,358", "9,358")
     assert e.value.chars == "9"
+
+
+INK = 30
+
+
+def _glyph(c, H, W, x, base):
+    """``c``'s ink, its left edge at ``x``: digits and letters in OpenCV's font,
+    full-width characters (CJK) as a square glyph."""
+    layer = np.zeros((H, W), np.uint8)
+    if unicodedata.east_asian_width(c) in "WF":
+        cv2.rectangle(layer, (x, base - 13), (x + 12, base + 1), 255, 1)
+        cv2.line(layer, (x, base - 6), (x + 12, base - 6), 255, 1)
+        cv2.line(layer, (x + 6, base - 13), (x + 6, base + 1), 255, 1)
+    else:
+        cv2.putText(layer, c, (x, base), cv2.FONT_HERSHEY_PLAIN, 1.0, 255, 1)
+        xs = np.nonzero(layer)[1]
+        layer = np.roll(layer, x - xs.min(), axis=1)
+    return layer > 0
+
+
+def _set(page, text, x, base, gap=1, drift=3):
+    """A printed line, character by character, ``gap`` px of paper between each two.
+    Gives OCR-like boxes (narrow, and ``drift`` px right of the ink, as CTC's are on a
+    receipt), each character's own ink mask, and the line's quad."""
+    H, W = page.shape[:2]
+    chars, masks, x0 = [], [], x
+    for c in text:
+        m = _glyph(c, H, W, x, base)
+        page[m] = INK
+        masks.append(m)
+        ys, xs = np.nonzero(m)
+        cx = (xs.min() + xs.max() + 1) / 2 + drift
+        chars.append((c, (cx - 2, base - 13, cx + 2, base + 2), 0.99))
+        x = xs.max() + 1 + gap
+    quad = [(x0, base - 14), (x, base - 14), (x, base + 2), (x0, base + 2)]
+    return quad, chars, masks
+
+
+def _box(m):
+    ys, xs = np.nonzero(m)
+    return xs.min(), ys.min(), xs.max() + 1, ys.max() + 1
+
+
+def _changed_one(page, quad, chars, masks, i, new_char, others=()):
+    """Changes character ``i``; checks that every other character's ink is exactly as it
+    was, that nothing of the old one is left, and that the new one sits on the middle of
+    the old one's ink and on its bottom."""
+    old = "".join(c for c, _b, _f in chars)
+    new = old[:i] + new_char + old[i + 1:]
+    ops = plan(page, quad, chars, old, new, page_lines=list(others))
+    assert "keep" in ops  # measured cells, not an even grid
+    o, out = apply_ops(page, ops)
+    assert o.status == "ok"
+    for k, m in enumerate(masks):
+        if k != i and m.any():
+            assert np.array_equal(out[m], page[m]), f"{old[k]} (#{k}) was touched"
+            x0, y0, x1, y1 = _box(m)  # nor any of it taken away
+            lighter = page[y0:y1, x0:x1].astype(int) - out[y0:y1, x0:x1].astype(int)
+            assert (lighter <= 5).all(), f"{old[k]} (#{k}) lost ink"
+    # the new character: the ink between the old one's neighbours
+    left = _box(masks[i - 1])[2] if i > 0 else 0
+    right = _box(masks[i + 1])[0] if i + 1 < len(masks) else out.shape[1]
+    x0, y0, x1, y1 = _box(masks[i])
+    gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
+    band = np.zeros(gray.shape, bool)
+    band[y0 - 4:y1 + 4, left:right] = True
+    ink = (gray < 128) & band
+    for k, m in enumerate(masks):
+        if k != i:
+            ink &= ~m
+    nx0, ny0, nx1, ny1 = _box(ink)
+    assert abs((nx0 + nx1) / 2 - (x0 + x1) / 2) <= 1, "the new character is off the old one's middle"
+    assert abs(ny1 - y1) <= 1, "the new character is off the old one's bottom"
+    # what was the old character and is not the new one is paper now
+    gone = masks[i] & ~ink
+    assert (gray[gone] > 180).all()
+    return ops, out
+
+
+def test_a_proportional_line_keeps_its_neighbours():
+    """Letters of different widths, set close: each cell is its own ink."""
+    page = np.full((60, 260, 3), 236, np.uint8)
+    quad, chars, masks = _set(page, "Wi1W0i4", 20, 30, gap=2)
+    _changed_one(page, quad, chars, masks, 4, "4")  # the 0 between W and i
+
+
+def test_a_tightly_set_number_keeps_its_neighbours():
+    """A 19-digit account number one pixel between digits: the grid's cells (and the
+    erasing's soft edge) would take half of each neighbour."""
+    page = np.full((60, 260, 3), 236, np.uint8)
+    quad, chars, masks = _set(page, "4100025609200028346", 10, 30)
+    _changed_one(page, quad, chars, masks, 9, "3")  # the 9 between 0 and 2
+
+
+def test_a_line_of_han_and_digits_keeps_its_neighbours():
+    """Full-width Han beside half-width digits (a printed receipt's date): the digit
+    between "1" and "月" changes, and both stay as they were."""
+    page = np.full((60, 260, 3), 236, np.uint8)
+    quad, chars, masks = _set(page, "2026年11月16日", 10, 30)
+    _changed_one(page, quad, chars, masks, 6, "2")  # 11月 -> 12月
+    _changed_one(page, quad, chars, masks, 3, "1")  # 2026年 -> 2021年: the 6 beside 年
