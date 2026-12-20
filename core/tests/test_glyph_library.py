@@ -329,7 +329,8 @@ def test_batch_tool_prints_any_file_name(tmp_path):
     docs.mkdir()
     page = np.full((900, 700), 255, np.uint8)
     cv2.putText(page, "Receipt 13579", (40, 200), cv2.FONT_HERSHEY_SIMPLEX, 1.2, 0, 2)
-    cv2.imwrite(str(docs / "報價單.png"), page)
+    # cv2.imwrite cannot open a Chinese path on Windows, and fails without a word
+    (docs / "報價單.png").write_bytes(cv2.imencode(".png", page)[1].tobytes())
     tool = Path(__file__).resolve().parents[2] / "tools" / "glyph-library" / "build_glyphs.py"
     env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
     r = subprocess.run([sys.executable, str(tool), "--find", "--library", str(tmp_path / "lib"), str(docs)],
