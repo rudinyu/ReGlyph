@@ -29,6 +29,9 @@ PLACES = [
     ("core/pyproject.toml", r'^\[project\]\nname = "reglyph-core"\nversion = "([^"]+)"'),
     ("core/uv.lock", r'^name = "reglyph-core"\nversion = "([^"]+)"'),
     ("core/src/reglyph_core/__init__.py", r'^__version__ = "([^"]+)"'),
+    # what the READMEs call the current version
+    ("README.zh-TW.md", r'^目前版本：\*\*([^（*]+)（'),
+    ("README.md", r'^Current version: \*\*([^ *]+) \('),
 ]
 
 

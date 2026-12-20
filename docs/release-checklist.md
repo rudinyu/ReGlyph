@@ -23,7 +23,7 @@
    (cd core && uv run python bench/eval_dataset.py /tmp/rg-ds --md /tmp/rg-ds/report.md)
    ```
 3. [ ] 效能基準沒有退步超過 15%：`cd core && uv run python ../tools/bench.py`。
-4. [ ] 更新 `CHANGELOG.md`，設定版本：`python3 tools/version.py --set X.Y.Z`，提交。
+4. [ ] 更新 `CHANGELOG.md`，設定版本：`python3 tools/version.py --set X.Y.Z`（也會改 README 的「目前版本」），提交。
 4a. [ ] 公式外掛有改動時：提高 `plugins/formula/plugin.json` 的版本，執行 `uv run --project core python tools/build_plugin.py formula --write`，並更新 `docs/plugins.md` 的檔名。已發布過的版本要保留在 `known.json`。`packaging/release.sh` 會把 `.rgplugin` 放進發布資料夾。
 5. [ ] 在乾淨的工作目錄、每個平台執行 `packaging/release.sh`，輸出到同一個 `release/vX.Y.Z/`。
 6. [ ] 在乾淨的虛擬機安裝冒煙測試：安裝 → 開啟樣本 PDF → 修改一個數字 → 另存 → 重新開啟確認；掃描檔同樣測一次；確認 Gatekeeper／SmartScreen 不阻擋。Windows：在 Windows 10 或 11 上把 zip 完整解壓，以中文檔名的 PDF 與一張掃描圖各做一次；沒有做時，在發行說明寫明這一版的 Windows 沒有手測。
