@@ -4,6 +4,7 @@ import { ask } from "../dialogs";
 import { call, ErrorCode, RpcError } from "../rpc/client";
 import type { CorrectionsInfo, GlyphsFindResult, GlyphsInfo, LexiconInfo, Plugin } from "../rpc/protocol.gen";
 import { coreText, errorText, pluginText, t } from "../i18n";
+import { PersonalFonts } from "../glyphtool/PersonalFonts";
 
 export const PLUGIN_EXT = "rgplugin";
 export const DOWNLOADS = "https://github.com/rudinyu/ReGlyph/releases";
@@ -204,6 +205,7 @@ function GlyphLibrary({ onError }: { onError: (m: string) => void }) {
             {note && <span className="muted">{note}</span>}
           </div>
           <GlyphFolders info={info} onInfo={setInfo} onError={onError} />
+          <PersonalFonts tool={false} reload={info.samples} onNote={(kind, text) => (kind === "error" ? onError(text) : setNote(text))} />
         </>
       )}
     </section>

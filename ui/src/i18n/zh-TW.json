@@ -503,5 +503,19 @@
  "gtUseHint": "打開後，在這台電腦的 ReGlyph 用「從頁面複製字」改字時，頁面上沒有的字會從字形庫裡同樣字樣的字補上。",
  "gtLocation": "存放位置",
  "gtDeleteAll": "全部刪除",
- "gtPrivacy": "全部在這台電腦上處理，不會上傳。"
+ "gtPrivacy": "全部在這台電腦上處理，不會上傳。",
+ "gtFonts": "字型檔",
+ "gtFontsHint": "字樣裡的數字、英文和標點夠多時，可以做成字型檔；ReGlyph 比對字型時會把它當成一般字型。字型檔只在這台電腦，供你自己使用：原本若是商用字型，不能分享。",
+ "gtFontsEmpty": "字形庫裡還沒有字樣，請先收字。",
+ "gtFontStyle": "字樣 {id}",
+ "gtFontCounts": "數字 {digits}、大寫 {upper}、小寫 {lower}",
+ "gtFontMake": "做成字型",
+ "gtFontRemake": "重做",
+ "gtFontMade": "已做成",
+ "gtFontMaking": "正在做字型…",
+ "gtFontNeed": "還差 {n} 個字",
+ "gtFontDelete": "刪除字型",
+ "gtFontDeleteAsk": "刪除字型「{family}」？",
+ "gtFontDone": "已做成「{family}」，共 {n} 個字。字型比對現在會用它。",
+ "gtFontOrphan": "它的字樣已不在字形庫"
 }

@@ -45,7 +45,8 @@ from ..render.glyph_library import GlyphLibrary
 from ..ocr.user_lexicon import apply as apply_lexicon
 from ..plugins import PluginError, Plugins
 from ..workers import ocr as ocr_worker
-from ..fonts.index import FontIndex
+from ..fonts.index import FontIndex, default_font_dirs
+from ..render.glyph_font import personal_dir
 from ..workers.tile_cache import TileCache
 from ..workers.tiles import TileSpec, render_tile, warm
 from . import protocol as P
@@ -218,9 +219,12 @@ class Server:
         self.docs: dict[str, _Doc] = {}
         self.cache = TileCache(root, cache_limit_bytes, protect=lambda: {d.key for d in self.docs.values()})
         self.cache.sweep_tmp()
-        self.fonts = FontIndex(root.parent / "fonts.sqlite")
         # beside the caches only when those were put somewhere else: a cache may be emptied
         own = cache_dir is not None or os.environ.get("REGLYPH_CACHE_DIR")
+        data = root.parent if own else default_data_dir()
+        # fonts made from the user's own scans (glyph_font) are read like any other folder of fonts
+        self.personal_fonts = personal_dir(data)
+        self.fonts = FontIndex(root.parent / "fonts.sqlite", default_font_dirs() + [self.personal_fonts])
         self.plugins = Plugins(root.parent / "plugins" if own else default_data_dir() / "plugins")
         self.lexicon = UserLexicon((root.parent if own else default_data_dir()) / "lexicon.txt")
         self.corrections = Corrections(root.parent if own else default_data_dir())
@@ -2286,6 +2290,44 @@ class Server:
         except OSError as e:
             raise RpcFailure(ErrorCode.REFUSED, f"cannot take in the glyph library: {e}") from e
         return self._glyphs_info()
+
+    def _glyph_fonts(self) -> P.GlyphsFonts:
+        from ..render.glyph_font import personal_fonts, readiness
+
+        styles = [P.GlyphsStyle(id=g["id"], samples=g["samples"], **readiness(g["chars"])) for g in self.glyphs.groups()]
+        return P.GlyphsFonts(styles=styles, fonts=[P.GlyphsFont(**f) for f in personal_fonts(self.personal_fonts)],
+                             folder=str(self.personal_fonts))
+
+    def rpc_glyphs_fonts(self, p: P.Empty, ctx: RequestContext):
+        return self._glyph_fonts()
+
+    def rpc_glyphs_make_font(self, p: P.GlyphsMakeFontParams, ctx: RequestContext):
+        """Draw a style's letters again as a font file and add it to the font index,
+        so font matching can choose it."""
+        from ..render.glyph_font import build_font
+
+        try:
+            build_font(self.glyphs, p.group, self.personal_fonts)
+        except ValueError as e:
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from e
+        except OSError as e:
+            raise RpcFailure(ErrorCode.REFUSED, f"cannot write the font: {e}") from e
+        ctx.check()
+        with self._fonts_lock:
+            self.fonts.rebuild()
+        return self._glyph_fonts()
+
+    def rpc_glyphs_delete_font(self, p: P.GlyphsDeleteFontParams, ctx: RequestContext):
+        path = Path(p.path)
+        if path.parent.resolve() != self.personal_fonts.resolve() or not path.name.startswith("ReGlyphPersonal-"):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, f"not a personal font: {p.path}")
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as e:
+            raise RpcFailure(ErrorCode.REFUSED, f"cannot delete the font: {e}") from e
+        with self._fonts_lock:
+            self.fonts.rebuild()
+        return self._glyph_fonts()
 
     def rpc_glyphs_find(self, p: P.GlyphsFindParams, ctx: RequestContext):
         from ..render.glyph_library import find_documents

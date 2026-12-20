@@ -1,6 +1,6 @@
 # 字形庫：設計、程式流程與程式碼解說
 
-[English](en/glyph-library.md)｜決策紀錄：[ADR 0019](adr/0019-glyph-library.md)｜計畫：[個人資料計畫 B1](personal-data-plan.md)
+[English](en/glyph-library.md)｜決策紀錄：[ADR 0019](adr/0019-glyph-library.md)、[ADR 0020（字型檔）](adr/0020-personal-fonts.md)｜計畫：[個人資料計畫 B1、B2](personal-data-plan.md)
 
 狀態：2026-12-20 實作。
 
@@ -117,7 +117,31 @@ build_glyphs.py 資料夾… | --saved [--find] [--library 資料夾] [--merge �
   回傳讀了幾頁、收了幾個字、失敗幾頁與最新的 GlyphsInfo；面板再找一次檔案，更新「還沒收」
 ```
 
+### 字型檔
+
+一個字樣的數字、英文和標點夠多（至少 16 字）時，可以在字形庫工具 App 或「外掛」面板的「字型檔」做成 .ttf（2026-12-21，ADR 0020）。字型比對會把它當成一般字型。
+
+```
+glyphs.make_font {group}
+  → glyph_font.build_font(字形庫, group, fonts/personal)
+      每個字：_alike 排除切錯的樣本 → median_shape 縮放到同一量尺、取中位數、二值化
+            → outlines 取外框與洞 → glyph_outline 轉角當曲線上的點、其他當二次曲線控制點
+      度量：大寫 700/1000；等寬字樣同一字寬（W、M 撐破字距時改用比例字寬）
+      FontBuilder → ReGlyphPersonal-<組代號>.ttf（暫存檔再換名）
+  → 字型索引重建（fonts/personal 是它讀的資料夾之一）
+  回傳 GlyphsFonts：每個字樣的字數與能不能做、做好的字型
+```
+
+字型檔在 ReGlyph 資料夾的 `fonts/personal/`，只在這台電腦。原本若是商用字型，做出的字型只供自己使用，不要分享。
+
 ## 3. 程式碼解說
+
+### `core/src/reglyph_core/render/glyph_font.py`（新，字型檔）
+
+- `readiness`：數字、大寫、小寫的字數，夠不夠做字型。
+- `_alike`、`median_shape`：選樣本、取中位數影像。
+- `outlines`、`glyph_outline`、`_draw`：描輪廓、決定方向、轉成 TrueType 的二次曲線。
+- `build_font`：度量、名稱表、OS/2 與 post 表，寫檔。`personal_fonts` 列出做好的字型。
 
 ### `core/src/reglyph_core/render/glyph_library.py`（新）
 
@@ -164,6 +188,7 @@ build_glyphs.py 資料夾… | --saved [--find] [--library 資料夾] [--merge �
 ### 測試
 
 - `core/tests/test_glyph_library.py`：
+  - 字型檔：一個字樣做成字型，字碼、同一字寬、名稱與 fsType 正確，畫出的字和原本的字相似；字不夠或組代號不對時拒絕；透過 RPC 做字型、字型索引多一個字型、刪除後恢復。
   - 有把握的字連同基線一起保留；沒把握的字和淺字深底的行不收。
   - 同一樣式一組，換大小就另一組；同一頁只收一次。
   - 每字最多 5 個；超過上限時刪最久沒用的組。

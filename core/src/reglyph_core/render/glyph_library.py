@@ -462,6 +462,20 @@ class GlyphLibrary:
                             "used": g.get("used", 0)})
             return sorted(out, key=lambda g: -g["samples"])
 
+    def samples_of(self, gid: str) -> dict | None:
+        """One group's style and samples: {"style", "chars": char -> [(alpha 0..1,
+        index entry)]}, or None when there is no such group."""
+        with self._lock:
+            g = self._load()["groups"].get(gid)
+            if g is None:
+                return None
+            chars = {}
+            for c, have in g["chars"].items():
+                got = [(a, dict(e)) for e in have if (a := self._alpha_of(gid, e)) is not None]
+                if got:
+                    chars[c] = got
+            return {"style": dict(g["style"]), "chars": chars}
+
     def clear(self) -> None:
         """Delete every group and sample (the settings stay)."""
         with self._lock:
