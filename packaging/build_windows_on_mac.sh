@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Build the portable (no installer) Windows x64 folder on macOS (ADR 0005).
+# Build the portable (no installer) Windows x64 folder on macOS (ADR 0005), and the
+# glyph library tool's (tauri.glyphs.conf.json, ADR 0019): its own folder with
+# reglyph-glyphs.exe and a copy of the same core.
 #
 #   packaging/build_windows_on_mac.sh
 #
@@ -93,6 +95,13 @@ if command -v cargo-xwin >/dev/null && rustup target list --installed | grep -q 
   . packaging/remap_paths.sh
   (cd src-tauri && ../ui/node_modules/.bin/tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --no-bundle)
   cp "${CARGO_TARGET_DIR:-src-tauri/target}/x86_64-pc-windows-msvc/release/reglyph.exe" "$APP/"
+  echo "== the glyph library tool's shell"
+  (cd src-tauri && ../ui/node_modules/.bin/tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --no-bundle \
+    --config tauri.glyphs.conf.json)
+  WIN_REL="${CARGO_TARGET_DIR:-src-tauri/target}/x86_64-pc-windows-msvc/release"
+  GLYPHS_EXE="$WORK/reglyph-glyphs.exe"
+  # mainBinaryName names the binary; cargo's own name is the fallback
+  if [ -f "$WIN_REL/reglyph-glyphs.exe" ]; then cp "$WIN_REL/reglyph-glyphs.exe" "$GLYPHS_EXE"; else cp "$WIN_REL/reglyph.exe" "$GLYPHS_EXE"; fi
   echo "== OpenCV with only what the core uses (ADR 0013), with cargo-xwin's clang-cl and SDK"
   # in the container the build is kept in the cache volume; it takes minutes
   uv run --no-project --python 3.12 python tools/build_opencv.py --target windows-x64 \
@@ -102,6 +111,17 @@ if command -v cargo-xwin >/dev/null && rustup target list --installed | grep -q 
   (cd "$OUT" && rm -f ../ReGlyph-windows-x64-portable.zip && zip -qr ../ReGlyph-windows-x64-portable.zip ReGlyph)
   python3 tools/check_local_paths.py "$OUT/../ReGlyph-windows-x64-portable.zip"
   echo "portable app: $APP  (and release/ReGlyph-windows-x64-portable.zip)"
+  echo "== the glyph library tool's folder (the same core)"
+  GOUT="$ROOT/release/ReGlyph-Glyph-Library-windows-x64-portable"
+  GAPP="$GOUT/ReGlyph-Glyph-Library"
+  rm -rf "$GOUT" && mkdir -p "$GAPP"
+  cp "$GLYPHS_EXE" "$GAPP/reglyph-glyphs.exe"
+  cp -R "$APP/reglyph-core" "$APP/licenses" "$GAPP/"
+  cp packaging/windows_cross/README-Glyph-Library.txt "$GAPP/README.txt"
+  (cd "$GOUT" && rm -f ../ReGlyph-Glyph-Library-windows-x64-portable.zip \
+    && zip -qr ../ReGlyph-Glyph-Library-windows-x64-portable.zip ReGlyph-Glyph-Library)
+  python3 tools/check_local_paths.py "$GOUT/../ReGlyph-Glyph-Library-windows-x64-portable.zip"
+  echo "glyph library tool: $GAPP  (and release/ReGlyph-Glyph-Library-windows-x64-portable.zip)"
 else
   echo "cargo-xwin or the Windows Rust target is missing: built the core only, no reglyph.exe" >&2
   echo "core: $CORE"

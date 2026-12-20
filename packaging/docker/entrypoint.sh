@@ -8,5 +8,5 @@ rm -rf /work && mkdir -p /work
   --exclude=./ui/dist --exclude=__pycache__ .) | tar -xf - -C /work
 cd /work
 packaging/build_windows_on_mac.sh
-cp release/ReGlyph-windows-x64-portable.zip /out/
-echo "result: ReGlyph-windows-x64-portable.zip"
+cp release/ReGlyph-windows-x64-portable.zip release/ReGlyph-Glyph-Library-windows-x64-portable.zip /out/
+echo "result: ReGlyph-windows-x64-portable.zip, ReGlyph-Glyph-Library-windows-x64-portable.zip"

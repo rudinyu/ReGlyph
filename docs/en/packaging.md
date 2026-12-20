@@ -27,6 +27,10 @@ At startup the shell looks for the core in order (`CoreCommand::resolve` in `src
 
 The core's stderr is written to the app log directory (macOS: `~/Library/Logs/org.reglyph.app/core.log`), rotated once above 5 MB. If the core exits unexpectedly the shell restarts it automatically at most 3 times a minute and tells the UI to reopen the document.
 
+### The glyph library tool (ADR 0019)
+
+`ReGlyph Glyph Library.app` (Windows: `ReGlyph-Glyph-Library\reglyph-glyphs.exe`) is the glyph library tool, an app of its own: the same shell and core, built with `src-tauri/tauri.glyphs.conf.json` laid over the release configuration (its name, `mainBinaryName` `reglyph-glyphs`, identifier `org.reglyph.glyphs`, a window that loads `ui/glyphs.html`, no file associations or updates). The shell tells by the identifier (`is_glyph_tool`): the menu takes the tool's name, has no update items, and opens no documents. The tool carries its own copy of the core, so ReGlyph need not be installed. `packaging/build_app.sh` builds it after ReGlyph and `packaging/release.sh` makes and notarizes a DMG of its own; on Windows `packaging/build_windows_on_mac.sh` makes a portable zip of its own.
+
 ## Building
 
 ```bash

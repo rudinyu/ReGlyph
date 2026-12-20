@@ -24,6 +24,18 @@ describe("i18n", () => {
       expect(vars(zhCN[k]), k).toEqual(vars(enUS[k]));
     }
   });
+  it("picks English plurals by count, and Chinese has none", () => {
+    setLanguage("en-US");
+    expect(t("gtStateNew", { n: 1 })).toBe("1 new page");
+    expect(t("gtStateNew", { n: 3 })).toBe("3 new pages");
+    expect(t("glyphsSkip_locked", { n: 1 })).toBe("1 PDF that needs a password");
+    expect(t("glyphsScanned", { pages: 2, kept: 1 })).toBe("2 pages read, 1 glyph kept.");
+    const plural = /\{\w+\|/;
+    for (const k of Object.keys(enUS) as (keyof typeof enUS)[]) {
+      expect(plural.test(zhTW[k]) || plural.test(zhCN[k]), k).toBe(false);
+    }
+    setLanguage("auto");
+  });
 });
 
 describe("language choice", () => {
