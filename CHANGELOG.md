@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.48
 
 - Font files from the glyph library: a style with enough digits, letters and punctuation (at least 16) can be made into a font file in the glyph library tool or in the Plugins panel's Glyph library section (Font files → Make a font). Several samples of each character are combined and traced into smooth outlines; typewriter and fax styles keep one advance for all. Font matching then treats it like any other font. It stays on this computer, for your own use. See ADR 0020.
 - Copy part works like a clipboard, on any page: frame a part, Copy (⌘C / Ctrl+C) or Cut (⌘X), point where it goes, on the same page or another, and Paste (⌘V or a click); Enter applies. Delete (or Backspace) erases the framed part, so several lines, a table cell or a stamp can be taken off in one step, and a cut that is never pasted is erased on Done. On a page of PDF text the characters, comments, form fields and stamps in the part are deleted (the rest of their lines stays in place; lines and shapes stay). Pasted from PDF text onto PDF text, a part keeps its lines and pictures sharp, and its text becomes added text that can be edited when its font is installed. Turned pages work as they are shown. A cut to another page is one step to undo. See `docs/architecture-plan.md`, section 6.
