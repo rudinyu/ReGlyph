@@ -36,37 +36,55 @@
 ### 原則
 
 - **報告只寫到你指定的資料夾**，而且這個資料夾必須在 repository 之外；選了 repository 裡的位置時，工具會拒絕。報告裡有你自己的文字。
-- `.gitignore` 擋住常用的檔名（`reglyph-corrections*.zip`、`private-eval*/`、`index.jsonl`、`readings.json`、`lexicon.txt`），避免誤提交。
+- `.gitignore` 擋住常用的檔名（`reglyph-corrections*.zip`、`private-eval-*/`、`index.jsonl`、`readings.json`、`lexicon.txt`），避免誤提交。
 - 完全離線，不上傳任何東西。
 - 用和 App 相同的辨識流程（相同的模型、前處理、偵測與辨識），而且只需要 `reglyph_core`、OpenCV 與 NumPy，所以可以用 ReGlyph 自己的 Python 執行，不需要開發環境。
 
-## 2. 使用方式
+## 2. 使用方式（how to use）
 
-開發環境（repository 根目錄）：
+工具在 `tools/private-eval/`，可以整個資料夾打包給使用者，和電腦檢查工具一樣用 ReGlyph 自己的 Python 執行，不需要另外安裝。給使用者的說明是資料夾裡的 `使用說明.txt`（英文 `HOW-TO-USE.txt`）。
+
+| 檔案 | 用途 |
+| --- | --- |
+| `private-eval.bat` | Windows：雙擊。把解壓後的 ReGlyph 資料夾放在同一個資料夾裡；可以把匯出的 zip 拖到它上面 |
+| `private-eval.command` | macOS：雙擊。用同一個資料夾裡的 ReGlyph.app，沒有就用 /Applications/ReGlyph.app |
+| `private_eval.py` | 主程式（也可以在命令列直接執行） |
+| `使用說明.txt`、`HOW-TO-USE.txt` | 給使用者的說明 |
+
+### 步驟
+
+1. **累積修正記錄**：ReGlyph 的「外掛」面板 →「修正記錄」→ 勾選「保留修正過的行和圖片」。之後在辨識文字框按「修正辨識」改正讀錯的行，每一行都會存下圖片和前後讀法。建議幾十行以上。
+2. **準備工具資料夾**：把 `tools/private-eval/` 的檔案放到一個資料夾（例如桌面的 `ReGlyph-private-eval`）。Windows 要把解壓後的 ReGlyph 資料夾也放進來。
+3. **執行**：Windows 雙擊 `private-eval.bat`，macOS 雙擊 `private-eval.command`。
+   - 預設讀這台電腦 ReGlyph 資料夾裡的記錄（macOS `~/Library/Application Support/ReGlyph/training`，Windows `%LOCALAPPDATA%\ReGlyph\training`）。
+   - 要量別台電腦的記錄：在那台按「匯出…」，把 `reglyph-corrections.zip` 放進工具資料夾，或在 Windows 拖到 `.bat` 上。
+4. **看結果**：工具資料夾裡多一個 `private-eval-日期-時間` 資料夾，`report.md` 是表格，`report.json` 是全部數字。第二次以後自動和上一次比較。
+
+### 在命令列執行
+
+開發環境（repository 根目錄），報告寫到 repository 之外：
 
 ```bash
-uv run --offline --project core python tools/private_eval.py ~/Desktop/reglyph-corrections.zip --out ~/Desktop/private-eval
+uv run --offline --project core python tools/private-eval/private_eval.py ~/Desktop/reglyph-corrections.zip --out ~/Desktop/private-eval
 ```
-
-只裝了 ReGlyph 的 Mac（用 App 裡的 Python）：
-
-```bash
-/Applications/ReGlyph.app/Contents/Resources/reglyph-core/runtime/bin/python3 -E -s -B tools/private_eval.py --out ~/Desktop/private-eval
-```
-
-選項：
 
 | 選項 | 用途 |
 | --- | --- |
-| `資料`（可省略） | 匯出的 zip，或含 `index.jsonl` 與 `lines/` 的資料夾；省略時讀 ReGlyph 資料夾裡的記錄 |
-| `--out 資料夾` | 必填，寫 `report.json` 與 `report.md` |
+| `資料`（可省略） | 匯出的 zip，或含 `index.jsonl` 與 `lines/` 的資料夾 |
+| `--out 資料夾` | 寫 `report.json` 與 `report.md` |
+| `--reports 資料夾` | 每次在裡面新增一個 `private-eval-日期-時間`，自動和上一次比較；沒指定資料時，先用裡面最新的 `reglyph-corrections*.zip`（雙擊工具用的就是這個） |
 | `--lexicon 檔案` | 用指定的詞庫；預設用 ReGlyph 資料夾裡的 `lexicon.txt` |
 | `--no-lexicon` | 不套用詞庫 |
-| `--compare report.json` | 和之前的報告逐行比較 |
+| `--compare report.json` | 和指定的報告逐行比較 |
 
-Windows：目前請用開發環境執行；還沒有用 Windows 版 ReGlyph 自己的 Python 試過。
+`--out` 與 `--reports` 擇一。`--out` 在 repository 裡時拒絕執行；`--reports` 在 repository 裡時，改寫到「文件」裡的 `ReGlyph private test set`。
 
-建議：每次改辨識相關的程式，除了公開的品質量測，也跑一次私人測試集，並用 `--compare` 對照上一次的報告。
+建議：每次改辨識相關的程式，除了公開的品質量測，也跑一次私人測試集。
+
+### 已測試
+
+- macOS：開發環境與 App 的 Python（雙擊 `.command`，第二次自動比較）。
+- Windows：GitHub 的 Windows 執行器用 Windows 版 zip 裡的 Python 執行 `.bat`（拖入 zip、再雙擊；中文資料夾名稱），見 `.github/workflows/windows-release-check.yml`。
 
 ## 3. 程式流程
 
@@ -82,7 +100,7 @@ Windows：目前請用開發環境執行；還沒有用 Windows 版 ReGlyph 自�
 
 ## 4. 程式碼解說
 
-### `tools/private_eval.py`（新）
+### `tools/private-eval/private_eval.py`（新）
 
 | 函式 | 做什麼 |
 | --- | --- |
@@ -96,8 +114,18 @@ Windows：目前請用開發環境執行；還沒有用 Windows 版 ReGlyph 自�
 | `evaluate` | 三種讀法的錯誤率、完全讀對的行數、每行時間的中位數 |
 | `compare` | 與之前的報告逐行比較 |
 | `markdown` | 產生 `report.md` |
-| `repo_root`、`check_out` | 找出 repository，拒絕把報告寫進去 |
+| `repo_root`、`inside`、`check_out` | 找出 repository，拒絕把報告寫進去 |
+| `reports_home`、`last_report`、`newest_export` | `--reports`：報告放哪裡（在 repository 裡時改放「文件」）、上一次的報告、資料夾裡最新的匯出檔 |
 | `main` | 命令列 |
+
+### `private-eval.bat`、`private-eval.command`（新）
+
+- `.bat`：在自己的資料夾裡找 `reglyph-core.exe`（Windows 版 ReGlyph 內附的 Python），用環境變數把資料夾與拖入的 zip 傳進去（路徑裡有引號或中文也不會出錯），以 `runpy` 執行 `private_eval.py --reports 資料夾`。
+- `.command`：在自己的資料夾裡找 `ReGlyph.app` 的 Python，沒有就用 /Applications 的，執行 `private_eval.py --reports 資料夾`。
+
+### `.github/workflows/windows-release-check.yml`
+
+發布前的 Windows 檢查多一步：用 zip 自己的 Python 做出三行修正記錄並匯出，把工具和 ReGlyph 放在中文名稱的資料夾，先拖入 zip、再直接執行 `.bat`，檢查有兩份報告、錯誤率合理、第二次和第一次相同。
 
 ### `.gitignore`
 
@@ -110,3 +138,4 @@ Windows：目前請用開發環境執行；還沒有用 Windows 版 ReGlyph 自�
 - 逐行比較的計數。
 - 用假的辨識流程檢查分類與詞庫：只錯一個字的 `Nippon Palnt` 套用詞庫後變成 `Nippon Paint`。
 - 有模型時用真正的辨識流程跑一次完整的命令列，再用 `--compare` 比較。
+- `--reports`：每次一個新資料夾、自動和上一次比較、先用資料夾裡的匯出檔；在 repository 裡時改放「文件」。

@@ -1,4 +1,4 @@
-"""tools/private_eval.py: the private test set read from the record of corrections."""
+"""tools/private-eval/private_eval.py: the private test set read from the record of corrections."""
 
 import importlib.util
 import json
@@ -14,7 +14,7 @@ from reglyph_core.ocr.models import find_models
 from reglyph_core.ocr.user_lexicon import parse
 
 ROOT = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location("private_eval", ROOT / "tools" / "private_eval.py")
+spec = importlib.util.spec_from_file_location("private_eval", ROOT / "tools" / "private-eval" / "private_eval.py")
 pe = importlib.util.module_from_spec(spec)
 sys.modules["private_eval"] = pe  # its dataclasses look the module up
 spec.loader.exec_module(pe)
@@ -72,6 +72,32 @@ def test_the_report_stays_outside_the_repository(tmp_path):
     with pytest.raises(SystemExit):
         pe.check_out(ROOT, ROOT)
     pe.check_out(tmp_path / "report", ROOT)
+
+
+def test_reports_in_the_repository_go_to_documents(tmp_path):
+    docs = Path.home() / "Documents" / "ReGlyph private test set"
+    assert pe.reports_home(ROOT / "tools" / "private-eval", ROOT) == docs
+    assert pe.reports_home(tmp_path, ROOT) == tmp_path.resolve()
+
+
+def test_the_run_before_and_the_newest_export(tmp_path):
+    assert pe.last_report(tmp_path) is None and pe.newest_export(tmp_path) is None
+    for run in ("private-eval-20261201-090000", "private-eval-20261220-153000", "private-eval-20261220-153000-2"):
+        (tmp_path / run).mkdir()
+        (tmp_path / run / "report.json").write_text("{}")
+    assert pe.last_report(tmp_path).parent.name == "private-eval-20261220-153000-2"
+    import os
+
+    for n, name in enumerate(["reglyph-corrections.zip", "reglyph-corrections (1).zip"]):
+        (tmp_path / name).write_bytes(b"")
+        os.utime(tmp_path / name, (1_000_000 + n, 1_000_000 + n))
+    assert pe.newest_export(tmp_path).name == "reglyph-corrections (1).zip"
+
+
+def test_no_record_says_how_to_start_one(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(pe, "default_record", lambda: tmp_path / "none")
+    assert pe.main(["--reports", str(tmp_path), "--no-lexicon"]) == 1
+    assert "修正記錄" in capsys.readouterr().err
 
 
 def test_compare_counts_better_and_worse():
@@ -137,3 +163,18 @@ def test_reads_the_record_with_the_real_pipeline(record, tmp_path):
                     "--compare", str(out / "report.json")]) == 0
     again = json.loads((tmp_path / "again" / "report.json").read_text("utf-8"))
     assert again["compare"]["same"] == 3
+
+
+@needs_ocr
+def test_reports_folder_as_the_double_click_starters_use_it(record, tmp_path):
+    kit = tmp_path / "私人測試集"
+    kit.mkdir()
+    (tmp_path / "rec.zip").rename(kit / "reglyph-corrections.zip")
+    assert pe.main(["--reports", str(kit), "--no-lexicon"]) == 0
+    assert pe.main(["--reports", str(kit), "--no-lexicon"]) == 0
+    runs = sorted(kit.glob("private-eval-*"))
+    assert len(runs) == 2
+    first = json.loads((runs[0] / "report.json").read_text("utf-8"))
+    second = json.loads((runs[1] / "report.json").read_text("utf-8"))
+    assert "compare" not in first and second["compare"]["same"] == 3
+    assert second["summary"]["all"]["lines"] == 3

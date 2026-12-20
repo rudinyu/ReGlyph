@@ -3,7 +3,8 @@
 # attached to a draft release; this tests those very bytes before publishing:
 # the core edits a PDF and an image, runs OCR, saves and answers the command
 # line under a Chinese folder name (packaging/smoke_sidecar.py), the app starts
-# its core, and the core tests of the tagged source pass on Windows.
+# its core, the private test set's .bat runs with the zip's own Python, and the
+# core tests of the tagged source pass on Windows.
 #
 #   gh workflow run windows-release-check.yml -f tag=vX.Y.Z
 #
@@ -82,6 +83,45 @@ jobs:
           Stop-Process -Name reglyph, reglyph-core -Force -ErrorAction SilentlyContinue
           if (-not ($core -and $alive)) { throw "the app did not start its core (running: $alive)" }
           "app started its core"
+      - name: Private test set through its .bat, with the zip's own Python
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          # as a user has it: the tool's folder holding the unzipped ReGlyph, outside any
+          # repository (a Chinese name too); a record of three corrected lines, made by the
+          # zip's own core and exported as the app does
+          $dir = Join-Path $env:RUNNER_TEMP "私人測試集"
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item tools/private-eval/* $dir
+          Move-Item portable/ReGlyph $dir
+          $make = @'
+          import cv2, numpy as np, sys
+          from pathlib import Path
+          from reglyph_core.ocr.corrections import Corrections
+          c = Corrections(Path(sys.argv[1]) / "data")
+          c.set_enabled(True)
+          for text, read, kind in [("Receipt 777 paid", "Receipt 777 pald", "scan"),
+                                   ("Invoice 2026 total", "Invoice 2O26 tota1", "fax"),
+                                   ("Nippon Paint 12 kg", "NIPP0N Paint 12 kg", "photo")]:
+              img = np.full((70, 40 + len(text) * 30, 3), 255, np.uint8)
+              cv2.putText(img, text, (15, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (0, 0, 0), 2, cv2.LINE_AA)
+              c.record(cv2.imencode(".png", img)[1].tobytes(), read, text, 40, kind, 300, "x.pdf", 1)
+          print(c.export(Path(sys.argv[1]) / "reglyph-corrections.zip"), "lines")
+          '@
+          $make | Set-Content -Encoding utf8 make_record.py
+          & "$dir/ReGlyph/reglyph-core/reglyph-core.exe" -c "import runpy, sys; sys.argv = ['make_record.py', r'$dir']; runpy.run_path('make_record.py', run_name='__main__')"
+          if ($LASTEXITCODE) { throw "making the record failed" }
+          # dragged onto the .bat, then double-clicked with the zip in its folder
+          cmd /c "echo.| `"$dir\private-eval.bat`" `"$dir\reglyph-corrections.zip`""
+          cmd /c "echo.| `"$dir\private-eval.bat`""
+          $runs = @(Get-ChildItem $dir -Directory -Filter "private-eval-*" | Sort-Object Name)
+          if ($runs.Count -ne 2) { throw "expected two report folders, found $($runs.Count)" }
+          $r = Get-Content -Raw -Encoding utf8 (Join-Path $runs[1].FullName report.json) | ConvertFrom-Json
+          $all = $r.summary.all
+          "lines $($all.lines), recorded CER $($all.cer_recorded), now CER $($all.cer_now), same as before $($r.compare.same)"
+          if ($all.lines -ne 3 -or $all.cer_recorded -lt 0.1 -or $all.cer_now -gt 0.05 -or $r.compare.same -ne 3) {
+            throw "unexpected private test set result"
+          }
 
   tests:
     needs: fetch

@@ -1,6 +1,12 @@
 """Private test set: how well ReGlyph reads the user's own corrected lines.
 
-    python tools/private_eval.py [DATA] --out FOLDER [--lexicon FILE | --no-lexicon] [--compare REPORT]
+    python private_eval.py [DATA] --out FOLDER [--lexicon FILE | --no-lexicon] [--compare REPORT]
+    python private_eval.py [DATA] --reports FOLDER [...]
+
+With --reports, each run writes a new ``private-eval-<date>-<time>`` folder in
+FOLDER and is compared with the run before it; DATA, when not given, is the
+newest ``reglyph-corrections*.zip`` in FOLDER, else ReGlyph's own record. The
+double-click starters (private-eval.bat, private-eval.command) run it so.
 
 DATA is what the record of corrections keeps (ADR 0018): the zip that
 "Export..." in the Plugins panel writes, or a folder holding ``index.jsonl``
@@ -262,16 +268,41 @@ def repo_root() -> Path | None:
     return Path(top).resolve() if top else None
 
 
+def inside(path: Path, repo: Path | None) -> bool:
+    path = path.expanduser().resolve()
+    return bool(repo) and (path == repo or repo in path.parents)
+
+
 def check_out(out: Path, repo: Path | None) -> None:
-    out = out.expanduser().resolve()
-    if repo and (out == repo or repo in out.parents):
+    if inside(out, repo):
         raise SystemExit(f"--out must be outside the repository ({repo}): the report holds your own text")
+
+
+def reports_home(folder: Path, repo: Path | None) -> Path:
+    """Where --reports puts its runs: FOLDER, or Documents when FOLDER is in the repository."""
+    if not inside(folder, repo):
+        return folder.expanduser().resolve()
+    home = Path.home() / "Documents" / "ReGlyph private test set"
+    print(f"{folder} is in the repository; the reports go to {home}", file=sys.stderr)
+    return home
+
+
+def last_report(home: Path) -> Path | None:
+    runs = sorted(home.glob("private-eval-*/report.json"))
+    return runs[-1] if runs else None
+
+
+def newest_export(home: Path) -> Path | None:
+    zips = sorted(home.glob("reglyph-corrections*.zip"), key=lambda p: p.stat().st_mtime)
+    return zips[-1] if zips else None
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("data", nargs="?", type=Path, help="exported zip or folder (default: ReGlyph's own record)")
-    ap.add_argument("--out", type=Path, required=True, help="folder for report.json and report.md")
+    where = ap.add_mutually_exclusive_group(required=True)
+    where.add_argument("--out", type=Path, help="folder for report.json and report.md")
+    where.add_argument("--reports", type=Path, help="folder holding one dated report folder per run")
     ap.add_argument("--lexicon", type=Path, help="word list file (default: ReGlyph's own lexicon.txt)")
     ap.add_argument("--no-lexicon", action="store_true", help="do not apply a word list")
     ap.add_argument("--compare", type=Path, help="an earlier report.json to compare with")
@@ -279,13 +310,28 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):  # the text is the user's own: CJK on any console
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
-    check_out(args.out, repo_root())
+    repo = repo_root()
+    home = None
+    if args.reports:
+        home = reports_home(args.reports, repo)
+        args.out = home / time.strftime("private-eval-%Y%m%d-%H%M%S")
+        n = 2
+        while args.out.exists():  # two runs in the same second
+            args.out = home / f"{time.strftime('private-eval-%Y%m%d-%H%M%S')}-{n}"
+            n += 1
+        args.compare = args.compare or last_report(home)
+    check_out(args.out, repo)
     bootstrap()
 
-    data = args.data or default_record()
-    entries = load(data)
+    data = args.data or (home and newest_export(home)) or default_record()
+    print(f"data: {data}", file=sys.stderr)
+    try:
+        entries = load(data)
+    except (FileNotFoundError, zipfile.BadZipFile, KeyError):
+        entries = []
     if not entries:
-        print(f"no corrected lines in {data}", file=sys.stderr)
+        print(f"no corrected lines in {data}\n"
+              "（沒有修正記錄：請先在 ReGlyph 的「外掛」面板開啟修正記錄，再修正幾行辨識文字。）", file=sys.stderr)
         return 1
     if args.no_lexicon:
         lex_path = None
@@ -313,6 +359,7 @@ def main(argv: list[str] | None = None) -> int:
              lexicon_words=len(lex.words) + len(lex.pairs))
     if args.compare:
         r["compare"] = compare(r, json.loads(args.compare.read_text("utf-8")))
+        r["compare"]["report"] = str(args.compare)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "report.json").write_text(json.dumps(r, ensure_ascii=False, indent=1), "utf-8")
     md = markdown(r)
