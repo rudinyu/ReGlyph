@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- A private test set: `tools/private_eval.py` reads the record of corrections (the exported zip, or the record in ReGlyph's data folder) again with the current OCR pipeline and gives the character error rate of the recorded reading, the current reading and the current reading with the word list, for all lines and for fax, scan and photo lines apart; `--compare` compares with an earlier report line by line. The report holds the user's own text, so it is written only to a folder outside the repository, and `.gitignore` covers the usual names of exported records and reports. ReGlyph's own Python on a Mac runs it too. See `docs/private-testset.md`.
+
 ## 0.1.45
 
 - Correct reading: in the recognised-text box, a line's reading can be corrected without changing the picture. Search, copy and searchable PDFs use the corrected text; the correction is kept in `readings.json` in the data folder and applies only where the line still reads as it did. A misreading corrected twice is offered for the word list. An optional record of corrections (off by default, asked at the first correction) keeps each corrected line's picture and both readings on this computer, at most 500 MB, for testing and later training; the Plugins panel turns it on or off, exports it as a zip and deletes it. See ADR 0018 and `docs/ocr-corrections.md`.
