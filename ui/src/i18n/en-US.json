@@ -503,5 +503,19 @@
  "gtUseHint": "When on, ReGlyph on this computer fills in a character a page lacks from letters of the same style here, when text is changed by copying the page's letters.",
  "gtLocation": "Location",
  "gtDeleteAll": "Delete all",
- "gtPrivacy": "Everything is done on this computer; nothing is uploaded."
+ "gtPrivacy": "Everything is done on this computer; nothing is uploaded.",
+ "gtFonts": "Font files",
+ "gtFontsHint": "A style with enough digits, letters and punctuation can be made into a font file, which ReGlyph's font matching treats like any other font. It stays on this computer for your own use: if the print was a commercial typeface, do not share it.",
+ "gtFontsEmpty": "The library holds no styles yet: collect letters first.",
+ "gtFontStyle": "Style {id}",
+ "gtFontCounts": "digits {digits} · capitals {upper} · lower-case {lower}",
+ "gtFontMake": "Make a font",
+ "gtFontRemake": "Make again",
+ "gtFontMade": "Made",
+ "gtFontMaking": "Making the font…",
+ "gtFontNeed": "{n} more {n|character|characters} needed",
+ "gtFontDelete": "Delete font",
+ "gtFontDeleteAsk": "Delete the font “{family}”?",
+ "gtFontDone": "Made “{family}” with {n} {n|character|characters}; font matching can use it now.",
+ "gtFontOrphan": "Its style is no longer in the library"
 }

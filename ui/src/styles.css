@@ -196,3 +196,9 @@ label.inline { margin-left: 8px; font-weight: normal; }
 .clip-copy.following { pointer-events: none; cursor: copy; }
 .clip-drag-layer.pasting { cursor: copy; }
 .clip-panel kbd { font: inherit; font-size: 11px; opacity: .7; margin-left: 2px; }
+
+.personal-fonts { margin-top: 12px; }
+.personal-fonts h4 { margin: 0 0 2px; font-size: 13px; }
+.personal-fonts ul { list-style: none; padding: 0; margin: 4px 0; }
+.personal-fonts li { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+.personal-fonts .font-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }

@@ -805,6 +805,37 @@ class GlyphsScanResult(Model):
     ms: float
 
 
+class GlyphsStyle(Model):
+    id: str
+    samples: int
+    chars: str = Field(description="its digits, Latin letters and punctuation: what a font of it would hold")
+    digits: int
+    upper: int
+    lower: int
+    ready: bool = Field(description="enough characters for a font")
+
+
+class GlyphsFont(Model):
+    path: str
+    family: str
+    group: str = Field(description="the style it was made from")
+    chars: str
+
+
+class GlyphsFonts(Model):
+    styles: list[GlyphsStyle]
+    fonts: list[GlyphsFont] = Field(description="personal fonts made so far")
+    folder: str = Field(description="where they are kept; the font index reads it")
+
+
+class GlyphsMakeFontParams(Model):
+    group: str = Field(description="a style of the glyph library (GlyphsStyle.id)")
+
+
+class GlyphsDeleteFontParams(Model):
+    path: str = Field(description="a personal font (GlyphsFont.path)")
+
+
 class OcrAtParams(Model):
     doc_id: str
     page: int = Field(ge=0)
@@ -1258,6 +1289,10 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("glyphs.clear", Empty, GlyphsInfo, "thread", "delete every letter in the glyph library"),
     Method("glyphs.merge", GlyphsMergeParams, GlyphsInfo, "thread",
            "take in a glyph library made on another computer"),
+    Method("glyphs.fonts", Empty, GlyphsFonts, "thread", "the library's styles and the personal fonts made of them"),
+    Method("glyphs.make_font", GlyphsMakeFontParams, GlyphsFonts, "thread",
+           "make a font file of a style's digits, letters and punctuation; font matching can then choose it"),
+    Method("glyphs.delete_font", GlyphsDeleteFontParams, GlyphsFonts, "thread", "delete a personal font"),
     Method("glyphs.find", GlyphsFindParams, GlyphsFindResult, "thread",
            "the files in folders whose scanned pages can lend letters (progress; cancellable)"),
     Method("glyphs.scan", GlyphsScanParams, GlyphsScanResult, "thread",

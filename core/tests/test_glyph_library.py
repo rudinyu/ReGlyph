@@ -337,3 +337,93 @@ def test_batch_tool_prints_any_file_name(tmp_path):
     assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
     out = r.stdout.decode("utf-8")
     assert "報價單.png" in out and "1 files with scanned pages" in out
+
+
+FONT_LINES = ("0123456789", "ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ")
+
+
+def _font_library(tmp_path) -> tuple[GlyphLibrary, str]:
+    lib = GlyphLibrary(tmp_path)
+    for k in range(2):  # two pages: two samples of each letter
+        page, lines = _page(*((t, {"pitch": 30}) for t in FONT_LINES))
+        lib.add(f"p{k}", cut_samples(page, lines))
+    (g,) = lib.groups()
+    return lib, g["id"]
+
+
+def _ink(gray: np.ndarray) -> np.ndarray:
+    a = (255 - gray.astype(np.float32)) / 255
+    on = a > 0.5
+    rows, cols = np.nonzero(on.any(axis=1))[0], np.nonzero(on.any(axis=0))[0]
+    return a[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
+
+
+def test_a_style_becomes_a_font_of_its_own_letters(tmp_path):
+    import pymupdf
+    from fontTools.ttLib import TTFont
+
+    from reglyph_core.render.glyph_font import MIN_CHARS, build_font, personal_fonts, readiness
+    from reglyph_core.render.glyph_library import similarity
+
+    lib, gid = _font_library(tmp_path / "lib")
+    r = readiness(lib.groups()[0]["chars"])
+    assert r["ready"] and r["digits"] >= 8 and r["upper"] >= 20
+    out = tmp_path / "fonts"
+    made = build_font(lib, gid, out)
+    font = TTFont(made["path"])
+    cmap = font.getBestCmap()
+    assert set(made["chars"]) <= {chr(u) for u in cmap} and {"0", "9", "A", "H"} <= set(made["chars"])
+    assert font["name"].getDebugName(1).startswith("ReGlyph Personal") and font["OS/2"].fsType == 0
+    # typewriter letters: one advance for all
+    advances = {font["hmtx"][cmap[ord(c)]][0] for c in made["chars"]}
+    assert len(advances) == 1 and font["post"].isFixedPitch == 1
+    assert [f["group"] for f in personal_fonts(out)] == [gid]
+
+    # the font draws the letters as they were printed
+    def drawn(c, fontfile=None):
+        d = pymupdf.open()
+        p = d.new_page(width=200, height=200)
+        if fontfile:
+            p.insert_font(fontname="mine", fontfile=fontfile)
+            p.insert_text((40, 140), c, fontname="mine", fontsize=100)
+            pix = p.get_pixmap(dpi=72, colorspace=pymupdf.csGRAY)
+            return _ink(np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width))
+        img = np.full((120, 120), 255, np.uint8)
+        cv2.putText(img, c, (20, 90), cv2.FONT_HERSHEY_SIMPLEX, 2.5, 0, 5)
+        return _ink(img)
+
+    for c in "H8KR":
+        assert similarity(drawn(c, made["path"]), drawn(c)) > 0.8, c
+
+    with pytest.raises(ValueError):
+        build_font(lib, "0000", out)
+    few = GlyphLibrary(tmp_path / "few")
+    page, lines = _page(("2468 ACE", {}), ("13579 BDF", {}))
+    few.add("a", cut_samples(page, lines))
+    with pytest.raises(ValueError, match=str(MIN_CHARS)):
+        build_font(few, few.groups()[0]["id"], out)
+
+
+def test_personal_fonts_through_the_core(tmp_path):
+    from .test_ocr_search import Client, ok
+
+    _lib, gid = _font_library(tmp_path / "cache")  # the core's data folder: cache/glyphs
+    fonts = tmp_path / "system-fonts"
+    fonts.mkdir()
+    core = Client(tmp_path / "cache" / "tiles", {"REGLYPH_FONT_DIRS": str(fonts)})
+    try:
+        core.wait(lambda m: m.get("method") == "core.ready")
+        ok(core.call("fonts.rebuild", timeout=120))
+        assert ok(core.call("fonts.status"))["faces"] == 0
+        r = ok(core.call("glyphs.fonts"))
+        assert [s["id"] for s in r["styles"]] == [gid] and r["styles"][0]["ready"] and r["fonts"] == []
+        r = ok(core.call("glyphs.make_font", group=gid, timeout=120))
+        (made,) = r["fonts"]
+        assert made["group"] == gid and made["path"].startswith(r["folder"])
+        assert ok(core.call("fonts.status"))["faces"] == 1  # font matching can choose it now
+        assert core.call("glyphs.make_font", group="ffff")["error"]["code"] == -32602
+        assert core.call("glyphs.delete_font", path=str(fonts / "x.ttf"))["error"]["code"] == -32602
+        assert ok(core.call("glyphs.delete_font", path=made["path"]))["fonts"] == []
+        assert ok(core.call("fonts.status"))["faces"] == 0
+    finally:
+        core.close()

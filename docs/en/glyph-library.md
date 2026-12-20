@@ -1,6 +1,6 @@
 # Glyph library: design, program flow and code walkthrough
 
-[繁體中文](../glyph-library.md) | Decision: [ADR 0019](adr/0019-glyph-library.md) | Plan: personal data plan B1 (Traditional Chinese, `docs/personal-data-plan.md`)
+[繁體中文](../glyph-library.md) | Decision: [ADR 0019](adr/0019-glyph-library.md), [ADR 0020 (font files)](adr/0020-personal-fonts.md) | Plan: personal data plan B1 and B2 (Traditional Chinese, `docs/personal-data-plan.md`)
 
 Status: implemented 2026-12-20.
 
@@ -118,7 +118,31 @@ Plugins panel "Find files" → glyphs.find(folders) (request thread, progress "f
   returns pages read, glyphs kept, pages failed and the new GlyphsInfo; the panel finds files again to update "not collected"
 ```
 
+### Font files
+
+When a style has enough digits, letters and punctuation (at least 16), Font files in the glyph library tool or the Plugins panel makes it into a .ttf (2026-12-21, ADR 0020). Font matching treats it like any other font.
+
+```
+glyphs.make_font {group}
+  → glyph_font.build_font(library, group, fonts/personal)
+      each character: _alike leaves out bad cuts → median_shape scales to one measure, takes the median, thresholds
+            → outlines finds outer contours and holes → glyph_outline: corners on the curve, other points quadratic controls
+      metrics: capitals 700/1000; monospaced styles one advance (proportional when W or M would overflow the pitch)
+      FontBuilder → ReGlyphPersonal-<group id>.ttf (a temporary file, then renamed)
+  → the font index is rebuilt (fonts/personal is one of its folders)
+  returns GlyphsFonts: each style's counts and whether it can be made, and the fonts made
+```
+
+The font is kept in `fonts/personal/` in the ReGlyph folder, on this computer only. If the print was a commercial typeface, the font is for your own use: do not share it.
+
 ## 3. Code walkthrough
+
+### `core/src/reglyph_core/render/glyph_font.py` (new, font files)
+
+- `readiness`: counts of digits, capitals and lower-case letters, and whether that is enough for a font.
+- `_alike`, `median_shape`: choose the samples and take their median image.
+- `outlines`, `glyph_outline`, `_draw`: trace the outlines, set their direction, turn them into TrueType quadratic curves.
+- `build_font`: metrics, the name, OS/2 and post tables, and the file. `personal_fonts` lists the fonts made.
 
 ### `core/src/reglyph_core/render/glyph_library.py` (new)
 
@@ -166,6 +190,7 @@ Plugins panel "Find files" → glyphs.find(folders) (request thread, progress "f
 ### Tests
 
 - `core/tests/test_glyph_library.py`:
+  - font files: a style becomes a font with the right characters, one advance, name and fsType, and draws letters like the printed ones; too few characters or a wrong group id is refused; through RPC a font is made, the font index gains one face, and deleting it takes it away again;
   - sure letters are kept with their baseline; unsure readings and light print on dark are not;
   - one style is one group and another size another; a page is collected once;
   - at most 5 per character; past the limit the group used longest ago goes;

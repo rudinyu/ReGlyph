@@ -7,6 +7,7 @@ import { ask } from "../dialogs";
 import { call, ErrorCode, onCoreFailed, onCoreRestarted, RpcError, setMenuLocale } from "../rpc/client";
 import type { GlyphsFindResult, GlyphsInfo } from "../rpc/protocol.gen";
 import { coreText, errorText, getLocale, LANGUAGES, setLanguage, t, useLanguage, type Language } from "../i18n";
+import { PersonalFonts } from "./PersonalFonts";
 import "./glyphs.css";
 
 const SKIPS = ["native", "locked", "small", "unreadable"] as const;
@@ -283,6 +284,8 @@ export function GlyphsApp() {
             </>
           )}
         </section>
+
+        <PersonalFonts tool reload={info?.samples} disabled={!!busy} onNote={(kind, text) => setNote({ kind, text })} />
       </main>
 
       <footer className="gt-foot">{t("gtPrivacy")}</footer>

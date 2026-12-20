@@ -401,6 +401,11 @@ export interface FontsStatus {
   error: string;
 }
 
+export interface GlyphsDeleteFontParams {
+  /** a personal font (GlyphsFont.path) */
+  path: string;
+}
+
 export interface GlyphsFile {
   path: string;
   /** scanned pages (every page of a picture) */
@@ -420,6 +425,22 @@ export interface GlyphsFindResult {
   ms: number;
 }
 
+export interface GlyphsFont {
+  path: string;
+  family: string;
+  /** the style it was made from */
+  group: string;
+  chars: string;
+}
+
+export interface GlyphsFonts {
+  styles: GlyphsStyle[];
+  /** personal fonts made so far */
+  fonts: GlyphsFont[];
+  /** where they are kept; the font index reads it */
+  folder: string;
+}
+
 export interface GlyphsInfo {
   /** letters of scanned pages are kept, for characters a page lacks */
   enabled: boolean;
@@ -435,6 +456,11 @@ export interface GlyphsInfo {
   folder: string;
   /** folders of old documents to read (kept for the next time) */
   folders: string[];
+}
+
+export interface GlyphsMakeFontParams {
+  /** a style of the glyph library (GlyphsStyle.id) */
+  group: string;
 }
 
 export interface GlyphsMergeParams {
@@ -472,6 +498,18 @@ export interface GlyphsSkipped {
   /** pictures too small to be a page */
   small: number;
   unreadable: number;
+}
+
+export interface GlyphsStyle {
+  id: string;
+  samples: number;
+  /** its digits, Latin letters and punctuation: what a font of it would hold */
+  chars: string;
+  digits: number;
+  upper: number;
+  lower: number;
+  /** enough characters for a font */
+  ready: boolean;
 }
 
 export interface History {
@@ -1553,6 +1591,12 @@ export interface Methods {
   "glyphs.clear": { params: Empty; result: GlyphsInfo };
   /** take in a glyph library made on another computer */
   "glyphs.merge": { params: GlyphsMergeParams; result: GlyphsInfo };
+  /** the library's styles and the personal fonts made of them */
+  "glyphs.fonts": { params: Empty; result: GlyphsFonts };
+  /** make a font file of a style's digits, letters and punctuation; font matching can then choose it */
+  "glyphs.make_font": { params: GlyphsMakeFontParams; result: GlyphsFonts };
+  /** delete a personal font */
+  "glyphs.delete_font": { params: GlyphsDeleteFontParams; result: GlyphsFonts };
   /** the files in folders whose scanned pages can lend letters (progress; cancellable) */
   "glyphs.find": { params: GlyphsFindParams; result: GlyphsFindResult };
   /** read files' scanned pages into the glyph library, behind the user's own OCR (progress; cancellable) */

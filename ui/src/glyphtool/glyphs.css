@@ -144,3 +144,8 @@
   overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 
 .gt-foot { padding: 10px 24px 14px; text-align: center; color: var(--gt-muted); font-size: 12px; }
+
+/* personal fonts */
+.gt-fonts .gt-font-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.gt-fonts .gt-folder-path { direction: ltr; }
+.gt-fonts li > .gt-muted { font-size: 12px; white-space: nowrap; }
