@@ -169,5 +169,7 @@
  "the line's characters were not read one by one: change it as text instead": "这一行的字没有逐字识别出来，请改用一般的修改方式",
  "no text was read on this page": "这一页没有读到文字",
  "the OCR models are missing": "缺少文字识别模型",
- "the text on this page is already PDF text: nothing to rebuild": "这一页的字已经是 PDF 文字，不需要重建"
+ "the text on this page is already PDF text: nothing to rebuild": "这一页的字已经是 PDF 文字，不需要重建",
+ "{name} does not allow changes: open it with the owner password to edit it": "{name} 不允许修改：要修改请用所有者密码打开",
+ "the password for {name} is not right": "{name} 的密码不对"
 }

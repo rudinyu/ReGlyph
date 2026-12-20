@@ -18,7 +18,7 @@
  "coreFailed": "The ReGlyph core keeps stopping ({reason}). Please restart ReGlyph.",
  "errNotFound": "File not found: {name}",
  "errUnsupported": "ReGlyph cannot open this file: {name}",
- "errPassword": "{name} is password protected. Password-protected files are not supported yet.",
+ "errPassword": "{name} is password protected.",
  "error": "Error: {msg}",
  "signedWarning": "This document is digitally signed; editing will invalidate the signature.",
  "emptyHint": "Drop a PDF or image here, or press {key} to open one.",
@@ -384,5 +384,12 @@
  "imageStatus_shapes": "Drawn as shapes: edit it on its own",
  "imageStatus_unsupported": "Cannot edit",
  "imageStatus_failed": "No font fits",
- "imageStatus_unreadable": "Did not read back"
+ "imageStatus_unreadable": "Did not read back",
+ "passwordTitle": "Password needed",
+ "passwordPrompt": "{name} is password protected. Enter the password to open it.",
+ "passwordWrong": "That password is not right. Try again.",
+ "passwordLabel": "Password",
+ "passwordOpen": "Open",
+ "passwordNote": "A copy you save is encrypted with the same password. The password is used only while the file is open, and never stored.",
+ "savedEncrypted": "Encrypted with the original password."
 }

@@ -84,6 +84,10 @@ button.link { background: none; border: none; color: inherit; text-decoration: u
   background: var(--chrome); color: var(--text); border: 1px solid var(--border); border-radius: 8px;
   box-shadow: 0 6px 24px rgba(0, 0, 0, .25); padding: 8px; font-size: 13px; display: flex; flex-direction: column; gap: 6px; }
 .edit-popover .row { display: flex; gap: 6px; align-items: center; }
+.password-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, .3);
+  display: flex; align-items: center; justify-content: center; }
+.password-dialog { position: static; width: min(380px, calc(100vw - 32px)); }
+.password-dialog input[type="password"] { flex: 1; min-width: 0; padding: 4px 6px; font-size: 14px; }
 .edit-popover .row.small { font-size: 12px; }
 .fallback-font-select { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .fallback-font-select select { max-width: 100%; min-width: 0; }

@@ -332,10 +332,18 @@ class RasterCache:
 
 class EditSession:
     def __init__(self, source: Path, work_dir: Path, source_sha256: str | None = None, font_index=None,
-                 recovery_path: Path | None = None, plugins: Plugins | None = None):
+                 recovery_path: Path | None = None, plugins: Plugins | None = None,
+                 shown: Path | None = None, password: str | None = None, permissions: int = -1):
+        """``shown``: the user's file when ``source`` is an unlocked copy of it (a
+        PDF that needs ``password`` to open); projects name it, saving never
+        writes it, and a saved copy is encrypted again with the same password
+        and ``permissions``."""
         self.plugins = plugins or Plugins()
         self.source = Path(source).resolve()
         self.source_sha256 = source_sha256 or _sha256(self.source)
+        self.shown = Path(shown).resolve() if shown else None
+        self.project_sha256 = _sha256(self.shown) if self.shown else self.source_sha256
+        self.password, self.permissions = password, permissions
         self.doc = pymupdf.open(str(self.source))
         self.is_image = not self.doc.is_pdf  # PNG/JPEG/...: the page is the image
         self.font_index = font_index
@@ -2449,8 +2457,9 @@ class EditSession:
         """Write the edited document to ``out``. ``text_lines`` (an image saved as a
         PDF): what OCR read, added as invisible text so the PDF can be searched."""
         out = Path(out).expanduser().resolve()
-        if out == self.source or (out.exists() and os.path.samefile(out, self.source)):
-            raise SessionError("refused", "ReGlyph never overwrites the original file; choose another name")
+        for src in (self.source, self.shown):
+            if src and (out == src or (out.exists() and src.exists() and os.path.samefile(out, src))):
+                raise SessionError("refused", "ReGlyph never overwrites the original file; choose another name")
         if out.parent == self.work_dir.resolve():
             raise SessionError("refused", "choose a location outside the ReGlyph cache")
         enabled = [r for r in self.records if r.enabled]
@@ -2459,7 +2468,7 @@ class EditSession:
         if self.is_image:
             return self._save_image_as(out, tmp, enabled, xmp, t0, text_lines)
         with self._open():
-            if self.is_signed:
+            if self.is_signed and not self.password:  # an unlocked copy's signature is broken already
                 # Keep the signed revision byte-for-byte; append the edits as an
                 # incremental update (plan section 4, step 7).
                 shutil.copyfile(self.source, tmp)
@@ -2484,7 +2493,7 @@ class EditSession:
                 unmark(d, self.editor.added.pages())
                 if xmp:
                     d.set_xml_metadata(add_edit_record(d.get_xml_metadata(), __version__, len(enabled), _now()))
-                d.save(str(tmp), garbage=3, deflate=True)
+                d.save(str(tmp), garbage=3, deflate=True, **self._encryption())
                 d.close()
                 plain.unlink(missing_ok=True)
                 incremental = False
@@ -2496,7 +2505,16 @@ class EditSession:
         return {"path": str(out), "edits": len(enabled) - len(conflicts), "conflicts": conflicts,
                 "overflow": [r.id for r in enabled if r.allow_overflow],
                 "incremental": incremental, "xmp": xmp, "is_signed": self.is_signed,
-                "ms": round((time.perf_counter() - t0) * 1000, 1)}
+                "encrypted": bool(self.password), "ms": round((time.perf_counter() - t0) * 1000, 1)}
+
+    def _encryption(self) -> dict:
+        """Save arguments that encrypt a copy as its original was: AES-256, the
+        password the user typed for both opening and owning it (the owner's own
+        password is not known), and the original's permissions."""
+        if not self.password:
+            return {}
+        return {"encryption": pymupdf.PDF_ENCRYPT_AES_256, "user_pw": self.password, "owner_pw": self.password,
+                "permissions": self.permissions if self.permissions >= 0 else -1}
 
     def _verify_plan(self) -> tuple[list, list, int]:
         """What a copy written now should show (call with the document lock held):
@@ -2586,7 +2604,7 @@ class EditSession:
         with self._open():
             plan = self._save_plans.get(str(target)) or self._verify_plan()
         bands, texts, n = plan
-        rep = compare(self.source, target, bands, texts, cancelled)
+        rep = compare(self.source, target, bands, texts, cancelled, self.password)
         with self._open():
             outside = [{"page": o["page"], "rect": self._rect_to_user(o["page"], o["rect"])} for o in rep.outside]
         return {"ok": rep.ok, "pages": rep.pages, "changed_pages": rep.changed_pages, "outside": outside,
@@ -2655,8 +2673,8 @@ class EditSession:
         split = any(r.engine == "objects" for r in self.records)
         manifest = {"format_version": (PROJECT_FORMAT_OBJECTS if split else PROJECT_FORMAT_ADDED if added else PROJECT_FORMAT_ALIGN if aligned else PROJECT_FORMAT_OUTLINE if shapes else PROJECT_FORMAT_RUNS if runs else PROJECT_FORMAT_MOVED if moved else
                                        PROJECT_FORMAT_STYLED if sized else PROJECT_FORMAT), "app": f"ReGlyph {__version__}", "saved": _now(),
-                    "source_path": project_source_ref(self.source, path.parent),
-                    "source_sha256": self.source_sha256,
+                    "source_path": project_source_ref(self.shown or self.source, path.parent),
+                    "source_sha256": self.project_sha256,
                     "signature_warning_acknowledged": self.signature_warning_acknowledged}
         tmp = path.with_name(f".{path.name}.tmp")
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:

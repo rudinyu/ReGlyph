@@ -34,8 +34,11 @@ def content_key(path: Path, progress: Callable[[int, int], None] | None = None,
     return h.hexdigest()[:16]
 
 
-def probe(path: Path) -> dict:
-    """Page sizes and flags. Raises RpcFailure for files the core cannot show."""
+def probe(path: Path, password: str | None = None) -> dict:
+    """Page sizes and flags. Raises RpcFailure for files the core cannot show.
+
+    A PDF that needs a password to open is opened with ``password``; without
+    one, or with a wrong one, NEEDS_PASSWORD says so (``data.wrong``)."""
     import pymupdf
 
     if not path.exists():
@@ -51,8 +54,14 @@ def probe(path: Path) -> dict:
     except Exception as e:  # noqa: BLE001  MuPDF raises several types for bad files
         raise RpcFailure(ErrorCode.UNSUPPORTED, f"cannot open {path.name}: {e}") from e
     with doc:
-        if doc.needs_pass:
-            raise RpcFailure(ErrorCode.NEEDS_PASSWORD, f"{path.name} is password protected")
+        locked = bool(doc.needs_pass)
+        if locked:
+            if not password:
+                raise RpcFailure(ErrorCode.NEEDS_PASSWORD, f"{path.name} is password protected",
+                                 {"name": path.name, "wrong": False})
+            if not doc.authenticate(password):
+                raise RpcFailure(ErrorCode.NEEDS_PASSWORD, f"the password for {path.name} is not right",
+                                 {"name": path.name, "wrong": True})
         if doc.page_count == 0:
             raise RpcFailure(ErrorCode.UNSUPPORTED, f"{path.name} has no pages")
         kind = "pdf" if doc.is_pdf and suffix in PDF_SUFFIXES else "image"
@@ -68,7 +77,26 @@ def probe(path: Path) -> dict:
         # Only a hint for warming up OCR at open: whether a page is a scan is
         # judged page by page (page_is_scan), since a PDF can mix both.
         first_page_scan = bool(doc.is_pdf and page_is_scan(doc[0]))
-    return {"kind": kind, "pages": pages, "is_signed": signed, "first_page_scan": first_page_scan}
+        permissions = int(doc.permissions) if locked else -1
+    return {"kind": kind, "pages": pages, "is_signed": signed, "first_page_scan": first_page_scan,
+            "locked": locked, "permissions": permissions}
+
+
+def unlock(path: Path, password: str, out: Path) -> None:
+    """Write a copy of a password-protected PDF without its encryption, to be
+    edited in place of it (the original is never written). ``out``'s folder
+    is ReGlyph's own; the copy is removed when the document is closed."""
+    import os
+
+    import pymupdf
+
+    tmp = out.with_suffix(".tmp")
+    with pymupdf.open(str(path)) as doc:
+        if not doc.authenticate(password):
+            raise RpcFailure(ErrorCode.NEEDS_PASSWORD, f"the password for {path.name} is not right",
+                             {"name": path.name, "wrong": True})
+        doc.save(str(tmp), encryption=pymupdf.PDF_ENCRYPT_NONE)
+    os.replace(tmp, out)
 
 
 def page_is_scan(page) -> bool:

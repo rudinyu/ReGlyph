@@ -21,6 +21,7 @@ import { HistoryPanel } from "./edit/HistoryPanel";
 import { OcrPopover } from "./edit/OcrPopover";
 import { ClipTool } from "./edit/ClipTool";
 import { PLUGIN_EXT, PluginsPanel } from "./edit/PluginsPanel";
+import { PasswordDialog, withPassword, type AskPassword, type PasswordRequest } from "./PasswordDialog";
 import { SearchPanel } from "./edit/SearchPanel";
 import { userRectToCss, viewToUser } from "./edit/geometry";
 import { runBench } from "./bench";
@@ -133,17 +134,22 @@ export function App() {
   const current = useRef<{ info: DocumentInfo | null; path: string | null }>({ info: null, path: null });
   current.current = { info, path };
 
+  const [passwordAsk, setPasswordAsk] = useState<PasswordRequest | null>(null);
+  const askPassword = useCallback<AskPassword>((name, wrong) => new Promise((resolve) =>
+    setPasswordAsk({ name, wrong, resolve: (v) => { setPasswordAsk(null); resolve(v); } })), []);
+
   const openPath = useCallback(async (p: string, quiet = false): Promise<DocumentInfo | null> => {
     let opened: DocumentInfo | null = null;
     const name = baseName(p);
     const abort = new AbortController();
     setOpening((prev) => { prev?.abort.abort(); return { name, pct: null, abort }; });
     try {
-      const d = await core.open(p, {
+      const d = await withPassword(name, (password) => core.open(p, {
         signal: abort.signal,
         onProgress: (pr) => setOpening((o) => (o && o.abort === abort
           ? { ...o, pct: Math.round((100 * pr.done) / Math.max(1, pr.total)) } : o)),
-      });
+      }, password), askPassword);
+      if (!d) return null;  // no password given: nothing changes
       const prev = current.current.info;
       if (prev && prev.doc_id !== d.doc_id) void core.close(prev.doc_id).catch(() => undefined);
       setInfo(d);
@@ -172,7 +178,7 @@ export function App() {
       setOpening((o) => (o && o.abort === abort ? null : o));
     }
     return opened;
-  }, []);
+  }, [askPassword]);
 
   const applyChangesRef = useRef<(c: Changes) => void>(() => undefined);
   const applyChanges = useCallback((c: Changes) => {
@@ -193,7 +199,9 @@ export function App() {
 
   const openProject = useCallback(async (p: string) => {
     try {
-      const r = await call("project.open", { path: p });
+      const r = await withPassword(baseName(p), (password) =>
+        call("project.open", password === undefined ? { path: p } : { path: p, password }), askPassword);
+      if (!r) return;
       setInfo(r.info); setPath(null); setBanner(null); setSelection(null); setCovers(null); setRevs({});
       setPage(0); setPageInput("1"); setMode({ kind: "fit-width" });
       applyChanges(r.changes);
@@ -201,7 +209,7 @@ export function App() {
     } catch (e) {
       setBanner({ kind: "error", text: describe(e, baseName(p)) });
     }
-  }, [applyChanges]);
+  }, [applyChanges, askPassword]);
 
   const openAny = useCallback(async (p: string) => {
     // Opening another file drops the current edits: ask first (Finder, drag and drop, ⌘O alike).
@@ -543,6 +551,7 @@ export function App() {
       setDirty(false);
       const msg = t("savedTo", { n: r.edits, path: baseName(r.path) }) +
         (r.conflicts.length ? " " + t("savedConflicts", { n: r.conflicts.length }) : "") +
+        (r.encrypted ? " " + t("savedEncrypted") : "") +
         (!toPdf ? "" : r.text_lines ? " " + t("savedSearchable", { lines: r.text_lines })
           : read ? " " + t("savedNoText") : " " + t("savedNotSearchableSlow"));
       setBanner({ kind: r.conflicts.length ? "error" : "info", text: msg });
@@ -907,6 +916,7 @@ export function App() {
           <FontsPanel info={info} revision={history.edits.length} onClose={() => setShowFonts(false)}
             onGoTo={(pg) => view.current?.scrollToPage(pg)} />
         )}
+        {passwordAsk && <PasswordDialog request={passwordAsk} />}
         {showPlugins && <PluginsPanel plugins={plugins} onChange={notePlugins} onInstall={installPlugin} onClose={() => setShowPlugins(false)} onError={showError} />}
         {info && showHistory && !searching && !showFonts && !showPlugins && (
           <HistoryPanel history={history} onUndo={undo} onRedo={redo}

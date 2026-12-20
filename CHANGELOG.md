@@ -4,6 +4,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## Unreleased
 
+- Password-protected PDFs open: ReGlyph asks for the password (and again when it is wrong), edits an unlocked copy kept in its cache only while the file is open, and encrypts a saved copy with the same password (AES-256, the original's permissions). Opened with the password for reading, a file that allows no changes can be viewed and searched but not edited. The password is never stored. See ADR 0017.
 - The GitHub front page is the English README; the Traditional Chinese one is `README.zh-TW.md`. Both said the current version was 0.1.13: `tools/version.py --set` now writes it in both READMEs too, and `--check` fails when they disagree.
 
 ## 0.1.43

@@ -69,7 +69,8 @@ export const onCoreFailed = (cb: (reason: string) => void) =>
   listen<{ reason: string }>("core://failed", (ev) => cb(ev.payload.reason));
 
 export const core = {
-  open: (path: string, opts?: CallOptions) => call("session.open", { path }, opts),
+  open: (path: string, opts?: CallOptions, password?: string) =>
+    call("session.open", password === undefined ? { path } : { path, password }, opts),
   close: (doc_id: string) => call("session.close", { doc_id }),
   setVisible: (doc_id: string, first: number, last: number) => call("view.set_visible", { doc_id, first, last }),
   stats: () => call("core.stats", {}),

@@ -145,7 +145,8 @@ def _count(page_text: str, s: str) -> int:
 
 
 def compare(original: Path, saved: Path, bands: list[Band] = (), texts: list[TextCheck] = (),
-            cancelled=None) -> Report:
+            cancelled=None, password: str | None = None) -> Report:
+    """``password``: the saved copy was written with one (its original had it)."""
     rep = Report()
     try:
         a = _open(original)
@@ -154,6 +155,8 @@ def compare(original: Path, saved: Path, bands: list[Band] = (), texts: list[Tex
         return rep
     try:
         b = _open(saved)
+        if b.needs_pass and not b.authenticate(password or ""):
+            raise ValueError("it needs a password")
     except Exception as e:
         a.close()
         rep.unchecked = f"the saved copy cannot be read for checking ({e})"
