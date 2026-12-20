@@ -423,5 +423,14 @@
  "recordExport": "Export…",
  "recordExported": "Exported {lines} lines.",
  "recordClear": "Delete all",
- "recordClearAsk": "Delete {lines} recorded lines and {readings} corrected readings? Corrected lines will read as recognised again. This cannot be undone."
+ "recordClearAsk": "Delete {lines} recorded lines and {readings} corrected readings? Corrected lines will read as recognised again. This cannot be undone.",
+ "rasterLibrary": "{chars} from the glyph library",
+ "rasterLibraryHint": "This page has none of these: they are copied from letters of the same style on your other pages.",
+ "glyphsTitle": "Glyph library",
+ "glyphsHint": "When letters are copied one by one, a character the page lacks can be copied from your other scans or faxes printed the same way. When this is on, each scanned page that is read lends the letters recognition is sure of, in the background, grouped by style (one fax machine, one typeface and size), at most 5 of each character per group. Letters are taken only from the files as opened. Everything stays on this computer; past the limit the group used longest ago is removed.",
+ "glyphsEnable": "Keep letters of scanned pages",
+ "glyphsCount": "{groups} styles, {chars} characters, {samples} glyphs from {pages} pages · {mb} MB of {limit} MB",
+ "glyphsMerge": "Merge a library from another computer…",
+ "glyphsMerged": "Merged {n} glyphs.",
+ "glyphsClearAsk": "Delete {samples} glyphs of {groups} styles from the glyph library? Documents already changed are not affected. This cannot be undone."
 }

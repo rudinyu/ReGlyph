@@ -40,6 +40,8 @@ from ..ocr.corrections import Corrections
 from ..ocr.corrections import apply as apply_corrections
 from ..ocr.corrections import apply_line as correct_line
 from ..ocr.user_lexicon import UserLexicon
+from ..render.glyph_library import LIMIT_BYTES as GLYPHS_LIMIT
+from ..render.glyph_library import GlyphLibrary
 from ..ocr.user_lexicon import apply as apply_lexicon
 from ..plugins import PluginError, Plugins
 from ..workers import ocr as ocr_worker
@@ -222,6 +224,9 @@ class Server:
         self.plugins = Plugins(root.parent / "plugins" if own else default_data_dir() / "plugins")
         self.lexicon = UserLexicon((root.parent if own else default_data_dir()) / "lexicon.txt")
         self.corrections = Corrections(root.parent if own else default_data_dir())
+        self.glyphs = GlyphLibrary(root.parent if own else default_data_dir())
+        # letters of pages read are collected one page at a time, behind everything else
+        self._glyph_pool = cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="glyph-library")
         self._cache_keys: dict[Path, tuple[str, ...]] = {}  # OCR cache file -> its corrected readings' keys
         self._fonts_state = {"building": False, "last_ms": 0, "error": ""}
         self._fonts_lock = threading.Lock()
@@ -334,6 +339,7 @@ class Server:
         # stdin closed: the shell is gone or shutting us down.
         self.requests.shutdown(wait=False, cancel_futures=True)
         self.ocr_requests.shutdown(wait=False, cancel_futures=True)
+        self._glyph_pool.shutdown(wait=False, cancel_futures=True)
         self.pool.shutdown(wait=False, cancel_futures=True)
         if self._ocr_pool is not None:
             self._ocr_pool.shutdown(wait=False, cancel_futures=True)
@@ -1332,17 +1338,20 @@ class Server:
         cache = self._ocr_cache_path(d, p.page, models.id, original=True) if models else None
         hit = self._read_ocr_cache(cache) if cache else None
         anchor = None if p.cells == "auto" else p.cells
+        # the glyph library comes after every line of this page: asked only once they were all looked at
+        library = self.glyphs.lookup if self.glyphs.enabled else None
         try:
             try:
-                ops = s.glyph_plan(p.page, geo, p.line.text, p.text, anchor, picked, page_lines(hit))
+                ops = s.glyph_plan(p.page, geo, p.line.text, p.text, anchor, picked, page_lines(hit),
+                                   library if hit is not None or cache is None else None)
             except MissingGlyphs:
                 if hit is not None or cache is None:
                     raise
                 # the other lines are needed after all: read the page as first opened, then look again
                 hit = self._ocr_page_to(d, d.path if d.rev(p.page) else d.render_path, p.page, cache, ctx)
-                ops = s.glyph_plan(p.page, geo, p.line.text, p.text, anchor, picked, page_lines(hit))
+                ops = s.glyph_plan(p.page, geo, p.line.text, p.text, anchor, picked, page_lines(hit), library)
         except MissingGlyphs as e:
-            raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from None
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e) if library else e.library_hint()) from None
         except ValueError as e:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from None
         return {"glyphs": ops, "quad": geo["quad"], "chars": geo["chars"], **({"xref": xref} if xref else {})}
@@ -2156,6 +2165,68 @@ class Server:
             raise RpcFailure(ErrorCode.REFUSED, f"cannot delete the record: {e}") from e
         return self._corrections_info()
 
+    # ---------------------------------------------------------------- glyph library (plan B1, ADR 0019)
+    def _collect_glyphs(self, d: _Doc, page: int, res: dict) -> None:
+        """Keep the sure letters of a scanned page read as opened, in the background
+        (when the user keeps a glyph library). A page is collected once."""
+        if not self.glyphs.enabled or not res or not res.get("lines"):
+            return
+        from ..render.glyph_library import page_key
+
+        key = page_key(d.key, page)
+        if self.glyphs.seen(key):
+            return
+        try:
+            if not self._image_page(d, page):
+                return  # a native page's letters are a font's, not print
+        except Exception:  # noqa: BLE001  a page that cannot be judged lends nothing
+            return
+        lines, path = res["lines"], d.path
+
+        def work() -> None:
+            from ..render.glyph_library import collect_page
+
+            try:
+                collect_page(self.glyphs, key, path, page, lines)
+            except Exception as e:  # noqa: BLE001  the library is a help, never a failure
+                print(f"[core] glyph library: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+
+        try:
+            self._glyph_pool.submit(work)
+        except RuntimeError:  # shutting down
+            pass
+
+    def _glyphs_info(self) -> P.GlyphsInfo:
+        return P.GlyphsInfo(**self.glyphs.info(), limit_bytes=GLYPHS_LIMIT)
+
+    def rpc_glyphs_info(self, p: P.Empty, ctx: RequestContext):
+        return self._glyphs_info()
+
+    def rpc_glyphs_set(self, p: P.GlyphsSetParams, ctx: RequestContext):
+        try:
+            self.glyphs.set_enabled(p.enabled)
+        except OSError as e:
+            raise RpcFailure(ErrorCode.REFUSED, f"cannot save the setting: {e}") from e
+        return self._glyphs_info()
+
+    def rpc_glyphs_clear(self, p: P.Empty, ctx: RequestContext):
+        try:
+            self.glyphs.clear()
+        except OSError as e:
+            raise RpcFailure(ErrorCode.REFUSED, f"cannot delete the glyph library: {e}") from e
+        return self._glyphs_info()
+
+    def rpc_glyphs_merge(self, p: P.GlyphsMergeParams, ctx: RequestContext):
+        folder = Path(p.folder)
+        other = GlyphLibrary(folder.parent if folder.name == "glyphs" else folder)
+        if not (other.root / "index.json").is_file():
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, f"{p.folder} holds no glyph library")
+        try:
+            self.glyphs.merge(other)
+        except OSError as e:
+            raise RpcFailure(ErrorCode.REFUSED, f"cannot take in the glyph library: {e}") from e
+        return self._glyphs_info()
+
     def rpc_corrections_export(self, p: P.CorrectionsExportParams, ctx: RequestContext):
         try:
             return P.CorrectionsExportResult(lines=self.corrections.export(Path(p.path)))
@@ -2267,6 +2338,8 @@ class Server:
             raise
         if path == d.path or (d.rev(page) == rev and d.session is session):  # else it may show either state
             self._write_ocr_cache(cache, res)
+            if path == d.path or not rev:
+                self._collect_glyphs(d, page, res)
         for ln in res["lines"]:
             d.script.add(ln["text"])
         return self._served(res, cache)
@@ -2303,6 +2376,8 @@ class Server:
             ctx.progress(0, 1, "ocr")
             res = self._ocr_page_to(d, d.render_path, p.page, cache, ctx)
             ctx.progress(1, 1, "ocr")
+        elif not d.rev(p.page):  # read before the library was turned on, maybe
+            self._collect_glyphs(d, p.page, res)
         lines, script = self._flag(d, res["lines"])
         return P.OcrPageResult(lines=lines, script=script, cached=cached,
                                ms=round((time.perf_counter() - t) * 1000, 1))

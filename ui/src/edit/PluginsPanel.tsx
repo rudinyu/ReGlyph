@@ -2,7 +2,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { useEffect, useState } from "react";
 import { ask } from "../dialogs";
 import { call } from "../rpc/client";
-import type { CorrectionsInfo, LexiconInfo, Plugin } from "../rpc/protocol.gen";
+import type { CorrectionsInfo, GlyphsInfo, LexiconInfo, Plugin } from "../rpc/protocol.gen";
 import { coreText, errorText, pluginText, t } from "../i18n";
 
 export const PLUGIN_EXT = "rgplugin";
@@ -98,6 +98,7 @@ export function PluginsPanel({ plugins, onChange, onInstall, onClose, onError }:
       <p className="muted">{t("pluginsNote")}</p>
       <WordList onError={onError} />
       <CorrectionRecord onError={onError} />
+      <GlyphLibrary onError={onError} />
     </aside>
   );
 }
@@ -158,6 +159,48 @@ function CorrectionRecord({ onError }: { onError: (m: string) => void }) {
           <div className="row">
             <button disabled={info.lines === 0} onClick={() => void exportZip()}>{t("recordExport")}</button>
             <button disabled={info.lines === 0 && info.readings === 0} onClick={() => void clear()}>{t("recordClear")}</button>
+            {note && <span className="muted">{note}</span>}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+/** Letters of the user's scanned pages, for characters a page lacks when its own letters are copied (render/glyph_library.py). */
+function GlyphLibrary({ onError }: { onError: (m: string) => void }) {
+  const [info, setInfo] = useState<GlyphsInfo | null>(null);
+  const [note, setNote] = useState("");
+  const load = () => call("glyphs.info", {}).then(setInfo).catch((e) => onError(errorText(e)));
+  useEffect(() => { void load(); }, []);  // eslint-disable-line react-hooks/exhaustive-deps
+  const toggle = (on: boolean) => call("glyphs.set", { enabled: on }).then(setInfo).catch((e) => onError(errorText(e)));
+  const clear = async () => {
+    if (!info || !(await ask(t("glyphsClearAsk", { samples: info.samples, groups: info.groups }), { title: t("glyphsTitle"), kind: "warning" }))) return;
+    call("glyphs.clear", {}).then((i) => { setInfo(i); setNote(""); }).catch((e) => onError(errorText(e)));
+  };
+  const merge = async () => {
+    const f = await openDialog({ title: t("glyphsMerge"), directory: true, multiple: false });
+    if (typeof f !== "string") return;
+    const before = info?.samples ?? 0;
+    call("glyphs.merge", { folder: f }).then((i) => { setInfo(i); setNote(t("glyphsMerged", { n: i.samples - before })); })
+      .catch((e) => onError(errorText(e)));
+  };
+  return (
+    <section className="plugin">
+      <strong>{t("glyphsTitle")}</strong>{" "}
+      {info && <span className={`badge ${info.enabled ? "ok" : "warn"}`}>{t(info.enabled ? "pluginOn" : "recordOff")}</span>}
+      <p>{t("glyphsHint")}</p>
+      {info && (
+        <>
+          <label className="row"><input type="checkbox" checked={info.enabled} onChange={(e) => void toggle(e.target.checked)} />
+            {t("glyphsEnable")}</label>
+          <p className="muted">{t("glyphsCount", { groups: info.groups, chars: info.chars, samples: info.samples, pages: info.pages,
+            mb: mb(info.bytes), limit: mb(info.limit_bytes) })}</p>
+          <div className="row"><code>{info.folder}</code></div>
+          <div className="row">
+            <button onClick={() => void merge()}>{t("glyphsMerge")}</button>
+            <button onClick={() => void load()}>{t("lexiconReload")}</button>
+            <button disabled={info.samples === 0} onClick={() => void clear()}>{t("recordClear")}</button>
             {note && <span className="muted">{note}</span>}
           </div>
         </>

@@ -423,5 +423,14 @@
  "recordExport": "导出…",
  "recordExported": "已导出 {lines} 行。",
  "recordClear": "全部删除",
- "recordClearAsk": "删除 {lines} 行记录和 {readings} 条修正过的读法？修正过的行会恢复成原本识别的文字。此操作无法撤销。"
+ "recordClearAsk": "删除 {lines} 行记录和 {readings} 条修正过的读法？修正过的行会恢复成原本识别的文字。此操作无法撤销。",
+ "rasterLibrary": "“{chars}”取自字形库",
+ "rasterLibraryHint": "这一页没有这些字，从你其他页面同样字样的字形复制过来。",
+ "glyphsTitle": "字形库",
+ "glyphsHint": "逐字替换时，页面上没有的字可以从你其他扫描页或传真上同样字样的字复制过来。开启后，每次识别扫描页，会在后台保留识别有把握的字形，按字样（同一台传真机、同一种字体和大小）分组，每组每个字最多 5 个。只从原始文件取字，全部只存在这台电脑，超过上限时删除最久没用的一组。",
+ "glyphsEnable": "保留扫描页上的字形",
+ "glyphsCount": "{groups} 种字样，{chars} 个字、{samples} 个字形，来自 {pages} 页 · {mb} MB／上限 {limit} MB",
+ "glyphsMerge": "合并其他电脑的字形库…",
+ "glyphsMerged": "已合并 {n} 个字形。",
+ "glyphsClearAsk": "删除字形库里 {groups} 种字样的 {samples} 个字形？已经改好的文件不受影响。此操作无法撤销。"
 }

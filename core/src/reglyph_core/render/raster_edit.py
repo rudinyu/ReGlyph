@@ -767,7 +767,8 @@ def _drop_stray_rows(alpha: np.ndarray, ch: str, lh: float) -> None:
             alpha[max(0, a - gap):min(len(mass), b + gap + 1)] = 0
 
 
-def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = DONOR_MIN_CONF) -> dict[str, dict]:
+def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = DONOR_MIN_CONF,
+                 ink_box: bool = False) -> dict[str, dict]:
     """Glyphs for characters a line does not have, cut from other lines of the
     same page (the document's own print head or typeface beats any font).
 
@@ -775,7 +776,9 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
     Each glyph is the ink between the midpoints to its neighbours, as alpha
     (0 = paper, 1 = the line's darkest ink) in a tight box, PNG-encoded so an
     edit record can carry it and replay it exactly. Returns char -> {"png",
-    "line_h", "ink_h"}; the most confident reading of each char wins."""
+    "line_h", "ink_h"}; the most confident reading of each char wins. With ``ink_box``
+    each also gives "ink_box": where its ink is in ``pixels`` (x0, y0, x1, y1), and
+    "conf", for the glyph library (``render.glyph_library``)."""
     import base64
 
     found: dict[str, tuple[float, dict]] = {}
@@ -845,8 +848,12 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
             ok, buf = cv2.imencode(".png", (alpha[a0:a1, b0:b1] * 255).astype(np.uint8))
             if not ok:
                 continue
-            found[ch] = (conf, {"png": base64.b64encode(buf.tobytes()).decode("ascii"), "line_h": round(lh, 2),
-                                "ink_h": int(rows[-1] - rows[0] + 1)})
+            g = {"png": base64.b64encode(buf.tobytes()).decode("ascii"), "line_h": round(lh, 2),
+                 "ink_h": int(rows[-1] - rows[0] + 1)}
+            if ink_box:
+                g.update(ink_box=[int(c0 + cols[0]), int(r0 + rows[0]), int(c0 + cols[-1] + 1), int(r0 + rows[-1] + 1)],
+                         conf=round(float(conf), 4))
+            found[ch] = (conf, g)
     return {ch: d for ch, (_c, d) in found.items()}
 
 
