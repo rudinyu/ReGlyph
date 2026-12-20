@@ -169,5 +169,7 @@
  "the line's characters were not read one by one: change it as text instead": "這一行的字沒有逐字辨識出來，請改用一般的修改方式",
  "no text was read on this page": "這一頁沒有讀到文字",
  "the OCR models are missing": "缺少文字辨識模型",
- "the text on this page is already PDF text: nothing to rebuild": "這一頁的字已經是 PDF 文字，不需要重建"
+ "the text on this page is already PDF text: nothing to rebuild": "這一頁的字已經是 PDF 文字，不需要重建",
+ "{name} does not allow changes: open it with the owner password to edit it": "{name} 不允許修改：要修改請用擁有者密碼開啟",
+ "the password for {name} is not right": "{name} 的密碼不對"
 }

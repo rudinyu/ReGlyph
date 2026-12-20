@@ -706,10 +706,10 @@ Calls: `self.page_image`
 #### `EditSession.save_as`
 
 ```python
-def save_as(self, out: Path, xmp: bool=True) -> dict
+def save_as(self, out: Path, xmp: bool=True, text_lines: list | None=None) -> dict
 ```
 
-Save as a new file: refuses to overwrite the original; signed PDFs use an incremental update to keep the signed revision, others write a copy and compact it; optional XMP record. Keeps what the copy should show (`_verify_plan`) for `verify_saved`.
+Save as a new file: refuses to overwrite the original (with a password, the user's file `shown` too); with a password the copy is encrypted with it (`_encryption`, see [Password-protected PDFs](../../en/pdf-password.md)); signed PDFs use an incremental update to keep the signed revision, others write a copy and compact it; optional XMP record. Keeps what the copy should show (`_verify_plan`) for `verify_saved`.
 
 Calls: `SessionError`, `self._save_image_as`, `self._open`, `self.is_signed`, `editor.PdfEditor`, `self._fallbacks`, `self._apply_records`, `xmp.add_edit_record`, `_now`, `self._verify_plan`, `self.discard_recovery`
 

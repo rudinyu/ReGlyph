@@ -38,12 +38,22 @@ Calls: `protocol.RpcFailure`
 ### `probe`
 
 ```python
-def probe(path: Path) -> dict
+def probe(path: Path, password: str | None=None) -> dict
 ```
 
-Check file type and password; return page sizes and coordinate matrices, the signed flag, and whether the first page is a scan (only a hint to warm up OCR early); raise `RpcFailure` if unsupported.
+Check file type and password; return page sizes and coordinate matrices, the signed flag, and whether the first page is a scan (only a hint to warm up OCR early); raise `RpcFailure` if unsupported. A PDF that needs a password is opened with `password`: without one, or with a wrong one, `NEEDS_PASSWORD` (`data.wrong`); on success also `locked` and `permissions`. See [Password-protected PDFs](../../en/pdf-password.md).
 
 Calls: `protocol.RpcFailure`, `page_is_scan`
+
+### `unlock`
+
+```python
+def unlock(path: Path, password: str, out: Path) -> None
+```
+
+Write a password-protected PDF without its encryption to the working copy `out` (a temporary file, then renamed), to be edited in place of the original, which is never written.
+
+Calls: `protocol.RpcFailure`
 
 ### `page_is_scan`
 
