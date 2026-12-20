@@ -384,5 +384,18 @@
  "imageStatus_shapes": "Drawn as shapes: edit it on its own",
  "imageStatus_unsupported": "Cannot edit",
  "imageStatus_failed": "No font fits",
- "imageStatus_unreadable": "Did not read back"
+ "imageStatus_unreadable": "Did not read back",
+ "ocrLexicon": "Changed by the word list: {chars}",
+ "lexiconAdd": "Add to word list",
+ "lexiconAddHint": "Add this line (or the selected text) to your word list: a misreading of it is then written this way.",
+ "lexiconWord": "Word to add to the word list",
+ "lexiconAddOk": "Add",
+ "lexiconAdded": "Added to the word list. It applies when the line is read or clicked again.",
+ "lexiconThere": "The word list has this word already.",
+ "lexiconTitle": "Personal word list",
+ "lexiconCount": "{words} words, {pairs} misreadings",
+ "lexiconHint": "A text file with one word per line. A misreading (Prepald, NIPP0N) is written as in the list, and the changed characters are marked. Words of four or more characters are matched by themselves; write shorter ones as \"wrong => right\". Saving the file is enough. The list stays on this computer.",
+ "lexiconOpen": "Open word list file",
+ "lexiconReload": "Refresh",
+ "lexiconSkipped": "These lines cannot be used: {lines} (both sides of \"=>\" need the same number of characters, and a word at least two)"
 }

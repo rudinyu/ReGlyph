@@ -384,5 +384,18 @@
  "imageStatus_shapes": "圖形文字，請個別修改",
  "imageStatus_unsupported": "無法編輯",
  "imageStatus_failed": "無法比對字型",
- "imageStatus_unreadable": "改完讀不出新字"
+ "imageStatus_unreadable": "改完讀不出新字",
+ "ocrLexicon": "依詞庫改過：{chars}",
+ "lexiconAdd": "加入詞庫",
+ "lexiconAddHint": "把這一行（或選取的字）加入個人詞庫：之後辨識讀錯時會改成這個寫法。",
+ "lexiconWord": "要加入詞庫的詞",
+ "lexiconAddOk": "加入",
+ "lexiconAdded": "已加入詞庫。重新辨識或重新點這一行就會套用。",
+ "lexiconThere": "詞庫裡已經有這個詞。",
+ "lexiconTitle": "個人詞庫",
+ "lexiconCount": "{words} 個詞、{pairs} 個錯讀",
+ "lexiconHint": "一個文字檔，一行一個詞。辨識讀錯時（例如 Prepald、NIPP0N）會改成詞庫的寫法，改過的字會標出來。四個字以上的詞會自動比對；較短的詞寫成「錯讀 => 正確」。存檔後就生效，詞庫只在這台電腦上。",
+ "lexiconOpen": "開啟詞庫檔",
+ "lexiconReload": "重新整理",
+ "lexiconSkipped": "這些行無法使用：{lines}（「=>」兩邊的字數要相同，詞至少兩個字）"
 }

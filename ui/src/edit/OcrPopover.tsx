@@ -4,7 +4,7 @@ import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
 import type { Changes, FontMatchResult, OcrLine, RasterPreviewResult, RenderFitResult } from "../rpc/protocol.gen";
 
 import { previewUrl } from "../canvas/tiles";
-import { coreText, t } from "../i18n";
+import { coreText, errorText, t } from "../i18n";
 import { useInView, userRectToCss } from "./geometry";
 import { FallbackFontSelect } from "./FallbackFontSelect";
 import { AlignControl, boxLength, GrowControl, type Align, type Grow } from "./GrowControl";
@@ -43,6 +43,8 @@ const say = (r: Reason) =>
  */
 export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitted, onError, onFormula }: Props) {
   const [copied, setCopied] = useState(false);
+  const [lexWord, setLexWord] = useState<string | null>(null);  // the word being added to the word list
+  const [lexNote, setLexNote] = useState("");
   const [fonts, setFonts] = useState<FontMatchResult | "busy" | "error">("busy");
   const [fit, setFit] = useState<RenderFitResult | "busy" | "error" | null>(null);
   const [showFit, setShowFit] = useState(true);
@@ -209,6 +211,20 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   const pop = useInView({ ...box, top: shown.top, height: low - shown.top });
   const flagged = line.chars.filter((c) => c.flags.length);
   const cross = line.chars.filter((c) => c.flags.includes("cross_script"));
+  const listed = line.chars.filter((c) => c.flags.includes("lexicon") && !c.flags.includes("cross_script"));
+  const startWord = () => {
+    const sel = window.getSelection()?.toString().trim() ?? "";
+    setLexWord(sel.length >= 2 && line.text.includes(sel) ? sel : line.text.trim());
+    setLexNote("");
+  };
+  const addWord = async () => {
+    if (!lexWord || lexWord.trim().length < 2) return;
+    try {
+      const r = await call("lexicon.add", { word: lexWord.trim() });
+      setLexNote(t(r.added ? "lexiconAdded" : "lexiconThere"));
+      setLexWord(null);
+    } catch (e) { onError?.(errorText(e)); }
+  };
   const copy = async () => {
     try { await navigator.clipboard.writeText(line.text); setCopied(true); } catch { setCopied(false); }
   };
@@ -252,7 +268,25 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             {t("ocrCrossScript", { chars: cross.map((c) => `${c.char}→${c.alternatives.join("/")}`).join("、") })}
           </div>
         )}
-        {flagged.length > cross.length && <div className="row small muted">{t("ocrLowConfidence")}</div>}
+        {listed.length > 0 && (
+          <div className="row small muted">
+            {t("ocrLexicon", { chars: listed.map((c) => `${c.alternatives[0] ?? ""}→${c.char}`).join("、") })}
+          </div>
+        )}
+        {flagged.length > cross.length + listed.length && <div className="row small muted">{t("ocrLowConfidence")}</div>}
+        {lexWord === null ? (
+          <div className="row small">
+            <button onClick={startWord} title={t("lexiconAddHint")}>{t("lexiconAdd")}</button>
+            {lexNote && <span className="muted">{lexNote}</span>}
+          </div>
+        ) : (
+          <div className="row small">
+            <input value={lexWord} onChange={(e) => setLexWord(e.target.value)} aria-label={t("lexiconWord")} spellCheck={false}
+              onKeyDown={(e) => { if (e.key === "Enter") void addWord(); if (e.key === "Escape") setLexWord(null); }} autoFocus />
+            <button className="primary" disabled={lexWord.trim().length < 2} onClick={() => void addWord()}>{t("lexiconAddOk")}</button>
+            <button onClick={() => setLexWord(null)}>{t("cancel")}</button>
+          </div>
+        )}
         <div className="fonts small">
           <strong>{t("fontsTitle")}</strong>
           {fonts === "busy" && <span className="muted"> {t("fontsMatching")}</span>}

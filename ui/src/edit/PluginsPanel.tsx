@@ -1,7 +1,7 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
 import { call } from "../rpc/client";
-import type { Plugin } from "../rpc/protocol.gen";
+import type { LexiconInfo, Plugin } from "../rpc/protocol.gen";
 import { coreText, errorText, pluginText, t } from "../i18n";
 
 export const PLUGIN_EXT = "rgplugin";
@@ -95,6 +95,30 @@ export function PluginsPanel({ plugins, onChange, onInstall, onClose, onError }:
         </section>
       ))}
       <p className="muted">{t("pluginsNote")}</p>
+      <WordList onError={onError} />
     </aside>
+  );
+}
+
+/** The user's word list: a text file that fixes OCR misreadings (ocr/user_lexicon.py). */
+function WordList({ onError }: { onError: (m: string) => void }) {
+  const [info, setInfo] = useState<LexiconInfo | null>(null);
+  const load = () => call("lexicon.info", {}).then(setInfo).catch((e) => onError(errorText(e)));
+  useEffect(() => { void load(); }, []);  // eslint-disable-line react-hooks/exhaustive-deps
+  const open = () => call("lexicon.open", {}).then(setInfo).catch((e) => onError(errorText(e)));
+  return (
+    <section className="plugin">
+      <strong>{t("lexiconTitle")}</strong>{" "}
+      {info && <span className={`badge ${info.words + info.pairs > 0 ? "ok" : "warn"}`}>
+        {t("lexiconCount", { words: info.words, pairs: info.pairs })}</span>}
+      <p>{t("lexiconHint")}</p>
+      {info && <div className="row"><code>{info.path}</code></div>}
+      {info?.error && <p className="warn">{info.error}</p>}
+      {info && info.skipped.length > 0 && <p className="warn">{t("lexiconSkipped", { lines: info.skipped.slice(0, 5).join("、") })}</p>}
+      <div className="row">
+        <button className="primary" onClick={() => void open()}>{t("lexiconOpen")}</button>
+        <button onClick={() => void load()}>{t("lexiconReload")}</button>
+      </div>
+    </section>
   );
 }
