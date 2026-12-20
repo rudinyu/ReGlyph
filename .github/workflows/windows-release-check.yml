@@ -157,12 +157,14 @@ jobs:
           from pathlib import Path
           out = Path(sys.argv[1])
           def page(lines):
-              img = np.full((90 + 80 * len(lines), 1100, 3), 245, np.uint8)
+              # as tall as a page of print: smaller pictures are passed over
+              img = np.full((max(700, 90 + 80 * len(lines)), 1100, 3), 245, np.uint8)
               for i, t in enumerate(lines):
                   cv2.putText(img, t, (30, 80 + 80 * i), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (25, 25, 25), 3, cv2.LINE_AA)
               return img
-          cv2.imwrite(str(out / "a.png"), page(["INVOICE 13579 TOTAL", "AMOUNT 24680 PAID"]))
-          cv2.imwrite(str(out / "b.jpg"), page(["ORDER 97531 DATE", "ITEM 86420 BOX"]))
+          # cv2.imwrite cannot open a Chinese path on Windows (and says nothing): encode, then write
+          (out / "a.png").write_bytes(cv2.imencode(".png", page(["INVOICE 13579 TOTAL", "AMOUNT 24680 PAID"]))[1].tobytes())
+          (out / "b.jpg").write_bytes(cv2.imencode(".jpg", page(["ORDER 97531 DATE", "ITEM 86420 BOX"]))[1].tobytes())
           d = pymupdf.open()
           img = page(["RECEIPT 11223 CASH", "CHANGE 44556 BACK"])
           p = d.new_page(width=595, height=595 * img.shape[0] / img.shape[1])  # a scan: the picture fills the page
@@ -173,6 +175,7 @@ jobs:
           $make | Set-Content -Encoding utf8 make_docs.py
           & "$dir/ReGlyph/reglyph-core/reglyph-core.exe" -c "import runpy, sys; sys.argv = ['make_docs.py', r'$docs']; runpy.run_path('make_docs.py', run_name='__main__')"
           if ($LASTEXITCODE) { throw "making the documents failed" }
+          if (@(Get-ChildItem $docs).Count -ne 3) { throw "the documents were not all made" }
           $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "appdata"
           cmd /c "echo.| `"$dir\glyph-library.bat`" `"$docs`""
           $ix = Get-Content -Raw -Encoding utf8 (Join-Path $env:LOCALAPPDATA "ReGlyph/glyphs/index.json") | ConvertFrom-Json
