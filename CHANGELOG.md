@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.45
 
 - Correct reading: in the recognised-text box, a line's reading can be corrected without changing the picture. Search, copy and searchable PDFs use the corrected text; the correction is kept in `readings.json` in the data folder and applies only where the line still reads as it did. A misreading corrected twice is offered for the word list. An optional record of corrections (off by default, asked at the first correction) keeps each corrected line's picture and both readings on this computer, at most 500 MB, for testing and later training; the Plugins panel turns it on or off, exports it as a zip and deletes it. See ADR 0018 and `docs/ocr-corrections.md`.
 
