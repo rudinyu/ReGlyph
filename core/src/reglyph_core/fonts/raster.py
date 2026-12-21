@@ -14,6 +14,7 @@ from functools import lru_cache
 
 import numpy as np
 
+from ..files import ft_face
 from .index import FontFace
 
 _lock = threading.Lock()
@@ -21,9 +22,7 @@ _lock = threading.Lock()
 
 @lru_cache(maxsize=128)  # each face keeps its file open; macOS apps get 256 descriptors by default
 def _ft(path: str, index: int):
-    import freetype
-
-    return freetype.Face(path, index=index)
+    return ft_face(path, index)
 
 
 def has_glyph(face: FontFace, ch: str) -> bool:
