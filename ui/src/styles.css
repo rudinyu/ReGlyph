@@ -194,6 +194,7 @@ label.inline { margin-left: 8px; font-weight: normal; }
 .clip-panel .clip-status { min-height: 1.4em; }  /* the buttons stay where they are as the hint changes */
 .clip-source.cut { outline-color: #e0623b; }
 .clip-copy.following { pointer-events: none; cursor: copy; }
+.clip-snap { display: block; width: 100%; height: 100%; opacity: .8; pointer-events: none; user-select: none; }
 .clip-drag-layer.pasting { cursor: copy; }
 .clip-panel kbd { font: inherit; font-size: 11px; opacity: .7; margin-left: 2px; }
 

@@ -2,6 +2,11 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Copy part: the Paste button puts the paste just below the copied part (on another page, where the part is on its own page). Before, it pasted where the pointer had last left the page on its way to the button, which is under the panel, so the paste looked empty or out of place. The copy that follows the pointer now shows the copied part, not an empty frame.
+- Copy part on a searchable scan (a scan with an invisible OCR text layer): the invisible text in the part now goes with it when pasted, on the same page or another, so the pasted text can be searched and copied too; cutting or erasing a part also takes its invisible text off, so search no longer finds text that is no longer shown. See `docs/architecture-plan.md`, section 6.
+
 ## 0.1.48
 
 - Windows: a folder or file name with Chinese characters no longer breaks image edits. When the data folder had one (a Chinese Windows user name), image-edit previews were not shown; saving an image as TIFF, BMP or WebP into such a folder failed with "cannot write"; and fonts installed under such a path were left out of font matching and image edits. OpenCV and FreeType cannot open those paths on Windows, so the core now writes pictures and reads fonts through Python. The Windows release check now runs with its data folder under a Chinese name.

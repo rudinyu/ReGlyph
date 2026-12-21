@@ -380,3 +380,88 @@ def test_pdf_text_in_an_installed_font_is_pasted_as_text_that_can_be_edited(tmp_
         assert v["ok"], v
     finally:
         c.close()
+
+
+def _searchable_scan(path):
+    """A scan with an invisible OCR text layer (as a scanner's or Acrobat's searchable PDF):
+    page 1 reads "4096" and, further right on the line, "Total"; page 2 is a blank scan,
+    page 3 PDF text."""
+    k = 384 / 800
+    d = pymupdf.open()
+    for n in range(2):
+        img = np.full((600, 800, 3), 246, np.uint8)
+        if n == 0:
+            cv2.putText(img, "4096", (60, 160), cv2.FONT_HERSHEY_SIMPLEX, 2.5, (25, 25, 25), 6)
+            cv2.putText(img, "Total", (560, 160), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (25, 25, 25), 4)
+        p = d.new_page(width=384, height=288)
+        p.insert_image(p.rect, stream=cv2.imencode(".png", img)[1].tobytes())
+        if n == 0:  # the text's boxes stand out above and below the ink framed
+            p.insert_text((60 * k, 160 * k), "4096", fontsize=40, render_mode=3)
+            p.insert_text((560 * k, 160 * k), "Total", fontsize=24, render_mode=3)
+    d.new_page(width=384, height=288).insert_text((40, 60), "Sum", fontsize=14)
+    d.save(str(path))
+    return path
+
+
+def _read(path, pno, rect):
+    """The text in ``rect`` (MuPDF page space) and whether all of it is invisible."""
+    with pymupdf.open(str(path)) as d:
+        page = d[pno]
+        text = page.get_text(clip=pymupdf.Rect(rect)).strip()
+        shown = [s for s in page.get_texttrace() if pymupdf.Rect(s["bbox"]).intersects(pymupdf.Rect(rect))
+                 and s["type"] != 3 and s.get("opacity", 1) > 0]
+        return text, not shown
+
+
+def test_a_searchable_scans_invisible_text_goes_with_the_part(tmp_path):
+    src = _searchable_scan(tmp_path / "searchable.pdf")
+    k = 384 / 800
+    here = (50 * k, 95 * k, 300 * k, 175 * k)  # "4096", framed by its ink
+    there = (50 * k, 395 * k, 300 * k, 475 * k)
+    c = Client(tmp_path / "cache" / "tiles")
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        doc = ok(c.call("session.open", path=str(src)))["doc_id"]
+        part, dst = _user(288, here), _user(288, there)
+
+        def save(name):
+            out = tmp_path / name
+            ok(c.call("session.save_as", doc_id=doc, path=str(out)))
+            return out
+
+        # copied on its own page: the text is where the part lands too, still invisible, and
+        # "Total" beside it is not copied
+        r = ok(c.call("raster.clip_commit", doc_id=doc, page=0, src=part, dst=dst))
+        assert r["status"] == "ok", r
+        out = save("copy.pdf")
+        assert _read(out, 0, here) == ("4096", True)
+        assert _read(out, 0, there) == ("4096", True)
+        with pymupdf.open(str(out)) as d:
+            assert d[0].get_text().split().count("Total") == 1
+        assert abs(_ink(out, 0, there) - _ink(out, 0, here)) < _ink(out, 0, here) * 0.2  # no visible text drawn
+        # cut on its own page: gone from where it was; undo brings it back
+        ok(c.call("edit.undo", doc_id=doc))
+        ok(c.call("raster.clip_commit", doc_id=doc, page=0, src=part, dst=dst, cut=True))
+        out = save("cut.pdf")
+        assert _read(out, 0, here)[0] == "" and _read(out, 0, there)[0] == "4096"
+        ok(c.call("edit.undo", doc_id=doc))
+        assert _read(save("undone.pdf"), 0, there)[0] == ""
+        # erased: its text goes, the rest of the line stays
+        ok(c.call("raster.clip_commit", doc_id=doc, page=0, src=part, dst=part, erase=True))
+        out = save("erased.pdf")
+        with pymupdf.open(str(out)) as d:
+            assert d[0].get_text().split() == ["Total"]
+        ok(c.call("edit.undo", doc_id=doc))
+        # cut to another scan, and pasted on a page of PDF text
+        ok(c.call("raster.clip_commit", doc_id=doc, page=1, from_page=0, src=part, dst=dst, cut=True))
+        ok(c.call("raster.clip_commit", doc_id=doc, page=2, from_page=1, src=dst,
+                  dst=_user(288, (100, 150, 100 + 250 * k, 150 + 80 * k))))
+        out = save("pages.pdf")
+        assert _read(out, 0, here)[0] == ""
+        assert _read(out, 1, there) == ("4096", True)
+        assert _read(out, 2, (100, 150, 100 + 250 * k, 150 + 80 * k)) == ("4096", True)
+        assert "Sum" in dict(_words(out, 2))
+        v = ok(c.call("session.verify", doc_id=doc, path=str(out), timeout=120))
+        assert v["ok"], v
+    finally:
+        c.close()

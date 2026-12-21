@@ -226,8 +226,9 @@ def _sha256(path: Path) -> str:
 
 
 def _raster_step(raster: dict, old_text: str, new_text: str, layout: str) -> str:
-    # the hidden text layer an edit also changes (``text_layer``) does not change its pixels
-    pixels = {k: v for k, v in raster.items() if k != "text_layer"}
+    # the hidden text layer an edit also changes (``text_layer``), carries (``hidden``) or
+    # deletes (``hidden_drop``) does not change its pixels
+    pixels = {k: v for k, v in raster.items() if k not in ("text_layer", "hidden", "hidden_drop")}
     return json.dumps([pixels, old_text, new_text, layout], sort_keys=True, ensure_ascii=False, default=str)
 
 
@@ -892,6 +893,7 @@ class EditSession:
                 o, _ = self._raster_apply(im, rec_raster, "", "", "align_left", True, dry_run=True)
                 if o.status != "ok":
                     return {"status": o.status, "detail": o.detail, "overflow_px": 0.0}, ApplyReport()
+            rec_raster.update(self._clip_hidden(pno, im, rec_raster["clip"]))
             rec = EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", "", "align_left",
                              True, True, "text", "raster", rec_raster)
             cmd = _Cmd("add", None, rec)
@@ -901,6 +903,42 @@ class EditSession:
             report = self._replay({pno})
             return {"status": report.statuses.get(rec.id, "ok"), "detail": "", "edit_id": rec.id,
                     "overflow_px": 0.0}, report
+
+    def _clip_hidden(self, pno: int, im, clip: dict) -> dict:
+        """What a copy, cut or erasing of a part of a picture does to the invisible text
+        over it (a searchable scan's OCR layer): carried to where the part lands
+        (``hidden``), deleted from where it was cut (``hidden_drop``)."""
+        from .clipboard import Clipboard
+
+        if self.is_image or clip.get("replace"):  # (copying the page's letters: kept in step as a text edit)
+            return {}
+
+        def mu(x0: float, y0: float, x1: float, y1: float) -> pymupdf.Rect:
+            pts = [pymupdf.Point(x, y) * im.to_page for x, y in ((x0, y0), (x1, y0), (x0, y1), (x1, y1))]
+            return pymupdf.Rect(min(p.x for p in pts), min(p.y for p in pts), max(p.x for p in pts),
+                                max(p.y for p in pts))
+
+        board = Clipboard(self)
+        try:
+            sx0, sy0, sx1, sy1 = (float(v) for v in clip["src"])
+            src = mu(min(sx0, sx1), min(sy0, sy1), max(sx0, sx1), max(sy0, sy1))
+            out = {}
+            if not clip.get("erase"):
+                d = [float(v) for v in clip["dst"]]
+                if len(d) == 4:
+                    d = [min(d[0], d[2]), min(d[1], d[3]), max(d[0], d[2]), max(d[1], d[3])]
+                else:
+                    d = [d[0], d[1], d[0] + abs(sx1 - sx0), d[1] + abs(sy1 - sy0)]
+                hidden = board.hidden(pno, src, pno, mu(*d))
+                if hidden:
+                    out["hidden"] = hidden
+            if clip.get("cut") or clip.get("erase"):
+                drop = board.hidden_drop(pno, src)
+                if drop:
+                    out["hidden_drop"] = drop
+            return out
+        except (KeyError, TypeError, ValueError, IndexError):
+            return {}
 
     def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: Place | str | None,
                       allow_overflow: bool, style: dict | None = None) -> tuple[dict, ApplyReport]:
@@ -1768,23 +1806,40 @@ class EditSession:
         def n(v: float) -> str:
             return f"{v:.3f}".rstrip("0").rstrip(".")
 
+        def form(part: dict) -> str | None:
+            """The operators that draw a pasted PDF part (a form), or None when it cannot be read."""
+            try:
+                xref = self._pasted_form(editor.doc, part["pdf"])
+                mx = [float(v) for v in part["matrix"]]
+                cx0, cy0, cx1, cy1 = (float(v) for v in part["clip"])
+            except (KeyError, TypeError, ValueError, RuntimeError):
+                return None
+            name = f"RgPf{xref}"
+            put_xobject(editor.doc, pno, name, xref, lambda hold, k: editor.keep_key(pno, hold, k))
+            return (f"q {' '.join(f'{v:.6f}'.rstrip('0').rstrip('.') for v in mx)} cm "
+                    f"{n(cx0)} {n(cy0)} {n(cx1 - cx0)} {n(cy1 - cy0)} re W n /{name} Do Q")
+
         ops = []
         for r in self.records:
-            if r.page != pno or not r.enabled or r.engine != "paste":
+            if r.page != pno or not r.enabled or r.engine not in ("paste", "raster"):
+                continue
+            hidden = (r.raster or {}).get("hidden")
+            if hidden:  # the invisible text of a part pasted as pixels: drawn whatever the picture's status
+                op = form(hidden)
+                if op:
+                    ops.append(op)
+            if r.engine != "paste":
                 continue
             if "pdf" in (r.raster or {}):  # the part's own text, lines and pictures, in a form
+                op = form(r.raster)
                 try:
-                    xref = self._pasted_form(editor.doc, r.raster["pdf"])
-                    mx = [float(v) for v in r.raster["matrix"]]
-                    cx0, cy0, cx1, cy1 = (float(v) for v in r.raster["clip"])
                     x0, y0, x1, y1 = r.raster["rect"]
-                except (KeyError, TypeError, ValueError, RuntimeError):
+                except (KeyError, TypeError, ValueError):
+                    op = None
+                if op is None:
                     statuses[r.id] = EditStatus.CONFLICT.value
                     continue
-                name = f"RgPf{xref}"
-                put_xobject(editor.doc, pno, name, xref, lambda hold, k: editor.keep_key(pno, hold, k))
-                ops.append(f"q {' '.join(f'{v:.6f}'.rstrip('0').rstrip('.') for v in mx)} cm "
-                           f"{n(cx0)} {n(cy0)} {n(cx1 - cx0)} {n(cy1 - cy0)} re W n /{name} Do Q")
+                ops.append(op)
                 statuses[r.id] = EditStatus.OK.value
                 if editor is self.editor:
                     self.areas[r.id] = (x0, y0, x1, y1)
@@ -2390,6 +2445,10 @@ class EditSession:
                                            Layout.ALIGN_LEFT, allow_overflow=True)
                         if editor is self.editor:
                             self.layer_statuses[r.id] = o.status.value
+                    # a part cut or erased from a scan: its invisible text goes too (the last first)
+                    for d in (r.raster or {}).get("hidden_drop", ()):
+                        editor.replace(Anchor(pno, d["op"], d["start"], d["end"], d["old"]), "", Layout.ALIGN_LEFT,
+                                       allow_overflow=True)
                     continue
                 if r.engine in ("send_behind", "insert", "objects", "paste", "drop"):
                     continue  # done below

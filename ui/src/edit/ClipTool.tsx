@@ -5,7 +5,7 @@ import { coreText, errorText, t } from "../i18n";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
 import type { Changes, ClipCommitParams, RasterPreviewResult } from "../rpc/protocol.gen";
 import { BoxPicker } from "./BoxPicker";
-import { clipKey } from "./clipKeys";
+import { clipKey, pastePlace } from "./clipKeys";
 import { userRectToCss, viewToUser } from "./geometry";
 
 const isMac = navigator.userAgent.includes("Mac");
@@ -48,6 +48,8 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
   const [align, setAlign] = useState<"left" | "center" | "right">("center");  // the user's choice, not a guess
   const [nudge, setNudge] = useState<[number, number]>([0, 0]);  // CSS px the replacement is moved by
   const [preview, setPreview] = useState<RasterPreviewResult | "busy" | null>(null);
+  // a picture of the part held, shown in the copy that follows the pointer until the preview is there
+  const [snap, setSnap] = useState<{ key: string; file: string } | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const drag = useRef<{ x: number; y: number; from: [number, number] } | null>(null);
@@ -97,6 +99,19 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
     return () => { clearTimeout(timer); abort.abort(); };
   }, [src, place, held, zoom, replacing, target, align, nudge]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // a picture of what is held, taken once: the part as it stands on its page (pasted onto itself)
+  const heldKey = held ? `${held.page}:${held.src.join(",")}` : "";
+  useEffect(() => {
+    if (!held || snap?.key === heldKey) return undefined;
+    const abort = new AbortController();
+    call("raster.clip_preview", { doc_id: info.doc_id, page: held.page, from_page: held.page, src: held.src, dst: held.src },
+      { signal: abort.signal })
+      .then((r) => { if (!abort.signal.aborted && r.status === "ok" && r.file) setSnap({ key: heldKey, file: r.file }); })
+      .catch(() => undefined);  // only a picture to follow the pointer: the paste itself is previewed again
+    return () => abort.abort();
+  }, [heldKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const snapFile = snap && snap.key === heldKey ? snap.file : null;
+
   /** Copy or Cut: the part framed here is held; the copy follows the pointer, on any page. */
   function hold(kind: Clip["kind"]) {
     if (!src || replacing) return;
@@ -105,12 +120,11 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
     setError("");
   }
 
-  /** Paste where the pointer is, or (from the button, the pointer being on it) beside the part. */
+  /** Paste where the pointer is on the page; with no pointer on the page (the Paste button) just
+   * below the part on its own page, or where it was on its page on another one. */
   function paste(here: [number, number] | null) {
     if (!heldBox || replacing) return;
-    const at = here ?? pointer;
-    if (at) setPlace([at[0] - heldBox.width / 2, at[1] - heldBox.height / 2]);
-    else setPlace(heldHere ? [heldBox.left, heldBox.top + heldBox.height + 8] : [24, 24]);
+    setPlace(pastePlace(here, heldBox, heldHere));
   }
 
   async function commit(params: Params, acknowledge = false): Promise<boolean> {
@@ -254,6 +268,8 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
     if (replacing) setNudge(to); else setPlace(to);
   };
   const up = (e: PointerEvent<HTMLDivElement>) => { e.stopPropagation(); drag.current = null; };
+  // off the page (on the panel, say) the pointer is nowhere to paste: not where it last left the page
+  const leave = () => { if (!drag.current) setPointer(null); };
 
   const shown = typeof preview === "object" && preview?.file && preview.rect
     ? userRectToCss(info, page, preview.rect, zoom) : null;
@@ -271,14 +287,17 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
       {/* the whole page takes the pointer: the copy follows it, a click pastes, a drag moves the pasted copy */}
       <div ref={layer} className={`clip-drag-layer ${following ? "pasting" : ""}`}
         title={following ? t("clipPasteHere", { mod: MOD }) : t("clipDragHint")}
-        onPointerDown={(e) => down(e)} onPointerMove={move} onPointerUp={up} onClick={(e) => e.stopPropagation()} />
+        onPointerDown={(e) => down(e)} onPointerMove={move} onPointerUp={up} onPointerLeave={leave}
+        onClick={(e) => e.stopPropagation()} />
       {heldHere && heldBox && <div className={`clip-source ${held!.kind === "cut" ? "cut" : ""}`} style={heldBox} />}
       {box && !(heldHere && held!.src === src) && <div className="clip-source" style={box} />}
       {replacing && target
         ? <div className="clip-target" style={userRectToCss(info, page, target, zoom)} />
         : ghost
           ? <div className={`clip-copy ${following ? "following" : ""}`} style={ghost} title={t("clipDragHint")}
-              onPointerDown={(e) => down(e, true)} onPointerMove={move} onPointerUp={up} onClick={(e) => e.stopPropagation()} />
+              onPointerDown={(e) => down(e, true)} onPointerMove={move} onPointerUp={up} onClick={(e) => e.stopPropagation()}>
+              {snapFile && !shown && <img className="clip-snap" src={previewUrl(snapFile)} alt="" draggable={false} />}
+            </div>
           : !held && box && <div className="clip-copy" style={box} title={t("clipDragHint")}
               onPointerDown={(e) => down(e, true)} onPointerMove={move} onPointerUp={up} onClick={(e) => e.stopPropagation()} />}
       <div className="edit-popover clip-panel"
