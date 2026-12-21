@@ -88,6 +88,36 @@ def usual_faces(index: FontIndex, text: str) -> list[FontFace]:
     return found
 
 
+# typewriter faces, most like a typewriter's print first (Courier Prime is bundled)
+TYPEWRITER = ("Courier Prime", "Courier New", "Courier")
+TYPEWRITER_FACES = 4  # tried at most (each costs a fit)
+MONO_SPREAD = 0.15  # steps between characters this even (interquartile range / median): a monospaced line
+
+
+def monospaced(boxes) -> bool:
+    """Whether a line's characters (boxes ``(x0, y0, x1, y1)``, in order) stand at
+    an even pitch, as a typewriter's or a fax printer's do."""
+    centres = [(b[0] + b[2]) / 2 for b in boxes]
+    steps = sorted(b - a for a, b in zip(centres, centres[1:]) if b > a)
+    if len(steps) < 4:
+        return False
+    med = steps[len(steps) // 2]
+    q1, q3 = steps[len(steps) // 4], steps[(3 * len(steps)) // 4]
+    return med > 0 and (q3 - q1) / med <= MONO_SPREAD
+
+
+def typewriter_faces(index: FontIndex, text: str) -> list[FontFace]:
+    """The upright regular and bold faces of the typewriter families, as installed:
+    candidates for a monospaced line in an image, which matching by outline alone
+    seldom ranks first (a typed line is blurred and uneven). Full-width forms
+    (￥ as OCR reads it) count as covered by their half-width ones, as drawn."""
+    text = unicodedata.normalize("NFKC", text)
+    faces = index.faces()
+    found = [f for fam in TYPEWRITER for f in faces
+             if f.family == fam and not f.italic and index.covers(f, text)]
+    return found[:TYPEWRITER_FACES]
+
+
 def substitute(index: FontIndex, base_font: str, text: str, looks: str | None = None) -> FontFace | None:
     """The installed face to draw ``text`` with in place of ``base_font``."""
     wide = any(_is_wide(c) for c in text)

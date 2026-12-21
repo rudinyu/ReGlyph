@@ -10,6 +10,8 @@
   {"ecosystem": "font", "name": "noto-serif-cjk-tc", "version": "2.003", "license": "OFL-1.1",
    "purl": "pkg:github/notofonts/noto-cjk@Serif2.003", "license_files": ["fonts/bundled/LICENSE-NotoCJK.txt"]},
   {"ecosystem": "font", "name": "noto-sans-cjk-tc", "version": "2.004", "license": "OFL-1.1",
-   "purl": "pkg:github/notofonts/noto-cjk@Sans2.004", "license_files": ["fonts/bundled/LICENSE-NotoCJK.txt"]}
+   "purl": "pkg:github/notofonts/noto-cjk@Sans2.004", "license_files": ["fonts/bundled/LICENSE-NotoCJK.txt"]},
+  {"ecosystem": "font", "name": "courier-prime", "version": "3.018", "license": "OFL-1.1",
+   "purl": "pkg:github/quoteunquoteapps/CourierPrime@3.018", "license_files": ["fonts/bundled/LICENSE-CourierPrime.txt"]}
  ]
 }

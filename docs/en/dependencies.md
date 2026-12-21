@@ -117,6 +117,7 @@ pnpm sets `allowBuilds: esbuild: false` (`ui/pnpm-workspace.yaml`): esbuild's po
 | Liberation Serif / Sans / Mono 2.1.5 | SIL OFL 1.1 | Substitutes for Times New Roman, Arial, Courier |
 | Noto Serif CJK TC 2.003 (Regular, Bold) | SIL OFL 1.1 | Substitute for SimSun |
 | Noto Sans CJK TC 2.004 (Light, Regular, Bold) | SIL OFL 1.1 | Substitute for SimHei; Light substitutes STXihei |
+| Courier Prime 3.018 (Regular, Bold, Italic, Bold Italic) | SIL OFL 1.1 | Typewriter face: tried for fixed-pitch lines in images (typewriters, faxes) when they are redrawn; Windows has no face close to a typewriter's |
 
 ## Test fonts (read locally only; not committed or packaged)
 

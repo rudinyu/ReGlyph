@@ -1104,7 +1104,7 @@ class Server:
 
         from ..document.raster import NO_PICTURE
         from ..fonts.match import CharBox, _binarize, _snap_to_gaps, trim_to_text
-        from ..fonts.substitute import usual_faces
+        from ..fonts.substitute import monospaced, typewriter_faces, usual_faces
         from ..render.inverse import light_text, rerank
         from ..render.raster_edit import digit_aspect_error, params_to_dict
 
@@ -1127,13 +1127,16 @@ class Server:
             fonts = [c.postscript_name for c in self.rpc_fonts_match(
                 P.FontMatchParams(doc_id=d.doc_id, page=page, line=line), ctx).candidates[:3]]
         faces = [f for f in (self.fonts.by_postscript_name(n) for n in fonts) if f is not None]
+        geo = s.raster_geometry(page, line.quad, [(c.char, c.quad, c.confidence) for c in line.chars], xref)
         if not chosen:
             # the usual faces of Chinese documents compete too: matching small
             # print by outline alone often leaves them out of its first three
             faces += [f for f in usual_faces(self.fonts, line.text) if f.id not in {x.id for x in faces}]
+            # and a typed line's typewriter faces, which it seldom ranks at all
+            if monospaced([b for _c, b, _f in geo["chars"]]):
+                faces += [f for f in typewriter_faces(self.fonts, line.text) if f.id not in {x.id for x in faces}]
         if not faces:
             raise RpcFailure(ErrorCode.NOT_FOUND, "no installed font matches this line")
-        geo = s.raster_geometry(page, line.quad, [(c.char, c.quad, c.confidence) for c in line.chars], xref)
         H, W = im.pixels.shape[:2]
         whole = geo["quad"]
         # light text on a darker ground is fitted and edited on the negative
@@ -1723,7 +1726,7 @@ class Server:
         return P.RasterCommitResult(status=res["status"], detail=res.get("detail", ""), edit_id=res.get("edit_id"),
                                     overflow_px=0.0, changes=self._changes(d, s, rep.page_revs))
 
-    MONO_FAMILIES = ("Courier New", "Courier", "Liberation Mono", "Nimbus Mono PS", "Nimbus Mono", "Cousine",
+    MONO_FAMILIES = ("Courier New", "Courier", "Courier Prime", "Liberation Mono", "Nimbus Mono PS", "Nimbus Mono", "Cousine",
                      "DejaVu Sans Mono", "Menlo", "Consolas", "Monaco", "Andale Mono", "PT Mono", "Lucida Console",
                      "SF Mono", "Noto Sans Mono")
 

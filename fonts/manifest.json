@@ -152,6 +152,71 @@
      "sha256": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2"
     }
    ]
+  },
+  {
+   "name": "CourierPrime-Regular",
+   "version": "3.018",
+   "license": "OFL-1.1",
+   "url": "https://raw.githubusercontent.com/google/fonts/bbcb71895cd42f069251dc10bdae47147adfc479/ofl/courierprime/CourierPrime-Regular.ttf",
+   "sha256": "72f793376f8e2841656bf21d77a5de010f2929bd6956a22ee848ad0c7eb978af",
+   "files": [
+    {
+     "name": "CourierPrime-Regular.ttf",
+     "sha256": "72f793376f8e2841656bf21d77a5de010f2929bd6956a22ee848ad0c7eb978af"
+    }
+   ]
+  },
+  {
+   "name": "CourierPrime-Bold",
+   "version": "3.018",
+   "license": "OFL-1.1",
+   "url": "https://raw.githubusercontent.com/google/fonts/bbcb71895cd42f069251dc10bdae47147adfc479/ofl/courierprime/CourierPrime-Bold.ttf",
+   "sha256": "ff1f38786c849d1c41fa8e447960abdb2bd75fdfb0cfcdeb524fad65a5af3638",
+   "files": [
+    {
+     "name": "CourierPrime-Bold.ttf",
+     "sha256": "ff1f38786c849d1c41fa8e447960abdb2bd75fdfb0cfcdeb524fad65a5af3638"
+    }
+   ]
+  },
+  {
+   "name": "CourierPrime-Italic",
+   "version": "3.018",
+   "license": "OFL-1.1",
+   "url": "https://raw.githubusercontent.com/google/fonts/bbcb71895cd42f069251dc10bdae47147adfc479/ofl/courierprime/CourierPrime-Italic.ttf",
+   "sha256": "f1b9a5829789f7e56432a9f3bc7665ef4531dbba1c112639e48bef39621a006b",
+   "files": [
+    {
+     "name": "CourierPrime-Italic.ttf",
+     "sha256": "f1b9a5829789f7e56432a9f3bc7665ef4531dbba1c112639e48bef39621a006b"
+    }
+   ]
+  },
+  {
+   "name": "CourierPrime-BoldItalic",
+   "version": "3.018",
+   "license": "OFL-1.1",
+   "url": "https://raw.githubusercontent.com/google/fonts/bbcb71895cd42f069251dc10bdae47147adfc479/ofl/courierprime/CourierPrime-BoldItalic.ttf",
+   "sha256": "3355273f3ea6d6362658f9564f4e83d59e156cf1a182e3c1592b5c5943627dcc",
+   "files": [
+    {
+     "name": "CourierPrime-BoldItalic.ttf",
+     "sha256": "3355273f3ea6d6362658f9564f4e83d59e156cf1a182e3c1592b5c5943627dcc"
+    }
+   ]
+  },
+  {
+   "name": "courier-prime-license",
+   "version": "3.018",
+   "license": "OFL-1.1",
+   "url": "https://raw.githubusercontent.com/google/fonts/bbcb71895cd42f069251dc10bdae47147adfc479/ofl/courierprime/OFL.txt",
+   "sha256": "9a755af092b494944c99f471be6fddd19b006a448fefdc4717e4ee0aa09a97b0",
+   "files": [
+    {
+     "name": "LICENSE-CourierPrime.txt",
+     "sha256": "9a755af092b494944c99f471be6fddd19b006a448fefdc4717e4ee0aa09a97b0"
+    }
+   ]
   }
  ]
 }
