@@ -117,6 +117,7 @@ pnpm 設定 `allowBuilds: esbuild: false`（`ui/pnpm-workspace.yaml`）：不執
 | Liberation Serif／Sans／Mono 2.1.5 | SIL OFL 1.1 | 代替 Times New Roman、Arial、Courier |
 | Noto Serif CJK TC 2.003（Regular、Bold） | SIL OFL 1.1 | 代替 SimSun |
 | Noto Sans CJK TC 2.004（Light、Regular、Bold） | SIL OFL 1.1 | 代替 SimHei；Light 代替華文細黑 |
+| Courier Prime 3.018（Regular、Bold、Italic、Bold Italic） | SIL OFL 1.1 | 打字機字體：圖片上字距固定（打字機、傳真）的行重畫時一起比對；Windows 沒有接近打字機的字型 |
 
 ## 測試字型（只在本機讀取，不提交、不打包）
 

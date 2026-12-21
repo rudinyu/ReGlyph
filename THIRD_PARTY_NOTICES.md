@@ -37,3 +37,5 @@ travel with the fonts and in `THIRD_PARTY_LICENSES.txt`.
   Corporation; copyright © 2012 Red Hat, Inc.
 - Noto Serif CJK TC 2.003 (Regular, Bold): © 2017-2024 Adobe.
 - Noto Sans CJK TC 2.004 (Light, Regular, Bold): © 2014-2021 Adobe.
+- Courier Prime 3.018 (Regular, Bold, Italic, Bold Italic): copyright 2015 The Courier
+  Prime Project Authors.

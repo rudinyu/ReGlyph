@@ -259,6 +259,8 @@ For Chinese the goal should not be "identify which font" but "no visible differe
 
 **Phase 5 implementation (2026-12-02)**: the baseline is not measured separately; every trial aligns by cross-correlation (sub-pixel), because Chinese and Latin bottoms are not on the same line. The objective is now "edge distance + (1 − overlap)"; using only the distance transform of filled masks compensated a smaller size with wider glyphs. Blur is chosen by grayscale comparison and text colour solved by least squares after fitting. Currently about 1.5–2.5 s per candidate, short of this section's 100–200 ms target; listed for phase 8. Details in `docs/roadmap.md`.
 
+**Typewriter faces (2026-12-21)**: when a line in an image has a fixed pitch (a typewriter or fax; the interquartile range of the character steps at most 15% of their median), the candidate faces are, besides font matching's first three and the usual Song and Hei faces, the installed typewriter faces (the bundled Courier Prime, Courier New, Courier; at most 4 faces), and the inverse-rendering residual decides. Matching by outline alone seldom ranks them high (typed print is blurred and uneven), so a line redrawn whole came out in an unrelated sans-serif face; Windows has no face close to a typewriter's, hence Courier Prime (SIL OFL 1.1) is bundled.
+
 ### Future option: differentiable rendering
 
 A differentiable renderer based on glyph SDFs (signed distance fields) would allow gradient descent on all continuous parameters. Its accuracy ceiling is higher, but it needs large dependencies such as PyTorch, and SDF rendering does not fully match FreeType hinting. Evaluate as research after 1.0.

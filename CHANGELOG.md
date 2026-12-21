@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- A typewriter font, Courier Prime (SIL OFL 1.1), is now bundled. Editing text in a scan: a line typed on a typewriter or printed by a fax (its characters at an even pitch) is now also tried with the typewriter faces installed (Courier Prime, Courier New, Courier), which matching by outline alone seldom ranked at all; the closest is kept. Such a line redrawn whole came out in an unrelated sans-serif face, notably on Windows, which has no face close to a typewriter's. Rebuild page can also use Courier Prime for typed lines.
+
 ## 0.1.51
 
 - Editing text: a new Text colour picker in the edit box. It starts at the text's own colour; another colour applies only to the text you edit, and the rest of the line keeps its own.
