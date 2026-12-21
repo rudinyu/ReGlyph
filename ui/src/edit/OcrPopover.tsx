@@ -13,6 +13,7 @@ import { MoveRow } from "./MoveRow";
 import { TextObject, useOtherText } from "./TextObject";
 import { clampPercent, MAX_PERCENT, MIN_PERCENT, lengthRatio, objectOnScreen, scaledPercent, textStyle, type Move } from "./textStyle";
 import { describeRasterReason, rasterFailure, type Reason } from "./rasterErrors";
+import { codePoints, colorRuns, hexColour, paint, respliceColors, rgbColour, type CharColors } from "./colorRuns";
 
 interface Props {
   info: DocumentInfo;
@@ -78,6 +79,17 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   }, [info.doc_id, page, line]);
   // Editing the line (phase 6): the first preview fits font, size and colour (a few seconds).
   const [text, setText] = useState(line.text);
+  // text colour: one per character of the new text (null: its own), and the characters selected in the box
+  const [colors, setColors] = useState<CharColors>(() => Array.from(line.text).map(() => null));
+  const [sel, setSel] = useState<[number, number]>([0, 0]);
+  const lastText = useRef(line.text);
+  const changeText = (v: string) => {
+    const before = lastText.current;
+    lastText.current = v;
+    setColors((c) => respliceColors(before, v, c));
+    setText(v);
+  };
+  const runs = useMemo(() => colorRuns(colors), [colors]);
   const [grow, setGrow] = useState<Grow>(null); // which way the line gets longer; null: the side with room
   const [align, setAlign] = useState<Align>(null); // where a shorter text stands
   const [dragging, setDragging] = useState(false);
@@ -117,7 +129,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
     setWidthPct(scaledPercent(sizeAtDrag.current.width, factor));
     setHeightPct(scaledPercent(sizeAtDrag.current.height, factor));
   };
-  const changed = text !== line.text || style !== null;
+  const changed = text !== line.text || style !== null || runs.length > 0;
   // characters the new text has and the line does not: drawn with the font, unless the user frames one
   // on the page to be used instead (a fax's typewriter letters match no installed font)
   const missing = useMemo(() => [...new Set([...text].filter((c) => c.trim() && !line.text.includes(c)))],
@@ -141,7 +153,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
     const preview = (draft: boolean) =>
       call("raster.preview", { doc_id: info.doc_id, page, line, text, grow, align, allow_overflow: allowOverflow,
                                ignore_stamp: ignoreStamp, fonts: fontNames, font: font ?? "", style, draft,
-                               page_glyphs: pageGlyphs, picked_glyphs: pickedGlyphs, copy_glyphs: copyGlyphs, cells },
+                               page_glyphs: pageGlyphs, picked_glyphs: pickedGlyphs, copy_glyphs: copyGlyphs, cells,
+                               colors: runs },
            { signal: abort.signal });
     const failed = (e: unknown) => {
       const f = rasterFailure(e);
@@ -164,7 +177,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
         .catch(failed);
     }, 250);
     return () => { clearTimeout(timer); clearTimeout(full); abort.abort(); };
-  }, [text, grow, align, allowOverflow, ignoreStamp, fonts, font, style, pageGlyphs, pickedGlyphs, copyGlyphs, cells]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [text, grow, align, allowOverflow, ignoreStamp, fonts, font, style, pageGlyphs, pickedGlyphs, copyGlyphs, cells, runs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function apply(acknowledge = false) {
     setBusy(true);
@@ -176,7 +189,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
                                               page_glyphs: typeof edit === "object" && edit
                                                 ? (edit.page_glyphs === "used" ? "read" : "off") : pageGlyphs,
                                               picked_glyphs: pickedGlyphs, copy_glyphs: copyGlyphs, cells,
-                                              acknowledge_signature: acknowledge });
+                                              colors: runs, acknowledge_signature: acknowledge });
       if (r.status === "ok") onCommitted?.(r.changes, r.detail);
       else setEdit({ status: r.status as RasterPreviewResult["status"], detail: r.detail, overflow_px: r.overflow_px,
                      layout: null, banked: 0, library: "", file: null, rect: null, w: null, h: null, page_glyphs: "none" });
@@ -255,6 +268,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
     try { await navigator.clipboard.writeText(line.text); setCopied(true); } catch { setCopied(false); }
   };
   const fitBox = typeof fit === "object" && fit ? userRectToCss(info, page, fit.rect, zoom) : null;
+  const fitColour = typeof fit === "object" && fit ? rgbColour(fit.color) : null;
+  const selColour = sel[0] === sel[1] ? colors.find((c) => c) ?? null : colors[Math.min(...sel)] ?? null;
   return (
     <>
       {picking && <BoxPicker info={info} page={page} zoom={zoom} hint={t("glyphPickHint", { char: picking })}
@@ -390,9 +405,13 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
           <div className="row">
             <input value={refusal ? line.text : text} aria-label={t("editTitle")} spellCheck={false}
               readOnly={refusal !== null} title={refusal ? say(refusal) : undefined}
-              onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
+              onChange={(e) => changeText(e.target.value)} onKeyDown={onKey}
+              onSelect={(e) => {
+                const el = e.currentTarget;
+                setSel([codePoints(el.value, el.selectionStart ?? 0), codePoints(el.value, el.selectionEnd ?? 0)]);
+              }}
               onCompositionStart={() => { composing.current = true; }}
-              onCompositionEnd={(e) => { composing.current = false; setText(e.currentTarget.value); }} />
+              onCompositionEnd={(e) => { composing.current = false; changeText(e.currentTarget.value); }} />
             <button className="primary" disabled={!canApply} onClick={() => void apply()}>{t("apply")}</button>
           </div>
           {!refusal && onCommitted && (
@@ -404,6 +423,17 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
                 <button key={c} aria-pressed={cells === c} onClick={() => setCells(c)}>
                   {t(c === "auto" ? "cellsAuto" : c === "left" ? "cellsLeft" : "cellsRight")}</button>
               ))}
+            </div>
+          )}
+          {!refusal && onCommitted && (
+            <div className="row small">
+              <label title={style !== null ? t("rasterColorMoved") : t("rasterColorHint")}>{t("textColor")}{" "}
+                <input type="color" disabled={style !== null} value={hexColour(selColour ?? fitColour ?? [0, 0, 0])}
+                  onChange={(e) => setColors((c) => paint(c, sel[0], sel[1], rgbColour(e.target.value)))} /></label>
+              <span className="muted">{sel[0] === sel[1] ? t("rasterColorLine")
+                : t("rasterColorChars", { n: Math.abs(sel[1] - sel[0]) })}</span>
+              {runs.length > 0 && (
+                <button onClick={() => setColors((c) => paint(c, sel[0], sel[1], null))}>{t("textColorBack")}</button>)}
             </div>
           )}
           {!refusal && onCommitted && missing.length > 0 && (

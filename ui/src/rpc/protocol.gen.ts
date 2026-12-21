@@ -140,6 +140,15 @@ export interface ClipParams {
   shift?: number[];
 }
 
+export interface ColorRun {
+  /** first character of the new text in this colour (code points) */
+  start: number;
+  /** ... and the one after the last */
+  end: number;
+  /** r, g, b each 0-1 */
+  color: number[];
+}
+
 export interface CommitParams {
   doc_id: string;
   selection: SelectionInput;
@@ -1084,6 +1093,8 @@ export interface RasterCommitParams {
   font?: string;
   /** move or resize the line (box_width_pt and push: PDF text only) */
   style?: TextStyleInput | null;
+  /** characters of the new text in another colour (the ones the user selected); the others keep the colour they have. Not for a line drawn as shapes or moved */
+  colors?: ColorRun[];
   acknowledge_signature?: boolean;
 }
 
@@ -1125,6 +1136,8 @@ export interface RasterPreviewParams {
   font?: string;
   /** move or resize the line (box_width_pt and push: PDF text only) */
   style?: TextStyleInput | null;
+  /** characters of the new text in another colour (the ones the user selected); the others keep the colour they have. Not for a line drawn as shapes or moved */
+  colors?: ColorRun[];
   /** quicker, slightly rougher background repair while typing (commits are always full quality) */
   draft?: boolean;
 }

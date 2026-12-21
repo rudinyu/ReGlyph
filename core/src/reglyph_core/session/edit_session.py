@@ -641,6 +641,28 @@ class EditSession:
 
     def _raster_apply(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str,
                       allow_overflow: bool, dry_run: bool = False):
+        o, pix = self._raster_apply_base(im, rec_raster, old_text, new_text, layout, allow_overflow, dry_run)
+        colors = rec_raster.get("colors")
+        if not colors or o.status != "ok" or dry_run:  # (a dry run asks only whether the edit can be made)
+            return o, pix
+        # the selected characters in another colour (text colour of image edits)
+        from ..render.recolor import char_spans, recolor
+
+        base = im.pixels if pix is None else pix
+        bbox = o.bbox if old_text != new_text else None
+        inverted = rec_raster.get("inverted", False)
+        spans = char_spans(base, colors["quad"], colors["chars"], old_text, new_text, bbox, inverted)
+        out, area = recolor(base, colors["quad"], spans, colors["runs"], bbox, inverted)
+        if area is None:
+            return o, pix
+        if o.bbox is not None:
+            area = (min(area[0], o.bbox[0]), min(area[1], o.bbox[1]), max(area[2], o.bbox[2]),
+                    max(area[3], o.bbox[3]))
+        o.bbox = area
+        return o, out
+
+    def _raster_apply_base(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str,
+                           allow_overflow: bool, dry_run: bool = False):
         from ..render.raster_edit import LineGeometry, apply, params_from_dict, paste_clip
         from ..render.text_renderer import FaceRef
 
