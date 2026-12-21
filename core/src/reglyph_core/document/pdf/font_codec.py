@@ -57,10 +57,20 @@ _NUM = re.compile(rb"-?\d+(?:\.\d*)?|-?\.\d+")
 
 
 def _resolve(doc: pymupdf.Document, xref: int, key: str) -> tuple[str, str]:
+    """The value of ``key``, an indirect object read; inside an array, the arrays it
+    refers to written in place (``/W [ 0 45 0 R ]``: the widths of CIDs from 0 are
+    object 45), so that a reference is never read as numbers."""
     t, v = doc.xref_get_key(xref, key)
     if t == "xref":
         ref = int(v.split()[0])
-        return "obj", doc.xref_object(ref, compressed=True)
+        t, v = "obj", doc.xref_object(ref, compressed=True)
+    if t in ("array", "obj") and " R" in v:
+        def inline(m: re.Match) -> str:
+            try:
+                return " " + doc.xref_object(int(m.group(1)), compressed=True) + " "
+            except (RuntimeError, ValueError):
+                return " [ ] "  # (a damaged reference: nothing, not numbers)
+        v = re.sub(r"(\d+)\s+\d+\s+R\b", inline, v)
     return t, v
 
 

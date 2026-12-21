@@ -171,6 +171,7 @@ class Selection:
     default_layout: str = Layout.ALIGN_LEFT.value
     direction: tuple[float, float] = (1.0, 0.0)  # user space: the way the text runs (down for vertical text)
     end_op: int | None = None  # the last operator, when several draw the text (editor.Anchor)
+    color: tuple[float, float, float] | None = None  # the text's fill colour as drawn (r, g, b 0-1), when known
 
     @property
     def anchor(self) -> Anchor:
@@ -1286,7 +1287,28 @@ class EditSession:
                 return None  # a searchable scan: the line is edited as an image (ocr.at)
             return Selection(pno, at.op, at.start, at.end, sel_text, kind, self._rect_to_user(pno, rect),
                              SUBSET_TAG.sub("", codec.base_font), m.ops[g.op].state.size,
-                             codec.program_kind != "", not hidden, hidden, layout.value, _direction(g), at.end_op)
+                             codec.program_kind != "", not hidden, hidden, layout.value, _direction(g), at.end_op,
+                             self._colour_at(pno, glyphs[0].bbox))
+
+    def _colour_at(self, pno: int, bbox) -> tuple[float, float, float] | None:
+        """The fill colour (r, g, b 0-1) MuPDF draws the character at ``bbox`` (MuPDF
+        page space) in, as the user sees it; None when there is none to tell."""
+        mid = pymupdf.Point((bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2)
+        try:
+            for span in self.doc[pno].get_texttrace():
+                if span.get("type") not in (0, 2) or not pymupdf.Rect(span["bbox"]).contains(mid):
+                    continue
+                c = [float(v) for v in span.get("color") or ()]
+                if len(c) == 1:
+                    c = c * 3
+                elif len(c) == 4:  # CMYK, roughly
+                    k = c[3]
+                    c = [(1 - min(1.0, v + k)) for v in c[:3]]
+                if len(c) == 3:
+                    return tuple(round(min(1.0, max(0.0, v)), 4) for v in c)
+        except (RuntimeError, ValueError, TypeError):
+            pass
+        return None
 
     def text_objects(self, pno: int) -> list[tuple[tuple[float, float, float, float], bool]]:
         """The visible pieces of text of a page, each with its box (user space)

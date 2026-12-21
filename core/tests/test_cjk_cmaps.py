@@ -253,3 +253,37 @@ def test_word_spacing_follows_single_byte_spaces(tmp_path):
     a = Anchor(0, 0, LINE.index("N"), LINE.index("N") + 3, "NT$")
     assert ed.replace(a, "$NT").status.value == "ok"
     assert abs(doc[0].search_for("元")[0].x0 - before.x0) < 0.2
+
+
+def test_cid_widths_kept_in_an_object_of_their_own_are_read(tmp_path):
+    """Some producers write ``/W [ 0 45 0 R ]``: the widths of CIDs from 0 are an array
+    object of its own. The reference was read as the numbers 0 45 0 (CIDs 0 to 45 with
+    width 0), so an edit measured the text wrongly and pushed what follows off the page."""
+    from reglyph_core.fonts.index import bundled_font_dir
+
+    font = next(bundled_font_dir().glob("NotoSansCJKtc-Regular.otf"), None)
+    if font is None:
+        pytest.skip("the bundled Noto Sans CJK TC is not here")
+    d = pymupdf.open()
+    p = d.new_page(width=300, height=200)
+    p.insert_font(fontname="noto", fontfile=str(font))
+    p.insert_text((20, 60), "Total 4096", fontsize=12, fontname="noto")
+    xref = next(f[0] for f in p.get_fonts(full=True) if f[1] == "cid" or f[2] == "Type0")
+    before = load_codec(d, xref, "noto")
+    dxref = int(d.xref_get_key(xref, "DescendantFonts")[1].strip("[] ").split()[0])
+    t, w = d.xref_get_key(dxref, "W")
+    if t == "xref":
+        w = d.xref_object(int(w.split()[0]))
+    assert w.startswith("[")
+    # the same widths, written the other way: each run's array an object of its own
+    import re
+
+    def own(m):
+        n = d.get_new_xref()
+        d.update_object(n, m.group(0))
+        return f" {n} 0 R "
+
+    d.xref_set_key(dxref, "W", re.sub(r"\[[^\[\]]*\]", own, w[1:-1]).join("[]"))
+    assert " R" in d.xref_get_key(dxref, "W")[1]
+    after = load_codec(d, xref, "noto")
+    assert after.widths == before.widths and before.widths

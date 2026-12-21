@@ -196,6 +196,38 @@ def test_only_the_changed_characters_are_redrawn(rotation):
     assert abs(centroid_y(g[0]) - centroid_y(g[1])) < 1.0
 
 
+def test_a_poor_fit_does_not_fade_a_redrawn_line():
+    """A fit with a substitute font can come out lighter and blurrier than the
+    print (it makes up for the shapes). The line redrawn whole is still inked
+    like the line itself, not like that fit."""
+    from reglyph_core.render.raster_edit import LineGeometry, apply
+
+    p = RenderParams(FaceRef(str(SANS)), 46, color=(40, 35, 30))
+    origin = (90.3, 150.6)
+    bg = np.full((260, 1500, 3), (232, 236, 240), np.uint8)
+    r = render(OLD, p)
+    img = composite(bg, r, p, origin)
+    chars = []
+    for i, ch in enumerate(OLD):
+        d1 = r.char_x[i + 1] if i + 1 < len(OLD) else r.advance
+        chars.append((ch, (origin[0] + r.char_x[i], origin[1] - 40, origin[0] + d1, origin[1] + 8), 0.99))
+    quad = ((origin[0], origin[1] - 40), (origin[0] + r.advance, origin[1] - 40),
+            (origin[0] + r.advance, origin[1] + 8), (origin[0], origin[1] + 8))
+    poor = p.with_(color=(120, 118, 116), blur_sigma=2.5)
+    new = OLD.replace("12,345.67", "76,543.21")
+    o, out = apply(img, LineGeometry(quad, tuple(chars)), OLD, new, poor, origin, "align_left")
+    assert o.status == "ok"
+
+    def core(x):
+        g = cv2.cvtColor(x, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        ink = g[g < 180]
+        return float(np.median(ink[ink <= np.percentile(ink, 30)])), int((g < 140).sum())
+
+    (was, was_n), (now, now_n) = core(img), core(out)
+    assert now < was + 20  # as dark as the print, not the fit's grey
+    assert now_n > 0.7 * was_n  # nor thinned to make up for the fit's blur
+
+
 def test_saved_png_has_the_edit_and_keeps_resolution(client, tmp_path):
     png = write_png(tmp_path / "scan.png", scene())
     doc = ok(client.call("session.open", path=str(png)))["doc_id"]
