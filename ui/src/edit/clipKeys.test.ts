@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clipKey } from "./clipKeys";
+import { clipKey, pastePlace } from "./clipKeys";
 
 const k = (key: string, mods: Partial<{ metaKey: boolean; ctrlKey: boolean; altKey: boolean; isComposing: boolean }> = {}) =>
   ({ key, metaKey: false, ctrlKey: false, ...mods });
@@ -28,5 +28,18 @@ describe("clipKey", () => {
     expect(clipKey(k("v", { metaKey: true }), true, true)).toBeNull();
     expect(clipKey(k("Escape"), true, true)).toBe("close");
     expect(clipKey(k("Enter", { isComposing: true }), true, false)).toBeNull();
+  });
+});
+
+describe("pastePlace", () => {
+  const part = { left: 280, top: 640, width: 200, height: 40 };
+  it("centres the paste on the pointer on the page", () => {
+    expect(pastePlace([500, 300], part, true)).toEqual([400, 280]);
+  });
+  it("puts a paste from the button just below the part, not where the pointer left the page", () => {
+    expect(pastePlace(null, part, true)).toEqual([280, 688]);
+  });
+  it("puts it where the part is on its page when pasted on another", () => {
+    expect(pastePlace(null, part, false)).toEqual([280, 640]);
   });
 });

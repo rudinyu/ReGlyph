@@ -18,6 +18,12 @@ in it (each run of them a PDF text edit that deletes it, the rest of its line
 staying where it is) and fills the part of each picture in it like the paper
 around it. Lines and shapes stay: a table keeps its rules. A cut is the paste
 and the erasing of its own place, one edit to undo.
+
+A searchable scan's invisible OCR text goes with its picture: the invisible
+characters in a part pasted as pixels are drawn at the place it lands, still
+invisible (``hidden``: a form made of the source page with only those
+characters left), and those in a part cut or erased from a scan are deleted
+(``hidden_drop``), so that search and copy find what the page now shows.
 """
 
 from __future__ import annotations
@@ -116,6 +122,10 @@ def drop_objects(doc: pymupdf.Document, pno: int, annots, forms, keep_key, cache
         doc.xref_set_key(*at, f"{empty_form(doc, cache)} 0 R")
         found += 1
     return found
+
+
+def _mid(b) -> pymupdf.Point:
+    return pymupdf.Point((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
 
 
 def _bgr(pix: pymupdf.Pixmap) -> np.ndarray:
@@ -405,6 +415,114 @@ class Clipboard:
         return {"pdf": base64.b64encode(data).decode("ascii"), "clip": [round(v, 3) for v in clip],
                 "matrix": [round(v, 6) for v in move], "rect": [round(v, 3) for v in dst]}, texts
 
+    # ------------------------------------------------------------ the hidden text
+
+    def _hidden_glyphs(self, pno: int, mu: pymupdf.Rect):
+        """(the page's model or None, its invisible characters that can be edited whose
+        middle is in the part): a searchable scan's OCR text, which the page does not show."""
+        s = self.s
+        if s.is_image:
+            return None, []
+        m = s.editor.page_model(pno)
+        if m.problem:
+            return None, []
+        return m, [g for g in m.glyphs if not g.painted and mu.contains(_mid(g.bbox))]
+
+    def _all_chars(self, pno: int) -> list[tuple[str, bool, tuple]]:
+        """Every character drawn on the page, in forms too (a part pasted before): (char,
+        painted, box in MuPDF page space)."""
+        if self.s.is_image:
+            return []
+        out = []
+        for span in self.s.doc[pno].get_texttrace():
+            painted = span.get("type") != 3 and span.get("opacity", 1) > 0
+            out += [(chr(c[0]) if c[0] >= 0 else "", painted, tuple(c[3])) for c in span.get("chars", ())]
+        return out
+
+    def hidden(self, src_page: int, src: pymupdf.Rect, dst_page: int, dst: pymupdf.Rect) -> dict | None:
+        """The invisible text of the part, to be drawn (still invisible) where its picture
+        lands: a one-page PDF of the source page with nothing left on it but those
+        characters, drawn as a form; None when the part has none."""
+        import base64
+
+        every = self._all_chars(src_page)
+        inside = [b for ch, painted, b in every if not painted and ch.strip() and src.contains(_mid(b))]
+        if not inside:
+            return None
+        # the characters near the part but outside it are taken off one by one (a box of
+        # them can stand out of the part), those further away by whole bands
+        reach = 2 * max(max(b[2] - b[0], b[3] - b[1]) for b in inside) + 2
+        near = pymupdf.Rect(src.x0 - reach, src.y0 - reach, src.x1 + reach, src.y1 + reach)
+        mini = pymupdf.open()
+        try:
+            mini.insert_pdf(self.s.doc, from_page=src_page, to_page=src_page, annots=False, widgets=False,
+                            links=False)
+            page = mini[0]
+            whole = pymupdf.Rect(page.rect * page.derotation_matrix).normalize() | page.mediabox
+            whole = pymupdf.Rect(whole.x0 - whole.width, whole.y0 - whole.height, whole.x1 + whole.width,
+                                 whole.y1 + whole.height) | near
+            for _ch, painted, b in every:
+                c = _mid(b)
+                # a painted character in the part is in its picture already
+                if near.contains(c) and (painted or not src.contains(c)):
+                    page.add_redact_annot(pymupdf.Rect(c.x - 0.1, c.y - 0.1, c.x + 0.1, c.y + 0.1), fill=False)
+            for band in (pymupdf.Rect(whole.x0, whole.y0, whole.x1, near.y0),
+                         pymupdf.Rect(whole.x0, near.y1, whole.x1, whole.y1),
+                         pymupdf.Rect(whole.x0, near.y0, near.x0, near.y1),
+                         pymupdf.Rect(near.x1, near.y0, whole.x1, near.y1)):
+                if not band.is_empty:
+                    page.add_redact_annot(band, fill=False)
+            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+                                  text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+            # its pictures and lines are pasted as pixels: only the text stays
+            page.add_redact_annot(whole, fill=False)
+            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_REMOVE,
+                                  graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED,
+                                  text=pymupdf.PDF_REDACT_TEXT_NONE)
+            if not page.get_text("text").strip():
+                return None
+            data = mini.tobytes(garbage=3, deflate=True)
+        finally:
+            mini.close()
+        inv = ~pymupdf.Matrix(self.s.doc[src_page].transformation_matrix)
+        clip = pymupdf.Rect(src * inv).normalize()  # the part in the source's content space
+        return {"pdf": base64.b64encode(data).decode("ascii"), "clip": [round(v, 3) for v in clip],
+                "matrix": [round(v, 6) for v in self._fit(src_page, src, dst_page, dst)],
+                "rect": [round(v, 3) for v in dst]}
+
+    def _fit(self, src_page: int, src: pymupdf.Rect, dst_page: int, dst: pymupdf.Rect) -> pymupdf.Matrix:
+        """As ``_between``, the part also scaled to the size of ``dst`` as it is shown."""
+        a, b = self.s.doc[src_page], self.s.doc[dst_page]
+        s_shown, d_shown = self._shown(src_page, src), self._shown(dst_page, dst)
+        sx, sy = d_shown.width / max(1e-9, s_shown.width), d_shown.height / max(1e-9, s_shown.height)
+        return (a.transformation_matrix * a.rotation_matrix * pymupdf.Matrix(1, 0, 0, 1, -s_shown.x0, -s_shown.y0)
+                * pymupdf.Matrix(sx, 0, 0, sy, d_shown.x0, d_shown.y0)
+                * b.derotation_matrix * ~pymupdf.Matrix(b.transformation_matrix))
+
+    def hidden_drop(self, pno: int, mu: pymupdf.Rect) -> list[dict]:
+        """The invisible characters of the part as runs to delete, the last first (a
+        deletion never moves what comes before it in its operator)."""
+        m, inside = self._hidden_glyphs(pno, mu)
+        if not any(not g.char.isspace() for g in inside):
+            return []
+        runs: dict[int, list[int]] = {}
+        for g in inside:
+            runs.setdefault(g.op, []).append(g.index)
+        out = []
+        for op, idx in runs.items():
+            chars = {g.index: g.char for g in m.by_op.get(op, [])}
+            idx.sort()
+            a = prev = idx[0]
+            for i in idx[1:] + [None]:
+                if i is not None and i == prev + 1:
+                    prev = i
+                    continue
+                out.append({"op": op, "start": a, "end": prev + 1,
+                            "old": "".join(chars.get(j, "") for j in range(a, prev + 1))})
+                if i is not None:
+                    a = prev = i
+        return sorted(out, key=lambda d: (d["op"], d["start"]), reverse=True)
+
     def _erase_pdf(self, pno: int, mu: pymupdf.Rect):
         """(edits, characters left, pictures left) that take the part of a page of PDF text off it."""
         from .edit_session import EditRecord, SessionError, _now, _plain
@@ -473,6 +591,9 @@ class Clipboard:
             if x1 - x0 < 2 or y1 - y0 < 2:
                 raise ValueError("the part to erase is empty")
             raster = {"clip": {"src": [x0, y0, x1, y1], "dst": [x0, y0], "cut": True, "erase": True}}
+            drop = self.hidden_drop(pno, self._mu(pno, user))
+            if drop:
+                raster["hidden_drop"] = drop
             return [EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", "", "align_left", True, True,
                                "text", "raster", raster)], 0, 0
         return self._erase_pdf(pno, self._mu(pno, user))
@@ -493,7 +614,11 @@ class Clipboard:
         rec, piece, px = self._piece(src_page, src, page, dst, scan_dst)
         texts = []
         if not scan_dst and not self.scanned(src_page):
-            rec, texts = self._vector(src_page, src, page, dst)
+            rec, texts = self._vector(src_page, src, page, dst)  # its invisible text is in the form
+        else:
+            hidden = self.hidden(src_page, src, page, dst)
+            if hidden:
+                rec["hidden"] = hidden
         if scan_dst:
             paste = EditRecord(uuid.uuid4().hex[:12], _now(), page, -1, 0, 0, "", "", "align_left", True, True,
                                "text", "raster", rec)

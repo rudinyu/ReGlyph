@@ -27,3 +27,13 @@ export function clipKey(e: KeyLike, isMac: boolean, inField: boolean): ClipKey {
   if (e.key === "Enter") return "apply";
   return null;
 }
+
+/** Where a paste lands (CSS px, its top-left): centred on the pointer when it is on the page;
+ * otherwise (the Paste button) just below the part on its own page, or where the part is on
+ * its page when pasted on another. Never where the pointer last left the page: that is beside
+ * the panel, which then hides the paste. */
+export function pastePlace(here: [number, number] | null, held: { left: number; top: number; width: number; height: number },
+  ownPage: boolean): [number, number] {
+  if (here) return [here[0] - held.width / 2, here[1] - held.height / 2];
+  return ownPage ? [held.left, held.top + held.height + 8] : [held.left, held.top];
+}
