@@ -583,3 +583,49 @@ def test_a_producers_font_name_is_found_installed():
                  f"*{face.family}-7362-Identity-H"):
         assert board._installed_as(name) == "NotoSansCJKtc-Regular", name
     assert board._installed_as("*Microsoft Nothing-Bold-7359") == ""
+
+
+def test_lines_in_the_part_go_with_a_cut_only_when_asked(tmp_path):
+    """By default a cut or erase leaves the lines and shapes in the part (a table's rules);
+    asked to, it takes off those wholly in the part, and the text edits stay where they are."""
+    d = pymupdf.open()
+    for _ in range(2):
+        p = d.new_page(width=400, height=300)
+    p = d[0]
+    p.insert_text((50, 80), "Sign here", fontsize=16)
+    p.draw_line((50, 95), (180, 95), color=(0, 0, 0), width=2)  # a line under it, in the part
+    p.draw_rect(pymupdf.Rect(190, 70, 200, 80), color=(0, 0, 0), fill=(0, 0, 0))  # a box, in the part
+    p.draw_line((20, 110), (380, 110), color=(0, 0, 0), width=1.5)  # a rule across the page
+    p.insert_text((50, 200), "Total 42", fontsize=16)
+    src = tmp_path / "lines.pdf"
+    d.save(str(src))
+    part = (40, 55, 210, 115)
+    c = Client(tmp_path / "cache" / "tiles")
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        doc = ok(c.call("session.open", path=str(src)))["doc_id"]
+        box = _user(300, part)
+        r = ok(c.call("raster.clip_commit", doc_id=doc, page=0, src=box, dst=box, erase=True))
+        assert r["status"] == "ok", r
+        kept = tmp_path / "kept.pdf"
+        ok(c.call("session.save_as", doc_id=doc, path=str(kept)))
+        assert _ink(kept, 0, (52, 93, 178, 97)) > 300 and _ink(kept, 0, (191, 71, 199, 79)) > 50
+        ok(c.call("edit.undo", doc_id=doc))
+        pv = ok(c.call("raster.clip_preview", doc_id=doc, page=0, src=box, dst=box, erase=True, lines=True))
+        assert pv["status"] == "ok"
+        # cut with its lines to the other page
+        r = ok(c.call("raster.clip_commit", doc_id=doc, page=1, from_page=0, src=box, dst=box, cut=True, lines=True))
+        assert r["status"] == "ok", r
+        sel = ok(c.call("edit.find", doc_id=doc, query="42"))["matches"][0]["selection"]  # after the lines: still edited
+        assert ok(c.call("edit.commit", doc_id=doc, selection=sel, text="24", timeout=120))["status"] == "ok"
+        out = tmp_path / "out.pdf"
+        ok(c.call("session.save_as", doc_id=doc, path=str(out)))
+        assert _ink(out, 0, (52, 93, 178, 97)) == 0 and _ink(out, 0, (191, 71, 199, 79)) == 0  # taken
+        assert _ink(out, 0, (20, 108, 38, 112)) > 30 and _ink(out, 0, (215, 108, 380, 112)) > 300  # the rule stays
+        assert _ink(out, 1, (52, 93, 178, 97)) > 300  # pasted on the other page
+        with pymupdf.open(str(out)) as o:
+            assert "Sign" not in o[0].get_text() and "Total 24" in o[0].get_text()
+        v = ok(c.call("session.verify", doc_id=doc, path=str(out), timeout=120))
+        assert v["ok"], v
+    finally:
+        c.close()

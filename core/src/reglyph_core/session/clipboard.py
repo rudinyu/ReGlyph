@@ -107,6 +107,54 @@ def empty_form(doc: pymupdf.Document, cache: dict) -> int:
     return cache[key]
 
 
+def hide_lines(doc: pymupdf.Document, pno: int, mu, keep_stream=None, write: bool = True) -> int:
+    """Make the lines and shapes drawn in the page's own content wholly inside ``mu``
+    (MuPDF page space) draw nothing: each one's painting operator becomes ``n`` (the
+    path ends unpainted, a clip it sets stays), so no operator is added or taken away
+    and the text edits' anchors stay valid. ``keep_stream`` remembers each content
+    stream before it is changed. How many there are (with ``write`` False, only counted)."""
+    import math
+
+    from ..document.pdf import zorder
+
+    page = doc[pno]
+    area = pymupdf.Rect(mu)
+    w = zorder._Walker(doc, page)
+    to_mu = page.transformation_matrix
+    data = bytearray(w.streams[zorder.PAGE])
+    hits = []
+    for d in w.draws:
+        if d.kind != "path" or d.stream != zorder.PAGE or not d.pts:
+            continue
+        box = pymupdf.Rect(min(p.x for p in d.pts), min(p.y for p in d.pts),
+                           max(p.x for p in d.pts), max(p.y for p in d.pts)) * to_mu
+        half = 0.0
+        if d.name.encode() in zorder.STROKES:
+            width = next((raw for op, raw in d.draw_st.line if op == b"w"), b"1 w").split()
+            try:
+                c = d.draw_st.ctm
+                half = abs(float(width[0])) * math.sqrt(abs(c.a * c.d - c.b * c.c)) / 2
+            except (ValueError, IndexError):
+                half = 0.5
+        if area.contains(pymupdf.Rect(box.x0 - half, box.y0 - half, box.x1 + half, box.y1 + half)):
+            hits.append(d)
+    if write and hits:
+        for d in hits:
+            end = d.own[1]
+            op = d.name.encode()
+            if bytes(data[end - len(op):end]) != op:
+                continue
+            data[end - len(op):end] = b"n".ljust(len(op))
+        xrefs = w.page_xrefs
+        for x in xrefs:
+            if keep_stream is not None:
+                keep_stream(x)
+        doc.update_stream(xrefs[0], bytes(data))
+        for x in xrefs[1:]:
+            doc.update_stream(x, b"")
+    return len(hits)
+
+
 def drop_objects(doc: pymupdf.Document, pno: int, annots, forms, keep_key, cache: dict) -> int:
     """Take annotations (object numbers) off the page and make its forms (names) draw
     nothing; ``keep_key`` remembers each key before it is changed. How many were found."""
@@ -653,8 +701,9 @@ class Clipboard:
                     a = prev = i
         return sorted(out, key=lambda d: (d["op"], d["start"]), reverse=True)
 
-    def _erase_pdf(self, pno: int, mu: pymupdf.Rect):
-        """(edits, characters left, pictures left) that take the part of a page of PDF text off it."""
+    def _erase_pdf(self, pno: int, mu: pymupdf.Rect, lines: bool = False):
+        """(edits, characters left, pictures left) that take the part of a page of PDF text off
+        it; with ``lines`` also the lines and shapes wholly in it."""
         from .edit_session import EditRecord, _now
 
         m = self.s.editor.page_model(pno)
@@ -689,10 +738,22 @@ class Clipboard:
             recs.append(EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", "", "align_left", True, True,
                                    "text", "drop", {"annots": annots, "forms": forms,
                                                     "rect": [round(v, 3) for v in union]}))
+        recs += self._drop_lines(pno, mu, lines)
         gone = lambda b: any(d.contains(pymupdf.Point((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)) for d in dropped)  # noqa: E731
         locked = sum(1 for g, *_ in m.locked if inside(g.bbox) and g.painted and not g.char.isspace() and not gone(g.bbox))
         more, pictures = self._erase_pictures(pno, mu, dropped=dropped)
         return recs + more, locked, pictures
+
+    def _drop_lines(self, pno: int, mu: pymupdf.Rect, lines: bool) -> list:
+        """The edit that takes the lines and shapes wholly in the part off the page, when
+        ``lines`` is asked for and there are some (by default they stay: a table's rules)."""
+        from .edit_session import EditRecord, _now
+
+        if not lines or not hide_lines(self.s.doc, pno, mu, write=False):
+            return []
+        return [EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", "", "align_left", True, True, "text",
+                           "drop", {"annots": [], "forms": [], "lines": [round(v, 3) for v in mu],
+                                    "rect": [round(v, 3) for v in mu]})]
 
     def _erase_pictures(self, pno: int, mu: pymupdf.Rect, skip: int = 0, dropped=()):
         """(edits, pictures left): the part of each picture in it filled like the paper
@@ -721,8 +782,9 @@ class Clipboard:
                                    "text", "raster", raster))
         return recs, pictures
 
-    def _erase(self, pno: int, user):
-        """The edits that erase the part ``user`` of the page, and what is left (characters, pictures)."""
+    def _erase(self, pno: int, user, lines: bool = False):
+        """The edits that erase the part ``user`` of the page, and what is left (characters,
+        pictures); with ``lines`` also the lines and shapes wholly in it."""
         from .edit_session import EditRecord, _now
 
         if self.scanned(pno):
@@ -737,15 +799,15 @@ class Clipboard:
             recs = [EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", "", "align_left", True, True,
                                "text", "raster", raster)]
             more, pictures = self._erase_pictures(pno, mu, skip=self.s.page_image(pno).xref)
-            return recs + more, 0, pictures
-        return self._erase_pdf(pno, self._mu(pno, user))
+            return recs + more + self._drop_lines(pno, mu, lines), 0, pictures
+        return self._erase_pdf(pno, self._mu(pno, user), lines)
 
-    def _plan(self, page: int, src_page: int, src_user, dst_user, cut: bool, erase: bool):
+    def _plan(self, page: int, src_page: int, src_user, dst_user, cut: bool, erase: bool, lines: bool = False):
         """(edits, what to show: (page, mu rect, pixels or None), notes)."""
         from .edit_session import EditRecord, _now
 
         if erase:
-            recs, locked, pictures = self._erase(page, src_user)
+            recs, locked, pictures = self._erase(page, src_user, lines)
             if not recs:
                 raise ClipError("unsupported", "there is nothing in the part that can be erased"
                                 if not locked else "the text there cannot be edited")
@@ -776,21 +838,22 @@ class Clipboard:
                                "text", "paste", rec)
         recs, left = [paste, *texts], (0, 0)
         if cut:  # its own place, as the page was before the paste
-            gone, locked, pictures = self._erase(src_page, src_user)
+            gone, locked, pictures = self._erase(src_page, src_user, lines)
             recs = gone + recs if src_page == page else recs + gone
             left = (locked, pictures)
         return recs, (page, dst, piece, px), left
 
     # ------------------------------------------------------------ preview and commit
 
-    def preview(self, page: int, src_page: int, src_user, dst_user, cut: bool, erase: bool, out_dir: Path) -> dict:
+    def preview(self, page: int, src_page: int, src_user, dst_user, cut: bool, erase: bool, out_dir: Path,
+                lines: bool = False) -> dict:
         import cv2
 
         from ..render.objects import Block, cut as cut_out, paper_colour
 
         s = self.s
         with s._open():
-            recs, shown, _ = self._plan(page, src_page, src_user, dst_user, cut, erase)
+            recs, shown, _ = self._plan(page, src_page, src_user, dst_user, cut, erase, lines)
             res = {"status": "ok", "detail": "", "overflow_px": 0.0, "banked": 0, "layout": "align_left"}
             if erase:
                 mu = self._mu(page, src_user)
@@ -849,6 +912,8 @@ class Clipboard:
                                        if page.rotation else a.rect):
                             (page.delete_widget if isinstance(a, pymupdf.Widget) else page.delete_annot)(a)
                     drop_objects(tmp, 0, (), r.raster.get("forms", ()), lambda *a: None, {})
+                    if r.raster.get("lines"):
+                        hide_lines(tmp, 0, pymupdf.Rect(r.raster["lines"]))
             page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
             pix = page.get_pixmap(matrix=pymupdf.Matrix(PREVIEW_SCALE, PREVIEW_SCALE), clip=self._shown(pno, mu),
                                   alpha=False)
@@ -856,13 +921,13 @@ class Clipboard:
         finally:
             tmp.close()
 
-    def commit(self, page: int, src_page: int, src_user, dst_user, cut: bool, erase: bool):
+    def commit(self, page: int, src_page: int, src_user, dst_user, cut: bool, erase: bool, lines: bool = False):
         """Add the edits as one step. (result dict, ApplyReport)."""
         from .edit_session import _Cmd
 
         s = self.s
         with s._open():
-            recs, _, (locked, pictures) = self._plan(page, src_page, src_user, dst_user, cut, erase)
+            recs, _, (locked, pictures) = self._plan(page, src_page, src_user, dst_user, cut, erase, lines)
             cmd = _Cmd("batch", None, None, recs)
             s._do(cmd)
             s._undo.append(cmd)

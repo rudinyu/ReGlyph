@@ -46,6 +46,7 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
   const [replacing, setReplacing] = useState(false);
   const [target, setTarget] = useState<number[] | null>(null);
   const [align, setAlign] = useState<"left" | "center" | "right">("center");  // the user's choice, not a guess
+  const [lines, setLines] = useState(false);  // a cut or erase takes the lines in the part too (by default they stay)
   const [nudge, setNudge] = useState<[number, number]>([0, 0]);  // CSS px the replacement is moved by
   const [preview, setPreview] = useState<RasterPreviewResult | "busy" | null>(null);
   // a picture of the part held, shown in the copy that follows the pointer until the preview is there
@@ -80,13 +81,13 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
 
   const pasteParams = (): Params | null => {
     const d = dst();
-    return held && d ? { page, from_page: held.page, src: held.src, dst: d, cut: held.kind === "cut" } : null;
+    return held && d ? { page, from_page: held.page, src: held.src, dst: d, cut: held.kind === "cut", lines } : null;
   };
 
   useEffect(() => {
     let params: Params | null = null;
     if (replacing && src && target) params = { page, src, dst: target, replace: true, align, shift: shift() };
-    else if (cutShown) params = { page, src: held!.src, dst: held!.src, erase: true };
+    else if (cutShown) params = { page, src: held!.src, dst: held!.src, erase: true, lines };
     else if (place) params = pasteParams();
     if (!params) { setPreview(null); return; }
     const abort = new AbortController();
@@ -97,7 +98,7 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
         .catch((e) => { if (!abort.signal.aborted) { setPreview(null); setError(errorText(e)); } });
     }, 250);
     return () => { clearTimeout(timer); abort.abort(); };
-  }, [src, place, held, zoom, replacing, target, align, nudge]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [src, place, held, zoom, replacing, target, align, nudge, lines]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // a picture of what is held, taken once: the part as it stands on its page (pasted onto itself)
   const heldKey = held ? `${held.page}:${held.src.join(",")}` : "";
@@ -174,7 +175,7 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
   /** Delete: the part framed is erased, nothing pasted. */
   async function erase() {
     if (!src || busy || replacing) return;
-    if (await commit({ page, src, dst: src, erase: true })) {
+    if (await commit({ page, src, dst: src, erase: true, lines })) {
       setSrc(null);
       if (heldHere) onClipboard(null);  // what it held is gone
       setPicking(!held || heldHere);
@@ -183,7 +184,9 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
 
   /** Done: a part cut and never pasted is taken off its page, as a cut would. */
   async function finish() {
-    if (held?.kind === "cut" && !(await commit({ page: held.page, src: held.src, dst: held.src, erase: true }))) return;
+    if (held?.kind === "cut" && !(await commit({ page: held.page, src: held.src, dst: held.src, erase: true, lines }))) {
+      return;
+    }
     onClipboard(null);
     onClose();
   }
@@ -324,6 +327,11 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
             <button disabled={busy || !src} onClick={() => void erase()}
               title={t("clipEraseHint")}>{t("clipErase")} <kbd>Delete</kbd></button>
           </div>
+        )}
+        {!replacing && (
+          <label className="row small" title={t("clipLinesHint")}>
+            <input type="checkbox" checked={lines} disabled={busy} onChange={(e) => setLines(e.target.checked)} />
+            {" "}{t("clipLines")}</label>
         )}
         <div className="row small">
           {replacing

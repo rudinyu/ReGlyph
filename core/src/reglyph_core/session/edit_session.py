@@ -1782,7 +1782,7 @@ class EditSession:
 
     def _apply_drops(self, editor: PdfEditor, pno: int) -> dict[str, str]:
         """Annotations taken off the page and forms made to draw nothing (``session.clipboard``)."""
-        from .clipboard import drop_objects
+        from .clipboard import drop_objects, hide_lines
 
         statuses = {}
         for r in self.records:
@@ -1791,6 +1791,11 @@ class EditSession:
             raster = r.raster or {}
             n = drop_objects(editor.doc, pno, raster.get("annots", ()), raster.get("forms", ()),
                              lambda x, k: editor.keep_key(pno, x, k), self.__dict__.setdefault("_empty_forms", {}))
+            if raster.get("lines"):  # the lines and shapes wholly in the part draw nothing
+                try:
+                    n += hide_lines(editor.doc, pno, pymupdf.Rect(raster["lines"]), lambda x: editor.keep_stream(pno, x))
+                except (TypeError, ValueError):
+                    pass
             editor.invalidate(pno)
             statuses[r.id] = EditStatus.OK.value if n else EditStatus.CONFLICT.value
             if editor is self.editor and n and raster.get("rect"):
