@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.51
 
 - Editing text: a new Text colour picker in the edit box. It starts at the text's own colour; another colour applies only to the text you edit, and the rest of the line keeps its own.
 - Editing text in PDFs whose fonts keep their widths in an object of their own (`/W [ 0 45 0 R ]`, as some producers write): the widths were misread, so an edit could say it needed thousands of points more room, or push the rest of the line off the page. They are now read correctly.
