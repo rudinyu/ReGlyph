@@ -92,12 +92,14 @@ class TextStyle:
     # the side of its box the text's lines stand at ("align_left", "align_center",
     # "align_right"); None: the side the layout keeps. Only with ``box_width_pt``
     align: str | None = None
+    # the fill colour of the new text (r, g, b, each 0-1); None: the old text's
+    color: tuple[float, float, float] | None = None
 
     @property
     def plain(self) -> bool:
         """The old text's size and place (``push`` matters only without room)."""
         return (abs(self.width - 1) < 1e-4 and abs(self.height - 1) < 1e-4 and self.box_width_pt is None
-                and not self.moved)
+                and not self.moved and self.color is None)
 
     @property
     def moved(self) -> bool:
@@ -119,7 +121,14 @@ class TextStyle:
         align = d.get("align")
         if align not in (None, "align_left", "align_center", "align_right"):
             raise ValueError("the text has an unknown alignment")
-        return cls(float(w), float(h), None if box is None else float(box), float(dx), float(dy), push, align)
+        color = d.get("color")
+        if color is not None:
+            if not isinstance(color, (list, tuple)) or len(color) != 3 or not all(
+                    isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1 for v in color):
+                raise ValueError("the colour of the text is not three numbers from 0 to 1")
+            color = tuple(float(v) for v in color)
+        return cls(float(w), float(h), None if box is None else float(box), float(dx), float(dy), push, align,
+                   color)
 
 
 class EditStatus(str, Enum):
@@ -1403,6 +1412,13 @@ class PdfEditor:
             k = before.by / unit_pt * (1 if frame.wmode else -1)
             head = [_fmt_kern(k), *head, _fmt_kern(-k)]
         parts: list[bytes] = [b"[" + b" ".join(head) + b"] TJ"] if head else []
+        restore_fill = b""
+        if style.color is not None:  # the new text in its own colour; what follows in the one it had
+            restore_fill = self._fill_before(m, op)
+            if restore_fill is None:
+                return EditOutcome(EditStatus.UNSUPPORTED, "the colour of this text cannot be told, so it "
+                                                           "cannot be given another")
+            parts.append(b" ".join(_fmt_kern(v) for v in style.color) + b" rg")
         # Tf sizes both directions and Tz the horizontal one of the font, which is
         # along the line except in vertical writing
         tf, tz = (along, cross / along) if frame.wmode else (cross, along / cross)
@@ -1451,6 +1467,8 @@ class PdfEditor:
                 parts.append(b"[" + b" ".join(arr) + b"] TJ")
         if column_shifts:
             parts += column(1 - len(lines) - dt / lead_pt)
+        if restore_fill:
+            parts.append(restore_fill)
         parts.append(b"/" + st.font.encode("latin-1") + b" " + _fmt_kern(st.size) + b" Tf")
         parts.append(_fmt_kern(st.h_scale * 100) + b" Tz")
         if not frame.wmode:
@@ -1469,6 +1487,42 @@ class PdfEditor:
                 self._shift_op(pno, m, other, frame, by)
         self.invalidate(pno)
         return out
+
+    def _fill_before(self, m: PageModel, op: TextOp) -> bytes | None:
+        """The operators that set the fill colour in force where ``op`` is drawn (its
+        colour space and colour, as written), from the page's content before it; the
+        default black when nothing set one. None when it cannot be told (a colour set
+        in a way this does not follow)."""
+        from .content_stream import tokenize
+
+        data = b"\n".join(self.doc.xref_stream(x) or b"" for x in m.stream_xrefs[:op.stream_index])
+        own = self.doc.xref_stream(m.stream_xrefs[op.stream_index]) or b""
+        data = data + b"\n" + own[:op.operand_span[0]] if data else own[:op.operand_span[0]]
+        space, colour = b"", b"0 g"
+        stack: list[tuple[bytes, bytes]] = []
+        operands: list = []
+        try:
+            for t in tokenize(data):
+                if t.kind != "op":
+                    operands.append(t)
+                    continue
+                o = t.value
+                if o == b"q":
+                    stack.append((space, colour))
+                elif o == b"Q":
+                    if stack:
+                        space, colour = stack.pop()
+                elif o == b"cs":
+                    space, colour = data[operands[0].start:t.end] if operands else b"", b""
+                elif o in (b"sc", b"scn"):
+                    colour = data[operands[0].start:t.end] if operands else b""
+                elif o in (b"g", b"rg", b"k"):
+                    space, colour = b"", data[operands[0].start:t.end] if operands else o
+                operands = []
+        except (ValueError, IndexError):
+            return None
+        out = b" ".join(v for v in (space, colour) if v)
+        return out or None
 
     def _along(self, pno: int, frame: Frame, style: TextStyle) -> tuple[float, float]:
         """The move of ``style`` (right and down on the screen) in ``frame``."""

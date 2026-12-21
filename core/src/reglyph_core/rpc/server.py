@@ -3011,6 +3011,8 @@ def _sel_dict(sel) -> dict:
 
     out = asdict(sel)
     out["rect"] = list(out["rect"])
+    if out.get("color") is not None:
+        out["color"] = list(out["color"])
     return out
 
 
@@ -3026,6 +3028,8 @@ def _to_sel(m: P.Selection):
     d = m.model_dump()
     d["rect"] = tuple(d["rect"])
     d["direction"] = tuple(d["direction"])
+    if d.get("color") is not None:
+        d["color"] = tuple(d["color"])
     return Selection(**d)
 
 

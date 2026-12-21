@@ -2,6 +2,12 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Editing text: a new Text colour picker in the edit box. It starts at the text's own colour; another colour applies only to the text you edit, and the rest of the line keeps its own.
+- Editing text in PDFs whose fonts keep their widths in an object of their own (`/W [ 0 45 0 R ]`, as some producers write): the widths were misread, so an edit could say it needed thousands of points more room, or push the rest of the line off the page. They are now read correctly.
+- Editing text in a scan: when a line had to be redrawn whole with a substitute font (no installed font close to the print's, as can happen on Windows with a typewriter-like print), the new text came out grey and thin beside the lines left alone. The fit to the substitute font makes up for its shapes with a lighter colour and more blur, and the new text was inked with that colour and thinned against that blur. It is now inked with the colour of the line's own strokes and weighted against the blur it is drawn with, so it is as dark as the print.
+
 ## 0.1.50
 
 - Copy part: a new option, Cut lines too (off by default), makes Cut and Delete also take off the lines and shapes wholly inside the frame, such as an underline or a tick box; left off, they stay, so a table's rules are not cut. Copy brings the lines as before. The tool is now named 剪貼 / 剪贴 in Chinese (it was 剪貼圖片 / 剪贴图片), since it copies text and lines as well as pictures.

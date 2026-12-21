@@ -132,6 +132,8 @@ AI 代理的角度也站在 Tauri 這邊：React 是 AI 最熟悉的介面技術
 
 **Type 1 字型（2026-12-03）**：支援內嵌 CFF（FontFile3 `/Type1C`、`/OpenType`）的 Type 1 字型，以及**未內嵌**的 12 個拉丁標準字型（Times、Helvetica、Courier 各四種字重）。未內嵌時，字形存在與否及字寬取自 MuPDF 繪製該字型所用的內建替代字型（PyMuPDF 內含，無新增相依套件），存檔仍不內嵌任何字型。Symbol、ZapfDingbats、其他未內嵌的 Type 1 字型，以及內嵌傳統 PFB（FontFile）程式的字型仍明確拒絕。
 
+**改字時換顏色；寬度表以參照寫的字型（2026-12-21）**：改字框可以選文字顏色（`TextStyle.color`，RGB），預設照原本的顏色（`Selection.color`，取自 MuPDF 畫出的顏色）。選了顏色時走 `_replace_styled`：新字前寫 `rg`，新字後寫回原本的填色運算子（`PdfEditor._fill_before`：從頁面內容依 `q/Q` 追蹤 `cs`、`sc/scn`、`g/rg/k`，沒設過就是預設黑色），同一行其他的字顏色不變。有些製作程式把 CID 字型的寬度寫成 `/W [ 0 45 0 R ]`（寬度陣列是另一個物件）；以前把參照當成數字讀（CID 0–45 寬 0），改字時量錯寬度、把後面的字推出頁外，現在 `_resolve` 會把參照的陣列讀進來。
+
 ### 要特別處理的 PDF 情況
 
 - **Identity-H 編碼且缺 ToUnicode**：中文公文 PDF 常見，抽出的文字是亂碼。改用局部渲染＋OCR 取得文字，再以字形 ID 對應。

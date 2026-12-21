@@ -132,6 +132,8 @@ Scores 1–5, 5 best.
 
 **Type 1 fonts (2026-12-03)**: Type 1 fonts with embedded CFF (FontFile3 `/Type1C`, `/OpenType`) are supported, as are the 12 **non-embedded** standard Latin fonts (Times, Helvetica and Courier, four weights each). When not embedded, glyph presence and widths come from the built-in substitute MuPDF uses to draw that font (included in PyMuPDF, no new dependency), and saving still embeds no font. Symbol, ZapfDingbats, other non-embedded Type 1 fonts, and fonts with an embedded classic PFB (FontFile) program are still explicitly refused.
 
+**A colour for edited text; widths kept by reference (2026-12-21)**: the edit popover can set the text colour (`TextStyle.color`, RGB), the old text's by default (`Selection.color`, as MuPDF draws it). With a colour the edit goes through `_replace_styled`: `rg` before the new text and, after it, the fill colour operators in force before (`PdfEditor._fill_before`: `cs`, `sc/scn` and `g/rg/k` followed through `q/Q` in the page's content, black when none was set), so the rest of the line keeps its colour. Some producers write a CID font's widths as `/W [ 0 45 0 R ]` (the array an object of its own); the reference was read as numbers (CIDs 0–45 of width 0), so an edit measured the text wrongly and pushed what follows off the page. `_resolve` now reads the array it refers to.
+
 ### PDF cases needing special handling
 
 - **Identity-H encoding without ToUnicode**: common in Chinese official PDFs; extracted text is garbage. Render locally + OCR to get the text, then map by glyph ID.

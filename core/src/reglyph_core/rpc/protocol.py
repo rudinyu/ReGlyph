@@ -199,6 +199,7 @@ class Selection(Model):
                                    description="user space: the way the text runs, [0, -1] for vertical text")
     end_op: int | None = Field(None, description="the last operator, when several draw the text; end counts on "
                                                  "through their glyphs")
+    color: list[float] | None = Field(None, description="the text's fill colour as drawn, r, g, b each 0-1, when known")
 
 
 class SelectParams(Model):
@@ -274,6 +275,8 @@ class TextStyle(Model):
     push: bool = Field(False, description="without enough room, move the text beside it on the line along")
     align: Literal["align_left", "align_center", "align_right"] | None = Field(
         None, description="with box_width_pt: the side of the box its lines stand at; null: the side that stays")
+    color: list[float] | None = Field(None, min_length=3, max_length=3, description=(
+        "the fill colour of the new text, r, g, b each 0-1; null: the old text's"))
 
 
 class EditParams(Model):

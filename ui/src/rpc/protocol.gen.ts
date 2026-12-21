@@ -1271,6 +1271,8 @@ export interface SelectionInput {
   direction?: number[];
   /** the last operator, when several draw the text; end counts on through their glyphs */
   end_op?: number | null;
+  /** the text's fill colour as drawn, r, g, b each 0-1, when known */
+  color?: number[] | null;
 }
 
 export interface SelectionOutput {
@@ -1292,6 +1294,8 @@ export interface SelectionOutput {
   direction: number[];
   /** the last operator, when several draw the text; end counts on through their glyphs */
   end_op: number | null;
+  /** the text's fill colour as drawn, r, g, b each 0-1, when known */
+  color: number[] | null;
 }
 
 export type Selection = SelectionOutput;
@@ -1366,6 +1370,8 @@ export interface TextStyleInput {
   push?: boolean;
   /** with box_width_pt: the side of the box its lines stand at; null: the side that stays */
   align?: "align_left" | "align_center" | "align_right" | null;
+  /** the fill colour of the new text, r, g, b each 0-1; null: the old text's */
+  color?: number[] | null;
 }
 
 export interface TextStyleOutput {
@@ -1383,6 +1389,8 @@ export interface TextStyleOutput {
   push: boolean;
   /** with box_width_pt: the side of the box its lines stand at; null: the side that stays */
   align: "align_left" | "align_center" | "align_right" | null;
+  /** the fill colour of the new text, r, g, b each 0-1; null: the old text's */
+  color: number[] | null;
 }
 
 export type TextStyle = TextStyleOutput;

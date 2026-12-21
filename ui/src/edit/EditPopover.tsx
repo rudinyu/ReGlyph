@@ -34,6 +34,9 @@ const PREVIEW_DELAY_MS = 120;
  * (the OS handles IME composition); what the page will look like is always
  * the core's rendered preview, never browser-rendered text (plan section 2).
  */
+const hexColour = (c: number[]) => "#" + c.map((v) => Math.round(v * 255).toString(16).padStart(2, "0")).join("");
+const rgbColour = (h: string) => [1, 3, 5].map((i) => Math.round(parseInt(h.slice(i, i + 2), 16) / 255 * 1000) / 1000);
+
 export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole, onCommitted, onClose, onError }: Props) {
   const [text, setText] = useState(selection.text);
   const [grow, setGrow] = useState<Grow>(null); // which way the box gets longer; null: the side with room
@@ -55,10 +58,11 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
                                                            : selection.rect[3] - selection.rect[1];
   const [boxWidth, setBoxWidth] = useState<number | null>(null); // pt; null: one line, no box
   const [move, setMove] = useState<Move>({ x: 0, y: 0 }); // dragged away from its place, pt on the screen
+  const [color, setColor] = useState<number[] | null>(null); // another colour; null: the old text's
   const style = useMemo<TextStyle | null>(() => {
-    const s = textStyle(widthPct, heightPct, boxWidth, move);
+    const s = textStyle(widthPct, heightPct, boxWidth, move, color);
     return s && boxWidth !== null ? { ...s, align: boxAlign(align) } : s;
-  }, [widthPct, heightPct, boxWidth, move, align]);
+  }, [widthPct, heightPct, boxWidth, move, align, color]);
   const onScale = (factor: number, start: boolean) => {
     if (start) sizeAtDrag.current = { width: widthPct, height: heightPct };
     setWidthPct(scaledPercent(sizeAtDrag.current.width, factor));
@@ -199,6 +203,12 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
               <input type="number" min={1} step={5} value={Math.round(boxWidth)}
                 onChange={(e) => { const v = Number(e.target.value); if (v > 0) setBoxWidth(v); }} /> pt</label>
           )}
+        </div>
+        <div className="row small sizes">
+          <label title={t("textColorHint")}>{t("textColor")}{" "}
+            <input type="color" value={hexColour(color ?? selection.color ?? [0, 0, 0])}
+              onChange={(e) => setColor(rgbColour(e.target.value))} /></label>
+          {color && <button onClick={() => setColor(null)}>{t("textColorBack")}</button>}
         </div>
         {check && check.text !== text && check.status === "ok" && (
           <div className="row small">{t("willWrite", { text: check.text })}</div>

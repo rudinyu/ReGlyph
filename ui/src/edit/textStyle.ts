@@ -16,13 +16,13 @@ export function clampPercent(v: string): string {
 /** How far the text was dragged on the screen (pt). */
 export interface Move { x: number; y: number }
 
-/** The size, box and place to send to the core; null when the text keeps its own. */
+/** The size, box, place and colour to send to the core; null when the text keeps its own. */
 export function textStyle(widthPct: string, heightPct: string, boxWidth: number | null,
-                          move: Move = { x: 0, y: 0 }): TextStyle | null {
+                          move: Move = { x: 0, y: 0 }, color: number[] | null = null): TextStyle | null {
   const width = Number(clampPercent(widthPct)) / 100;
   const height = Number(clampPercent(heightPct)) / 100;
-  if (width === 1 && height === 1 && boxWidth === null && !move.x && !move.y) return null;
-  return { width, height, box_width_pt: boxWidth, dx_pt: move.x, dy_pt: move.y, push: true, align: null };
+  if (width === 1 && height === 1 && boxWidth === null && !move.x && !move.y && !color) return null;
+  return { width, height, box_width_pt: boxWidth, dx_pt: move.x, dy_pt: move.y, push: true, align: null, color };
 }
 
 type Box = { left: number; top: number; width: number; height: number };

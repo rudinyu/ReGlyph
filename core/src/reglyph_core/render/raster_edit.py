@@ -188,6 +188,19 @@ def _line_ink_color(crop: np.ndarray, ink: np.ndarray, line_region: np.ndarray):
     return np.median(px[lum <= np.percentile(lum, 33)], axis=0)
 
 
+def _stroke_color(crop: np.ndarray, gray: np.ndarray, ink: np.ndarray, line_region: np.ndarray,
+                  line_h: float, bg_lum: float):
+    """The colour at the core of the line's strokes (BGR): the median of the
+    third of its stroke pixels farthest from the paper, rules left out."""
+    rule = cv2.dilate(inpaint.rules(ink, line_h), np.ones((3, 3), np.uint8))
+    strokes = (cv2.bitwise_and(ink, cv2.bitwise_not(rule)) > 0) & (line_region > 0)
+    if strokes.sum() < 20:
+        return None
+    g = gray[strokes].astype(np.float32)
+    dark = g <= np.percentile(g, 30) if bg_lum > g.mean() else g >= np.percentile(g, 70)
+    return tuple(int(v) for v in np.median(crop[strokes][dark], axis=0))
+
+
 def _under_stamp(crop: np.ndarray, region: np.ndarray, text_color, paper) -> bool:
     """Whether a stamp or seal covers the area to change: saturated pixels there
     that are not a mix of the paper and the text's ink (anti-aliased edges of
@@ -2723,6 +2736,12 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
         return RasterOutcome("ok", overflow_px=pl.overflow_px, bbox=(x0, y0, x1, y1)), None
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     bg_lum = float(np.median(gray[(ink == 0) & (line_region > 0)])) if ((ink == 0) & (line_region > 0)).any() else 255.0
+    # the ink no lighter than the line's own strokes: a fit with a substitute
+    # font makes up for its shapes with a lighter colour, and a line redrawn
+    # with that colour comes out faded beside the ones left alone
+    own = _stroke_color(crop, gray, ink, line_region, line_h, bg_lum)
+    if own is not None and abs(bg_lum - float(np.mean(own))) > abs(bg_lum - float(np.mean(p.color))):
+        p, q2 = p.with_(color=own), q2.with_(color=own)
     bank = _bank(crop, ink, geo, old_text, p, o, off, p.color, bg_lum) if use_bank else {}
     out = cleaned
     banked = 0
@@ -2740,8 +2759,12 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
     band_weight = ((int(ys_weight.min()), int(ys_weight.max()) + 1) if len(ys_weight)
                    else (0, crop.shape[0]))
     weight_boxes = [tuple(v - off[k % 2] for k, v in enumerate(b)) for _, b, _ in geo.chars]
-    rendered_old = composite(np.zeros(crop.shape, np.uint8), render(old_text, p),
-                             p.with_(color=(255, 255, 255)), o)[:, :, 0]
+    # against the old text drawn as the new will be: with the fit's blur (more,
+    # for a substitute font) its strokes measure wider, and the new ones,
+    # thinned to match, come out faint
+    pw = p.with_(blur_sigma=qd.blur_sigma)
+    rendered_old = composite(np.zeros(crop.shape, np.uint8), render(old_text, pw),
+                             pw.with_(color=(255, 255, 255)), o)[:, :, 0]
     weights = {}
     for kind in ("digit", "han"):
         if not any(_kind(c) == kind for c in old_text):
