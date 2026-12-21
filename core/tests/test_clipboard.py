@@ -465,3 +465,121 @@ def test_a_searchable_scans_invisible_text_goes_with_the_part(tmp_path):
         assert v["ok"], v
     finally:
         c.close()
+
+
+def test_text_drawn_over_a_scan_is_copied_as_the_page_shows_it(tmp_path):
+    """A scan whose letters were taken off it and written again as PDF text over it (a
+    page rebuilt or edited by another program), with a picture (a signature) put on it:
+    the page is still one scanned image, but a part is copied as it is shown, not from
+    the scan's pixels alone (which are blank paper there)."""
+    k = 384 / 800
+    d = pymupdf.open()
+    img = np.full((600, 800, 3), 246, np.uint8)
+    cv2.rectangle(img, (40, 300), (760, 304), (30, 30, 30), -1)  # the scan's own ink elsewhere
+    p = d.new_page(width=384, height=288)
+    p.insert_image(p.rect, stream=cv2.imencode(".png", img)[1].tobytes())
+    p.insert_text((60 * k, 160 * k), "TYPE 4096", fontsize=20, color=(0.12, 0.12, 0.12))
+    p.draw_line((60 * k, 170 * k), (300 * k, 170 * k), color=(0.2, 0.2, 0.2), width=1)
+    sig = np.full((40, 120, 3), 255, np.uint8)
+    cv2.line(sig, (5, 30), (115, 8), (40, 40, 160), 4)
+    p.insert_image(pymupdf.Rect(220, 200, 340, 240), stream=cv2.imencode(".png", sig)[1].tobytes())
+    src = tmp_path / "rebuilt.pdf"
+    d.save(str(src))
+    here, there = (50 * k, 110 * k, 330 * k, 180 * k), (50 * k, 420 * k, 330 * k, 490 * k)
+    signature, below = (220, 200, 340, 240), (40, 200, 160, 240)
+    c = Client(tmp_path / "cache" / "tiles")
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        doc = ok(c.call("session.open", path=str(src)))["doc_id"]
+
+        def save(name):
+            out = tmp_path / name
+            ok(c.call("session.save_as", doc_id=doc, path=str(out)))
+            return out
+
+        shown = _ink(src, 0, here)
+        assert shown > 300
+        pv = ok(c.call("raster.clip_preview", doc_id=doc, page=0, src=_user(288, here), dst=_user(288, there)))
+        assert pv["status"] == "ok"
+        r = ok(c.call("raster.clip_commit", doc_id=doc, page=0, src=_user(288, here), dst=_user(288, there)))
+        assert r["status"] == "ok", r
+        out = save("copy.pdf")
+        assert _ink(out, 0, there) > shown * 0.6  # the letters and the line, not blank paper
+        assert _ink(out, 0, here) >= shown * 0.95
+        with pymupdf.open(str(out)) as o:  # still text where it lands: it can be searched
+            assert o[0].get_text(clip=pymupdf.Rect(there)).split() == ["TYPE", "4096"]
+            assert o[0].get_text(clip=pymupdf.Rect(here)).split() == ["TYPE", "4096"]
+        ok(c.call("edit.undo", doc_id=doc))
+        # cut: the text over the scan goes from where it was
+        ok(c.call("raster.clip_commit", doc_id=doc, page=0, src=_user(288, here), dst=_user(288, there), cut=True))
+        out = save("cut.pdf")
+        with pymupdf.open(str(out)) as o:
+            assert o[0].get_text(clip=pymupdf.Rect(here)).strip() == ""
+            assert o[0].get_text(clip=pymupdf.Rect(there)).split() == ["TYPE", "4096"]
+        assert _ink(out, 0, here) < shown * 0.4  # the letters are gone; the line stays, as lines on PDF text do
+        assert _ink(out, 0, there) > shown * 0.6
+        ok(c.call("edit.undo", doc_id=doc))
+        # the signature is copied too, and erasing it takes it off
+        ok(c.call("raster.clip_commit", doc_id=doc, page=0, src=_user(288, signature), dst=_user(288, below)))
+        assert _ink(save("sig.pdf"), 0, below) > 50
+        ok(c.call("edit.undo", doc_id=doc))
+        ok(c.call("raster.clip_commit", doc_id=doc, page=0, src=_user(288, signature), dst=_user(288, signature),
+                  erase=True))
+        assert _ink(save("sig-erased.pdf"), 0, signature) == 0
+        assert _ink(save("sig-erased2.pdf"), 0, (40 * k, 298 * k, 760 * k, 306 * k)) > 100  # the scan's own ink stays
+    finally:
+        c.close()
+
+
+def test_text_over_a_scan_in_an_installed_font_is_pasted_as_text_that_can_be_edited(tmp_path):
+    """Text drawn over a scan in a font the app has is pasted as added text, which can be
+    edited; the scan's own pixels are pasted under it."""
+    font = next(bundled_font_dir().glob("NotoSansCJKtc-Regular.otf"), None) or next(bundled_font_dir().glob("*.otf"))
+    d = pymupdf.open()
+    img = np.full((600, 800, 3), 246, np.uint8)
+    cv2.circle(img, (700, 120), 30, (30, 30, 30), -1)  # the scan's own ink beside the text
+    p = d.new_page(width=384, height=288)
+    p.insert_image(p.rect, stream=cv2.imencode(".png", img)[1].tobytes())
+    p.insert_font(fontname="noto", fontfile=str(font))
+    p.insert_text((50, 70), "Copy me", fontsize=18, fontname="noto", color=(0.1, 0.1, 0.1))
+    src = tmp_path / "over.pdf"
+    d.save(str(src))
+    c = Client(tmp_path / "cache" / "tiles", {"REGLYPH_FONT_DIRS": str(bundled_font_dir())})
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        c.call("fonts.rebuild", timeout=120)
+        doc = ok(c.call("session.open", path=str(src)))["doc_id"]
+        part, dst = (40, 45, 360, 90), (40, 165, 360, 210)  # the text and the scan's dot
+        r = ok(c.call("raster.clip_commit", doc_id=doc, page=0, src=_user(288, part), dst=_user(288, dst)))
+        assert r["status"] == "ok", r
+        out = tmp_path / "out.pdf"
+        ok(c.call("session.save_as", doc_id=doc, path=str(out)))
+        with pymupdf.open(str(out)) as o:
+            assert o[0].get_text(clip=pymupdf.Rect(dst)).split() == ["Copy", "me"]
+        hit = ok(c.call("edit.select", doc_id=doc, page=0, x=80, y=288 - 185))
+        assert hit["added"] and hit["added"]["text"] == "Copy me", hit
+        assert _ink(out, 0, (330, 165, 360, 210)) > 50  # the scan's dot, as pixels
+    finally:
+        c.close()
+
+
+def test_a_producers_font_name_is_found_installed():
+    """PDF producers name fonts "*Family-Style-1234": the installed face is still found."""
+    from types import SimpleNamespace
+
+    from reglyph_core.fonts.index import FontIndex
+    from reglyph_core.session.clipboard import Clipboard
+
+    import tempfile
+    from pathlib import Path
+
+    idx = FontIndex(Path(tempfile.mkdtemp()) / "f.sqlite", [bundled_font_dir()])
+    idx.rebuild()
+    face = idx.by_postscript_name("NotoSansCJKtc-Regular")
+    if face is None:
+        pytest.skip("the bundled Noto Sans CJK TC is not here")
+    board = Clipboard(SimpleNamespace(editor=SimpleNamespace(fallback=SimpleNamespace(index=idx))))
+    for name in ("NotoSansCJKtc-Regular", "ABCDEF+NotoSansCJKtc-Regular", f"*{face.family}-Regular-7359",
+                 f"*{face.family}-7362-Identity-H"):
+        assert board._installed_as(name) == "NotoSansCJKtc-Regular", name
+    assert board._installed_as("*Microsoft Nothing-Bold-7359") == ""

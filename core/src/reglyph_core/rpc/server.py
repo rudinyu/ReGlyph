@@ -1661,6 +1661,11 @@ class Server:
         src = p.page if p.from_page is None else p.from_page
         with s._open():
             own = src == p.page and board.scanned(p.page)
+            if own:  # a scan with text, lines or a picture drawn over the part: copied as the page shows it
+                try:
+                    own = not board.drawn_over(src, board._mu(src, p.src))
+                except ValueError:
+                    pass  # an empty part: the clip edit says so
         return None if own else (d, s, board, src)
 
     def _clipboard_call(self, fn):
