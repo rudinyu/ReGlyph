@@ -228,7 +228,7 @@ def _sha256(path: Path) -> str:
 def _raster_step(raster: dict, old_text: str, new_text: str, layout: str) -> str:
     # the hidden text layer an edit also changes (``text_layer``), carries (``hidden``) or
     # deletes (``hidden_drop``) does not change its pixels
-    pixels = {k: v for k, v in raster.items() if k not in ("text_layer", "hidden", "hidden_drop")}
+    pixels = {k: v for k, v in raster.items() if k not in ("text_layer", "hidden", "over", "hidden_drop")}
     return json.dumps([pixels, old_text, new_text, layout], sort_keys=True, ensure_ascii=False, default=str)
 
 
@@ -929,9 +929,12 @@ class EditSession:
                     d = [min(d[0], d[2]), min(d[1], d[3]), max(d[0], d[2]), max(d[1], d[3])]
                 else:
                     d = [d[0], d[1], d[0] + abs(sx1 - sx0), d[1] + abs(sy1 - sy0)]
-                hidden = board.hidden(pno, src, pno, mu(*d))
-                if hidden:
-                    out["hidden"] = hidden
+                # a scan: what is drawn over it there (its invisible text); a picture of a page of
+                # PDF text: the invisible text over it
+                scan = im.picture is None
+                over = board.over(pno, src, pno, mu(*d)) if scan else board.hidden(pno, src, pno, mu(*d))
+                if over:
+                    out["over" if scan else "hidden"] = over
             if clip.get("cut") or clip.get("erase"):
                 drop = board.hidden_drop(pno, src)
                 if drop:
@@ -1779,7 +1782,7 @@ class EditSession:
 
     def _apply_drops(self, editor: PdfEditor, pno: int) -> dict[str, str]:
         """Annotations taken off the page and forms made to draw nothing (``session.clipboard``)."""
-        from .clipboard import drop_objects
+        from .clipboard import drop_objects, hide_lines
 
         statuses = {}
         for r in self.records:
@@ -1788,6 +1791,11 @@ class EditSession:
             raster = r.raster or {}
             n = drop_objects(editor.doc, pno, raster.get("annots", ()), raster.get("forms", ()),
                              lambda x, k: editor.keep_key(pno, x, k), self.__dict__.setdefault("_empty_forms", {}))
+            if raster.get("lines"):  # the lines and shapes wholly in the part draw nothing
+                try:
+                    n += hide_lines(editor.doc, pno, pymupdf.Rect(raster["lines"]), lambda x: editor.keep_stream(pno, x))
+                except (TypeError, ValueError):
+                    pass
             editor.invalidate(pno)
             statuses[r.id] = EditStatus.OK.value if n else EditStatus.CONFLICT.value
             if editor is self.editor and n and raster.get("rect"):
@@ -1823,9 +1831,9 @@ class EditSession:
         for r in self.records:
             if r.page != pno or not r.enabled or r.engine not in ("paste", "raster"):
                 continue
-            hidden = (r.raster or {}).get("hidden")
-            if hidden:  # the invisible text of a part pasted as pixels: drawn whatever the picture's status
-                op = form(hidden)
+            for key in ("hidden", "over"):  # what goes over a part pasted as pixels (its invisible text,
+                part = (r.raster or {}).get(key)  # or all that is drawn over a scan): whatever the picture's status
+                op = form(part) if part else None
                 if op:
                     ops.append(op)
             if r.engine != "paste":

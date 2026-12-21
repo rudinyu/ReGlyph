@@ -2,6 +2,11 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Copy part: a new option, Cut lines too (off by default), makes Cut and Delete also take off the lines and shapes wholly inside the frame, such as an underline or a tick box; left off, they stay, so a table's rules are not cut. Copy brings the lines as before. The tool is now named 剪貼 / 剪贴 in Chinese (it was 剪貼圖片 / 剪贴图片), since it copies text and lines as well as pictures.
+- Copy part on a scan with text drawn over it: a part copied, cut or pasted on its own page is now copied as the page shows it. A page whose scan had its letters taken off and written again as PDF text over it (rebuilt or edited by another program), or with a signature or lines put on it, is still one scanned image, and a part of it was copied from the scan's pixels alone, which are blank paper there: the paste came out empty. The scan's own pixels are pasted as before, and what is drawn over the scan goes on top as it is: text stays text, so it can be searched, and in a font that is installed it becomes added text that can be edited; lines and pictures stay sharp. A PDF producer's font names such as `*Microsoft JhengHei-Bold-7359` are now matched to the installed font. Cutting or erasing such a part also deletes the text over it and erases the pictures in it. See `docs/architecture-plan.md`, section 6.
+
 ## 0.1.49
 
 - Copy part: the Paste button puts the paste just below the copied part (on another page, where the part is on its own page). Before, it pasted where the pointer had last left the page on its way to the button, which is under the panel, so the paste looked empty or out of place. The copy that follows the pointer now shows the copied part, not an empty frame.

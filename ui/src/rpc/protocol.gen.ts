@@ -104,6 +104,8 @@ export interface ClipCommitParams {
   from_page?: number | null;
   /** the part's own place is filled like the paper around it */
   cut?: boolean;
+  /** cut or erase: the lines and shapes wholly in the part are taken off too (by default they stay, as a table's rules) */
+  lines?: boolean;
   /** nothing is pasted: src is only filled like the paper around it (cut and not pasted, or erased); dst is not used */
   erase?: boolean;
   /** one character for another: src and dst frame one each; the one in dst is removed and the copy set on its bottom, centred where it stood */
@@ -126,6 +128,8 @@ export interface ClipParams {
   from_page?: number | null;
   /** the part's own place is filled like the paper around it */
   cut?: boolean;
+  /** cut or erase: the lines and shapes wholly in the part are taken off too (by default they stay, as a table's rules) */
+  lines?: boolean;
   /** nothing is pasted: src is only filled like the paper around it (cut and not pasted, or erased); dst is not used */
   erase?: boolean;
   /** one character for another: src and dst frame one each; the one in dst is removed and the copy set on its bottom, centred where it stood */

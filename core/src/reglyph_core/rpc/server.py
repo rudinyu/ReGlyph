@@ -1661,6 +1661,11 @@ class Server:
         src = p.page if p.from_page is None else p.from_page
         with s._open():
             own = src == p.page and board.scanned(p.page)
+            if own:  # a scan with text, lines or a picture drawn over the part: copied as the page shows it
+                try:
+                    own = not board.drawn_over(src, board._mu(src, p.src))
+                except ValueError:
+                    pass  # an empty part: the clip edit says so
         return None if own else (d, s, board, src)
 
     def _clipboard_call(self, fn):
@@ -1680,7 +1685,7 @@ class Server:
         board = self._clipboard(p)
         if board is not None:
             _d, s, b, src = board
-            r = self._clipboard_call(lambda: b.preview(p.page, src, p.src, p.dst, p.cut, p.erase, self.preview_dir))
+            r = self._clipboard_call(lambda: b.preview(p.page, src, p.src, p.dst, p.cut, p.erase, self.preview_dir, p.lines))
             self._prune_previews()
             rect = r.pop("rect", None)
             return P.RasterPreviewResult(**r, rect=list(rect) if rect else None)
@@ -1698,7 +1703,7 @@ class Server:
         if board is not None:
             d, s, b, src = board
             self._signature_ok(s, p.acknowledge_signature)
-            res = self._clipboard_call(lambda: b.commit(p.page, src, p.src, p.dst, p.cut, p.erase))
+            res = self._clipboard_call(lambda: b.commit(p.page, src, p.src, p.dst, p.cut, p.erase, p.lines))
             if isinstance(res, dict):  # it could not be made: nothing was added
                 return P.RasterCommitResult(status=res["status"], detail=res["detail"], edit_id=None, overflow_px=0.0,
                                             changes=self._changes(d, s, {}))

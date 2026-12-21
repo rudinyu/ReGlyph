@@ -1093,6 +1093,9 @@ class ClipParams(Model):
         "the page src is on, when it is not page: the part is taken from that page (as it shows now) and pasted on "
         "this one; with cut, its own place there is erased in the same step"))
     cut: bool = Field(False, description="the part's own place is filled like the paper around it")
+    lines: bool = Field(False, description=(
+        "cut or erase: the lines and shapes wholly in the part are taken off too (by default they stay, as a "
+        "table's rules)"))
     erase: bool = Field(False, description=(
         "nothing is pasted: src is only filled like the paper around it (cut and not pasted, or erased); dst is not used"))
     replace: bool = Field(False, description=(
