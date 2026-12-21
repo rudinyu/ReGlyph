@@ -30,7 +30,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from ..files import remove_scratch
+from ..files import imwrite, remove_scratch
 from .. import __version__
 from ..document.opener import content_key, probe, unlock
 from ..session.edit_session import EditSession, SessionError
@@ -1225,7 +1225,7 @@ class Server:
             if base.get("inverted"):  # fitted on the negative: shown as the page has it
                 rep = 255 - rep
             out = self.preview_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
-            cv2.imwrite(str(out), rep)
+            imwrite(out, rep)
             self._prune_previews()
             return self._fit_result(out, list(s.px_rect_to_user(p.page, (x0, y0, x1, y1), xref)), rep, ranked, bp,
                                     best.residual, scale, t)
@@ -1242,7 +1242,7 @@ class Server:
         bg = np.full_like(img, best.measured.bg_color)
         rep = composite(bg, render(text, best.params), best.params, best.origin)
         out = self.preview_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
-        cv2.imwrite(str(out), rep)
+        imwrite(out, rep)
         self._prune_previews()
         return self._fit_result(out, self._clip_to_user(d, p.page, clip), rep, ranked, best.params,
                                 best.residual, scale, t)

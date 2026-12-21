@@ -17,6 +17,8 @@ from functools import lru_cache
 import cv2
 import numpy as np
 
+from ..files import ft_face
+
 SS = 4  # supersampling factor
 
 
@@ -76,9 +78,7 @@ def _hb_font(path: str, index: int):
 
 @lru_cache(maxsize=64)
 def _ft_face(path: str, index: int):
-    import freetype
-
-    return freetype.Face(path, index=index)
+    return ft_face(path, index)
 
 
 def _covered(font, text: str) -> str:

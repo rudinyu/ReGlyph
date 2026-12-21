@@ -29,6 +29,8 @@ from pathlib import Path
 import numpy as np
 import pymupdf
 
+from ..files import imwrite
+
 PDF_DPI = 300  # a part pasted on a page of PDF text is kept at this resolution
 MAX_SIDE = 4000  # pixels, the longest side of a part kept
 PREVIEW_SCALE = 2.0
@@ -537,7 +539,7 @@ class Clipboard:
                     img = (under * (1 - a) + over.astype(np.float32) * a).clip(0, 255).astype(np.uint8)
             out_dir.mkdir(parents=True, exist_ok=True)
             f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
-            cv2.imwrite(str(f), img)
+            imwrite(f, img)
             res.update(file=str(f), rect=s._rect_to_user(page, tuple(rect)), w=int(img.shape[1]), h=int(img.shape[0]))
             return res
 

@@ -3,7 +3,9 @@
     python3 packaging/smoke_sidecar.py packaging/dist/reglyph-core [ReGlyph-formula-X.Y.Z.rgplugin [ReGlyph-layout-X.Y.Z.rgplugin]]
 
 Every file lives under a folder whose name holds Chinese characters and a space
-(Windows once stopped the core on such names). The steps:
+(Windows once stopped the core on such names), and so does the core's own data
+folder, as a Chinese Windows user name puts it (OpenCV and FreeType cannot open
+such paths on Windows; the core must not hand them any). The steps:
 
 1. open a generated PDF, render a tile;
 2. change a number in the native text, add a text, Save As, reopen the copy and
@@ -182,7 +184,8 @@ def main() -> None:
         work.mkdir()
         pdf = work / "報價單 smoke.pdf"
         tiny_pdf(pdf)
-        env = dict(os.environ, REGLYPH_CACHE_DIR=str(tmp / "cache"), REGLYPH_RENDER_WORKERS="2")
+        # the data folder of a user whose Windows name is Chinese: previews are written there
+        env = dict(os.environ, REGLYPH_CACHE_DIR=str(tmp / "使用者 王小明" / "cache"), REGLYPH_RENDER_WORKERS="2")
         t0 = time.perf_counter()
         core = Core(exe, env, tmp / "core.log")
         ready = core.read_until(lambda m: m.get("method") == "core.ready", "core.ready")
@@ -258,6 +261,8 @@ def main() -> None:
         pv = core.call("raster.preview", doc_id=img, page=0, line=line, text=new_text)
         if pv["status"] != "ok":
             core.fail(f"raster.preview: {pv['status']} {pv['detail']}")
+        if not Path(pv["file"]).is_file():
+            core.fail(f"raster.preview wrote no picture: {pv['file']}")
         core.call("raster.commit", doc_id=img, page=0, line=line, text=new_text)
         scan_out = work / "掃描-修改.png"
         core.call("session.save_as", doc_id=img, path=str(scan_out))
@@ -265,6 +270,10 @@ def main() -> None:
         reread = [ln["text"] for ln in core.call("ocr.page", doc_id=back, page=0)["lines"]]
         if not any("2028" in t for t in reread):
             core.fail(f"the saved image does not read 2028: {reread}")
+        tif = work / "掃描-修改.tif"  # written by OpenCV, not PyMuPDF
+        core.call("session.save_as", doc_id=img, path=str(tif))
+        if not tif.is_file() or tif.stat().st_size < 1000:
+            core.fail("the image was not saved as TIFF")
 
         # an image saved as a PDF carries what OCR read as invisible text (ADR 0014)
         searchable = work / "掃描 可搜尋.pdf"

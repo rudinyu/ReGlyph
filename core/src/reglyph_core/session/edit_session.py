@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pymupdf
 
-from ..files import remove_scratch
+from ..files import imwrite, remove_scratch
 from .. import __version__
 from ..document.pdf.added_text import MAX_CHARS, AddedText, Drawn, draw, formula_image, hide_picture, picture_name, unmark
 from ..document.pdf.editor import (
@@ -759,7 +759,7 @@ class EditSession:
             x0, y0, x1, y1 = o.bbox
             out_dir.mkdir(parents=True, exist_ok=True)
             f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
-            cv2.imwrite(str(f), pix[y0:y1, x0:x1])
+            imwrite(f, pix[y0:y1, x0:x1])
             res.update(file=str(f), rect=self.px_rect_to_user(pno, o.bbox, xref), w=x1 - x0, h=y1 - y0)
             return res
 
@@ -779,7 +779,7 @@ class EditSession:
             x0, y0, x1, y1 = o.bbox
             out_dir.mkdir(parents=True, exist_ok=True)
             f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
-            cv2.imwrite(str(f), pix[y0:y1, x0:x1])
+            imwrite(f, pix[y0:y1, x0:x1])
             res.update(file=str(f), rect=self.px_rect_to_user(pno, o.bbox, xref), w=x1 - x0, h=y1 - y0)
             return res
 
@@ -810,7 +810,7 @@ class EditSession:
             x0, y0, x1, y1 = o.bbox
             out_dir.mkdir(parents=True, exist_ok=True)
             f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
-            cv2.imwrite(str(f), pix[y0:y1, x0:x1])
+            imwrite(f, pix[y0:y1, x0:x1])
             res.update(file=str(f), rect=self.px_rect_to_user(pno, o.bbox, xref), w=x1 - x0, h=y1 - y0)
             return res
 
@@ -2735,7 +2735,7 @@ class EditSession:
             elif ext in (".jpg", ".jpeg"):
                 pix.save(str(tmp), output="jpg", jpg_quality=95)
             elif ext in (".tif", ".tiff", ".webp", ".bmp"):
-                if not cv2.imwrite(str(tmp.with_suffix(ext)), self.page_image(0).pixels):
+                if not imwrite(tmp.with_suffix(ext), self.page_image(0).pixels):
                     raise SessionError("unsupported", f"cannot write {ext} files")
                 tmp = tmp.with_suffix(ext)
             elif ext == ".pdf":
