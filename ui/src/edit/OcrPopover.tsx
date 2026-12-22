@@ -13,7 +13,7 @@ import { MoveRow } from "./MoveRow";
 import { TextObject, useOtherText } from "./TextObject";
 import { clampPercent, MAX_PERCENT, MIN_PERCENT, lengthRatio, objectOnScreen, scaledPercent, textStyle, type Move } from "./textStyle";
 import { describeRasterReason, rasterFailure, type Reason } from "./rasterErrors";
-import { codePoints, colorRuns, hexColour, paint, respliceColors, rgbColour, type CharColors } from "./colorRuns";
+import { codePoints, colorRuns, hexColour, mapRange, paint, respliceColors, rgbColour, type CharColors } from "./colorRuns";
 
 interface Props {
   info: DocumentInfo;
@@ -90,6 +90,32 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
     setText(v);
   };
   const runs = useMemo(() => colorRuns(colors), [colors]);
+  // characters selected in the line as read above the box count too (people select them there)
+  const readText = useRef<HTMLDivElement>(null);
+  const typed = useRef(text);
+  typed.current = text;
+  useEffect(() => {
+    const at = (node: Node, offset: number) => {
+      if (node === readText.current) return offset;  // between the characters' spans
+      const el = (node.nodeType === Node.TEXT_NODE ? node.parentElement : node as Element)?.closest("[data-i]");
+      if (!el) return null;
+      const i = Number(el.getAttribute("data-i"));
+      return node.nodeType === Node.TEXT_NODE && offset >= (node.textContent ?? "").length ? i + 1 : i;
+    };
+    const onChange = () => {
+      const s = window.getSelection(), box = readText.current;
+      if (!s || !s.rangeCount || !box || s.isCollapsed) return;  // a click elsewhere keeps what was selected
+      const r = s.getRangeAt(0);
+      if (!box.contains(r.startContainer) || !box.contains(r.endContainer)) return;
+      if (line.chars.length !== Array.from(line.text).length) return;
+      const lo = at(r.startContainer, r.startOffset), hi = at(r.endContainer, r.endOffset);
+      if (lo === null || hi === null) return;
+      const m = mapRange(line.text, typed.current, lo, hi);
+      if (m) setSel(m);
+    };
+    document.addEventListener("selectionchange", onChange);
+    return () => document.removeEventListener("selectionchange", onChange);
+  }, [line]);
   const [grow, setGrow] = useState<Grow>(null); // which way the line gets longer; null: the side with room
   const [align, setAlign] = useState<Align>(null); // where a shorter text stands
   const [dragging, setDragging] = useState(false);
@@ -296,9 +322,9 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
           <span className="meta">{t("ocrConfidence", { pct: Math.round(line.confidence * 100) })}
             {script !== "und" && <> · {t(script === "zh-Hant" ? "scriptHant" : "scriptHans")}</>}</span>
         </div>
-        <div className="ocr-text" lang={script === "und" ? undefined : script}>
+        <div className="ocr-text" ref={readText} lang={script === "und" ? undefined : script}>
           {line.chars.map((c, i) => (
-            <span key={i} className={c.flags.includes("cross_script") ? "cross" : c.flags.length ? "low" : ""}
+            <span key={i} data-i={i} className={c.flags.includes("cross_script") ? "cross" : c.flags.length ? "low" : ""}
               title={c.alternatives.length ? t("ocrAlternatives", { alts: c.alternatives.join(" ") }) : undefined}>
               {c.char}
             </span>
