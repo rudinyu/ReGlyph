@@ -1022,6 +1022,12 @@ class PickedGlyph(Model):
     rect: list[float] = Field(min_length=4, max_length=4, description="x0, y0, x1, y1, PDF user space, around it")
 
 
+class ColorRun(Model):
+    start: int = Field(ge=0, description="first character of the new text in this colour (code points)")
+    end: int = Field(ge=0, description="... and the one after the last")
+    color: list[float] = Field(min_length=3, max_length=3, description="r, g, b each 0-1")
+
+
 class RasterEditParams(Model):
     doc_id: str
     page: int = Field(ge=0)
@@ -1051,6 +1057,9 @@ class RasterEditParams(Model):
     font: str = Field("", description="installed PostScript name the user chose for the new glyphs; "
                                       "empty = automatic")
     style: TextStyle | None = Field(None, description="move or resize the line (box_width_pt and push: PDF text only)")
+    colors: list[ColorRun] = Field(default_factory=list, description=(
+        "characters of the new text in another colour (the ones the user selected); the others keep the colour "
+        "they have. Not for a line drawn as shapes or moved"))
 
 
 class RasterCheckParams(Model):

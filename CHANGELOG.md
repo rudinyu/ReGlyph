@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Editing text in a scan: a new Text colour picker in the image edit box. Only the characters selected in the box change colour (one character, a word, or the whole line; with nothing selected, the whole line), whether they were edited or not. They are not redrawn: each keeps its own shape, edges and grain, and only the colour of its ink changes. Text drawn as shapes and a moved or resized line cannot be recoloured yet.
+
 ## 0.1.52
 
 - A typewriter font, Courier Prime (SIL OFL 1.1), is now bundled. Editing text in a scan: a line typed on a typewriter or printed by a fax (its characters at an even pitch) is now also tried with the typewriter faces installed (Courier Prime, Courier New, Courier), which matching by outline alone seldom ranked at all; the closest is kept. Such a line redrawn whole came out in an unrelated sans-serif face, notably on Windows, which has no face close to a typewriter's. Rebuild page can also use Courier Prime for typed lines.

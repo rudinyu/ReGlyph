@@ -1363,6 +1363,22 @@ class Server:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from None
         return {"glyphs": ops, "quad": geo["quad"], "chars": geo["chars"], **({"xref": xref} if xref else {})}
 
+    @staticmethod
+    def _with_colors(p, base: dict) -> dict:
+        """The record plus the characters the user gave another colour (text colour of
+        image edits), with the line's geometry they are found by."""
+        if not p.colors:
+            return base
+        if base.get("transform"):
+            raise RpcFailure(ErrorCode.UNSUPPORTED, RECOLOR_MOVED)
+        n = len(p.text)
+        runs = [[min(r.start, n), min(r.end, n), [round(min(max(v, 0.0), 1.0), 4) for v in r.color]]
+                for r in p.colors]
+        runs = [r for r in runs if r[1] > r[0]]
+        if not runs:
+            return base
+        return dict(base, colors={"runs": runs, "quad": base["quad"], "chars": base["chars"]})
+
     def _with_picked(self, s: EditSession, p, base: dict) -> dict:
         """The record plus the glyphs the user framed on the page, cut from the image as
         first opened (and as the edit sees it, for light text on a dark ground)."""
@@ -1479,6 +1495,8 @@ class Server:
     def rpc_raster_preview(self, p: P.RasterPreviewParams, ctx: RequestContext):
         shapes = self._outline_args(p, ctx)
         if shapes is not None:
+            if p.colors:
+                raise RpcFailure(ErrorCode.UNSUPPORTED, RECOLOR_SHAPES)
             _d, s, rec = shapes
             try:
                 r = s.outline_preview(p.page, rec, p.line.text, p.text, _place(p), p.allow_overflow,
@@ -1490,7 +1508,7 @@ class Server:
             return P.RasterPreviewResult(**r, rect=list(rect) if rect else None)
         if p.copy_glyphs:
             d, s = self._session(p.doc_id)
-            rec = self._glyph_rec(d, s, p, ctx)
+            rec = self._with_colors(p, self._glyph_rec(d, s, p, ctx))
             r = s.glyph_preview(p.page, rec, p.line.text, p.text, self.preview_dir)
             self._prune_previews()
             rect = r.pop("rect", None)
@@ -1503,7 +1521,7 @@ class Server:
         base = self._with_picked(s, p, base)  # apart from page_glyphs: a commit sends the same picks
         if p.ignore_stamp:
             base = dict(base, ignore_stamp=True)
-        base = self._with_transform(s, p, base)
+        base = self._with_colors(p, self._with_transform(s, p, base))
         try:
             r = s.raster_preview(p.page, base, p.line.text, p.text, _place(p), p.allow_overflow, self.preview_dir,
                                  cancelled=ctx.cancelled, draft=p.draft)
@@ -1521,10 +1539,13 @@ class Server:
                 raise RpcFailure(ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED,
                                  "this document is digitally signed; editing invalidates the signature")
             s.signature_warning_acknowledged = s.signature_warning_acknowledged or s.is_signed
-            res, rep = s.glyph_commit(p.page, self._glyph_rec(d, s, p, ctx), p.line.text, p.text)
+            res, rep = s.glyph_commit(p.page, self._with_colors(p, self._glyph_rec(d, s, p, ctx)), p.line.text,
+                                      p.text)
             return P.RasterCommitResult(status=res["status"], detail=res.get("detail", ""), edit_id=res.get("edit_id"),
                                         overflow_px=0.0, changes=self._changes(d, s, rep.page_revs))
         if shapes is not None:
+            if p.colors:
+                raise RpcFailure(ErrorCode.UNSUPPORTED, RECOLOR_SHAPES)
             d, s, rec = shapes
         else:
             d, (s, base, _ranked, _bbox, _scale) = self._raster_args(p, ctx)
@@ -1546,7 +1567,7 @@ class Server:
         base = self._with_picked(s, p, base)
         if p.ignore_stamp:
             base = dict(base, ignore_stamp=True)
-        base = self._with_transform(s, p, base)
+        base = self._with_colors(p, self._with_transform(s, p, base))
         res, rep = s.raster_commit(p.page, base, p.line.text, p.text, _place(p), p.allow_overflow,
                                    p.style.model_dump() if p.style else None)
         return P.RasterCommitResult(status=res["status"], detail=res.get("detail", ""),
@@ -2986,6 +3007,8 @@ ALREADY_TEXT = "the text on this page is already PDF text: nothing to rebuild"
 NO_CLIP_IMAGE = "only a scanned page or an image file has a picture to copy from"
 PICTURE_REFUSED = "this picture cannot be edited in place"
 SHAPES_REFUSED = "this text is drawn as shapes that cannot be edited"
+RECOLOR_SHAPES = "text drawn as shapes cannot be given another colour yet"
+RECOLOR_MOVED = "a moved or resized line cannot be given another colour yet"
 # tried for text drawn as shapes besides the faces found by its look
 OUTLINE_FACES = ["Helvetica", "ArialMT", "Helvetica-Bold", "Arial-BoldMT", "LiberationSans", "TimesNewRomanPSMT",
                  "TimesNewRomanPS-BoldMT", "Times-Roman", "CourierNewPSMT", "Calibri", "Verdana", "HelveticaNeue"]

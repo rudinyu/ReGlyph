@@ -14,6 +14,8 @@ const NO_IMAGE_TEXT = "this page has no image text to edit";
 const NO_CHARS = "the line has no recognised characters";
 const SHAPES_REFUSED = "this text is drawn as shapes that cannot be edited: ";
 const PICTURE_REFUSED = "this picture cannot be edited in place: ";
+const RECOLOR_SHAPES = "text drawn as shapes cannot be given another colour yet";
+const RECOLOR_MOVED = "a moved or resized line cannot be given another colour yet";
 
 const PICTURE_RULES: [RegExp, Key, ((m: RegExpMatchArray) => Record<string, string>)?][] = [
   [/^the picture is an inline image/, "rasterPicInline"],
@@ -30,6 +32,8 @@ const PICTURE_RULES: [RegExp, Key, ((m: RegExpMatchArray) => Record<string, stri
 export function describeRasterReason(message: string): Reason {
   if (message === NO_IMAGE_TEXT) return { key: "rasterNoImage" };
   if (message === NO_CHARS) return { key: "rasterNoChars" };
+  if (message === RECOLOR_SHAPES) return { key: "rasterColorShapes" };
+  if (message === RECOLOR_MOVED) return { key: "rasterColorMoved" };
   if (message.startsWith(SHAPES_REFUSED)) {
     const why = message.slice(SHAPES_REFUSED.length);
     return why.startsWith("the characters of this line cannot be told apart")
@@ -57,6 +61,8 @@ export function rasterFailure(e: unknown): { reason: Reason; final: boolean } | 
   const message = e instanceof Error ? e.message : String(e);
   // a character the page lacks: the user can frame one (Take from the page), so not final
   const missing = /the page has no .+ to copy/.test(message);
-  const final = !missing && (code === ErrorCode.UNSUPPORTED || code === ErrorCode.INVALID_PARAMS);
+  // about the colour chosen, not the line: without it the line can be edited
+  const colour = message === RECOLOR_SHAPES || message === RECOLOR_MOVED;
+  const final = !missing && !colour && (code === ErrorCode.UNSUPPORTED || code === ErrorCode.INVALID_PARAMS);
   return { reason: describeRasterReason(message), final };
 }
