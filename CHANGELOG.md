@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- A right-click menu in the PDF edit box too: black, red, blue or another colour for the text, or its own back; cut, copy, paste and select all in the box; delete the text, edit the whole text, apply, cancel.
+
 ## 0.1.55
 
 - Right-click menus. On a page: edit the text here (or the whole line, or one character), copy the line's text, correct the reading or add to the word list (scanned pages), add text here, copy or cut a part. In the image edit box: give the selected characters (or the whole line) black, red, blue or another colour, or their own back; cut, copy, paste and select all in the box. In Copy part: copy, cut, paste where you right-clicked, erase, take the lines too, and the panel's other buttons. The WebView's own menu, whose Reload could drop unsaved edits, now appears only in text fields.
