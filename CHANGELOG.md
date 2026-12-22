@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.54
 
 - Text colour of image edits: characters selected in the text read above the edit box now count, as well as those selected in the box; only the box's selection counted, so a colour picked after selecting there went to the whole line. With nothing selected, the box now says so beside the colour.
 
