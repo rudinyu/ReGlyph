@@ -244,11 +244,42 @@ class AddedText(Model):
     rect: list[float] = Field(description="PDF user space")
 
 
+class SplitObject(Model):
+    edit_id: str = Field(description="the rebuild's split record (ADR 0015)")
+    page: int
+    part: str = Field(description="which object of the split: b<n> a picture, r<n> a line")
+    kind: Literal["picture", "line"]
+    rect: list[float] = Field(description="PDF user space, where it stands now")
+
+
 class SelectResult(Model):
     selection: Selection | None
     added: AddedText | None = Field(None, description="a text added in ReGlyph under the point (then no selection)")
+    object: SplitObject | None = Field(None, description="a picture or line a rebuilt page was split into, "
+                                       "under the point where there is no text")
     covers: list[Cover] = Field(default_factory=list,
                                 description="drawings hiding the text under the point (also without a selection)")
+
+
+class SplitObjects(Model):
+    objects: list[SplitObject]
+
+
+class ObjectEditParams(Model):
+    doc_id: str
+    page: int = Field(ge=0)
+    edit_id: str
+    part: str
+    dx: float = Field(0.0, description="how far to move it, PDF user space pt")
+    dy: float = 0.0
+    remove: bool = Field(False, description="take it off the page instead")
+    acknowledge_signature: bool = False
+
+
+class ObjectEditResult(Model):
+    status: EditStatusName
+    edit_id: str
+    changes: Changes
 
 
 class TextObjectsParams(Model):
@@ -1242,6 +1273,9 @@ METHODS: dict[str, Method] = {m.name: m for m in [
            "render a drawing moved behind the text it hides, without keeping it"),
     Method("edit.send_behind", SendBehindCommitParams, SendBehindResult, "thread",
            "move a drawing behind the text it hides"),
+    Method("objects.list", TextObjectsParams, SplitObjects, "thread",
+           "the pictures and lines a rebuilt page was split into (ADR 0015)"),
+    Method("objects.edit", ObjectEditParams, ObjectEditResult, "thread", "move or delete a split object"),
     Method("edit.undo", DocParams, Changes, "thread", "undo the last change"),
     Method("edit.redo", DocParams, Changes, "thread", "redo"),
     Method("edit.set_enabled", ToggleParams, Changes, "thread", "turn one edit on or off"),

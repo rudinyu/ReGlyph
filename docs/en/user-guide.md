@@ -1,0 +1,183 @@
+# ReGlyph user guide
+
+[繁體中文](../user-guide.md) · [简体中文](../zh-CN/user-guide.md)
+
+ReGlyph edits the text in PDFs and images: open a file, click the text to change, type the new content, check the preview and save to a new file. The font and layout follow the original document. Everything runs on your computer; no network is needed.
+
+This guide follows the order you work in. Button names are those of the English interface.
+
+## 1. Installing and opening files
+
+- **macOS (Apple Silicon)**: download `ReGlyph-X.Y.Z-macos-arm64.dmg` from [GitHub Releases](https://github.com/rudinyu/ReGlyph/releases), open it and drag ReGlyph to Applications. It is notarized by Apple and opens normally. There is no Intel Mac build.
+- **Windows x64**: download `ReGlyph-X.Y.Z-windows-x64-portable.zip`, **extract all of it** and run `ReGlyph\reglyph.exe`; nothing is installed. WebView2 is needed (usually present on Windows 10 and 11). The zip is not code-signed, so Windows may warn the first time.
+- These are previews without auto-update: download new versions from the same page.
+
+To open a file, press Open (⌘O / Ctrl+O) or drop the file on the window. ReGlyph opens PDFs, images (PNG, JPEG, TIFF, WebP, BMP) and its own project files (`.reglyph`).
+
+- **Password-protected PDFs** ask for the password to open them. A copy you save is encrypted with the same password; the password is used only while the file is open and never stored. A file that allows no changes can only be viewed and searched.
+- **Digitally signed PDFs** show a warning, and ReGlyph asks again before the first edit. Any edit invalidates the signature; that is what signatures are for.
+- **Unsaved edits**: after a crash or a forced quit, ReGlyph offers to restore them the next time you open the same file.
+
+## 2. The window
+
+- **Toolbar**: Open, Save As, Save Project, Undo / Redo, Edits, Find, Add text, Copy part, Rebuild page, Text boxes, Document fonts, Plugins, zoom (Zoom in, Zoom out, Fit width) and the page number.
+- **Edits** lists every change; each can be turned off and on again to compare.
+- **Text boxes** outlines the text that can be edited; on a scanned page it reads the whole page first.
+- **Document fonts** lists the fonts a PDF uses, marks those not installed on this computer, and says whether the file carries a subset and whether the font is free to download. When the original is not here, ReGlyph only ever says "similar font"; it is not guaranteed to be the original.
+
+## 3. Editing text in a PDF
+
+1. Click the text to change. The word under the pointer is selected (a number as a whole) and the edit box opens.
+2. Type the new text. The page shows a live preview.
+3. Press Enter or Apply. Esc or Cancel discards it.
+
+In the edit box:
+
+- **Select all of it**: select the whole text in the dashed box instead of one word.
+- **Delete this line**: remove the whole line (it happens on Apply and can be undone).
+- **Longer box**: which way the box grows when the text does not fit. Automatic looks for the side with room; numbers in a table keep their right end.
+- **Alignment**: the side a shorter text stands at; numbers can be aligned on the decimal point.
+- **Width, Height**: the new text's width and height, in percent.
+- **Wrap**: wrap inside a box of a given width; Shift+Enter starts a new line.
+- **Text colour**: the old text's colour unless you pick another; only the text you edit changes colour. Original colour puts it back.
+- Drag the grip above the edit box to move the text, or use the arrow keys (Shift for bigger steps).
+
+Also:
+
+- **Numbers** keep their format: thousands separators, decimals and currency symbols.
+- **Characters the embedded font lacks** come from an installed font; choose which under Fallback font.
+- **Hidden text** (a white box over an amount, say): a click says what hides it; preview it, then press Send behind text to show it.
+- **Text that cannot be edited** comes with the reason, such as text drawn as shapes or a damaged content stream.
+
+## 4. Editing text in scans and images
+
+Click a line of text on a scanned page or in an image. ReGlyph reads that line (Traditional Chinese, Simplified Chinese, English) and opens the edit box.
+
+- Recognised text, at the top, is what was read. Change the text in the box below.
+- **Copy the page's own letters**: each changed character is copied from the same character printed on this page, so its shape, weight and grey match. Characters the page lacks are listed: frame one elsewhere on the page for it to use, or let the font draw it.
+- **Colour**: select a few characters in the recognised text or in the box, then pick a colour, and only those change; with nothing selected, the whole line changes.
+- **Correct reading**: change what the line reads as, without changing the picture. Search, copy and searchable PDFs then use the corrected text.
+- **Add to word list**: add the line (or the selected text) to your personal word list; later, a misreading of one or two characters is written as in the list, and the changed characters are marked.
+- Text under a stamp or seal is left alone by default; when that judgment is wrong you can confirm and edit it anyway. Text on a busy background (a photo, a security pattern) is refused, with the reason.
+- Traditional and Simplified Chinese are never converted into each other. A character read in the other writing system is flagged for you to confirm.
+
+Text in a picture on an ordinary PDF page (a logo in a printed web page, say) is edited the same way.
+
+## 5. Adding text and formulas
+
+- Press Add text, then click anywhere on the page to type there. Choose the font, size and colour, and drag the text to move it. Enter applies; Tab applies and goes to the next blank; Shift+Enter starts a new line.
+- With Text boxes on, the blanks above ruled lines and in tables are marked: click one to fill it in.
+- Adding text to an image file first turns it into a PDF copy; the image itself does not change.
+- With the formula plugin you can add formulas of mathematics, physics and chemistry, and replace the picture of a one-line formula with one that can be edited. See [plugins](plugins.md).
+
+## 6. Copy part
+
+Copy part works like a clipboard, on any page:
+
+1. Press Copy part and frame a part of the page (zoom in first when the text is small).
+2. Press Copy (⌘C / Ctrl+C) or Cut (⌘X / Ctrl+X).
+3. Point where it goes, on this page or another, and press Paste (⌘V / Ctrl+V) or click. Drag it or use the arrow keys to place it exactly; Enter or Apply keeps it.
+4. Delete erases the framed part; Done ends.
+
+- On a scan the part is pasted as pixels, and an erased place is filled like the paper around it.
+- On a page of PDF text, Delete removes the characters, comments and form fields in the part; lines stay unless Cut lines too is ticked. Text pasted from a page of PDF text stays text that can be found, and can be edited again when its font is installed.
+- **Replace text on the page** puts the framed text in place of other text on the page, aligned left, centre or right.
+
+## 7. Rebuild page (faxes and scans)
+
+Rebuild page writes every text line of the page again as PDF text, which you can then edit, find and copy like any PDF. It suits faxed and scanned forms.
+
+1. Press Rebuild page. A document of several pages asks whether to rebuild them all (one font for the whole document) or only the page in view.
+2. Choose what happens to what is not text (table lines, logos, photos, seals, signatures):
+   - **Split into objects**: table lines become vector lines, the other parts pictures of their own with the paper transparent, and the page turns white.
+   - **Keep as one picture**: only the text is taken off the picture.
+3. Check the result: Apply keeps it, Cancel puts the page back, and Show original compares the two.
+4. Afterwards click a line to fix anything that was read wrongly.
+
+macOS has a layout model built in that keeps each photo, chart and seal one object. On Windows install the layout plugin (about 130 MB); without it the parts are grouped by how close they are.
+
+### Moving or deleting the split-off objects
+
+After a rebuild with Split into objects, click a picture or a line where there is no text to pick it:
+
+- **Drag** it to move it, or use the **arrow keys**: 1 pt a press, 10 pt with **Shift** (presses in a row become one edit after a pause of about half a second).
+- **Delete** takes it off the page; **Esc** or Done ends. The right-click menu has Delete too.
+- Undo takes back each move or deletion.
+- A project with a moved or deleted object needs version 0.1.57 or later.
+
+## 8. Find and replace
+
+Press Find (⌘F / Ctrl+F).
+
+- Options: Match case, This page only, and Regular expression (in the replacement, `\1` or `\g<name>` inserts a group).
+- **Replace all** checks every occurrence first and replaces only those that can be replaced safely, as one step to undo.
+- Text in images and scans is found too. Pages not read yet are read one by one, and their results appear as they come. With Also match doubtful characters, characters that are hard to read are also compared by their other possible readings.
+- Replacing in images is done on its own: Check replacements in images tries each one, then Replace N in images. Every changed line is read again, and one that does not read as the new text is left alone.
+
+## 9. Saving
+
+- **Save As** (⇧⌘S / Ctrl+Shift+S) writes a new PDF or image; **the original is never overwritten**. A PDF records "modified by ReGlyph", the version and the time in its XMP metadata, nothing of its content.
+- An image saved as a PDF carries the recognised text as an invisible layer, so it can be searched and copied.
+- **Save Project** (⌘S / Ctrl+S) keeps your edits in a `.reglyph` project to go on with later. A project holds only the edits: keep the original where it was, or move it together with the project.
+- Closing the window with unsaved edits asks first.
+
+## 10. Your own data (kept on this computer only)
+
+These are in the Plugins panel, off until you turn them on, and can be deleted at any time:
+
+- **Personal word list**: a text file with one word per line (company names, products, part numbers). Open word list file to edit it, then Refresh.
+- **Record of corrections**: when on, each corrected line is kept with its picture, to test and improve recognition later. It can be exported or deleted.
+- **Glyph library**: with Keep letters of scanned pages on, the letters of scanned pages are kept by style (one fax machine, one typeface and size). When letters are copied one by one, a character this page lacks can come from your other documents printed the same way. Collect from old documents reads whole folders at once, and a library from another computer can be merged.
+- The **ReGlyph Glyph Library** app (macOS and Windows, self-contained) collects letters on other computers and makes a style with enough letters into a font file for font matching. See [glyph library](glyph-library.md).
+
+## 11. Plugins
+
+Plugins are downloaded separately from the same release page as ReGlyph, with names such as `ReGlyph-formula-1.0.0.rgplugin`, and installed in the Plugins panel. ReGlyph takes only plugin files published with it and downloads nothing by itself. There are two:
+
+- **Formula**: adds formulas of mathematics, physics and chemistry.
+- **Layout** (Windows only): tells photos, charts and seals apart when a rebuilt page is split into objects.
+
+See [plugins](plugins.md).
+
+## 12. Right-click menus
+
+- **On a page**: Edit the text here, Edit the whole line, Edit only this character (PDF); Copy the line's text; Correct the reading and Add to the word list (scanned pages); Add text here (PDF); Copy or cut a part.
+- **In an edit box**: black, red, blue or another colour for the text, or its own back; Cut, Copy, Paste and Select all in the box; and the box's other buttons.
+- **In Copy part**: Copy, Cut, Paste where you right-clicked, Delete, and the panel's other buttons.
+- **On a picked object**: Delete, Done.
+
+## 13. Keyboard shortcuts
+
+On Windows use Ctrl where macOS uses ⌘.
+
+| Action | Keys |
+| --- | --- |
+| Open | ⌘O |
+| Save Project | ⌘S |
+| Save As | ⇧⌘S |
+| Undo / Redo | ⌘Z / ⇧⌘Z |
+| Find | ⌘F |
+| Zoom in / Zoom out / Fit width | ⌘= / ⌘- / ⌘0 |
+| Apply / Cancel (edit box) | Enter / Esc |
+| Add text: new line / apply and go to the next blank | Shift+Enter / Tab |
+| Copy part: Copy / Cut / Paste | ⌘C / ⌘X / ⌘V |
+| Move picked text or an object | Arrow keys (Shift: bigger steps) |
+| Delete a picked object | Delete |
+
+## 14. Privacy
+
+- Documents are processed only on your computer; nothing about their content or your use is uploaded or collected.
+- Update checking is off by default.
+- Only fonts installed on the computer are read; ReGlyph bundles no operating-system proprietary fonts.
+
+## 15. What it cannot do, or not well
+
+When ReGlyph cannot do something well it says so, rather than giving a result that looks right but is flawed. The main limits:
+
+- With fewer than 5 Chinese characters, or a scan below 200 dpi, similar Hei or Song typefaces cannot be told apart reliably.
+- When the original font is not on the computer, a substitute Chinese font may visibly differ in stroke style.
+- Text on photographs or security patterns is refused.
+- Vertical text in images and scans, reflowing paragraphs across lines, and table structure are not supported yet (vertical and rotated PDF text can be edited).
+- Editing a digitally signed PDF always invalidates the signature.
+
+For more see the [README](../../README.md), the [changelog](../../CHANGELOG.md) and the [quality report](quality-report.md).

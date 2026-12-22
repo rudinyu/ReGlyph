@@ -27,5 +27,5 @@ Rebuild page (ADR 0012) turns body lines into PDF text, but table lines, logos, 
 
 - Paper texture and scanning shadows are gone: the page looks like a clean digital document.
 - A signature over a table line may be split, or a table line broken into pieces.
-- ReGlyph cannot yet select, move or delete these objects; other PDF programs can select each.
+- In ReGlyph these objects can be picked, moved by dragging or with the arrow keys, and deleted with Delete (since 2026-12-22, see "Split objects can be moved and deleted" in `architecture-plan.md`); other PDF programs can select each too.
 - The macOS download is about 130 MB larger.

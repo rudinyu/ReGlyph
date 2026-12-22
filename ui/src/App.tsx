@@ -11,11 +11,12 @@ import {
   call, core, ErrorCode, exitApp, launchConfig, onCoreFailed, onCoreRestarted, RpcError, setMenuLocale, setUnsaved,
   takeOpenRequests, updates, type DocumentInfo,
 } from "./rpc/client";
-import type { AddedText, Changes, Plugin, Cover, FindMatch, History, OcrCorrectResult, OcrFindMatch, OcrLine, Selection } from "./rpc/protocol.gen";
+import type { AddedText, Changes, Plugin, Cover, FindMatch, History, OcrCorrectResult, OcrFindMatch, OcrLine, Selection, SplitObject } from "./rpc/protocol.gen";
 import { CoverPopover } from "./edit/CoverRows";
 import { TextBoxes } from "./edit/TextBoxes";
 import { AddTextPopover, type Adding, type AddTextHandle } from "./edit/AddTextPopover";
 import { EditPopover } from "./edit/EditPopover";
+import { ObjectTool } from "./edit/ObjectTool";
 import { FontsPanel } from "./edit/FontsPanel";
 import { HistoryPanel } from "./edit/HistoryPanel";
 import { OcrPopover } from "./edit/OcrPopover";
@@ -86,6 +87,7 @@ export function App() {
   const [dragging, setDragging] = useState(false);
   const [benchOut, setBenchOut] = useState<string | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
+  const [picked, setPicked] = useState<SplitObject | null>(null);  // a picture or line of a rebuilt page (ADR 0015)
   const [wholeText, setWholeText] = useState(false); // the selection is a whole piece of text, not a word
   // drawings hiding the clicked text: shown with the selection, or alone when it has none
   const [covers, setCovers] = useState<{ page: number; list: Cover[] } | null>(null);
@@ -160,7 +162,7 @@ export function App() {
       opened = d;
       if (!quiet) {
         setBanner(null); setPage(0); setPageInput("1"); setMode({ kind: "fit-width" });
-        setSelection(null); setCovers(null); setHistory(EMPTY_HISTORY); setRevs({}); setDirty(false);
+        setSelection(null); setPicked(null); setCovers(null); setHistory(EMPTY_HISTORY); setRevs({}); setDirty(false);
         readAbort.current?.abort(); autoRead.current.clear();
         setOcr(null); setOcrPages({}); setAdding(null); setPlacing(false);
         // Unsaved edits from a session that ended without saving (AppleScript quit, logout, crash)
@@ -205,7 +207,7 @@ export function App() {
       const r = await withPassword(baseName(p), (password) =>
         call("project.open", password === undefined ? { path: p } : { path: p, password }), askPassword);
       if (!r) return;
-      setInfo(r.info); setPath(null); setBanner(null); setSelection(null); setCovers(null); setRevs({});
+      setInfo(r.info); setPath(null); setBanner(null); setSelection(null); setPicked(null); setCovers(null); setRevs({});
       setPage(0); setPageInput("1"); setMode({ kind: "fit-width" });
       applyChanges(r.changes);
       setDirty(false);
@@ -241,7 +243,7 @@ export function App() {
     if (current.current.info?.doc_id !== d.doc_id) return;  // another file was opened meanwhile
     readAbort.current?.abort(); autoRead.current.clear();
     setInfo(null); setPath(null); setBanner(null); setDirty(false);
-    setSelection(null); setCovers(null); setHistory(EMPTY_HISTORY); setRevs({});
+    setSelection(null); setPicked(null); setCovers(null); setHistory(EMPTY_HISTORY); setRevs({});
     setOcr(null); setOcrPages({}); setAdding(null); setPlacing(false); setSearching(false); setHits([]);
     setPage(0); setPageInput("1"); setMode({ kind: "fit-width" });
     void core.close(d.doc_id).catch(() => undefined);
@@ -253,7 +255,7 @@ export function App() {
     setBanner({ kind: "info", text: t("pluginInstalled") });
   }, [notePlugins]);
   const openAdding = useCallback((pg: number, x: number, y: number, existing?: AddedText, draft?: Adding["draft"]) => {
-    setOcr(null); setSelection(null); setCovers(null); setPlacing(false); setBanner(null);
+    setOcr(null); setSelection(null); setPicked(null); setCovers(null); setPlacing(false); setBanner(null);
     addingKey.current += 1;  // a new box each time, also straight after another
     setAdding({ key: addingKey.current, page: pg, x, y, existing, draft });
   }, []);
@@ -313,6 +315,7 @@ export function App() {
     clickAbort.current?.abort();  // only the last click counts; the one before would hold up the OCR
     const [x, y] = viewToUser(d, pg, xPt, yPt);
     const { placing: anywhere, open } = clickState.current;
+    setPicked(null);
     try {
       if (d.kind !== "pdf") { await ocrAt(d, pg, x, y); return; }
       if (addText.current && !(await addText.current.finish())) return;  // what was typed stays until it can be added
@@ -322,6 +325,7 @@ export function App() {
         && x >= x0 && x <= x1 && y >= y0 && y <= y1);
       const r = await call("edit.select", { doc_id: d.doc_id, page: pg, x, y, mode });
       if (r.added) { openAdding(pg, x, y, r.added); return; }
+      if (r.object) { setOcr(null); setSelection(null); setCovers(null); setPicked(r.object); return; }
       if (inField) { openAdding(pg, x, y); return; }
       const sel = r.selection;
       const hidden = r.covers.length ? { page: pg, list: r.covers } : null;
@@ -390,7 +394,7 @@ export function App() {
       })() });
     }
     items.push({ label: t("menuClip"), onSelect: () => {
-      setClipping(true); setClipboard(null); setOcr(null); setSelection(null); setPlacing(false);
+      setClipping(true); setClipboard(null); setOcr(null); setSelection(null); setPicked(null); setPlacing(false);
     } });
     setPageMenu(menuAt(e, items));
   }, [onPick, ocrAt, openAdding, copyLineAt]);
@@ -533,7 +537,7 @@ export function App() {
   }, [openAdding]);
 
   const historyCall = useCallback(async (fn: () => Promise<Changes>) => {
-    try { applyChanges(await fn()); setSelection(null); setCovers(null); }
+    try { applyChanges(await fn()); setSelection(null); setPicked(null); setCovers(null); }
     catch (e) { setBanner({ kind: "error", text: describe(e, current.current.info?.name ?? "") }); }
   }, [applyChanges]);
 
@@ -862,7 +866,7 @@ export function App() {
             aria-pressed={placing} disabled={!!review} title={t(info.kind === "image" ? "toPdfHint" : "addTextHint")}>{t("addText")}</button>
         )}
         {info && (
-          <button onClick={() => { setClipping((v) => !v); setClipboard(null); setOcr(null); setSelection(null); setPlacing(false); }}
+          <button onClick={() => { setClipping((v) => !v); setClipboard(null); setOcr(null); setSelection(null); setPicked(null); setPlacing(false); }}
             aria-pressed={clipping} disabled={!!review} title={t("clipHint", { mod: MOD })}>{t("clip")}</button>
         )}
         {info && (
@@ -919,6 +923,11 @@ export function App() {
                   <AddTextPopover key={adding.key} formulas={formulas} notations={plugins.find((p) => p.name === "formula")?.ui?.notations ?? []} onGetFormulas={() => setShowPlugins(true)} handle={addText} info={info} adding={adding} zoom={zoom}
                     scale={quantiseScale(zoom * (window.devicePixelRatio || 1))}
                     onCommitted={applyChanges} onNext={nextBlank} onClose={() => setAdding(null)} onError={showError} />
+                )}
+                {picked && picked.page === pg && (
+                  <ObjectTool key={`${picked.edit_id}_${picked.part}`} info={info} object={picked} zoom={zoom}
+                    onCommitted={(c, moved) => { applyChanges(c); setPicked(moved); }}
+                    onClose={() => setPicked(null)} onError={showError} />
                 )}
                 {selection && selection.page === pg ? (
                 <EditPopover key={`${selection.page}_${selection.op}_${selection.start}_${selection.end}_${revs[pg] ?? 0}`}

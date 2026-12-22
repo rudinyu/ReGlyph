@@ -220,3 +220,13 @@ label.inline { margin-left: 8px; font-weight: normal; }
 .context-menu-label { flex: 1; white-space: nowrap; }
 .context-menu kbd { font-size: 11px; opacity: .7; font-family: inherit; }
 .context-menu-sep { height: 1px; margin: 4px 6px; background: var(--border); }
+/* a picture or line of a rebuilt page, picked (ADR 0015) */
+.object-frame { position: absolute; outline: 2px solid #4a7dff; background: rgba(74, 125, 255, .1); pointer-events: auto;
+  cursor: move; touch-action: none; z-index: 12; min-width: 6px; min-height: 6px; }
+.object-frame:focus-visible { outline-width: 3px; }
+.object-frame.busy { cursor: progress; }
+.object-from { position: absolute; outline: 1px dashed rgba(74, 125, 255, .7); pointer-events: none; }
+.object-bar { position: absolute; bottom: 100%; left: -2px; margin-bottom: 6px; display: flex; gap: 4px; align-items: center;
+  white-space: nowrap; padding: 3px 6px; border-radius: 6px; background: var(--panel, #fff); box-shadow: 0 1px 4px rgba(0, 0, 0, .3);
+  font-size: 12px; cursor: default; }
+.object-bar span { color: var(--muted, #666); margin-right: 2px; }

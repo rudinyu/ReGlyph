@@ -694,6 +694,25 @@ export interface LogParams {
   level?: "debug" | "info" | "warn" | "error";
 }
 
+export interface ObjectEditParams {
+  doc_id: string;
+  page: number;
+  edit_id: string;
+  part: string;
+  /** how far to move it, PDF user space pt */
+  dx?: number;
+  dy?: number;
+  /** take it off the page instead */
+  remove?: boolean;
+  acknowledge_signature?: boolean;
+}
+
+export interface ObjectEditResult {
+  status: "ok" | "missing_glyph" | "overflow" | "unsupported" | "conflict";
+  edit_id: string;
+  changes: Changes;
+}
+
 export interface OcrAtParams {
   doc_id: string;
   page: number;
@@ -1261,6 +1280,8 @@ export interface SelectResult {
   selection: SelectionOutput | null;
   /** a text added in ReGlyph under the point (then no selection) */
   added: AddedText | null;
+  /** a picture or line a rebuilt page was split into, under the point where there is no text */
+  object: SplitObject | null;
   /** drawings hiding the text under the point (also without a selection) */
   covers: Cover[];
 }
@@ -1344,6 +1365,21 @@ export interface SendBehindResult {
   detail: string;
   edit_id: string | null;
   changes: Changes;
+}
+
+export interface SplitObject {
+  /** the rebuild's split record (ADR 0015) */
+  edit_id: string;
+  page: number;
+  /** which object of the split: b<n> a picture, r<n> a line */
+  part: string;
+  kind: "picture" | "line";
+  /** PDF user space, where it stands now */
+  rect: number[];
+}
+
+export interface SplitObjects {
+  objects: SplitObject[];
 }
 
 export interface TextIssue {
@@ -1514,6 +1550,10 @@ export interface Methods {
   "edit.send_behind_preview": { params: SendBehindPreviewParams; result: SendBehindPreview };
   /** move a drawing behind the text it hides */
   "edit.send_behind": { params: SendBehindCommitParams; result: SendBehindResult };
+  /** the pictures and lines a rebuilt page was split into (ADR 0015) */
+  "objects.list": { params: TextObjectsParams; result: SplitObjects };
+  /** move or delete a split object */
+  "objects.edit": { params: ObjectEditParams; result: ObjectEditResult };
   /** undo the last change */
   "edit.undo": { params: DocParams; result: Changes };
   /** redo */
