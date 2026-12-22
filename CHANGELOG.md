@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.56
 
 - A right-click menu in the PDF edit box too: black, red, blue or another colour for the text, or its own back; cut, copy, paste and select all in the box; delete the text, edit the whole text, apply, cancel.
 
