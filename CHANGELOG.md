@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.57
 
 - The pictures and lines a rebuilt page was split into can be moved and deleted: click one where there is no text, then drag it or use the arrow keys (Shift: 10 pt), or press Delete. Each move is one edit, so Undo puts it back. Projects with such a change need this version or later.
 - A user guide in Traditional Chinese, Simplified Chinese and English (`docs/user-guide.md`, `docs/zh-CN/user-guide.md`, `docs/en/user-guide.md`): opening files, editing PDF text and scans, adding text, Copy part, Rebuild page and its objects, find and replace, saving, your own data, plugins, right-click menus and keyboard shortcuts. The READMEs link to it.
