@@ -14,12 +14,14 @@ interface Props {
   top: number;
   /** Click on the page: view coordinates in pt (top-left origin). */
   onPick?: (page: number, xPt: number, yPt: number, mode: PickMode) => void;
+  /** Right-click on the page: view coordinates in pt, and the event (for where the menu goes). */
+  onMenu?: (page: number, xPt: number, yPt: number, e: MouseEvent<HTMLDivElement>) => void;
   /** Overlays (selection, preview, editor) positioned in CSS px relative to the page. */
   overlay?: ReactNode;
 }
 
 /** One page: a stretched low-res thumbnail underneath a grid of sharp tiles. */
-export const PageView = memo(function PageView({ doc, page, rev, wPt, hPt, zoom, scale, top, onPick, overlay }: Props) {
+export const PageView = memo(function PageView({ doc, page, rev, wPt, hPt, zoom, scale, top, onPick, onMenu, overlay }: Props) {
   const wDev = Math.ceil(wPt * scale);
   const hDev = Math.ceil(hPt * scale);
   const cols = Math.ceil(wDev / TILE_PX);
@@ -52,6 +54,11 @@ export const PageView = memo(function PageView({ doc, page, rev, wPt, hPt, zoom,
   }
   return (
     <div className="page" onClick={onClick}
+      onContextMenu={onMenu && ((e) => {
+        if ((e.target as HTMLElement).closest(".edit-popover")) return;  // a panel on the page: not the page
+        const r = e.currentTarget.getBoundingClientRect();
+        onMenu(page, (e.clientX - r.left) / zoom, (e.clientY - r.top) / zoom, e);
+      })}
       style={{ top, width: wPt * zoom, height: hPt * zoom, marginLeft: -(wPt * zoom) / 2 }}>
       <Tile thumb src={tileUrl(doc, page, rev, THUMB_SCALE, -1, -1, "jpeg")} page={page} />
       {tiles}

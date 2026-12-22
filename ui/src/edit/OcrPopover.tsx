@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { ask } from "../dialogs";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
 import type { Changes, FontMatchResult, OcrCorrectResult, OcrLine, RasterPreviewResult, RenderFitResult } from "../rpc/protocol.gen";
@@ -13,6 +13,7 @@ import { MoveRow } from "./MoveRow";
 import { TextObject, useOtherText } from "./TextObject";
 import { clampPercent, MAX_PERCENT, MIN_PERCENT, lengthRatio, objectOnScreen, scaledPercent, textStyle, type Move } from "./textStyle";
 import { describeRasterReason, rasterFailure, type Reason } from "./rasterErrors";
+import { ContextMenu, menuAt, type Menu, type MenuItem } from "./ContextMenu";
 import { codePoints, colorRuns, hexColour, mapRange, paint, respliceColors, rgbColour, type CharColors } from "./colorRuns";
 
 interface Props {
@@ -31,7 +32,12 @@ interface Props {
   onCorrected?: (r: OcrCorrectResult) => void;
   /** The answer to the last correction of this line, for what it asks or offers. */
   corrected?: OcrCorrectResult;
+  /** Opened from the page's right-click menu to correct the reading or add a word at once. */
+  start?: "correct" | "lexicon";
 }
+
+const MOD = navigator.userAgent.includes("Mac") ? "⌘" : "Ctrl+";
+const MENU_COLOURS: [Parameters<typeof t>[0], string][] = [["menuColourBlack", "#000000"], ["menuColourRed", "#cc0000"], ["menuColourBlue", "#0033cc"]];
 
 function quadRect(q: number[][]): number[] {
   const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
@@ -46,12 +52,12 @@ const say = (r: Reason) =>
  * sure about, or that belong to the other Chinese script, are marked and
  * their candidates listed; nothing is replaced automatically.
  */
-export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitted, onError, onFormula, onCorrected, corrected }: Props) {
+export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitted, onError, onFormula, onCorrected, corrected, start }: Props) {
   const [copied, setCopied] = useState(false);
-  const [reading, setReading] = useState<string | null>(null);  // the corrected reading being written
+  const [reading, setReading] = useState<string | null>(start === "correct" ? line.text : null);  // the corrected reading being written
   const [askRecord, setAskRecord] = useState(corrected?.ask_record ?? false);
   const [offered, setOffered] = useState(corrected?.suggestions ?? []);
-  const [lexWord, setLexWord] = useState<string | null>(null);  // the word being added to the word list
+  const [lexWord, setLexWord] = useState<string | null>(start === "lexicon" ? line.text.trim() : null);  // the word being added to the word list
   const [lexNote, setLexNote] = useState("");
   const [fonts, setFonts] = useState<FontMatchResult | "busy" | "error">("busy");
   const [fit, setFit] = useState<RenderFitResult | "busy" | "error" | null>(null);
@@ -90,32 +96,37 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
     setText(v);
   };
   const runs = useMemo(() => colorRuns(colors), [colors]);
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const editInput = useRef<HTMLInputElement>(null);
+  const colourInput = useRef<HTMLInputElement>(null);
   // characters selected in the line as read above the box count too (people select them there)
   const readText = useRef<HTMLDivElement>(null);
   const typed = useRef(text);
   typed.current = text;
-  useEffect(() => {
+  // the characters selected in the line as read, as indexes into the box's text (null: none there)
+  const readSel = (): [number, number] | null => {
+    const s = window.getSelection(), box = readText.current;
+    if (!s || !s.rangeCount || !box || s.isCollapsed) return null;
+    const r = s.getRangeAt(0);
+    if (!box.contains(r.startContainer) || !box.contains(r.endContainer)) return null;
+    if (line.chars.length !== Array.from(line.text).length) return null;
     const at = (node: Node, offset: number) => {
-      if (node === readText.current) return offset;  // between the characters' spans
+      if (node === box) return offset;  // between the characters' spans
       const el = (node.nodeType === Node.TEXT_NODE ? node.parentElement : node as Element)?.closest("[data-i]");
       if (!el) return null;
       const i = Number(el.getAttribute("data-i"));
       return node.nodeType === Node.TEXT_NODE && offset >= (node.textContent ?? "").length ? i + 1 : i;
     };
-    const onChange = () => {
-      const s = window.getSelection(), box = readText.current;
-      if (!s || !s.rangeCount || !box || s.isCollapsed) return;  // a click elsewhere keeps what was selected
-      const r = s.getRangeAt(0);
-      if (!box.contains(r.startContainer) || !box.contains(r.endContainer)) return;
-      if (line.chars.length !== Array.from(line.text).length) return;
-      const lo = at(r.startContainer, r.startOffset), hi = at(r.endContainer, r.endOffset);
-      if (lo === null || hi === null) return;
-      const m = mapRange(line.text, typed.current, lo, hi);
-      if (m) setSel(m);
-    };
+    const lo = at(r.startContainer, r.startOffset), hi = at(r.endContainer, r.endOffset);
+    return lo === null || hi === null ? null : mapRange(line.text, typed.current, lo, hi);
+  };
+  const readSelRef = useRef(readSel);
+  readSelRef.current = readSel;
+  useEffect(() => {
+    const onChange = () => { const m = readSelRef.current(); if (m) setSel(m); };  // a click elsewhere keeps it
     document.addEventListener("selectionchange", onChange);
     return () => document.removeEventListener("selectionchange", onChange);
-  }, [line]);
+  }, []);
   const [grow, setGrow] = useState<Grow>(null); // which way the line gets longer; null: the side with room
   const [align, setAlign] = useState<Align>(null); // where a shorter text stands
   const [dragging, setDragging] = useState(false);
@@ -296,6 +307,68 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   const fitBox = typeof fit === "object" && fit ? userRectToCss(info, page, fit.rect, zoom) : null;
   const fitColour = typeof fit === "object" && fit ? rgbColour(fit.color) : null;
   const selColour = sel[0] === sel[1] ? colors.find((c) => c) ?? null : colors[Math.min(...sel)] ?? null;
+
+  // right-click: colours for the characters selected (or the whole line), the box's own editing, the reading
+  const canColour = !refusal && !!onCommitted && style === null;
+  const inBox = (f: (el: HTMLInputElement, s: number, e: number) => void) => () => {
+    const el = editInput.current;
+    if (el) f(el, el.selectionStart ?? 0, el.selectionEnd ?? 0);
+  };
+  const putText = (el: HTMLInputElement, v: string, caret: number) => {
+    changeText(v);
+    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(caret, caret); });
+  };
+  const openMenu = (e: ReactMouseEvent) => {
+    const target = e.target as HTMLElement;
+    const field = target.closest("input, select, textarea");
+    if (field && field !== editInput.current) { e.stopPropagation(); return; }  // the system's own menu
+    const fromBox = field === editInput.current && !refusal;
+    // the right-click may have just selected a word (macOS): what is selected now, not at the last event
+    const box = editInput.current;
+    const now: [number, number] = fromBox && box
+      ? [codePoints(box.value, box.selectionStart ?? 0), codePoints(box.value, box.selectionEnd ?? 0)]
+      : readSel() ?? sel;
+    setSel(now);
+    const [lo, hi] = [Math.min(...now), Math.max(...now)];
+    const selected = lo === hi ? "" : Array.from(text).slice(lo, hi).join("");
+    const items: MenuItem[] = [];
+    if (canColour) {
+      for (const [key, hex] of MENU_COLOURS) {
+        items.push({ label: t(key), swatch: hex, onSelect: () => setColors((c) => paint(c, lo, hi, rgbColour(hex))) });
+      }
+      items.push({ label: t("menuColourOther"), onSelect: () => colourInput.current?.click() });
+      if (runs.length > 0) items.push({ label: t("textColorBack"), onSelect: () => setColors((c) => paint(c, lo, hi, null)) });
+      items.push("-");
+    }
+    if (fromBox && box) {
+      const some = (box.selectionEnd ?? 0) > (box.selectionStart ?? 0);
+      items.push(
+        { label: t("menuCut"), keys: `${MOD}X`, disabled: !some, onSelect: inBox((el, a, b) => {
+          void navigator.clipboard.writeText(el.value.slice(a, b));
+          putText(el, el.value.slice(0, a) + el.value.slice(b), a);
+        }) },
+        { label: t("copy"), keys: `${MOD}C`, disabled: !some,
+          onSelect: inBox((el, a, b) => void navigator.clipboard.writeText(el.value.slice(a, b))) },
+        { label: t("menuPaste"), keys: `${MOD}V`, onSelect: inBox((el, a, b) => {
+          navigator.clipboard.readText()
+            .then((v) => putText(el, el.value.slice(0, a) + v + el.value.slice(b), a + v.length))
+            .catch(() => onError?.(t("menuPasteKeys", { mod: MOD })));
+        }) },
+        { label: t("menuSelectAll"), keys: `${MOD}A`, onSelect: inBox((el) => { el.focus(); el.select(); }) },
+      );
+    } else {
+      items.push(selected
+        ? { label: t("menuCopyChars"), onSelect: () => void navigator.clipboard.writeText(selected) }
+        : { label: t("copy"), onSelect: () => void copy() });
+    }
+    items.push("-",
+      { label: t("menuCorrect"), onSelect: () => setReading(line.text) },
+      { label: t("menuLexicon"), onSelect: () => {
+        setLexWord(selected.trim().length >= 2 ? selected.trim() : line.text.trim());
+        setLexNote("");
+      } });
+    setMenu(menuAt(e, items, lo === hi ? t("menuLine") : t("rasterColorChars", { n: hi - lo })));
+  };
   return (
     <>
       {picking && <BoxPicker info={info} page={page} zoom={zoom} hint={t("glyphPickHint", { char: picking })}
@@ -315,7 +388,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
           style={userRectToCss(info, page, quadRect(c.quad), zoom)} title={c.alternatives.join(" ")} />
       ))}
       <div className={`edit-popover ${dragging ? "aside" : ""}`} ref={pop.ref} style={pop.style}
-        onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t("ocrTitle")}>
+        onClick={(e) => e.stopPropagation()} onContextMenu={openMenu} role="dialog" aria-label={t("ocrTitle")}>
         <div className="row small meta-row">
           <strong>{t("ocrTitle")}</strong>
           {onFormula && <button onClick={onFormula} title={t("toFormulaHint")}>{t("toFormula")}</button>}
@@ -429,7 +502,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
         )}
         <div className="ocr-edit">
           <div className="row">
-            <input value={refusal ? line.text : text} aria-label={t("editTitle")} spellCheck={false}
+            <input ref={editInput} value={refusal ? line.text : text} aria-label={t("editTitle")} spellCheck={false}
               readOnly={refusal !== null} title={refusal ? say(refusal) : undefined}
               onChange={(e) => changeText(e.target.value)} onKeyDown={onKey}
               onSelect={(e) => {
@@ -454,7 +527,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
           {!refusal && onCommitted && (
             <div className="row small">
               <label title={style !== null ? t("rasterColorMoved") : t("rasterColorHint")}>{t("textColor")}{" "}
-                <input type="color" disabled={style !== null} value={hexColour(selColour ?? fitColour ?? [0, 0, 0])}
+                <input ref={colourInput} type="color" disabled={style !== null} value={hexColour(selColour ?? fitColour ?? [0, 0, 0])}
                   onChange={(e) => setColors((c) => paint(c, sel[0], sel[1], rgbColour(e.target.value)))} /></label>
               <span className="muted">{sel[0] === sel[1] ? t("rasterColorLine")
                 : t("rasterColorChars", { n: Math.abs(sel[1] - sel[0]) })}</span>
@@ -533,6 +606,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
           <button onClick={onClose}>{t("close")}</button>
         </div>
       </div>
+      <ContextMenu menu={menu} onClose={() => setMenu(null)} />
     </>
   );
 }

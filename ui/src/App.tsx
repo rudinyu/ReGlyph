@@ -20,6 +20,7 @@ import { FontsPanel } from "./edit/FontsPanel";
 import { HistoryPanel } from "./edit/HistoryPanel";
 import { OcrPopover } from "./edit/OcrPopover";
 import { ClipTool, type Clip } from "./edit/ClipTool";
+import { ContextMenu, menuAt, type Menu, type MenuItem } from "./edit/ContextMenu";
 import { PLUGIN_EXT, PluginsPanel } from "./edit/PluginsPanel";
 import { PasswordDialog, withPassword, type AskPassword, type PasswordRequest } from "./PasswordDialog";
 import { SearchPanel } from "./edit/SearchPanel";
@@ -97,7 +98,8 @@ export function App() {
   const readAheadRef = useRef(true);
   readAheadRef.current = readAhead;
   const [dirty, setDirty] = useState(false);
-  const [ocr, setOcr] = useState<{ page: number; line: OcrLine; script: string; corrected?: OcrCorrectResult } | null>(null);
+  const [ocr, setOcr] = useState<{ page: number; line: OcrLine; script: string; corrected?: OcrCorrectResult;
+    start?: "correct" | "lexicon" } | null>(null);
   // where the text of scanned pages stands: the lines, or boxes with no text until they are read
   const [ocrPages, setOcrPages] = useState<Record<number, Pick<OcrLine, "quad" | "text">[]>>({});
   // text being added where there was none, and the tool that adds it wherever is clicked next
@@ -284,7 +286,8 @@ export function App() {
 
   const clickAbort = useRef<AbortController | null>(null);
   // ``blank``: what a click on nothing does (a PDF takes text there; an image file does not yet)
-  const ocrAt = useCallback(async (d: DocumentInfo, pg: number, x: number, y: number, blank?: () => void) => {
+  const ocrAt = useCallback(async (d: DocumentInfo, pg: number, x: number, y: number, blank?: () => void,
+                                  start?: "correct" | "lexicon") => {
     const abort = clickAbort.current = new AbortController();
     const r = await call("ocr.at", { doc_id: d.doc_id, page: pg, x, y }, { signal: abort.signal });
     if (abort.signal.aborted) return;  // clicked elsewhere meanwhile
@@ -292,7 +295,7 @@ export function App() {
       const s = await call("edit.select", { doc_id: d.doc_id, page: pg, x: r.native_at[0], y: r.native_at[1], mode: "word" });
       if (s.selection?.editable) { setOcr(null); setCovers(null); setSelection(s.selection); setWholeText(false); return; }
     }
-    if (r.reason === "ok" && r.line) { setSelection(null); setCovers(null); setOcr({ page: pg, line: r.line, script: r.script }); }
+    if (r.reason === "ok" && r.line) { setSelection(null); setCovers(null); setOcr({ page: pg, line: r.line, script: r.script, start }); }
     else {
       setOcr(null);
       if (r.reason === "models_missing") setBanner({ kind: "error", text: t("ocrModelsMissing") });
@@ -334,6 +337,63 @@ export function App() {
       setBanner({ kind: "error", text: describe(e, d.name) });
     }
   }, [ocrAt, openAdding]);
+
+  // Right-click on a page: what a click does, and copying, correcting, adding text or a part from here
+  const [pageMenu, setPageMenu] = useState<Menu | null>(null);
+  const scanRef = useRef(scanPages);
+  scanRef.current = scanPages;
+  const copyLineAt = useCallback(async (pg: number, x: number, y: number) => {
+    const d = current.current.info;
+    if (!d) return;
+    try {
+      const lineAt = async (px: number, py: number) =>
+        (await call("edit.select", { doc_id: d.doc_id, page: pg, x: px, y: py, mode: "line" })).selection?.text ?? "";
+      let text = d.kind === "pdf" ? await lineAt(x, y) : "";
+      if (!text.trim()) {
+        const r = await call("ocr.at", { doc_id: d.doc_id, page: pg, x, y });
+        text = r.native_at ? await lineAt(r.native_at[0], r.native_at[1]) : r.reason === "ok" && r.line ? r.line.text : "";
+      }
+      if (!text.trim()) { setBanner({ kind: "info", text: t("menuNoText") }); return; }
+      await navigator.clipboard.writeText(text);
+      setBanner({ kind: "info", text: t("menuCopied", { text }) });
+    } catch (e) {
+      if (!(e instanceof RpcError && e.code === ErrorCode.CANCELLED)) setBanner({ kind: "error", text: describe(e, d.name) });
+    }
+  }, []);
+  const onMenu = useCallback((pg: number, xPt: number, yPt: number, e: React.MouseEvent<HTMLDivElement>) => {
+    const d = current.current.info;
+    if (!d || clickState.current.clipping || reviewing.current) { e.preventDefault(); return; }
+    const [x, y] = viewToUser(d, pg, xPt, yPt);
+    const pdf = d.kind === "pdf";
+    const scan = !pdf || !!scanRef.current[`${d.doc_id}:${pg}`];
+    const items: MenuItem[] = pdf
+      ? [{ label: t("menuEdit"), onSelect: () => void onPick(pg, xPt, yPt, "word") },
+         { label: t("menuEditLine"), onSelect: () => void onPick(pg, xPt, yPt, "line") },
+         { label: t("menuEditChar"), onSelect: () => void onPick(pg, xPt, yPt, "char") }]
+      : [{ label: t("menuEdit"), onSelect: () => void onPick(pg, xPt, yPt, "line") }];
+    items.push("-", { label: t("menuCopyLine"), onSelect: () => void copyLineAt(pg, x, y) });
+    if (scan) {
+      const open = (start: "correct" | "lexicon") => () => {
+        clickAbort.current?.abort();
+        void ocrAt(d, pg, x, y, undefined, start).catch((err) => {
+          if (!(err instanceof RpcError && err.code === ErrorCode.CANCELLED)) setBanner({ kind: "error", text: describe(err, d.name) });
+        });
+      };
+      items.push({ label: t("menuCorrect"), onSelect: open("correct") }, { label: t("menuLexicon"), onSelect: open("lexicon") });
+    }
+    items.push("-");
+    if (pdf) {
+      items.push({ label: t("menuAddText"), onSelect: () => void (async () => {
+        if (addText.current && !(await addText.current.finish())) return;  // what was typed stays until it can be added
+        setSelection(null); setCovers(null); setOcr(null);
+        openAdding(pg, x, y);
+      })() });
+    }
+    items.push({ label: t("menuClip"), onSelect: () => {
+      setClipping(true); setClipboard(null); setOcr(null); setSelection(null); setPlacing(false);
+    } });
+    setPageMenu(menuAt(e, items));
+  }, [onPick, ocrAt, openAdding, copyLineAt]);
 
   // ADR 0012: the page's text lines taken off the picture and added as PDF text, one edit
   const [rebuilding, setRebuilding] = useState(false);
@@ -756,7 +816,11 @@ export function App() {
   const boxesNeedOcr = unread && !recognizing;  // pressing the button reads the page
 
   return (
-    <div className="app">
+    <div className="app" onContextMenu={(e) => {
+      // the WebView's own menu (Reload and the like) only in text fields, for their editing
+      if (!(e.target as HTMLElement).closest("input, textarea, select, [contenteditable]")) e.preventDefault();
+    }}>
+      <ContextMenu menu={pageMenu} onClose={() => setPageMenu(null)} />
       <div className="toolbar" role="toolbar">
         <button onClick={pickFile} title={`${t("open")} (${MOD}O)`}>{t("open")}</button>
         <button onClick={() => void closeFile()} disabled={!info}>{t("closeFile")}</button>
@@ -842,7 +906,7 @@ export function App() {
       <div className={`workspace ${placing ? "placing" : ""}`}>
         {info
           ? <DocumentView key={info.doc_id} ref={view} info={info} mode={mode} epoch={epoch}
-              onPageChange={onPageChange} onZoom={setZoom} revs={revs} onPick={onPick}
+              onPageChange={onPageChange} onZoom={setZoom} revs={revs} onPick={onPick} onMenu={onMenu}
               overlayFor={(pg) => <>
                 {clipping && pg === page && <ClipTool key={`${info.doc_id}:${pg}`} info={info} page={pg} zoom={zoom}
                   clipboard={clipboard} onClipboard={setClipboard}
@@ -889,7 +953,7 @@ export function App() {
                       style={userRectToCss(info, pg, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], zoom)} />;
                   })}
                   {ocr && ocr.page === pg && (
-                    <OcrPopover key={`${pg}_${ocr.line.reading_order}_${ocr.line.text}`} info={info} page={pg}
+                    <OcrPopover key={`${pg}_${ocr.line.reading_order}_${ocr.line.text}_${ocr.start ?? ""}`} info={info} page={pg} start={ocr.start}
                       line={ocr.line} script={ocr.script} zoom={zoom} onClose={() => setOcr(null)}
                       onFormula={formulas && info.kind === "pdf" && !scanPages[`${info.doc_id}:${pg}`]
                         ? () => void toFormula(pg, ocr.line) : undefined}
