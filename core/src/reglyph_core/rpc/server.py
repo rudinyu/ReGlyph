@@ -21,7 +21,6 @@ import math
 import multiprocessing as mp
 import os
 import re
-import shutil
 import sys
 import threading
 import time
@@ -31,6 +30,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from ..files import imwrite, remove_scratch
+from ..run_dirs import RunDirs
 from .. import __version__
 from ..document.opener import content_key, probe, unlock
 from ..session.edit_session import EditSession, SessionError
@@ -58,6 +58,8 @@ from .protocol import ErrorCode, RpcFailure
 # (REGLYPH_CACHE_DIR) can sit beside other files; nothing else in them is the core's to delete.
 _WORK_FILE = re.compile(r"w[0-9a-f]+_\d+\.(pdf|png)")
 _PREVIEW_FILE = re.compile(r"preview_[0-9a-f]{12}\.png")
+# the scratch folders of a run (run_dirs); unlocked: every file in it is the core's
+SCRATCH: dict = {"work": _WORK_FILE, "previews": _PREVIEW_FILE, "unlocked": None}
 _OCR_FILE = re.compile(r"[0-9a-f]{20}\.(json|tmp)")
 # Bump when the cached OCR result holds different fields for the same reading (2: the
 # pipeline's lexicon and restored-punctuation flags and their alternatives are kept).
@@ -241,9 +243,12 @@ class Server:
         self.ocr_dir = root.parent / "ocr"
         self.ocr_dir.mkdir(parents=True, exist_ok=True)
         self.converted_dir = root.parent / "converted"  # images turned into PDFs to edit
+        # Scratch folders of this core alone (run_dirs): another core on the same cache (a second
+        # window, the Glyph Library app, a test run) clears only what cores that ended left.
+        self.run_dirs = RunDirs(root.parent)
+        self.run_dirs.sweep(SCRATCH)
         # copies of password-protected PDFs without their encryption: only while open
-        self.unlocked_dir = root.parent / "unlocked"
-        shutil.rmtree(self.unlocked_dir, ignore_errors=True)  # left by a run that did not end well
+        self.unlocked_dir = root.parent / "unlocked" / self.run_dirs.run
         prune_converted(self.converted_dir)
         self.ocr_cache_limit = default_ocr_cache_bytes() if ocr_cache_limit_bytes is None else ocr_cache_limit_bytes
         self._ocr_writes = 0
@@ -252,13 +257,8 @@ class Server:
         self._ocr_lock = threading.Lock()
         self._ocr_pages: dict[Path, cf.Future] = {}  # whole pages being read, by cache file
         self._ocr_warm_future: cf.Future | None = None
-        self.work_dir = root.parent / "work"
-        self.preview_dir = root.parent / "previews"
-        for dd, mine in ((self.work_dir, _WORK_FILE), (self.preview_dir, _PREVIEW_FILE)):
-            dd.mkdir(parents=True, exist_ok=True)
-            for f in dd.iterdir():  # leftovers of a previous run: only files the core itself names
-                if mine.fullmatch(f.name) and f.is_file() and not f.is_symlink():
-                    remove_scratch(f)
+        self.work_dir = self.run_dirs.folder("work")
+        self.preview_dir = self.run_dirs.folder("previews")
         self.n_workers = workers or default_render_workers()
         self.pool = cf.ProcessPoolExecutor(max_workers=self.n_workers, mp_context=mp.get_context("spawn"),
                                            initializer=_worker_init)
@@ -347,6 +347,7 @@ class Server:
         self.pool.shutdown(wait=False, cancel_futures=True)
         if self._ocr_pool is not None:
             self._ocr_pool.shutdown(wait=False, cancel_futures=True)
+        self.run_dirs.end(SCRATCH)
 
     # ------------------------------------------------------------ dispatch
 
@@ -504,7 +505,8 @@ class Server:
             known = doc_id in self.docs
         unlocked = None
         if info["locked"] and not known:
-            self.unlocked_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self.unlocked_dir.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self.unlocked_dir.mkdir(mode=0o700, exist_ok=True)
             unlocked = self.unlocked_dir / f"{doc_id}.pdf"
             unlock(path, p.password or "", unlocked)
         with self._cv:

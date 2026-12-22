@@ -6,6 +6,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 - The pictures and lines a rebuilt page was split into can be moved and deleted: click one where there is no text, then drag it or use the arrow keys (Shift: 10 pt), or press Delete. Each move is one edit, so Undo puts it back. Projects with such a change need this version or later.
 - A user guide in Traditional Chinese, Simplified Chinese and English (`docs/user-guide.md`, `docs/zh-CN/user-guide.md`, `docs/en/user-guide.md`): opening files, editing PDF text and scans, adding text, Copy part, Rebuild page and its objects, find and replace, saving, your own data, plugins, right-click menus and keyboard shortcuts. The READMEs link to it.
+- Fixed: an edit could fail with "no such file … work/w…_7.pdf" when another ReGlyph core started on the same computer (a second window, the Glyph Library app, a test run): each core cleared the scratch folders as leftovers, also the working copies and previews of documents open in the others. Now each running core keeps its scratch files in a folder of its own and holds a lock on it; a core that starts clears only the folders of cores that have ended (ADR 0021). The core tests no longer use the cache of the ReGlyph in use.
 
 ## 0.1.56
 
