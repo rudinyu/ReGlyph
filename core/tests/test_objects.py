@@ -160,3 +160,77 @@ def test_rebuilt_lines_stay_in_their_cells(tmp_path):
         # the letters (not the font's line spacing): up to about 0.88 em above the baseline, 0.12 below
         assert top - 1 <= base - 0.88 * size and base + 0.12 * size <= bottom + 1, (sp["text"], base, size, top, bottom)
         assert sp["bbox"][2] <= (w - 4) * s, sp["text"]  # not past the right border, nor off the page
+
+
+@pytest.mark.skipif(find_models() is None, reason="run tools/convert_models/convert.py first")
+def test_a_split_object_can_be_picked_moved_and_deleted(tmp_path):
+    """After a rebuild into objects, a click where there is no text picks the picture or line
+    under it; moving or deleting it is one edit that Undo takes back."""
+    import json
+    import zipfile
+
+    from PIL import Image, ImageDraw, ImageFont
+
+    pil = Image.fromarray(cv2.cvtColor(_form((255, 255, 255)), cv2.COLOR_BGR2RGB))
+    ImageDraw.Draw(pil).text((120, 170), "Total NT$ 12,345", fill="black",
+                             font=ImageFont.truetype(str(BUNDLED / "NotoSansCJKtc-Regular.otf"), 40))
+    src = tmp_path / "form.pdf"
+    d = pymupdf.open()
+    p = d.new_page(width=1200 * 0.48, height=900 * 0.48)  # 150 dpi: 0.48 pt a pixel
+    ok, png = cv2.imencode(".png", cv2.cvtColor(np.asarray(pil), cv2.COLOR_RGB2BGR))
+    p.insert_image(p.rect, stream=png.tobytes())
+    d.save(str(src))
+
+    def shown(path):
+        pix = pymupdf.open(str(path))[0].get_pixmap(dpi=150, colorspace=pymupdf.csRGB)
+        return np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w, 3)
+
+    c = Client(tmp_path / "cache" / "tiles", {"REGLYPH_FONT_DIRS": str(BUNDLED)})
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        doc = c.call("session.open", path=str(src))["result"]["doc_id"]
+        c.call("fonts.rebuild", timeout=120)
+        assert c.call("page.rebuild", doc_id=doc, page=0, objects=True, timeout=180)["result"]["lines"] == 1
+        split = tmp_path / "split.pdf"
+        c.call("session.save_as", doc_id=doc, path=str(split))
+        listed = c.call("objects.list", doc_id=doc, page=0)["result"]["objects"]
+        assert sum(o["kind"] == "line" for o in listed) == 6 and sum(o["kind"] == "picture" for o in listed) == 2
+        # the logo: pixels 120-360 x 620-800, user space (y up) 57.6-172.8 x 48-134.4
+        sel = c.call("edit.select", doc_id=doc, page=0, x=110.0, y=90.0, mode="word")["result"]
+        logo = sel["object"]
+        assert sel["selection"] is None and logo["kind"] == "picture"
+        assert logo["rect"][0] <= 57.6 and logo["rect"][2] >= 172.8
+        # a click on a table rule picks the line, not the picture behind nothing
+        rule = c.call("edit.select", doc_id=doc, page=0, x=300.0, y=900 * 0.48 - 100 * 0.48, mode="word")["result"]["object"]
+        assert rule["kind"] == "line"
+
+        moved = c.call("objects.edit", doc_id=doc, page=0, edit_id=logo["edit_id"], part=logo["part"], dx=200.0, dy=0.0)
+        assert moved["result"]["status"] == "ok" and moved["result"]["changes"]["page_revs"]
+        again = c.call("edit.select", doc_id=doc, page=0, x=310.0, y=90.0, mode="word")["result"]["object"]
+        assert again["part"] == logo["part"] and again["rect"][0] == pytest.approx(logo["rect"][0] + 200, abs=0.01)
+        c.call("objects.edit", doc_id=doc, page=0, edit_id=rule["edit_id"], part=rule["part"], remove=True)
+        assert len(c.call("objects.list", doc_id=doc, page=0)["result"]["objects"]) == len(listed) - 1
+        bad = c.call("objects.edit", doc_id=doc, page=0, edit_id=rule["edit_id"], part=rule["part"], remove=True)
+        assert "error" in bad  # already gone
+        out = tmp_path / "moved.pdf"
+        c.call("session.save_as", doc_id=doc, path=str(out))
+        project = c.call("project.save", doc_id=doc, path=str(tmp_path / "p.reglyph"))["result"]["path"]
+        c.call("edit.undo", doc_id=doc)
+        c.call("edit.undo", doc_id=doc)
+        undone = tmp_path / "undone.pdf"
+        c.call("session.save_as", doc_id=doc, path=str(undone))
+        c.call("session.close", doc_id=doc)
+        reopened = c.call("project.open", path=project, timeout=180)["result"]["info"]["doc_id"]
+        again = tmp_path / "reopened.pdf"
+        c.call("session.save_as", doc_id=reopened, path=str(again))
+    finally:
+        c.close()
+    assert np.array_equal(shown(again), shown(out))  # the project keeps the move and the deletion
+    with zipfile.ZipFile(project) as z:
+        assert json.loads(z.read("manifest.json"))["format_version"] == 9  # 0.1.56 must not open it
+    a, before = shown(out), shown(split)
+    assert before[700, 230].max() < 120 and a[700, 230].min() > 250  # the logo left its place...
+    assert a[700, 230 + round(200 / 0.48)].max() < 120  # ...for 200 pt to the right
+    assert before[100, 300].max() < 120 and a[100, 300].min() > 250  # the top rule is gone
+    assert len(pymupdf.open(str(out))[0].get_drawings()) == len(pymupdf.open(str(split))[0].get_drawings()) - 1
+    assert np.array_equal(shown(undone), before)

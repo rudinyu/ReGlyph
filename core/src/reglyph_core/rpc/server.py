@@ -607,10 +607,33 @@ class Server:
                 return P.SelectResult(selection=None, added=P.AddedText(**added))
             sel = s.select(p.page, p.x, p.y, p.mode)
             covers = s.covers_at(p.page, p.x, p.y)
+            obj = s.object_at(p.page, p.x, p.y) if sel is None and not covers else None
         except SessionError as e:
             raise _failure(e) from e
         return P.SelectResult(selection=P.Selection(**_sel_dict(sel)) if sel else None,
-                              covers=[P.Cover(**c) for c in covers])
+                              covers=[P.Cover(**c) for c in covers],
+                              object=P.SplitObject(**{**obj, "rect": list(obj["rect"])}) if obj else None)
+
+    def rpc_objects_list(self, p: P.TextObjectsParams, ctx: RequestContext):
+        _, s = self._session(p.doc_id, write=False)
+        try:
+            found = s.objects_on(p.page)
+        except SessionError as e:
+            raise _failure(e) from e
+        return P.SplitObjects(objects=[P.SplitObject(**{**o, "rect": list(o["rect"])}) for o in found])
+
+    def rpc_objects_edit(self, p: P.ObjectEditParams, ctx: RequestContext):
+        d, s = self._session(p.doc_id)
+        if s.is_signed and not (p.acknowledge_signature or s.signature_warning_acknowledged):
+            raise RpcFailure(ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED,
+                             "this document is digitally signed; editing invalidates the signature")
+        if s.is_signed:
+            s.signature_warning_acknowledged = True
+        try:
+            res, rep = s.object_edit(p.page, p.edit_id, p.part, p.dx, p.dy, p.remove)
+        except SessionError as e:
+            raise _failure(e) from e
+        return P.ObjectEditResult(**res, changes=self._changes(d, s, rep.page_revs))
 
     def rpc_edit_objects(self, p: P.TextObjectsParams, ctx: RequestContext):
         _, s = self._session(p.doc_id, write=False)

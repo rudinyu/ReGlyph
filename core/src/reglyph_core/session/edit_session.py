@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -71,6 +72,7 @@ PROJECT_FORMAT_OUTLINE = 5  # has an edit of text drawn as shapes
 PROJECT_FORMAT_ALIGN = 6  # has a text box whose lines stand at another side than the one it keeps
 PROJECT_FORMAT_ADDED = 7  # has text added where there was none
 PROJECT_FORMAT_OBJECTS = 8  # has a picture split into objects (ADR 0015)
+PROJECT_FORMAT_OBJECT_EDITS = 9  # has a split object moved or deleted (0.1.56 would draw it where it was)
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 # A project holds a small manifest and one line per edit. Reading is capped, whatever the
 # archive declares: a few kilobytes of deflate can inflate to gigabytes.
@@ -1707,6 +1709,95 @@ class EditSession:
         with self._open():
             return self._added_on(pno)
 
+    def _split_objects(self, pno: int) -> list[dict]:
+        """The objects a split picture of the page became (ADR 0015), as they stand now:
+        ``edit_id``, ``part`` ("b3" a picture, "r1" a line), ``kind`` and ``rect`` (user space)."""
+        out = []
+        for r in self.records:
+            if r.page != pno or not r.enabled or r.engine != "objects":
+                continue
+            split = r.raster or {}
+            try:
+                im = self.page_image(pno, xref=_xref(r))
+            except Exception:  # noqa: BLE001 - the picture is gone: nothing to pick
+                continue
+            inv = ~pymupdf.Matrix(self.doc[pno].transformation_matrix)
+            moved, removed = split.get("moved") or {}, set(split.get("removed") or ())
+
+            def at(x: float, y: float, part: str) -> pymupdf.Point:
+                dx, dy = moved.get(part) or (0, 0)
+                return pymupdf.Point(x, y) * im.to_page * inv + (float(dx), float(dy))
+
+            unit = abs(pymupdf.Point(1, 0) * im.to_page * inv - pymupdf.Point(0, 0) * im.to_page * inv)
+            for i, box in enumerate(split.get("blocks", ())):
+                part = f"b{i}"
+                x0, y0, x1, y1 = (int(v) for v in box)
+                if x1 <= x0 or y1 <= y0 or part in removed:
+                    continue
+                rect = pymupdf.Rect(at(x0, y0, part), at(x1, y1, part)).normalize()
+                rect |= at(x1, y0, part)
+                rect |= at(x0, y1, part)
+                out.append({"edit_id": r.id, "part": part, "kind": "picture", "rect": tuple(rect)})
+            for i, (sx, sy, ex, ey, w, *_rgb) in enumerate(split.get("rules", ())):
+                part = f"r{i}"
+                if part in removed:
+                    continue
+                pad = max(w * unit / 2, 2.0)  # a thin line is still easy to hit
+                rect = pymupdf.Rect(at(sx, sy, part), at(ex, ey, part)).normalize()
+                out.append({"edit_id": r.id, "part": part, "kind": "line",
+                            "rect": (rect.x0 - pad, rect.y0 - pad, rect.x1 + pad, rect.y1 + pad)})
+        return out
+
+    def object_at(self, pno: int, x: float, y: float) -> dict | None:
+        """The split object under user-space point (x, y): a line before a picture (lines are
+        drawn over them), and the smallest picture first, so one inside another can be picked."""
+        if self.is_image:
+            return None
+        with self._open():
+            hits = [o for o in self._split_objects(pno)
+                    if o["rect"][0] <= x <= o["rect"][2] and o["rect"][1] <= y <= o["rect"][3]]
+        if not hits:
+            return None
+        area = lambda o: (o["kind"] != "line", (o["rect"][2] - o["rect"][0]) * (o["rect"][3] - o["rect"][1]))  # noqa: E731
+        return {**min(hits, key=area), "page": pno}
+
+    def objects_on(self, pno: int) -> list[dict]:
+        """Every split object of the page, as ``object_at`` gives them."""
+        if self.is_image:
+            return []
+        with self._open():
+            return [{**o, "page": pno} for o in self._split_objects(pno)]
+
+    def object_edit(self, pno: int, edit_id: str, part: str, dx: float = 0.0, dy: float = 0.0,
+                    remove: bool = False) -> tuple[dict, ApplyReport]:
+        """Move a split object by (dx, dy) in user space, or take it off the page. The split's
+        record is replaced, so Undo puts the object back where it was."""
+        with self._open():
+            prev = next((r for r in self.records if r.id == edit_id and r.page == pno and r.engine == "objects"), None)
+            if prev is None or not prev.enabled:
+                raise SessionError("not_found", f"no split picture {edit_id!r} on page {pno + 1}")
+            split = dict(prev.raster or {})
+            kind, index = part[:1], part[1:]
+            items = split.get("blocks" if kind == "b" else "rules" if kind == "r" else "", ())
+            if not index.isdigit() or int(index) >= len(items) or part in (split.get("removed") or ()):
+                raise SessionError("not_found", f"no object {part!r} in this split picture")
+            if remove:
+                split["removed"] = sorted({*(split.get("removed") or ()), part})
+            else:
+                if not (math.isfinite(dx) and math.isfinite(dy)) or (dx == 0 and dy == 0):
+                    raise SessionError("unsupported", "an object is moved by a finite distance")
+                moved = dict(split.get("moved") or {})
+                ox, oy = moved.get(part) or (0, 0)
+                moved[part] = [round(float(ox) + dx, 3), round(float(oy) + dy, 3)]
+                split["moved"] = moved
+            new = replace(prev, raster=_plain(split), timestamp=_now())
+            cmd = _Cmd("replace", prev, new)
+            self._do(cmd)
+            self._undo.append(cmd)
+            self._redo.clear()
+            report = self._replay({pno})
+            return {"status": "ok", "edit_id": edit_id}, report
+
     def added_at(self, pno: int, x: float, y: float) -> dict | None:
         """The added text under user-space point (x, y), the topmost first."""
         if self.is_image:
@@ -1806,21 +1897,31 @@ class EditSession:
         def n(v: float) -> str:
             return f"{v:.3f}".rstrip("0").rstrip(".")
 
+        moved, removed = split.get("moved") or {}, set(split.get("removed") or ())
+
+        def by(part: str) -> pymupdf.Point:  # how far the user moved this object (user space)
+            dx, dy = moved.get(part) or (0, 0)
+            return pymupdf.Point(float(dx), float(dy))
+
         ops = []
-        for box in split.get("blocks", ()):
+        for i, box in enumerate(split.get("blocks", ())):
             x0, y0, x1, y1 = (int(v) for v in box)
-            if x1 <= x0 or y1 <= y0:
+            if x1 <= x0 or y1 <= y0 or f"b{i}" in removed:
                 continue
             rgb, alpha = cut(pixels, Block((x0, y0, x1, y1)), paper)
             xref = self._object_image(editor.doc, rgb, alpha, im.jpeg)
             name = f"RgOb{xref}"
             put_xobject(editor.doc, pno, name, xref, lambda h, k: editor.keep_key(pno, h, k))
-            tl, tr, bl = at(x0, y0), at(x1, y0), at(x0, y1)
+            d = by(f"b{i}")
+            tl, tr, bl = at(x0, y0) + d, at(x1, y0) + d, at(x0, y1) + d
             m = (tr.x - tl.x, tr.y - tl.y, tl.x - bl.x, tl.y - bl.y, bl.x, bl.y)
             ops.append(f"q {' '.join(n(v) for v in m)} cm /{name} Do Q")
         unit = abs(at(1, 0) - at(0, 0))  # points per pixel
-        for sx, sy, ex, ey, w, r, g, b in split.get("rules", ()):
-            s, e = at(sx, sy), at(ex, ey)
+        for i, (sx, sy, ex, ey, w, r, g, b) in enumerate(split.get("rules", ())):
+            if f"r{i}" in removed:
+                continue
+            d = by(f"r{i}")
+            s, e = at(sx, sy) + d, at(ex, ey) + d
             ops.append(f"q {n(r)} {n(g)} {n(b)} RG {n(w * unit)} w 0 J {n(s.x)} {n(s.y)} m {n(e.x)} {n(e.y)} l S Q")
         return "\n".join(ops).encode("ascii")
 
@@ -2892,7 +2993,9 @@ class EditSession:
         aligned = any((r.style or {}).get("align") for r in self.records)
         added = any(r.engine == "insert" for r in self.records)
         split = any(r.engine == "objects" for r in self.records)
-        manifest = {"format_version": (PROJECT_FORMAT_OBJECTS if split else PROJECT_FORMAT_ADDED if added else PROJECT_FORMAT_ALIGN if aligned else PROJECT_FORMAT_OUTLINE if shapes else PROJECT_FORMAT_RUNS if runs else PROJECT_FORMAT_MOVED if moved else
+        object_edits = any(r.engine == "objects" and ((r.raster or {}).get("moved") or (r.raster or {}).get("removed"))
+                           for r in self.records)
+        manifest = {"format_version": (PROJECT_FORMAT_OBJECT_EDITS if object_edits else PROJECT_FORMAT_OBJECTS if split else PROJECT_FORMAT_ADDED if added else PROJECT_FORMAT_ALIGN if aligned else PROJECT_FORMAT_OUTLINE if shapes else PROJECT_FORMAT_RUNS if runs else PROJECT_FORMAT_MOVED if moved else
                                        PROJECT_FORMAT_STYLED if sized else PROJECT_FORMAT), "app": f"ReGlyph {__version__}", "saved": _now(),
                     "source_path": project_source_ref(self.shown or self.source, path.parent),
                     "source_sha256": self.project_sha256,
@@ -2925,7 +3028,8 @@ class EditSession:
             raise SessionError("unsupported", "not a ReGlyph project: the manifest is not an object")
         if manifest.get("format_version") not in (PROJECT_FORMAT, PROJECT_FORMAT_STYLED, PROJECT_FORMAT_MOVED,
                                                   PROJECT_FORMAT_RUNS, PROJECT_FORMAT_OUTLINE,
-                                                  PROJECT_FORMAT_ALIGN, PROJECT_FORMAT_ADDED, PROJECT_FORMAT_OBJECTS):
+                                                  PROJECT_FORMAT_ALIGN, PROJECT_FORMAT_ADDED, PROJECT_FORMAT_OBJECTS,
+                                                  PROJECT_FORMAT_OBJECT_EDITS):
             raise SessionError("unsupported", f"project format {manifest.get('format_version')} is not supported")
         # The hash is what proves the project belongs to the file it names: a missing,
         # empty or malformed one must never read as "matches" (an empty prefix matches
