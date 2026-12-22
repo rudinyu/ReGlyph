@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Fixed: an edit could fail with "no such file … work/w…_7.pdf" when another ReGlyph core started on the same computer (a second window, the Glyph Library app, a test run): each core cleared the scratch folders as leftovers, also the working copies and previews of documents open in the others. Now each running core keeps its scratch files in a folder of its own and holds a lock on it; a core that starts clears only the folders of cores that have ended (ADR 0021). The core tests no longer use the cache of the ReGlyph in use.
+
 ## 0.1.56
 
 - A right-click menu in the PDF edit box too: black, red, blue or another colour for the text, or its own back; cut, copy, paste and select all in the box; delete the text, edit the whole text, apply, cancel.

@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -65,7 +66,7 @@ def _font_index(args):
     from .fonts.index import FontIndex
     from .rpc.server import default_cache_dir
 
-    db = default_cache_dir().parent / "fonts.sqlite"
+    db = Path(os.environ.get("REGLYPH_CACHE_DIR") or default_cache_dir()).parent / "fonts.sqlite"
     if not db.exists() and not args.rebuild_fonts:
         return None
     idx = FontIndex(db)
