@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { core, type DocumentInfo } from "../rpc/client";
 import { PageView, type PickMode } from "./PageView";
@@ -22,12 +22,13 @@ interface Props {
   /** Page revisions after edits (missing = 0). */
   revs?: Record<number, number>;
   onPick?: (page: number, xPt: number, yPt: number, mode: PickMode) => void;
+  onMenu?: (page: number, xPt: number, yPt: number, e: ReactMouseEvent<HTMLDivElement>) => void;
   overlayFor?: (page: number) => ReactNode;
 }
 
 /** Virtualised vertical page list: only pages near the viewport are mounted. */
 export const DocumentView = forwardRef<DocumentViewHandle, Props>(function DocumentView(
-  { info, mode, epoch, onPageChange, onZoom, revs, onPick, overlayFor }, ref) {
+  { info, mode, epoch, onPageChange, onZoom, revs, onPick, onMenu, overlayFor }, ref) {
   const scroller = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
 
@@ -119,7 +120,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, Props>(function Docum
         {items.map((it) => (
           <PageView key={`${it.index}_${epoch}`} doc={info.doc_id} page={it.index} rev={revs?.[it.index] ?? 0}
             wPt={info.pages[it.index].w} hPt={info.pages[it.index].h} zoom={zoom} scale={scale} top={it.start}
-            onPick={onPick} overlay={overlayFor?.(it.index)} />
+            onPick={onPick} onMenu={onMenu} overlay={overlayFor?.(it.index)} />
         ))}
       </div>
     </div>

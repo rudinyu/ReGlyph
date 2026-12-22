@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent } from "react";
 import { ask } from "../dialogs";
 import { previewUrl } from "../canvas/tiles";
 import { coreText, errorText, t } from "../i18n";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
 import type { Changes, ClipCommitParams, RasterPreviewResult } from "../rpc/protocol.gen";
 import { BoxPicker } from "./BoxPicker";
+import { ContextMenu, menuAt, type Menu } from "./ContextMenu";
 import { clipKey, pastePlace } from "./clipKeys";
 import { userRectToCss, viewToUser } from "./geometry";
 
@@ -55,6 +56,7 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
   const [busy, setBusy] = useState(false);
   const drag = useRef<{ x: number; y: number; from: [number, number] } | null>(null);
   const layer = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState<Menu | null>(null);
 
   const shift = (): number[] => {
     const [ax, ay] = viewToUser(info, page, 0, 0);
@@ -271,6 +273,27 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
     if (replacing) setNudge(to); else setPlace(to);
   };
   const up = (e: PointerEvent<HTMLDivElement>) => { e.stopPropagation(); drag.current = null; };
+  // right-click: what the panel's buttons do, pasting where the click was
+  const openMenu = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const r = layer.current!.getBoundingClientRect();
+    const here: [number, number] = [e.clientX - r.left, e.clientY - r.top];
+    setMenu(menuAt(e, [
+      { label: t("clipCopy"), keys: `${MOD}C`, disabled: !src || replacing, onSelect: () => hold("copy") },
+      { label: t("clipCutShort"), keys: `${MOD}X`, disabled: !src || replacing, onSelect: () => hold("cut") },
+      { label: t("clipPaste"), keys: `${MOD}V`, disabled: !held || replacing, onSelect: () => paste(here) },
+      { label: t("clipErase"), keys: "Delete", disabled: busy || !src || replacing, onSelect: () => void erase() },
+      { label: t("clipLines"), checked: lines, disabled: busy || replacing, onSelect: () => setLines((v) => !v) },
+      "-",
+      replacing
+        ? { label: t("clipMoveInstead"), onSelect: () => { setReplacing(false); setTarget(null); setNudge([0, 0]); } }
+        : { label: t("clipReplace"), disabled: !src,
+            onSelect: () => { setReplacing(true); setTarget(null); setPlace(null); setNudge([0, 0]); } },
+      { label: t("clipAgain"), onSelect: () => { setSrc(null); setPlace(null); setPicking(true); } },
+      "-",
+      { label: t("apply"), keys: "Enter", disabled: busy || still, onSelect: () => void apply() },
+      { label: t(pasted > 0 || held ? "clipDone" : "cancel"), disabled: busy, onSelect: () => void finish() },
+    ]));
+  };
   // off the page (on the panel, say) the pointer is nowhere to paste: not where it last left the page
   const leave = () => { if (!drag.current) setPointer(null); };
 
@@ -290,19 +313,21 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
       {/* the whole page takes the pointer: the copy follows it, a click pastes, a drag moves the pasted copy */}
       <div ref={layer} className={`clip-drag-layer ${following ? "pasting" : ""}`}
         title={following ? t("clipPasteHere", { mod: MOD }) : t("clipDragHint")}
-        onPointerDown={(e) => down(e)} onPointerMove={move} onPointerUp={up} onPointerLeave={leave}
-        onClick={(e) => e.stopPropagation()} />
+        onPointerDown={(e) => { if (e.button === 0) down(e); }} onPointerMove={move} onPointerUp={up} onPointerLeave={leave}
+        onClick={(e) => e.stopPropagation()} onContextMenu={openMenu} />
       {heldHere && heldBox && <div className={`clip-source ${held!.kind === "cut" ? "cut" : ""}`} style={heldBox} />}
       {box && !(heldHere && held!.src === src) && <div className="clip-source" style={box} />}
       {replacing && target
         ? <div className="clip-target" style={userRectToCss(info, page, target, zoom)} />
         : ghost
           ? <div className={`clip-copy ${following ? "following" : ""}`} style={ghost} title={t("clipDragHint")}
-              onPointerDown={(e) => down(e, true)} onPointerMove={move} onPointerUp={up} onClick={(e) => e.stopPropagation()}>
+              onPointerDown={(e) => { if (e.button === 0) down(e, true); }} onPointerMove={move} onPointerUp={up}
+              onClick={(e) => e.stopPropagation()} onContextMenu={openMenu}>
               {snapFile && !shown && <img className="clip-snap" src={previewUrl(snapFile)} alt="" draggable={false} />}
             </div>
           : !held && box && <div className="clip-copy" style={box} title={t("clipDragHint")}
-              onPointerDown={(e) => down(e, true)} onPointerMove={move} onPointerUp={up} onClick={(e) => e.stopPropagation()} />}
+              onPointerDown={(e) => { if (e.button === 0) down(e, true); }} onPointerMove={move} onPointerUp={up}
+              onClick={(e) => e.stopPropagation()} onContextMenu={openMenu} />}
       <div className="edit-popover clip-panel"
         onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
         <div className="row small muted clip-status">{status}</div>
@@ -349,6 +374,7 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
             {t(pasted > 0 || held ? "clipDone" : "cancel")}</button>
         </div>
       </div>
+      <ContextMenu menu={menu} onClose={() => setMenu(null)} />
     </>
   );
 }
