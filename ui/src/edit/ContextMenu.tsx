@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
+import { t } from "../i18n";
+import { rgbColour } from "./colorRuns";
 
 /**
  * Right-click menus: one item list at the pointer, drawn by the UI (the
@@ -17,6 +19,45 @@ export function menuAt(e: ReactMouseEvent | MouseEvent, items: MenuItem[], title
   e.preventDefault();
   e.stopPropagation();
   return { x: e.clientX, y: e.clientY, title, items };
+}
+
+export const MENU_MOD = navigator.userAgent.includes("Mac") ? "⌘" : "Ctrl+";
+const COLOURS: [Parameters<typeof t>[0], string][] =
+  [["menuColourBlack", "#000000"], ["menuColourRed", "#cc0000"], ["menuColourBlue", "#0033cc"]];
+
+/** Black, red, blue, the colour picker (``other``) and, when there is one to undo, the text's own colour back. */
+export function colourItems(set: (rgb: number[] | null) => void, other: () => void, back: boolean): MenuItem[] {
+  const items: MenuItem[] = COLOURS.map(([key, hex]) => ({ label: t(key), swatch: hex, onSelect: () => set(rgbColour(hex)) }));
+  items.push({ label: t("menuColourOther"), onSelect: other });
+  if (back) items.push({ label: t("textColorBack"), onSelect: () => set(null) });
+  return items;
+}
+
+/**
+ * Cut, copy, paste and select all for a text field, on what was selected when
+ * the menu opened; ``put`` takes the field's new text. Paste reads the
+ * clipboard, which a WebView may refuse: then it says to use the keys.
+ */
+export function fieldItems(el: HTMLInputElement | HTMLTextAreaElement, put: (v: string) => void,
+                           onError?: (message: string) => void): MenuItem[] {
+  const a = el.selectionStart ?? 0, b = el.selectionEnd ?? 0, v = el.value;
+  const after = (text: string, caret: number) => {
+    put(text);
+    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(caret, caret); });
+  };
+  return [
+    { label: t("menuCut"), keys: `${MENU_MOD}X`, disabled: b <= a || el.readOnly, onSelect: () => {
+      void navigator.clipboard.writeText(v.slice(a, b));
+      after(v.slice(0, a) + v.slice(b), a);
+    } },
+    { label: t("copy"), keys: `${MENU_MOD}C`, disabled: b <= a, onSelect: () => void navigator.clipboard.writeText(v.slice(a, b)) },
+    { label: t("menuPaste"), keys: `${MENU_MOD}V`, disabled: el.readOnly, onSelect: () => {
+      navigator.clipboard.readText()
+        .then((p) => after(v.slice(0, a) + p + v.slice(b), a + p.length))
+        .catch(() => onError?.(t("menuPasteKeys", { mod: MENU_MOD })));
+    } },
+    { label: t("menuSelectAll"), keys: `${MENU_MOD}A`, onSelect: () => { el.focus(); el.select(); } },
+  ];
 }
 
 export function ContextMenu({ menu, onClose }: { menu: Menu | null; onClose: () => void }) {

@@ -13,7 +13,7 @@ import { MoveRow } from "./MoveRow";
 import { TextObject, useOtherText } from "./TextObject";
 import { clampPercent, MAX_PERCENT, MIN_PERCENT, lengthRatio, objectOnScreen, scaledPercent, textStyle, type Move } from "./textStyle";
 import { describeRasterReason, rasterFailure, type Reason } from "./rasterErrors";
-import { ContextMenu, menuAt, type Menu, type MenuItem } from "./ContextMenu";
+import { colourItems, ContextMenu, fieldItems, menuAt, type Menu, type MenuItem } from "./ContextMenu";
 import { codePoints, colorRuns, hexColour, mapRange, paint, respliceColors, rgbColour, type CharColors } from "./colorRuns";
 
 interface Props {
@@ -36,8 +36,6 @@ interface Props {
   start?: "correct" | "lexicon";
 }
 
-const MOD = navigator.userAgent.includes("Mac") ? "⌘" : "Ctrl+";
-const MENU_COLOURS: [Parameters<typeof t>[0], string][] = [["menuColourBlack", "#000000"], ["menuColourRed", "#cc0000"], ["menuColourBlue", "#0033cc"]];
 
 function quadRect(q: number[][]): number[] {
   const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
@@ -310,14 +308,6 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
 
   // right-click: colours for the characters selected (or the whole line), the box's own editing, the reading
   const canColour = !refusal && !!onCommitted && style === null;
-  const inBox = (f: (el: HTMLInputElement, s: number, e: number) => void) => () => {
-    const el = editInput.current;
-    if (el) f(el, el.selectionStart ?? 0, el.selectionEnd ?? 0);
-  };
-  const putText = (el: HTMLInputElement, v: string, caret: number) => {
-    changeText(v);
-    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(caret, caret); });
-  };
   const openMenu = (e: ReactMouseEvent) => {
     const target = e.target as HTMLElement;
     const field = target.closest("input, select, textarea");
@@ -333,34 +323,13 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
     const selected = lo === hi ? "" : Array.from(text).slice(lo, hi).join("");
     const items: MenuItem[] = [];
     if (canColour) {
-      for (const [key, hex] of MENU_COLOURS) {
-        items.push({ label: t(key), swatch: hex, onSelect: () => setColors((c) => paint(c, lo, hi, rgbColour(hex))) });
-      }
-      items.push({ label: t("menuColourOther"), onSelect: () => colourInput.current?.click() });
-      if (runs.length > 0) items.push({ label: t("textColorBack"), onSelect: () => setColors((c) => paint(c, lo, hi, null)) });
-      items.push("-");
+      items.push(...colourItems((rgb) => setColors((c) => paint(c, lo, hi, rgb)), () => colourInput.current?.click(),
+                                runs.length > 0), "-");
     }
-    if (fromBox && box) {
-      const some = (box.selectionEnd ?? 0) > (box.selectionStart ?? 0);
-      items.push(
-        { label: t("menuCut"), keys: `${MOD}X`, disabled: !some, onSelect: inBox((el, a, b) => {
-          void navigator.clipboard.writeText(el.value.slice(a, b));
-          putText(el, el.value.slice(0, a) + el.value.slice(b), a);
-        }) },
-        { label: t("copy"), keys: `${MOD}C`, disabled: !some,
-          onSelect: inBox((el, a, b) => void navigator.clipboard.writeText(el.value.slice(a, b))) },
-        { label: t("menuPaste"), keys: `${MOD}V`, onSelect: inBox((el, a, b) => {
-          navigator.clipboard.readText()
-            .then((v) => putText(el, el.value.slice(0, a) + v + el.value.slice(b), a + v.length))
-            .catch(() => onError?.(t("menuPasteKeys", { mod: MOD })));
-        }) },
-        { label: t("menuSelectAll"), keys: `${MOD}A`, onSelect: inBox((el) => { el.focus(); el.select(); }) },
-      );
-    } else {
-      items.push(selected
+    items.push(...(fromBox && box ? fieldItems(box, changeText, onError)
+      : [selected
         ? { label: t("menuCopyChars"), onSelect: () => void navigator.clipboard.writeText(selected) }
-        : { label: t("copy"), onSelect: () => void copy() });
-    }
+        : { label: t("copy"), onSelect: () => void copy() }]));
     items.push("-",
       { label: t("menuCorrect"), onSelect: () => setReading(line.text) },
       { label: t("menuLexicon"), onSelect: () => {

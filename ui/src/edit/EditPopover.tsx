@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { ask } from "../dialogs";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
 import type { Changes, Cover, PreviewResult, Selection, TextStyle } from "../rpc/protocol.gen";
@@ -13,6 +13,7 @@ import { TextObject, useOtherText } from "./TextObject";
 import { FallbackFontSelect } from "./FallbackFontSelect";
 import { setPreferredFallbackFont, usePreferredFallbackFont } from "./fallbackFontPreference";
 import { CoverPreviewImage, CoverRows } from "./CoverRows";
+import { colourItems, ContextMenu, fieldItems, menuAt, type Menu, type MenuItem } from "./ContextMenu";
 
 interface Props {
   info: DocumentInfo;
@@ -139,6 +140,26 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
                    (check.status === "overflow" && allowOverflow));
 
 
+  // right-click: a colour for the text, the box's own editing, and the panel's main buttons
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const colourInput = useRef<HTMLInputElement>(null);
+  const openMenu = (e: ReactMouseEvent) => {
+    const f = (e.target as HTMLElement).closest("input, select, textarea");
+    if (f && f !== input.current) { e.stopPropagation(); return; }  // the system's own menu
+    const items: MenuItem[] = [
+      ...colourItems(setColor, () => colourInput.current?.click(), color !== null), "-",
+      ...(f && input.current ? fieldItems(input.current, setText, onError)
+        : [{ label: t("copy"), onSelect: () => void navigator.clipboard.writeText(text || selection.text) }]),
+      "-",
+      { label: t("deleteLine"), disabled: text === "", onSelect: () => { setText(""); input.current?.focus(); } },
+    ];
+    if (onWhole) items.push({ label: t("wholeText"), onSelect: onWhole });
+    items.push("-",
+      { label: t("apply"), keys: "Enter", disabled: !canApply, onSelect: () => void commit() },
+      { label: t("cancel"), keys: "Esc", onSelect: onClose });
+    setMenu(menuAt(e, items));
+  };
+
   const field = {
     value: text, "aria-label": t("editTitle"), spellCheck: false, onKeyDown: onKey,
     onCompositionStart: () => { composing.current = true; },
@@ -154,7 +175,7 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
       <TextObject shown={shown} layout={used} end={end} zoom={zoom} move={move} onMove={setMove} onScale={onScale}
         onBox={setBoxWidth} others={others} onDragging={setDragging} />
       <div className={`edit-popover ${dragging ? "aside" : ""}`} ref={pop.ref} style={pop.style}
-        onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t("editTitle")}>
+        onClick={(e) => e.stopPropagation()} onContextMenu={openMenu} role="dialog" aria-label={t("editTitle")}>
         <div className="row">
           {boxWidth === null ? (
             <input ref={input} {...field} onChange={(e) => setText(e.target.value)}
@@ -206,7 +227,7 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
         </div>
         <div className="row small sizes">
           <label title={t("textColorHint")}>{t("textColor")}{" "}
-            <input type="color" value={hexColour(color ?? selection.color ?? [0, 0, 0])}
+            <input ref={colourInput} type="color" value={hexColour(color ?? selection.color ?? [0, 0, 0])}
               onChange={(e) => setColor(rgbColour(e.target.value))} /></label>
           {color && <button onClick={() => setColor(null)}>{t("textColorBack")}</button>}
         </div>
@@ -242,6 +263,7 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
             onPreview={setCoverPreview} onCommitted={onCommitted} onError={onError} />
         )}
       </div>
+      <ContextMenu menu={menu} onClose={() => setMenu(null)} />
     </>
   );
 }
