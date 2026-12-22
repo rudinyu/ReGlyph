@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Text colour of image edits: characters selected in the text read above the edit box now count, as well as those selected in the box; only the box's selection counted, so a colour picked after selecting there went to the whole line. With nothing selected, the box now says so beside the colour.
+
 ## 0.1.53
 
 - Editing text in a scan: a new Text colour picker in the image edit box. Only the characters selected in the box change colour (one character, a word, or the whole line; with nothing selected, the whole line), whether they were edited or not. They are not redrawn: each keeps its own shape, edges and grain, and only the colour of its ink changes. Text drawn as shapes and a moved or resized line cannot be recoloured yet.
