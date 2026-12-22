@@ -64,6 +64,10 @@ def test_edit_flow(client, testset, tmp_path):
         other.call("view.set_visible", doc_id=doc2, first=0, last=0)
         t2 = ok(other.call("page.render_tile", doc_id=doc2, page=0, scale=1.0, rev=1))
         assert t2["file"] != t["file"] and not t2.get("cached")
+        # the second core left the first one's scratch files alone: its preview is still
+        # there, and its edited page still draws (it failed with "no such file … work/w…_1.pdf")
+        assert Path(pv["file"]).exists()
+        assert "_r1_" in ok(client.call("page.render_tile", doc_id=doc, page=0, scale=1.5, rev=1))["file"]
     finally:
         other.close()
 
@@ -245,24 +249,47 @@ def test_save_as_never_overwrites_another_open_document(client, testset, tmp_pat
 
 
 def test_startup_deletes_only_the_cores_own_leftovers(tmp_path):
-    """REGLYPH_CACHE_DIR may sit beside the user's own files; a folder inside work/ stopped the core."""
+    """REGLYPH_CACHE_DIR may sit beside the user's own files; a folder inside work/ stopped the core.
+    Another core may be running on the same cache: what it uses stays."""
+    import os
+
+    from reglyph_core.run_dirs import RunDirs
+
     (tmp_path / "work").mkdir()
     (tmp_path / "previews").mkdir()
-    mine = [tmp_path / "work" / "w7f3a_12.pdf", tmp_path / "work" / "w7f3a_3.png",
-            tmp_path / "previews" / "preview_0123456789ab.png"]
+    day_old = os.stat(tmp_path).st_mtime - 2 * 24 * 3600
+    old = [tmp_path / "work" / "w7f3a_12.pdf", tmp_path / "work" / "w7f3a_3.png",
+           tmp_path / "previews" / "preview_0123456789ab.png"]  # left by a version up to 0.1.56
+    recent = tmp_path / "work" / "w7f3b_1.pdf"  # such a version may still be running
     theirs = [tmp_path / "work" / "notes.txt", tmp_path / "work" / "thesis.pdf", tmp_path / "previews" / "photo.png"]
-    for f in mine + theirs:
+    for f in old + theirs + [recent]:
         f.write_bytes(b"x")
+    for f in old:
+        os.utime(f, (day_old, day_old))
     (tmp_path / "work" / "folder").mkdir()
     (tmp_path / "work" / "folder" / "inside.txt").write_bytes(b"x")
+    ended = tmp_path / "work" / "1234abcd5678"  # a run that ended: nobody holds its lock
+    ended.mkdir()
+    (ended / "w99_2.pdf").write_bytes(b"x")
+    (tmp_path / "runs").mkdir()
+    (tmp_path / "runs" / "1234abcd5678.lock").write_bytes(b"")
+    running = RunDirs(tmp_path)  # another core, still running
+    in_use = running.folder("work") / "w55_4.pdf"
+    in_use.write_bytes(b"x")
     c = Client(tmp_path / "cache")
     try:
         assert c.wait(lambda m: m.get("method") == "core.ready", 30)
         assert c.call("ping")["result"]["pong"]
     finally:
         c.close()
-    assert not any(f.exists() for f in mine)
+    assert not any(f.exists() for f in old) and recent.exists()
+    assert not ended.exists() and not (tmp_path / "runs" / "1234abcd5678.lock").exists()
+    assert in_use.exists()  # the running core's working copy
     assert all(f.exists() for f in theirs) and (tmp_path / "work" / "folder" / "inside.txt").exists()
+    running.close()
+    from reglyph_core.run_dirs import is_running
+
+    assert not any(is_running(p) for p in (tmp_path / "runs").iterdir())  # every core has ended
 
 
 def test_images_have_no_native_text_selection(client, tmp_path):

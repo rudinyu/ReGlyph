@@ -38,3 +38,14 @@ def char_point(ann: dict, page: int, line_text: str, ch: str, nth: int = 0) -> t
     idx = [i for i, c in enumerate(line["text"]) if c == ch][nth]
     q = line["chars"][idx]["quad"]
     return (q[0][0] + q[1][0]) / 2, line["y"] + 0.3 * line["size"]
+
+
+def pytest_configure(config):
+    """No test, nor any core or command line a test starts, may touch the cache of the ReGlyph
+    the user is running: a core that started on it cleared the scratch files of documents
+    open in the app ("no such file … work/w…_7.pdf")."""
+    import os
+    import tempfile
+
+    if not os.environ.get("REGLYPH_CACHE_DIR"):
+        os.environ["REGLYPH_CACHE_DIR"] = str(Path(tempfile.mkdtemp(prefix="reglyph-test-cache-")) / "tiles")
