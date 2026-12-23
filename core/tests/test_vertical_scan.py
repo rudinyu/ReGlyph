@@ -220,8 +220,8 @@ def test_an_image_saved_as_pdf_can_be_searched_down_its_columns(tmp_path, page):
 
 # ------------------------------------------------------------------ the cells of an edit
 
-def column(n, cells=None):
-    return Column(100.0, 200, 0.0, 22, 10.0, 48.0, tuple(cells or range(n)), tuple(10 + 48 * k for k in range(n + 1)))
+def column(n, cells=None, unread=()):
+    return Column(100.0, 200, 0.0, 22, 10.0, 48.0, tuple(cells or range(n)), tuple(10 + 48 * k for k in range(n + 1)), unread)
 
 
 def test_same_length_changes_only_the_cells_that_differ():
@@ -234,6 +234,23 @@ def test_longer_and_shorter_move_what_follows_as_one_piece():
     assert (p.runs, p.at, p.drawn, p.gone, p.shift) == ([(0, 2, 0), (2, 5, 2)], [0, 1, 2, 3, 4, 5, 6], [2, 3], [], 2)
     p = plan(column(5), "甲乙丙丁戊", "甲丁戊")
     assert (p.runs, p.at, p.drawn, p.gone, p.shift) == ([(0, 1, 0), (3, 5, -2)], [0, 1, 2], [], [(1, 3)], -2)
+
+
+def test_a_character_typed_where_the_reading_left_one_out_takes_its_cell():
+    col = column(5, (0, 1, 3, 4), unread=((2, False),))  # 甲乙[丙]丁戊
+    p = plan(col, "甲乙丁戊", "甲乙丙丁戊")
+    assert (p.runs, p.at, p.drawn, p.gone, p.shift) == ([(0, 2, 0), (3, 5, 0)], [0, 1, 2, 3, 4], [2], [(2, 3)], 0)
+    p = plan(col, "甲乙丁戊", "甲乙丙子丁戊")  # one more than was left out
+    assert (p.runs, p.at, p.gone, p.shift) == ([(0, 2, 0), (3, 5, 1)], [0, 1, 2, 3, 4, 5], [(2, 3)], 1)
+    p = plan(col, "甲乙丁戊", "甲乙丙子戊")  # with the character after it changed too
+    assert (p.runs, p.at, p.gone, p.shift) == ([(0, 2, 0), (4, 5, 0)], [0, 1, 2, 3, 4], [(2, 4)], 0)
+    # not typed: it stays, and moves along
+    p = plan(col, "甲乙丁戊", "甲子乙丁戊")
+    assert (p.runs, p.gone, p.shift) == ([(0, 1, 0), (1, 5, 1)], [], 1)
+    # a mark left out is not taken for the character put in beside it, nor an empty cell for either
+    mark = column(5, (0, 1, 3, 4), unread=((2, True),))
+    assert plan(mark, "甲乙丁戊", "甲乙丙丁戊").gone == [] and plan(mark, "甲乙丁戊", "甲乙、丁戊").gone == [(2, 3)]
+    assert plan(column(5, (0, 1, 3, 4)), "甲乙丁戊", "甲乙丙丁戊").shift == 1
 
 
 def test_half_of_a_shared_cell_is_not_changed():
@@ -298,6 +315,17 @@ class Page:
     def edit(self, i, text, **kw):
         return self.call("raster.commit", page=0, line=self.lines[i], text=text, **kw)
 
+    def put_right(self, i, text):
+        if self.lines[i]["text"] != text:
+            print("read as", self.lines[i]["text"])
+            self.lines[i] = self.call("ocr.correct", page=0, line=self.lines[i], text=text)["line"]
+
+    def leave_out(self, i, ch):
+        """The line as if the reading had missed this character."""
+        ln = self.lines[i]
+        k = ln["text"].index(ch)
+        self.lines[i] = {**ln, "text": ln["text"].replace(ch, "", 1), "chars": ln["chars"][:k] + ln["chars"][k + 1:]}
+
     def after(self):
         self.n += 1
         to = self.tmp / f"after{self.n}.png"
@@ -319,6 +347,8 @@ def opened(tmp_path_factory, page):
             d.call("session.close")
         pages[:] = [Page(c, page[1], tmp)]
         assert not pages[0].call("edit.history")["edits"]
+        for i in (1, 3):  # 謄 is hard to read and at times left out: put right first, as a user does
+            pages[0].put_right(i, COLUMNS[i - 1])
         return pages[0]
 
     yield fresh
@@ -326,8 +356,8 @@ def opened(tmp_path_factory, page):
 
 
 def alike(text):
-    """What the reading writes one way or the other, for the same print."""
-    return text.replace("内", "內").replace(";", "；")
+    """What the reading writes one way or the other, for the same print. 謄 may be left out (once)."""
+    return text.replace("内", "內").replace(";", "；").replace("謄", "", 1)
 
 
 def rows_px(cells, a, b):
@@ -367,8 +397,42 @@ def test_longer_and_shorter_move_the_rest_pixel_for_pixel(opened, page):
                    for n in range(round(by * pitch) - 2, round(by * pitch) + 3))
         head = rows_px(col, 0, 3)
         assert (out[head] == d.before[head]).all()
-    assert (alike(d.read()[1]), alike(d.read()[3])) == (shorter, longer)
+    assert (alike(d.read()[1]), alike(d.read()[3])) == (shorter, alike(longer))
     assert (out[:, 610:660] == d.before[:, 610:660]).all()  # the column between them
+
+
+@reads
+def test_a_character_the_reading_left_out_is_not_put_in_twice(opened, page):
+    cells, k = page[2][2], COLUMNS[2].index("謄")
+    pitch = (cells[-1][1] - cells[0][1]) * DPI / 72 / (len(cells) - 1)
+
+    def moved(out, before, a, b, by):
+        rows, cols = rows_px(cells, a, b)
+        rows = slice(rows.start + 3, rows.stop - 3)  # (the paper between two cells goes with either)
+        return any((out[rows.start + n:rows.stop + n, cols] == before[rows, cols]).all()
+                   for n in range(round(by * pitch) - 2, round(by * pitch) + 3))
+
+    below = slice(rows_px(cells, len(cells) - 1, len(cells) - 1)[0].stop + 8, None), rows_px(cells, k, k)[1]
+    # typed with everything else as it was: what follows stays, and nothing is added below
+    d = opened()
+    d.leave_out(3, "謄")
+    assert d.edit(3, COLUMNS[2])["status"] == "ok"
+    out = d.after()
+    assert moved(out, d.before, 0, k - 1, 0) and moved(out, d.before, k + 1, k + 1, 0)
+    assert (out[below] == d.before[below]).all()
+    # typed with another change: one cell longer, not two
+    d = opened()
+    d.leave_out(3, "謄")
+    assert d.edit(3, COLUMNS[2].replace("三日", "三十日"))["status"] == "ok"
+    assert moved(d.after(), d.before, k + 1, k + 1, 1)
+    # not typed: it moves along as it is; the same after its reading was put right
+    for correct in (False, True):
+        d = opened()
+        d.leave_out(3, "謄")
+        if correct:
+            d.put_right(3, COLUMNS[2])
+        assert d.edit(3, d.lines[3]["text"].replace("三日", "三十日"))["status"] == "ok"
+        assert moved(d.after(), d.before, COLUMNS[2].index("日") + 1, k + 1, 1), correct
 
 
 @reads
@@ -387,7 +451,7 @@ def test_marks_stand_where_vertical_text_has_them(opened, page):
         here = place(out, rows_px(cells[2], k, k))
         there = place(d.before, rows_px(cells[col], own, own))
         assert np.allclose(here, there, atol=3), (ch, here, there)
-    assert alike(d.read()[3]).replace("「", "").replace("」", "") == new.replace("「", "").replace("」", "")
+    assert alike(d.read()[3]).replace("「", "").replace("」", "") == alike(new).replace("「", "").replace("」", "")
 
 
 @reads
@@ -496,7 +560,7 @@ def test_a_dark_column_with_light_print_is_judged_as_it_is_edited(tmp_path, open
     assert d.call("raster.check", page=0, line=d.lines[line])["editable"]
     new = d.lines[line]["text"].replace("三日", "五日")
     assert d.edit(line, new)["status"] == "ok"
-    assert alike(d.read()[line]) == new
+    assert alike(d.read()[line]) == alike(new)
 
 
 def test_a_table_line_below_a_column_is_not_its_last_mark():
