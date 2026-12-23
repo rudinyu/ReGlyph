@@ -24,6 +24,8 @@ import { ClipTool, type Clip } from "./edit/ClipTool";
 import { ContextMenu, menuAt, type Menu, type MenuItem } from "./edit/ContextMenu";
 import { PLUGIN_EXT, PluginsPanel } from "./edit/PluginsPanel";
 import { PasswordDialog, withPassword, type AskPassword, type PasswordRequest } from "./PasswordDialog";
+import { CompareBar } from "./edit/CompareBar";
+import { stepPlace, useDifferences } from "./edit/compare";
 import { SearchPanel } from "./edit/SearchPanel";
 import { userRectToCss, viewToUser } from "./edit/geometry";
 import { runBench } from "./bench";
@@ -134,6 +136,30 @@ export function App() {
   const [hits, setHits] = useState<FindMatch[]>([]);
   const [imageHits, setImageHits] = useState<OcrFindMatch[]>([]);
   const view = useRef<DocumentViewHandle>(null);
+  // each page as opened beside it as edited; ``mode``: the zoom to go back to
+  const [compare, setCompare] = useState<{ doc_id: string; mode: ZoomMode; at: { page: number; rect: number[] } | null } | null>(null);
+  const comparing = !!compare && compare.doc_id === info?.doc_id;
+  const { places, busy: comparingBusy } = useDifferences(info, revs, comparing, page,
+    (e) => setBanner({ kind: "error", text: t("error", { msg: errorText(e) }) }));
+  const placeAt = places.findIndex((p) => p.rect === compare?.at?.rect);
+  const toggleCompare = () => {
+    if (!info) return;
+    if (comparing) { setMode(compare.mode); setCompare(null); return; }
+    setCompare({ doc_id: info.doc_id, mode, at: null });
+    setMode({ kind: "fit-width" });  // both copies of the page in view
+  };
+  const stepCompare = (dir: 1 | -1) => {
+    const i = stepPlace(places, placeAt < 0 ? null : placeAt, dir, page);
+    if (i === null || !compare || !info) return;
+    const at = places[i];
+    setCompare({ ...compare, at });
+    const v = userRectToView(info.pages[at.page].to_view, at.rect);
+    view.current?.scrollToSpot(at.page, v.x + v.w / 2, v.y + v.h / 2);
+  };
+  const placesOn = (pg: number) => (info && comparing ? places.filter((p) => p.page === pg).map((p) => (
+    <div key={p.rect.join("_")} className={`changed-place${p.rect === compare.at?.rect ? " current" : ""}`}
+      style={userRectToCss(info, pg, p.rect, zoom)} />
+  )) : null);
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
   const current = useRef<{ info: DocumentInfo | null; path: string | null }>({ info: null, path: null });
@@ -883,6 +909,10 @@ export function App() {
         )}
         <button onClick={() => setShowPlugins((v) => !v)} aria-pressed={showPlugins}>{t("plugins")}</button>
         {info && (
+          <button onClick={toggleCompare} disabled={!comparing && !history.edits.length} aria-pressed={comparing}
+            title={t("compareHint")}>{t("compare")}</button>
+        )}
+        {info && (
           <button onClick={() => setShowHistory((v) => !v)} aria-pressed={showHistory}>{t("showHistory")}</button>
         )}
         <select className="language" value={language} aria-label={t("language")} title={t("language")}
@@ -907,15 +937,19 @@ export function App() {
         </div>
       )}
       {info?.is_signed && <div className="banner warn" role="status">{t("signedWarning")}</div>}
+      {comparing && <CompareBar count={places.length} at={placeAt < 0 ? null : placeAt} busy={comparingBusy}
+        onStep={stepCompare} onClose={toggleCompare} />}
       <div className={`workspace ${placing ? "placing" : ""}`}>
         {info
           ? <DocumentView key={info.doc_id} ref={view} info={info} mode={mode} epoch={epoch}
               onPageChange={onPageChange} onZoom={setZoom} revs={revs} onPick={onPick} onMenu={onMenu}
+              compare={comparing ? { before: t("compareBefore"), after: t("compareAfter"), overlayFor: placesOn } : undefined}
               overlayFor={(pg) => <>
+                {placesOn(pg)}
                 {clipping && pg === page && <ClipTool key={`${info.doc_id}:${pg}`} info={info} page={pg} zoom={zoom}
                   clipboard={clipboard} onClipboard={setClipboard}
                   onCommitted={applyChanges} onClose={() => { setClipping(false); setClipboard(null); }} />}
-                {showBoxes && !clipping && info.kind === "pdf" && <TextBoxes info={info} page={pg} rev={revs[pg] ?? 0} zoom={zoom} />}
+                {showBoxes && !clipping && !comparing && info.kind === "pdf" && <TextBoxes info={info} page={pg} rev={revs[pg] ?? 0} zoom={zoom} />}
                 {showBoxes && pg === page && blanks.map((r) => (
                   <div key={r.join("_")} className="fill-in" style={userRectToCss(info, pg, r, zoom)} />
                 ))}
@@ -956,7 +990,7 @@ export function App() {
                 ))}</>
               ) : (ocr && ocr.page === pg) || ocrPages[pg] ? (
                 <>
-                  {(showBoxes && !clipping ? ocrPages[pg] ?? [] : []).map((ln, i) => {
+                  {(showBoxes && !clipping && !comparing ? ocrPages[pg] ?? [] : []).map((ln, i) => {
                     const xs = ln.quad.map((p) => p[0]), ys = ln.quad.map((p) => p[1]);
                     return <div key={i} className="ocr-page-line" title={ln.text}
                       style={userRectToCss(info, pg, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], zoom)} />;

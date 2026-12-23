@@ -22,6 +22,7 @@ To open a file, press Open (⌘O / Ctrl+O) or drop the file on the window. ReGly
 
 - **Toolbar**: Open, Save As, Save Project, Undo / Redo, Edits, Find, Add text, Copy part, Rebuild page, Text boxes, Document fonts, Plugins, zoom (Zoom in, Zoom out, Fit width) and the page number.
 - **Edits** lists every change; each can be turned off and on again to compare.
+- **Compare**: available once something is edited. Each page is shown as it was opened on the left and as edited on the right; the two scroll together, and the places that differ are framed. Previous and Next go through them one by one. The right one can be edited as usual. Press Compare again, or Stop comparing, to go back.
 - **Text boxes** outlines the text that can be edited; on a scanned page it reads the whole page first.
 - **Document fonts** lists the fonts a PDF uses, marks those not installed on this computer, and says whether the file carries a subset and whether the font is free to download. When the original is not here, ReGlyph only ever says "similar font"; it is not guaranteed to be the original.
 

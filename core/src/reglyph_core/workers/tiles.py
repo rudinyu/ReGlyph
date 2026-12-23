@@ -58,6 +58,14 @@ def warm(path: str) -> int:
     return os.getpid()
 
 
+def changed_areas(original: str, edited: str, page: int) -> list[tuple[float, float, float, float]]:
+    """Where an edited page looks different from the page as opened
+    (``session.verify.changed_areas``)."""
+    from ..session.verify import changed_areas as compare
+
+    return compare(_doc(original)[page], _doc(edited)[page])
+
+
 def encode_png(pix) -> bytes:
     """Lossless PNG. Most document tiles are pure gray (black text on white,
     anti-aliased); those are written as 8-bit gray, which is about three times

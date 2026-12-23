@@ -863,6 +863,13 @@ export interface OpenParams {
   password?: string | null;
 }
 
+export interface PageDifferences {
+  /** the page revision compared with the page as opened */
+  rev: number;
+  /** places that look different, top to bottom; PDF user space */
+  areas: number[][];
+}
+
 export interface PageKind {
   /** the page is one image without a text layer (images: always) */
   scanned: boolean;
@@ -1452,7 +1459,7 @@ export interface TileParams {
   tx?: number;
   ty?: number;
   tile_px?: number;
-  /** page revision the UI expects (bumped by edits) */
+  /** page revision the UI expects (bumped by edits); 0 = the page as opened */
   rev?: number;
   fmt?: "png" | "jpeg";
 }
@@ -1534,6 +1541,8 @@ export interface Methods {
   "view.set_visible": { params: VisibleParams; result: Ok };
   /** render one tile into the cache */
   "page.render_tile": { params: TileParams; result: TileResult };
+  /** where an edited page differs from the page as opened */
+  "page.differences": { params: PageParams; result: PageDifferences };
   /** whether a page is a scanned image */
   "page.kind": { params: PageParams; result: PageKind };
   /** write a benchmark report */

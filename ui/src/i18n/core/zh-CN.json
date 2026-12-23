@@ -103,6 +103,7 @@
  "the text to move lies under a stamp or seal": "要移动的文字压在印章下",
  "the text leaves the picture": "文字会超出图片",
  "the text lies on something else there": "文字会盖到那里的其他内容",
+ "the original file was changed, moved or deleted after it was opened": "原始文件在打开后被修改、移动或删除",
  "{name} was modified after the project was saved": "{name} 在项目保存后被修改过",
  "unknown document: {id}": "找不到文档：{id}",
  "page {n} out of range": "第 {n} 页超出范围",

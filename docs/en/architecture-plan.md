@@ -574,7 +574,9 @@ ReGlyph/
 - Editing outlined vector text and Type 3 fonts
 - GPU acceleration (Core ML, DirectML, CUDA)
 - Native Windows ARM64, HEIC, advanced TIFF / WebP export options
-- Traditional / Simplified conversion, regular expression search, before / after comparison view
+- Traditional / Simplified conversion, regular expression search (the before / after comparison view is implemented, see below)
+
+**Before / after comparison view (implemented 2026-12-23)**: each page is drawn twice side by side, as opened on the left and as edited on the right, in one scrolling area, so nothing has to be kept in step; the right one is the ordinary page and can be edited as usual. Tile revision 0 always means the page as opened: for an edited page, `page.render_tile` with `rev = 0` draws from the original file (not the working copy), with the shell and the cache keys unchanged; other old revisions still give `STALE`. If the original file was replaced, moved or changed after it was opened, it is refused (`SOURCE_CHANGED`) rather than showing something else as the original. The places that differ come from comparing the two renderings (`page.differences`, `session/verify.changed_areas`, sharing its rendering and threshold with the check after Save As), whatever kind of edit made them: edited text, pasted parts, moved objects, rebuilt pages. Differences within 12 pt across and 2 pt down are one place; coordinates are PDF user space. The comparison runs in the render processes; the UI asks page by page, the page on screen first.
 
 **Phase 6 implementation (2026-12-02)**: image and scan edits are done at the image's original resolution; PDF image objects are rewritten in place with the original bytes kept for restoring; backgrounds are repaired with a plane model protecting table lines, textured backgrounds explicitly refused; characters already present in the same line come from the original image (in-document glyph library). Details in `docs/roadmap.md`.
 

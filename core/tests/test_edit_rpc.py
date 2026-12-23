@@ -48,9 +48,8 @@ def test_edit_flow(client, testset, tmp_path):
     assert res["status"] == "ok" and res["changes"]["page_revs"] == {"0": 1}
     assert res["changes"]["history"]["edits"][0]["new_text"] == "NT$ 2,000.00 元"
 
-    # tiles: the old revision is stale, the new one renders the edit
+    # tiles: the new revision renders the edit
     client.call("view.set_visible", doc_id=doc, first=0, last=0)
-    assert client.call("page.render_tile", doc_id=doc, page=0, scale=1.0, rev=0)["error"]["code"] == ErrorCode.STALE
     t = ok(client.call("page.render_tile", doc_id=doc, page=0, scale=1.0, rev=1))
     assert "_r1_" in t["file"]
 

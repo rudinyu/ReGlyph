@@ -44,11 +44,12 @@ from ..render.glyph_library import LIMIT_BYTES as GLYPHS_LIMIT
 from ..render.glyph_library import GlyphLibrary
 from ..ocr.user_lexicon import apply as apply_lexicon
 from ..plugins import PluginError, Plugins
+from ..workers import file_state
 from ..workers import ocr as ocr_worker
 from ..fonts.index import FontIndex, default_font_dirs
 from ..render.glyph_font import personal_dir
 from ..workers.tile_cache import TileCache
-from ..workers.tiles import TileSpec, render_tile, warm
+from ..workers.tiles import TileSpec, changed_areas, render_tile, warm
 from . import protocol as P
 from .ocr_queue import BACKGROUND, CLICK, PAGE, OcrQueue
 from .protocol import ErrorCode, RpcFailure
@@ -172,6 +173,26 @@ class _Doc:
     shown: str = ""
     password: str | None = None
     permissions: int = -1
+    opened_state: tuple | None = None  # ``workers.file_state`` of ``path`` when it was opened
+
+    def __post_init__(self) -> None:
+        self.opened_state = self._state()
+
+    def _state(self) -> tuple | None:
+        try:
+            return file_state(self.path)
+        except OSError:  # moved or deleted
+            return None
+
+    def is_as_opened(self) -> bool:
+        return self.opened_state is not None and self._state() == self.opened_state
+
+    def original_path(self) -> str:
+        """The file as opened, to draw an edited page as it was. Refused when it
+        is no longer that file: something else would be shown as the original."""
+        if not self.is_as_opened():
+            raise RpcFailure(ErrorCode.SOURCE_CHANGED, "the original file was changed, moved or deleted after it was opened")
+        return self.path
 
     @property
     def render_path(self) -> str:
@@ -474,10 +495,16 @@ class Server:
         if p.page >= len(d.pages):
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
         rev = d.rev(p.page)
-        if p.rev < rev:
+        original = p.rev == 0 and rev > 0  # an edited page as it was, beside it (the compare view)
+        if p.rev < rev and not original:
             raise RpcFailure(ErrorCode.STALE, "page changed; request the new revision")
-        spec = TileSpec(d.render_path, d.key, p.page, p.scale, p.tx, p.ty, p.tile_px, p.fmt, rev,
-                        d.session.token if d.session and rev else "")
+        if original or (not rev and d.is_as_opened()):
+            # not the working copy: an edit being made may be in it before the revision
+            # says so, and revision 0 must never show an edit
+            spec = TileSpec(d.original_path(), d.key, p.page, p.scale, p.tx, p.ty, p.tile_px, p.fmt)
+        else:
+            spec = TileSpec(d.render_path, d.key, p.page, p.scale, p.tx, p.ty, p.tile_px, p.fmt, rev,
+                            d.session.token if d.session and rev else "")
         hit = self.cache.hit(spec.file_name())
         if hit is not None:  # cheap stat + utime, answer inline
             self.stats["cached"] += 1
@@ -2082,6 +2109,29 @@ class Server:
                 hit = page_is_scan(doc[page])
             d.image_pages[page] = hit
         return hit
+
+    def rpc_page_differences(self, p: P.PageParams, ctx: RequestContext):
+        """The places an edited page looks different from the page as opened."""
+        d = self._doc(p.doc_id)
+        if p.page >= len(d.pages):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        while True:
+            rev, edited = d.rev(p.page), d.render_path
+            if not rev:
+                return P.PageDifferences(rev=0, areas=[])
+            try:
+                areas = self._wait(self.pool.submit(changed_areas, d.original_path(), edited, p.page), ctx)
+            except RpcFailure:
+                raise
+            except Exception:  # an edit took the working copy away while it was compared: again
+                if d.render_path == edited:
+                    raise
+                continue
+            if d.rev(p.page) == rev:
+                break
+        _w, _h, to_user, _to_view = d.pages[p.page]
+        return P.PageDifferences(rev=rev, areas=[
+            [round(v, 2) for v in _bounds([_apply(to_user, x0, y0), _apply(to_user, x1, y1)])] for x0, y0, x1, y1 in areas])
 
     def rpc_page_kind(self, p: P.PageParams, ctx: RequestContext):
         """Whether one page is a scanned image (the UI offers "Recognise page" there)."""

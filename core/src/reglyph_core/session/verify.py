@@ -33,6 +33,7 @@ THRESHOLD = 12  # colour difference (0-255, any channel) that counts as a change
 LOSSY_THRESHOLD = 40  # for a copy saved as JPEG: re-encoding stays below it
 LOSSY = {".jpg", ".jpeg"}
 MIN_PIXELS = 3  # smaller differences are rendering noise
+JOIN_PT = (12.0, 2.0)  # changes this near each other, across and down, are one place (``changed_areas``)
 MAX_SIDE_PX = 3000  # longest rendered side; larger pages are rendered smaller
 
 
@@ -82,6 +83,40 @@ def _render(page: pymupdf.Page, zoom: float) -> np.ndarray:
     return np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w, 3)
 
 
+def _difference(a: pymupdf.Page, b: pymupdf.Page, threshold: int) -> tuple[np.ndarray, float]:
+    """Where two renderings differ (bool, pixels), and the pixels per point of ``a``."""
+    import cv2
+
+    zoom = min(2.0, MAX_SIDE_PX / max(a.rect.width, a.rect.height, 1))
+    ga, gb = _render(a, zoom), _render(b, zoom * a.rect.width / b.rect.width)
+    h, w = min(ga.shape[0], gb.shape[0]), min(ga.shape[1], gb.shape[1])
+    return cv2.absdiff(ga[:h, :w], gb[:h, :w]).max(axis=2) > threshold, zoom
+
+
+def changed_areas(a: pymupdf.Page, b: pymupdf.Page) -> list[tuple[float, float, float, float]]:
+    """The places where a page (``b``) looks different from what it was (``a``), for
+    showing them: boxes in points of the page as displayed (top-left origin), from
+    top to bottom. The changed letters of a word or a line make one place
+    (``JOIN_PT``); lines apart stay apart."""
+    import cv2
+
+    diff, zoom = _difference(a, b, THRESHOLD)
+    if not diff.any():
+        return []
+    kw, kh = (2 * max(1, round(v * zoom / 2)) + 1 for v in JOIN_PT)
+    mask = cv2.dilate(diff.astype(np.uint8), np.ones((kh, kw), np.uint8))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    out = []
+    for i, (x, y, bw, bh, _area) in enumerate(stats[1:n], 1):
+        on = diff[y:y + bh, x:x + bw] & (labels[y:y + bh, x:x + bw] == i)
+        if int(on.sum()) < MIN_PIXELS:
+            continue
+        rows, cols = np.nonzero(on.any(axis=1))[0], np.nonzero(on.any(axis=0))[0]
+        out.append(tuple(round(float(v) / zoom, 2) for v in (
+            x + cols[0], y + rows[0], x + cols[-1] + 1, y + rows[-1] + 1)))
+    return sorted(out, key=lambda r: (r[1], r[0]))
+
+
 def changed_boxes(a: pymupdf.Page, b: pymupdf.Page, expected: list[pymupdf.Rect] = (),
                   threshold: int = THRESHOLD) -> tuple[bool, list[tuple[float, float, float, float]]]:
     """Whether two renderings differ at all, and the boxes (unrotated MuPDF page
@@ -90,10 +125,8 @@ def changed_boxes(a: pymupdf.Page, b: pymupdf.Page, expected: list[pymupdf.Rect]
     has another page size in points, but the same pixels)."""
     import cv2
 
-    zoom = min(2.0, MAX_SIDE_PX / max(a.rect.width, a.rect.height, 1))
-    ga, gb = _render(a, zoom), _render(b, zoom * a.rect.width / b.rect.width)
-    h, w = min(ga.shape[0], gb.shape[0]), min(ga.shape[1], gb.shape[1])
-    diff = cv2.absdiff(ga[:h, :w], gb[:h, :w]).max(axis=2) > threshold
+    diff, zoom = _difference(a, b, threshold)
+    h, w = diff.shape
     if not diff.any():
         return False, []
     rotate = a.rotation_matrix
