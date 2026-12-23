@@ -1303,7 +1303,7 @@ class Server:
         "used", "available" (the page was not read: reading it might find them)
         or "none"."""
         from ..ocr.models import find_models
-        from ..render.raster_edit import donor_glyphs
+        from ..render.raster_edit import donor_glyphs, line_print
 
         wanted = {c for c in text if not c.isspace()} - set(line.text)
         xref = base.get("xref", 0)
@@ -1333,7 +1333,11 @@ class Server:
                 continue  # a line outside the picture: not its pixels
             cand.append((geo["quad"], [(c, b, conf) for c, b, conf in geo["chars"]]))
         source = 255 - im.original if base.get("inverted") else im.original  # glyphs as the edit sees them
-        donors = donor_glyphs(source, cand, wanted) if cand else {}
+        # only lines printed like this one lend it glyphs: not a heading's bold
+        # digits, nor a footnote's small ones (the line as opened: its own print)
+        geo = s.raster_geometry(page, line.quad, [(c.char, c.quad, c.confidence) for c in line.chars], xref)
+        like = line_print(source, geo["quad"], geo["chars"])
+        donors = donor_glyphs(source, cand, wanted, like=like) if cand else {}
         return (dict(base, donors=donors), "used") if donors else (base, "none")
 
     def _glyph_rec(self, d: _Doc, s: EditSession, p, ctx: RequestContext) -> dict:

@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Editing text in a scan: a character the line lacks is now copied only from other lines of the page printed at the same size and weight. A bold heading's digit or a small footnote's one came out too heavy or too light among the line's own; such characters are now drawn with the font.
+
 ## 0.1.57
 
 - The pictures and lines a rebuilt page was split into can be moved and deleted: click one where there is no text, then drag it or use the arrow keys (Shift: 10 pt), or press Delete. Each move is one edit, so Undo puts it back. Projects with such a change need this version or later.
