@@ -933,9 +933,15 @@ class Server:
                              "this document is digitally signed; editing invalidates the signature")
         if not p.dry_run and s.is_signed:
             s.signature_warning_acknowledged = True
+
+        def progress(done: int, total: int) -> None:
+            if done < len(p.selections):  # nothing has changed yet
+                ctx.check()
+            ctx.progress(done, total, "replace")
+
         try:
             results, rep = s.replace_all([_to_sel(x) for x in p.selections], p.text, p.layout, p.allow_overflow,
-                                         p.dry_run, p.preferred_font, texts=p.texts)
+                                         p.dry_run, p.preferred_font, texts=p.texts, progress=progress)
         except SessionError as e:
             raise _failure(e) from e
         keys = P.ReplaceOutcome.model_fields
@@ -1657,9 +1663,11 @@ class Server:
                 key = (m.page, json.dumps(m.line.quad), m.line.text)
                 lines.setdefault(key, []).append(i)
         items, owners, fitted = [], [], []
+        # each line is fitted, for a conversion fitted again in the font it shares, then tried and read back
+        steps = len(lines) * (2 if p.texts is None else 3)
         for n, idx in enumerate(lines.values()):
             ctx.check()
-            ctx.progress(n, len(lines), "fit")
+            ctx.progress(n, steps, "fit")
             first = p.matches[idx[0]]
             text, taken, end = first.line.text, [], len(first.line.text) + 1
             for i in sorted(idx, key=lambda i: -p.matches[i].start):  # right to left: earlier offsets hold
@@ -1691,7 +1699,8 @@ class Server:
             to = ScriptTally()
             for t in p.texts:
                 to.add(t)
-            bases = self._one_font(s, fitted, ctx, to.hans > to.hant)
+            bases = self._one_font(s, fitted, ctx, to.hans > to.hant,
+                                   progress=lambda n: ctx.progress(len(lines) + n, steps, "font"))
             for taken, base in zip(owners, bases):
                 for i in taken if base is None else ():
                     outs[i] = P.ImageReplaceOutcome(index=i, status="failed", detail=NO_LIKE_FACE)
@@ -1705,12 +1714,12 @@ class Server:
                 # the page is mostly one misread, and would lend the form being replaced)
                 base, _glyphs = self._with_donors(d, s, q.page, q.line, q.text, base, ctx, "auto")
             items.append((q.page, base, q.line.text, q.text))
-        ctx.progress(len(lines), len(lines), "fit")
         if not p.dry_run and s.is_signed:
             s.signature_warning_acknowledged = True
         try:
             results, rep = s.raster_commit_many(
-                items, p.dry_run, read_back=lambda png, quad: self._ocr_click(ctx, ocr_worker.read_pixels, png, quad))
+                items, p.dry_run, read_back=lambda png, quad: self._ocr_click(ctx, ocr_worker.read_pixels, png, quad),
+                progress=lambda n: ctx.progress(steps - len(items) + n, steps, "read"))
         except SessionError as e:
             raise _failure(e) from e
         for taken, r in zip(owners, results):
@@ -1720,7 +1729,8 @@ class Server:
         changes = None if p.dry_run or not any(r.get("edit_id") for r in results) else self._changes(d, s, rep.page_revs)
         return P.ImageReplaceResult(results=[o for o in outs if o is not None], changes=changes)
 
-    def _one_font(self, s: EditSession, fitted: list, ctx: RequestContext, hans: bool = False) -> list[dict | None]:
+    def _one_font(self, s: EditSession, fitted: list, ctx: RequestContext, hans: bool = False,
+                  progress=lambda n: None) -> list[dict | None]:
         """The records of several lines (commit parameters, record, its best fit) with
         those printed alike on a page in one font: each line is fitted on its own,
         and here and there one takes a bolder face or another style, which shows
@@ -1732,7 +1742,8 @@ class Server:
         Simplified text (``hans``) gets a face made for it where there is one: those made
         for Traditional have some of its characters in another form (关 in BiauKai).
         None for a line no usable face comes near (a name stamped in a hand of its
-        own), where the new characters would stand out."""
+        own), where the new characters would stand out. ``progress``: how many lines
+        are done."""
         from ..fonts.match import script_ok
         from ..fonts.substitute import is_kai, substitute, usual_faces
         from ..render.raster_edit import line_print, printed_alike
@@ -1767,6 +1778,7 @@ class Server:
                 group[2].append(n)
         out: list[dict | None] = [base for _q, base, _fit in fitted]
         error = [fit.appearance for *_, fit in fitted]
+        done = 0
         for _page, _how, members in groups:
             votes: dict[int, int] = {}
             shapes: dict[int, int] = {}  # the same by the shapes of single characters
@@ -1789,13 +1801,15 @@ class Server:
             if 2 * sum(kai.values()) > sum(shapes.values()):
                 votes = kai
             ranking = sorted(votes, key=lambda f: -votes[f])
+            progress(done)
             own_blur = statistics.median(fitted[n][1]["params"]["blur_sigma"] for n in members)
             tries: list[tuple[float, dict]] = []  # of each shared face: how much it is blurred to look like the print, fits
             while True:
                 shared = choose(ranking, squeezed(members))
                 refits: dict[int, tuple] = {}  # line -> record, error, face
-                for n in members:
+                for i, n in enumerate(members):
                     ctx.check()
+                    progress(done + (i if not tries else len(members)))
                     q, own = fitted[n][0], fitted[n][2].face_id
                     pick = shared if shared is not None else choose(ranking, squeezed([n]))
                     if pick is None or pick == own:
@@ -1815,6 +1829,7 @@ class Server:
                 if blur <= own_blur + BLUR_TOL or shared not in ranking or len(ranking) < 2 or len(tries) == 3:
                     break
                 ranking = [f for f in ranking if f != shared]
+            done += len(members)
             refits = min(tries, key=lambda t: t[0])[1] if tries[-1][0] > own_blur + BLUR_TOL else tries[-1][1]
             refitted = [(n, face) for n, (_base, _e, face) in refits.items()]
             for n, (base, e, _face) in refits.items():
@@ -2249,12 +2264,15 @@ class Server:
         d = self._doc(p.doc_id)
         if p.page >= len(d.pages):
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        _w, _h, to_user, to_view = d.pages[p.page]
         while True:
             rev, edited = d.rev(p.page), d.render_path
             if not rev:
                 return P.PageDifferences(rev=0, areas=[])
             try:
-                areas = self._wait(self.pool.submit(changed_areas, d.original_path(), edited, p.page), ctx)
+                lines = [_bounds([_apply(to_view, x0, y0), _apply(to_view, x1, y1)])
+                         for x0, y0, x1, y1 in d.session.image_lines(p.page)] if d.session is not None else []
+                areas = self._wait(self.pool.submit(changed_areas, d.original_path(), edited, p.page, lines), ctx)
             except RpcFailure:
                 raise
             except Exception:  # an edit took the working copy away while it was compared: again
@@ -2263,7 +2281,6 @@ class Server:
                 continue
             if d.rev(p.page) == rev:
                 break
-        _w, _h, to_user, _to_view = d.pages[p.page]
         return P.PageDifferences(rev=rev, areas=[
             [round(v, 2) for v in _bounds([_apply(to_user, x0, y0), _apply(to_user, x1, y1)])] for x0, y0, x1, y1 in areas])
 

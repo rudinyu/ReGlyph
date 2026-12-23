@@ -444,7 +444,7 @@
  "imageReplace": "取代圖片中的文字",
  "imageReplaceN": "取代圖片中的 {n} 處",
  "imageCheckingStart": "檢查中…（每行約 1～3 秒）",
- "imageChecking": "處理第 {n}／{total} 行…",
+ "working": "處理中…",
  "imageStatus_ok": "可取代",
  "imageStatus_overflow": "太寬",
  "imageStatus_complex_background": "背景太複雜",

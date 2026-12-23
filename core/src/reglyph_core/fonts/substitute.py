@@ -37,10 +37,32 @@ LATIN = {
     "sans": ("arial", "helvetica", "liberationsans"),
     "mono": ("couriernewps", "courier", "liberationmono"),
 }
-HEAVY = ("bold", "semibold", "demibold", "heavy", "black", "w6", "w7", "w8", "w9")
+HEAVY = ("粗", "bold", "semibold", "demibold", "heavy", "black", "w6", "w7", "w8", "w9")
+# Chinese font names (楷体, 標楷體, 微軟正黑體, 仿宋, 新細明體): these characters say the class
+CHINESE_NAMES = (("楷", "kai"), ("黑圓圆蘋苹", "sans"), ("宋明", "serif"))
 STEM_RATIO = 1.15  # strokes this much thicker or thinner than the original's are told apart ...
 STEM_CLOSE = 10.0  # ... unless they differ by no more than this (1/1000 em)
 LIGHT = ("light", "thin", "ultralight", "extralight", "w0", "w1", "w2")
+
+
+def readable_name(name: str) -> str:
+    """A font's name as text. A Chinese name in a PDF is often in the bytes of the
+    writer's Windows code page: MuPDF gives those as lone surrogates, or one
+    Latin-1 character each. The encoding is the one in which they are a font's name."""
+    if any("\udc80" <= c <= "\udcff" for c in name):
+        raw = name.encode("utf-8", "surrogateescape")
+    elif any(c >= "\x80" for c in name) and all(c <= "\xff" for c in name):
+        raw = name.encode("latin-1")
+    else:
+        return name
+    for encoding in ("utf-8", "gb18030", "big5"):
+        try:
+            text = raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        if any(c in text for signs, _cls in CHINESE_NAMES for c in signs):
+            return text
+    return raw.decode("latin-1")
 
 
 def _key(name: str) -> str:
@@ -62,9 +84,12 @@ def _classify(base_font: str, wide: bool, looks: str | None = None) -> tuple[str
     says nothing."""
     k = _key(base_font)
     region = "SC" if any(s in k for s in ("simsun", "simhei", "yahei", "pingfangsc", "songtisc", "heitisc",
-                                          "kaitisc", "cjksc", "gb2312")) else "TC"
+                                          "kaitisc", "cjksc", "gb2312", *"体华软圆简苹仪")) else "TC"
     if wide and any(s in k for s in ("kai", "biau")):
         return "kai", region
+    chinese = next((cls for signs, cls in CHINESE_NAMES if any(c in k for c in signs)), None)
+    if chinese:
+        return (chinese if wide or chinese != "kai" else "serif"), region
     if any(s in k for s in ("courier", "mono", "consol")):
         return ("serif" if wide else "mono"), region
     if any(s in k for s in ("hei", "gothic", "sans", "arial", "helvetica", "pingfang", "verdana", "calibri",

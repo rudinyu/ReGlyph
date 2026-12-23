@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from functools import lru_cache
 
 import pymupdf
 import pytest
@@ -26,8 +27,11 @@ def apply(text: str, mode: str) -> str:
 
 
 @pytest.mark.parametrize("mode", conversion.MODES)
-def test_the_same_as_opencc(mode):
+def test_the_same_as_opencc(mode, monkeypatch):
     opencc = pytest.importorskip("opencc")
+    monkeypatch.setattr(conversion, "_KEPT", {})  # ReGlyph's departures in the vocabulary
+    monkeypatch.setattr(conversion, "_ADDED", {})
+    monkeypatch.setattr(conversion, "_dict", lru_cache(maxsize=None)(conversion._dict.__wrapped__))
     cc, tables, rnd = opencc.OpenCC(mode), conversion._tables(), random.Random(5)
     src = ("STPhrases", "STCharacters", "TWPhrasesRev") if mode[0] == "s" else ("TSPhrases", "TSCharacters", "TWPhrasesRev")
     words = [w for name in src for w in tables[name]]
@@ -45,6 +49,22 @@ def test_changes_are_as_small_as_they_can_be():
     assert conversion.changes("头发干燥", "s2tw") == [(0, 3, "頭髮乾")]
     assert conversion.changes("這個軟體", "tw2sp") == [(0, 4, "这个软件")]  # neighbours in one
     assert conversion.changes("ReGlyph 2026", "s2twp") == [] and conversion.changes("", "tw2s") == []
+
+
+@pytest.mark.parametrize("mode,text,want", [
+    ("s2twp", "统一社会信用代码", "統一社會信用代碼"), ("s2twp", "项目名称", "項目名稱"),
+    ("s2twp", "审核后保存文件", "審核後保存文件"), ("s2twp", "社区服务窗口", "社區服務窗口"),
+    ("s2twp", "项目经理的软件", "專案經理的軟體"), ("s2twp", "源代码", "原始碼"),
+    ("s2twp", "计算机程序", "計算機程式"), ("s2twp", "应用程序文件夹", "應用程式資料夾"),
+    ("tw2sp", "執行合約的法定程序", "执行合约的法定程序"), ("tw2sp", "個人資料與電子元件", "个人资料与电子元件"),
+    ("tw2sp", "行程安排", "行程安排"), ("tw2sp", "專案的資料夾", "项目的文件夹")])
+def test_everyday_words_are_not_taken_for_computing_terms(mode, text, want):
+    assert conversion.convert(text, mode) == apply(text, mode) == want
+
+
+def test_every_word_kept_is_one_opencc_would_change():
+    for name, words in conversion._KEPT.items():
+        assert not [w for w in words if conversion._tables()[name].get(w, w) == w], name
 
 
 def test_a_line_of_japanese_is_left_alone():
@@ -174,6 +194,35 @@ def test_a_pdfs_text_is_converted_only_where_asked_and_as_one_undo_step(core, tm
     assert "滑鼠與軟體" in text_of(tmp_path / "c.pdf")
 
 
+@needs_font
+def test_a_batch_tells_how_far_it_is_and_stops_before_it_changes_anything(tmp_path):
+    from reglyph_core.session.edit_session import EditSession
+
+    src = tmp_path / "a.pdf"
+    pdf(src, ["滑鼠與軟體", "皇后在後面", "請查收後回覆"])
+    s = EditSession(src, tmp_path / "work")
+    try:
+        found = [(m.selection, m.replacement) for m in s.find("", True, convert="tw2sp")[0]]
+        args = dict(selections=[a for a, _ in found], new_text="", texts=[b for _, b in found])
+        n, seen = len(found), []
+        assert n > 2
+        s.replace_all(**args, dry_run=True, progress=lambda *p: seen.append(p))
+        assert seen == [(i, n) for i in range(n)]
+
+        def stop(done, total):
+            if done == 1:
+                raise KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            s.replace_all(**args, progress=stop)
+        assert not s.records
+        seen.clear()
+        s.replace_all(**args, progress=lambda *p: seen.append(p))
+        assert seen == sorted(seen) and seen[0] == (0, 2 * n) and seen[-1] == (2 * n, 2 * n)
+    finally:
+        s.close()
+
+
 @needs_ocr
 @needs_font
 def test_a_scan_is_converted_in_one_font(tmp_path):
@@ -195,6 +244,8 @@ def test_a_scan_is_converted_in_one_font(tmp_path):
         done = ok(c.call("raster.replace_all", dry_run=False, timeout=480, **args))
         sure = [x for m, x in zip(found, done["results"]) if not m["uncertain"]]
         assert sure and all(x["status"] == "ok" for x in sure), done["results"]
+        steps = [m["params"]["done"] for m in c.msgs if m.get("method") == "rpc.progress" and m["params"]["total"] == 9]
+        assert steps == sorted(steps) and steps[0] == 0 and steps[-1] > 3  # three lines, three steps each
         edits = ok(c.call("edit.history", doc_id=doc))["edits"]
         assert len(edits) == 3
         now = "".join(ln["text"] for ln in ok(c.call("ocr.page", doc_id=doc, page=0, timeout=240))["lines"])

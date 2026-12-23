@@ -9,6 +9,11 @@ cannot open one under every Windows user name). ``conversion.txt.gz`` is made by
 The rules: the text is cut at the words of a dictionary, longest first; each part
 then goes through one or two steps, each replacing the longest entry at every
 place. A step's dictionaries are asked in order; the first with an entry wins.
+
+One departure, in the vocabulary: OpenCC changes words by what they mean in
+computing (项目 to 專案, 行程 to 进程), wrong in a contract or a form. Those that
+are everyday words on both sides stay (``_KEPT``); compounds that can only be
+computing's still change (源代码 to 原始碼, 应用程序 to 應用程式).
 """
 
 from __future__ import annotations
@@ -29,6 +34,22 @@ _RULES: dict[str, tuple[str, tuple[tuple[str, ...], ...]]] = {
     "s2twp": (_ST, ((_ST, "STCharacters"), ("TWPhrases", "TWVariantsPhrases", "TWVariants"))),
 }
 MODES = tuple(_RULES)
+# everyday words left as they are, by the dictionary that would change them
+_KEPT = {
+    "TWPhrases": """代碼 項目 設備 對象 全局 局部 消息 支持 類型 參數 性能 運行 連接 程序 文件 循環 保存 調度 實例 發佈
+        審覈 刷新 分區 聲明 綁定 權限 拋出 擴展 溢出 鏡像 進程 窗口 菜單 腳本 社區 重載 性價比""".split(),
+    "TWPhrasesRev": """程序 資料 執行 物件 元件 宣告 建立 呼叫 查詢 序列 啟用 核心 互動 桌布 新增 批次 整合 通訊 複製
+        類比 行程 社群 過載 外接""".split(),
+}
+# compounds of those that OpenCC changes only by their parts
+_ADDED = {
+    "STPhrases": {"项目经理": "項目經理", "项目管理": "項目管理", "计算机程序": "計算機程序"},  # not cut in two
+    "TWPhrases": {"項目經理": "專案經理", "項目管理": "專案管理", "應用程序": "應用程式", "安裝程序": "安裝程式",
+                  "驅動程序": "驅動程式", "計算機程序": "計算機程式", "電腦程序": "電腦程式", "小程序": "小程式"},
+}
+# what else such a step asks: a kept word still gets the characters of the region
+_VARIANTS = {"TWPhrases": ("TWVariantsPhrases", "TWVariants"),
+             "TWPhrasesRev": ("TWVariantsRevPhrases", "TWVariantsRev")}
 _KANA = re.compile(r"[\u3041-\u3096]|[\u30a1-\u30fa\uff66-\uff9d][\u30a1-\u30fa\u30fc\uff66-\uff9f]")
 
 
@@ -70,6 +91,9 @@ def _dict(name: str) -> _Dict:
     words: dict[str, str] = {}
     for part in reversed(name.split("+")):  # the first one named wins
         words.update(_tables()[part])
+        words.update(_ADDED.get(part, {}))
+        for w in _KEPT.get(part, ()):
+            words[w] = "".join(new for *_, new in _step(w, _VARIANTS[part]))
     longest: dict[str, int] = {}
     for w in words:
         longest[w[0]] = max(longest.get(w[0], 0), len(w))
