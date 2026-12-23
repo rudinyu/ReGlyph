@@ -21,6 +21,7 @@ import math
 import multiprocessing as mp
 import os
 import re
+import statistics
 import sys
 import threading
 import time
@@ -1683,21 +1684,33 @@ class Server:
                 for i in taken:
                     outs[i] = P.ImageReplaceOutcome(index=i, status=status, detail=e.message)
                 continue
-            fitted.append((q, base, ranked[0].face_id))
+            fitted.append((q, base, ranked[0]))
             owners.append(taken)
         bases = [base for _q, base, _f in fitted]
         if p.texts is not None:  # a conversion redraws whole pages: one font for lines printed alike
-            bases = self._one_font(s, fitted, ctx)
-        for (q, _base, _face), base in zip(fitted, bases):
+            to = ScriptTally()
+            for t in p.texts:
+                to.add(t)
+            bases = self._one_font(s, fitted, ctx, to.hans > to.hant)
+            for taken, base in zip(owners, bases):
+                for i in taken if base is None else ():
+                    outs[i] = P.ImageReplaceOutcome(index=i, status="failed", detail=NO_LIKE_FACE)
+            owners = [taken for taken, base in zip(owners, bases) if base is not None]
+        for (q, _base, _fit), base in zip(fitted, bases):
             ctx.check()
-            base, _glyphs = self._with_donors(d, s, q.page, q.line, q.text, base, ctx, "auto")
+            if base is None:
+                continue
+            if p.texts is None:
+                # (not for a conversion: a character of the other script that seems to be on
+                # the page is mostly one misread, and would lend the form being replaced)
+                base, _glyphs = self._with_donors(d, s, q.page, q.line, q.text, base, ctx, "auto")
             items.append((q.page, base, q.line.text, q.text))
         ctx.progress(len(lines), len(lines), "fit")
         if not p.dry_run and s.is_signed:
             s.signature_warning_acknowledged = True
         try:
             results, rep = s.raster_commit_many(
-                items, p.dry_run, read_back=lambda png: self._ocr_click(ctx, ocr_worker.read_pixels, png))
+                items, p.dry_run, read_back=lambda png, quad: self._ocr_click(ctx, ocr_worker.read_pixels, png, quad))
         except SessionError as e:
             raise _failure(e) from e
         for taken, r in zip(owners, results):
@@ -1707,23 +1720,43 @@ class Server:
         changes = None if p.dry_run or not any(r.get("edit_id") for r in results) else self._changes(d, s, rep.page_revs)
         return P.ImageReplaceResult(results=[o for o in outs if o is not None], changes=changes)
 
-    def _one_font(self, s: EditSession, fitted: list, ctx: RequestContext) -> list[dict]:
-        """The records of several lines (commit parameters, record, fitted face) with
+    def _one_font(self, s: EditSession, fitted: list, ctx: RequestContext, hans: bool = False) -> list[dict | None]:
+        """The records of several lines (commit parameters, record, its best fit) with
         those printed alike on a page in one font: each line is fitted on its own,
         and here and there one takes a bolder face or another style, which shows
         when a page is converted. The face most of their characters were fitted
-        with is used, if it has the new text's characters; a line fitted with a face
-        that lacks them gets a usual one that has them."""
-        from ..fonts.substitute import usual_faces
+        with is used, if it has the new text's characters, else one of its class (Kai
+        for Kai: a Traditional face often lacks the Simplified forms), else a usual
+        one that has them. Lines whose characters look like Kai one by one are Kai,
+        though a whole line of it is often fitted best with the Song tried beside.
+        Simplified text (``hans``) gets a face made for it where there is one: those made
+        for Traditional have some of its characters in another form (关 in BiauKai).
+        None for a line no usable face comes near (a name stamped in a hand of its
+        own), where the new characters would stand out."""
+        from ..fonts.match import script_ok
+        from ..fonts.substitute import is_kai, substitute, usual_faces
         from ..render.raster_edit import line_print, printed_alike
 
         faces = {f.id: f for f in self.fonts.faces()}
 
-        def covers(face_id: int, text: str) -> bool:
-            return face_id in faces and self.fonts.covers(faces[face_id], "".join(text.split()))
+        def squeezed(ns: list[int]) -> str:
+            return "".join(dict.fromkeys(c for n in ns for c in fitted[n][0].text if not c.isspace()))
+
+        def choose(ranking: list[int], text: str) -> int | None:
+            """A face that has all of ``text``, as like the first of ``ranking`` as can be."""
+            having = [f for f in ranking if self.fonts.covers(faces[f], text)]
+            pick = next((f for f in having if not hans or script_ok(faces[f], "zh-Hans")), None)
+            if pick is None and ranking:
+                like = substitute(self.fonts, faces[ranking[0]].postscript_name, text, region="SC" if hans else None)
+                pick = like.id if like is not None else None
+            if pick is None:
+                pick = next(iter(having), None)
+            if pick is None:
+                pick = next((f.id for f in usual_faces(self.fonts, text) if self.fonts.covers(f, text)), None)
+            return pick
 
         groups: list[tuple[int, dict | None, list[int]]] = []
-        for n, (q, base, _face) in enumerate(fitted):
+        for n, (q, base, _fit) in enumerate(fitted):
             im = s.page_image(q.page, xref=base.get("xref", 0))
             pixels = 255 - im.original if base.get("inverted") else im.original
             how = line_print(pixels, base["quad"], base["chars"])
@@ -1732,27 +1765,70 @@ class Server:
                 groups.append((q.page, how, [n]))
             else:
                 group[2].append(n)
-        out = [base for _q, base, _face in fitted]
+        out: list[dict | None] = [base for _q, base, _fit in fitted]
+        error = [fit.appearance for *_, fit in fitted]
         for _page, _how, members in groups:
             votes: dict[int, int] = {}
+            shapes: dict[int, int] = {}  # the same by the shapes of single characters
+            likeness = 0.0  # of the characters to those of the best face, at most
             for n in members:
-                votes[fitted[n][2]] = votes.get(fitted[n][2], 0) + len(fitted[n][0].line.text)
+                q, own = fitted[n][0], fitted[n][2].face_id
+                size = len(q.line.text)
+                if own in faces:
+                    votes[own] = votes.get(own, 0) + size
+                found = self.rpc_fonts_match(P.FontMatchParams(doc_id=q.doc_id, page=q.page, line=q.line), ctx).candidates
+                seen = self.fonts.by_postscript_name(found[0].postscript_name) if found else None
+                if seen is not None:
+                    shapes[seen.id] = shapes.get(seen.id, 0) + size
+                    likeness = max(likeness, found[0].score)
+            ys = [y for _x, y in fitted[members[0]][1]["quad"]]
+            if shapes and likeness < UNLIKE_ANY_SHAPE and max(ys) - min(ys) >= SHAPE_MIN_LINE_PX:
+                error = [math.inf if n in members else e for n, e in enumerate(error)]
+                continue
+            kai = {f: v for f, v in shapes.items() if is_kai(faces[f].postscript_name)}
+            if 2 * sum(kai.values()) > sum(shapes.values()):
+                votes = kai
             ranking = sorted(votes, key=lambda f: -votes[f])
-            for n in members:
-                ctx.check()
-                q, _base, own = fitted[n]
-                pick = next((f for f in ranking if covers(f, q.text)), None)
-                if pick is None:
-                    pick = next((f.id for f in usual_faces(self.fonts, q.text) if covers(f.id, q.text)), own)
-                if pick == own:
-                    continue
-                try:
-                    _d, (_s, out[n], *_rest) = self._raster_args(
-                        q.model_copy(update={"font": faces[pick].postscript_name}), ctx)
-                except (SessionError, RpcFailure) as e:
-                    if isinstance(e, RpcFailure) and e.code == ErrorCode.CANCELLED:
-                        raise
-        return out
+            own_blur = statistics.median(fitted[n][1]["params"]["blur_sigma"] for n in members)
+            tries: list[tuple[float, dict]] = []  # of each shared face: how much it is blurred to look like the print, fits
+            while True:
+                shared = choose(ranking, squeezed(members))
+                refits: dict[int, tuple] = {}  # line -> record, error, face
+                for n in members:
+                    ctx.check()
+                    q, own = fitted[n][0], fitted[n][2].face_id
+                    pick = shared if shared is not None else choose(ranking, squeezed([n]))
+                    if pick is None or pick == own:
+                        continue
+                    try:
+                        _d, (_s, base, ranked, *_rest) = self._raster_args(
+                            q.model_copy(update={"font": faces[pick].postscript_name}), ctx)
+                        refits[n] = (base, ranked[0].appearance, faces[pick])
+                    except (SessionError, RpcFailure) as e:
+                        if isinstance(e, RpcFailure) and e.code == ErrorCode.CANCELLED:
+                            raise
+                blur = statistics.median((refits[n][0] if n in refits else fitted[n][1])["params"]["blur_sigma"]
+                                         for n in members)
+                tries.append((blur, refits))
+                # a face of another build is fitted blurred: its characters would come out as
+                # smudges beside the print. The next face the lines were fitted with, then.
+                if blur <= own_blur + BLUR_TOL or shared not in ranking or len(ranking) < 2 or len(tries) == 3:
+                    break
+                ranking = [f for f in ranking if f != shared]
+            refits = min(tries, key=lambda t: t[0])[1] if tries[-1][0] > own_blur + BLUR_TOL else tries[-1][1]
+            refitted = [(n, face) for n, (_base, _e, face) in refits.items()]
+            for n, (base, e, _face) in refits.items():
+                out[n], error[n] = base, e
+            # lines printed alike are of one size: a fit far from the others' went wrong
+            # (few characters, far apart). The size and place it was first fitted with
+            # serve this face as well, as Han fill their em in every one.
+            size = statistics.median(out[n]["params"]["size_px"] for n in members)
+            for n, face in refitted if len(members) >= 3 else ():
+                was = fitted[n][1]["params"]
+                if abs(out[n]["params"]["size_px"] / size - 1) > FIT_SIZE_TOL >= abs(was["size_px"] / size - 1):
+                    out[n] = dict(fitted[n][1], params=dict(was, path=face.path, index=face.index))
+                    error[n] = fitted[n][2].appearance
+        return [base if e <= UNLIKE_ANY_FACE else None for base, e in zip(out, error)]
 
     def _signature_ok(self, s, acknowledged: bool) -> None:
         if s.is_signed and not (acknowledged or s.signature_warning_acknowledged):
@@ -3155,6 +3231,12 @@ NO_IMAGE_TEXT = "this page has no image text to edit"
 ALREADY_TEXT = "the text on this page is already PDF text: nothing to rebuild"
 NO_CLIP_IMAGE = "only a scanned page or an image file has a picture to copy from"
 PICTURE_REFUSED = "this picture cannot be edited in place"
+NO_LIKE_FACE = "no installed font looks like this line"
+UNLIKE_ANY_FACE = 0.9  # appearance error of a line's best fit: print is under 0.3, a word spread wide 0.5
+UNLIKE_ANY_SHAPE = 0.4  # likeness of single characters to the best face: print has 0.45 and more ...
+SHAPE_MIN_LINE_PX = 30  # ... but small print, blurred, no more than lettering has
+BLUR_TOL = 0.6  # px: a shared face fitted blurrier than this over the lines' own fits is not theirs
+FIT_SIZE_TOL = 0.25  # of lines printed alike: a fitted size further off is a failed fit
 SHAPES_REFUSED = "this text is drawn as shapes that cannot be edited"
 RECOLOR_SHAPES = "text drawn as shapes cannot be given another colour yet"
 RECOLOR_MOVED = "a moved or resized line cannot be given another colour yet"

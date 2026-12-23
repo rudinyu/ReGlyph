@@ -324,7 +324,7 @@ def _face_score(face: FontFace, target: _Target, sample: list[int] | None = None
     return (float(np.mean(scores)), ppem) if scores else None
 
 
-def _script_ok(face: FontFace, script: str) -> bool:
+def script_ok(face: FontFace, script: str) -> bool:
     """A Traditional line only gets fonts made for Traditional (plan section 6, level 1).
     The OS/2 code-page bits say what a font was made for; names are the fallback."""
     name = f"{face.family} {face.postscript_name}"
@@ -531,7 +531,7 @@ def match(index: FontIndex, gray: np.ndarray, chars: list[CharBox], script: str 
     # The x-height filter measures letter crops against OS/2 values; on Latin
     # lines the crops are what is unreliable (and fonts with the same Latin
     # glyphs can declare different values), and the words show the proportions.
-    pool = [f for f in index.covering(target.text) if _script_ok(f, script) and (allow is None or allow(f))
+    pool = [f for f in index.covering(target.text) if script_ok(f, script) and (allow is None or allow(f))
             and (f.embeddable or not embeddable_only) and (words is not None or _xheight_ok(f, target.items))]
     # level 2: a few distinctive characters (or the longest words) at the measured size
     sample = _sample(target.items)

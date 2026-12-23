@@ -47,6 +47,99 @@ def test_changes_are_as_small_as_they_can_be():
     assert conversion.changes("ReGlyph 2026", "s2twp") == [] and conversion.changes("", "tw2s") == []
 
 
+def test_a_line_of_japanese_is_left_alone():
+    for t in ("塗料の製造会社", "塗料メーカー", "電話ﾊﾞﾝ号"):
+        assert conversion.changes(t, "tw2s") == conversion.changes(t, "s2twp") == [], t
+    # one katakana by itself is a 口 or 二 misread
+    assert [c.new for c in conversion.changes("進ロ貨物", "tw2s")] == ["进", "货"]
+
+
+def test_lines_printed_alike_get_one_face_of_their_class(monkeypatch):
+    """Fitted as whole lines, two of three Kai lines took a Song face; one is Hei lettering."""
+    from types import SimpleNamespace as N
+
+    from reglyph_core.fonts import match
+    from reglyph_core.render import raster_edit
+    from reglyph_core.rpc import server
+
+    faces = [N(id=i, postscript_name=n, path=f"/{n}", index=0, weight=400, italic=False, style="", embeddable=True)
+             for i, n in enumerate(("SimSun", "BiauKaiTC-Regular", "STKaitiSC-Regular", "SimHei"))]
+    fonts = N(faces=lambda: faces, covers=lambda f, t: True, covering=lambda t: faces,
+              by_postscript_name=lambda n: next((f for f in faces if f.postscript_name == n), None))
+    monkeypatch.setattr(raster_edit, "line_print", lambda px, quad, chars: {"line_h": quad[2][1]})
+    monkeypatch.setattr(raster_edit, "printed_alike", lambda a, b: a == b)
+    monkeypatch.setattr(match, "script_ok", lambda f, script: "TC" not in f.postscript_name)
+
+    class Q(N):
+        def model_copy(self, update):
+            return Q(**{**vars(self), **update})
+
+    def line(text, new, fit, looks, size=40.0, quad=40, error=0.1):
+        base = {"quad": [(0, 0), (200, 0), (200, quad), (0, quad)], "chars": [], "params": {"path": "/own", "index": 0, "size_px": size, "blur_sigma": 0.5}}
+        return Q(doc_id="d", page=0, line=N(text=text), text=new, looks=looks), base, N(face_id=fit, appearance=error)
+
+    fitted = [line("為準備會議場地", "为准备会议场地", 0, "BiauKaiTC-Regular"),
+              line("聯絡電話", "联络电话", 1, "BiauKaiTC-Regular"), line("訂購單", "订购单", 0, "BiauKaiTC-Regular"),
+              line("鴻發", "鸿发", 0, "SimHei", quad=70, error=0.3)]
+
+    def refit(q, ctx):
+        # one fit goes wrong (few characters, far apart), and nothing comes near the lettering
+        size, error = (72.0 if q.line.text == "訂購單" else 41.0), (1.2 if q.line.text == "鴻發" else 0.1)
+        base = {"params": {"path": f"/{q.font}", "index": 0, "size_px": size, "blur_sigma": blur.get(q.font, 0.7)}}
+        return None, (None, base, [N(appearance=error)], None, None)
+
+    score = {"聯絡電話": 0.3}  # one line cut badly says nothing of the others printed like it
+    blur: dict[str, float] = {}
+    core = N(fonts=fonts, _raster_args=refit, rpc_fonts_match=lambda p, ctx: N(
+        candidates=[N(postscript_name=next(q.looks for q, *_ in fitted if q.line is p.line), score=score.get(p.line.text, 0.7))]))
+    monkeypatch.setattr(server.P, "FontMatchParams", lambda **k: N(**k))
+    page = N(page_image=lambda page, xref: N(original=None))
+    out = server.Server._one_font(core, page, fitted, N(check=lambda: None), True)
+    # Kai, and the Kai made for Simplified: 关 has another form in the Traditional one
+    assert [b["params"]["path"] for b in out[:3]] == ["/STKaitiSC-Regular"] * 3
+    assert [b["params"]["size_px"] for b in out[:3]] == [41.0, 41.0, 40.0]
+    fitted[3] = fitted[3][:2] + (N(face_id=1, appearance=0.3),)
+    assert server.Server._one_font(core, page, fitted, N(check=lambda: None), True)[3] is None
+    monkeypatch.setattr(core, "_raster_args", lambda q, ctx: refit(q.model_copy({"line": N(text="")}), ctx))
+    assert server.Server._one_font(core, page, fitted, N(check=lambda: None), True)[3] is not None
+    score["鴻發"] = 0.38  # fitted well enough as a line, but its characters are nobody's
+    assert [b is None for b in server.Server._one_font(core, page, fitted, N(check=lambda: None), True)] == [False] * 3 + [True]
+    # a face that only looks like the print when blurred gives way to the next one
+    score.clear()
+    songs = [line("本公司已於上週", "本公司已于上周", 0, "SimSun"), line("滑鼠與軟體", "滑鼠与软体", 3, "SimHei"),
+             line("付款方式電匯", "付款方式电汇", 0, "SimSun"), line("收後", "收后", 3, "SimHei")]
+    fitted[:] = songs
+    pick = lambda: [b["params"]["path"] for b in server.Server._one_font(core, page, fitted, N(check=lambda: None), True)]
+    assert pick() == ["/own", "/SimSun", "/own", "/SimSun"]
+    fitted[0][1]["params"]["blur_sigma"], blur["SimSun"] = 1.9, 2.5
+    assert pick() == ["/SimHei", "/own", "/SimHei", "/own"]
+
+
+def test_which_form_of_a_character_was_drawn():
+    """OCR reads 貨 as 货 among Simplified characters: the shape says which is there."""
+    import cv2
+    import numpy as np
+
+    from reglyph_core.render.raster_edit import params_to_dict
+    from reglyph_core.render.text_renderer import FaceRef, RenderParams, composite, render
+    from reglyph_core.session.edit_session import EditSession, _unread
+
+    old, new = "货到付款", "貨到付款"
+    assert _unread(["货到付款"], old, new) == [(0, 1)] and _unread(["货到付款"], old, new, either_script=True) == []
+    if not SERIF.exists():
+        pytest.skip("needs the bundled fonts")
+    p = RenderParams(FaceRef(str(SERIF)), 24, color=(30, 30, 30), blur_sigma=0.8)
+    quad = [[20, 20], [120, 20], [120, 50], [20, 50]]
+    rec = {"quad": quad, "params": params_to_dict(p),
+           "chars": [[c, [20 + 24 * i, 20, 44 + 24 * i, 50], 0.9] for i, c in enumerate(old)]}
+    rng = np.random.default_rng(3)
+    for text, want in ((new, True), (old, False)):
+        img = composite(np.full((80, 160, 3), 235, np.uint8), render(text, p), p, (20.0, 43.0))
+        img = np.clip(img + rng.normal(0, 6, img.shape), 0, 255).astype(np.uint8)
+        png = cv2.imencode(".png", img)[1].tobytes()
+        assert EditSession._drawn_as(png, quad, rec, old, new, [(0, 1)]) is want
+
+
 def pdf(path, lines):
     d = pymupdf.open()
     page = d.new_page(width=595, height=300)

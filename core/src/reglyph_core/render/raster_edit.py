@@ -1370,9 +1370,11 @@ def _touching_points(ink: np.ndarray, boxes, text: str, changed: set[int], band:
 
 
 def _han_ink_offsets(ink, line_region, geo: LineGeometry, text: str, drawn, p: RenderParams, o, off, line_h: float,
-                     idx, about: dict[int, float]) -> dict[int, float]:
+                     idx, about: dict[int, float], boxed: list[float]) -> dict[int, float]:
     """How far the ink of each Han character lies from where the fit draws that
-    character, for those whose ink stands clear of the characters beside it."""
+    character, for those whose ink stands clear of the characters beside it.
+    ``about`` (read with its neighbours) or its own box (``boxed``) must say
+    nearly the same: after a wide blank ("第 10 頁") the neighbours do not."""
     ys = np.nonzero(line_region.any(axis=1))[0]
     if not len(ys):
         return {}
@@ -1397,7 +1399,7 @@ def _han_ink_offsets(ink, line_region, geo: LineGeometry, text: str, drawn, p: R
             continue  # part of a character, or two
         at = _pen(o, drawn.char_x[i], p.rotation_deg)[0] - r.origin[0] + (want[0] + want[-1] + 1) / 2
         d = a + (cols[0] + cols[-1] + 1) / 2 - at
-        if abs(d - about.get(i, d)) < 0.3 * line_h:
+        if min(abs(d - about.get(i, d)), abs(d - boxed[i])) < 0.3 * line_h:
             out[i] = float(d)
     return out
 
@@ -2709,9 +2711,11 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
         a, c = _shared(old_text, new_text)
         pairs = [(i, i) for i in range(a)] + [(len(old_text) - c + k, len(new_text) - c + k) for k in range(c)]
         if len(old_text) == len(new_text):
-            # (Han only: they fill equal cells; Latin text between changes may have moved)
+            # Han fill equal cells: nothing between them moves when only Han change,
+            # not a mark or a number either. Latin text between other changes may have.
+            han = all(_kind(x) == _kind(y) == "han" for x, y in zip(old_text, new_text) if x != y)
             pairs += [(i, i) for i in range(a, len(old_text) - c)
-                      if old_text[i] == new_text[i] and _kind(old_text[i]) == "han"]
+                      if old_text[i] == new_text[i] and (han or _kind(old_text[i]) == "han")]
         for i, j in pairs:
             if same and abs((pl.origin[0] + new.char_x[j]) - (o[0] + old.char_x[i])) < 0.5:
                 redraw_old.discard(i)
@@ -2743,7 +2747,7 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
                 # better than any box: where the old glyph's ink is, against
                 # where the fitted font would put that same character's
                 local.update(_han_ink_offsets(ink, line_region, geo, old_text, old, p, o, off, line_h,
-                                              sorted(redraw_old), local))
+                                              sorted(redraw_old), local, offsets))
                 if max(abs(local[i]) for i in redraw_old) > HAN_DRIFT * line_h:
                     shifts = {i: local[i] for i in redraw_old}
     # the area to erase: the redrawn characters' cells across the line's height

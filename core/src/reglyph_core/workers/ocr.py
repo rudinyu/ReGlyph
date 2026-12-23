@@ -69,13 +69,17 @@ def warm() -> dict:
             "providers": p.models.rec_providers}
 
 
-def read_pixels(png: bytes) -> str:
-    """The text OCR reads in a small picture (a line just edited, read back)."""
+def read_pixels(png: bytes, quad: list[list[float]] | None = None) -> str:
+    """The text OCR reads in a small picture (a line just edited, read back): of
+    the line at ``quad``, or of all it finds there."""
     import cv2
     import numpy as np
 
     img = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
-    return " ".join(ln.text for ln in _pipe().run(img)) if img is not None else ""
+    if img is None:
+        return ""
+    lines = _pipe().run(img) if quad is None else _pipe().recognize_quads(img, [np.array(quad, np.float32)])
+    return " ".join(ln.text for ln in lines)
 
 
 def _doc(path: str):

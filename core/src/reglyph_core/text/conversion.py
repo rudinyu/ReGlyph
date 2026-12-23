@@ -14,6 +14,7 @@ place. A step's dictionaries are asked in order; the first with an entry wins.
 from __future__ import annotations
 
 import gzip
+import re
 from functools import lru_cache
 from importlib.resources import files
 from typing import NamedTuple
@@ -28,6 +29,7 @@ _RULES: dict[str, tuple[str, tuple[tuple[str, ...], ...]]] = {
     "s2twp": (_ST, ((_ST, "STCharacters"), ("TWPhrases", "TWVariantsPhrases", "TWVariants"))),
 }
 MODES = tuple(_RULES)
+_KANA = re.compile(r"[\u3041-\u3096]|[\u30a1-\u30fa\uff66-\uff9d][\u30a1-\u30fa\u30fc\uff66-\uff9f]")
 
 
 class Change(NamedTuple):
@@ -133,9 +135,18 @@ def convert(text: str, mode: str) -> str:
     return "".join(new for *_, new in _pieces(_normal(text), mode))
 
 
+def japanese(text: str) -> bool:
+    """Whether a line is Japanese: it has hiragana, or katakana in a row (one by
+    itself may be a misread 口 or 二)."""
+    return _KANA.search(text) is not None
+
+
 def changes(text: str, mode: str) -> list[Change]:
     """What the conversion changes, left to right: neighbours in one, and without
-    the characters at either end that stay as they are."""
+    the characters at either end that stay as they are. Nothing in a line of
+    Japanese: its 塗料 or 会社 is neither Traditional nor Simplified Chinese."""
+    if japanese(text):
+        return []
     plain = _normal(text)
     out: list[Change] = []
     for a, b, new in _pieces(plain, mode):
