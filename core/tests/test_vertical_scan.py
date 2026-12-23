@@ -1,10 +1,11 @@
-"""Vertical Chinese in scans (ADR 0022): columns are found, read, searched and copied."""
+"""Vertical Chinese in scans (ADR 0022): columns are found, read, searched, copied and edited."""
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pymupdf
 import pytest
@@ -12,9 +13,11 @@ import pytest
 from reglyph_core.ocr import columns
 from reglyph_core.ocr.columns import Grid
 from reglyph_core.ocr.models import find_models
+from reglyph_core.render.column_edit import Column, NotCells, measure, plan
 
 from .test_delete_line import _client
 from .test_raster_phase6 import ok, write_png
+from .test_rpc import Client
 
 ROOT = Path(__file__).parents[2]
 SERIF = ROOT / "fonts" / "bundled" / "NotoSerifCJKtc-Regular.otf"
@@ -132,8 +135,6 @@ def page(tmp_path_factory):
         sys.path.pop(0)
     import random
 
-    import cv2
-
     from reglyph_core.render.text_renderer import FaceRef, RenderParams, composite, render
 
     tmp = tmp_path_factory.mktemp("vertical")
@@ -158,7 +159,7 @@ def middle(cell, height):
 
 
 @reads
-def test_a_scan_with_columns_through_click_search_correction_and_refused_edits(tmp_path, page):
+def test_a_scan_with_columns_through_click_search_and_correction(tmp_path, page):
     pdf, _png, cells, H = page
     c = _client(tmp_path)
     try:
@@ -185,18 +186,8 @@ def test_a_scan_with_columns_through_click_search_correction_and_refused_edits(t
         assert abs(y1 - (H - want[0][1])) < 3 and abs(y0 - (H - want[3][3])) < 3
         assert abs(x0 - want[0][0]) < 3 and abs(x1 - want[0][2]) < 3
 
-        # not edited yet, and said so
         line = lines[2]
-        why = "vertical text in a picture cannot be edited yet"
-        r = ok(c.call("raster.check", doc_id=doc, page=0, line=line))
-        assert (r["editable"], r["reason"]) == (False, why)
-        for method in ("raster.preview", "raster.commit"):
-            r = c.call(method, doc_id=doc, page=0, line=line, text=line["text"][:-1], timeout=300)
-            assert r["error"]["message"] == why
-        r = ok(c.call("raster.replace_all", doc_id=doc, text="謄本", dry_run=False, timeout=300,
-                      matches=[{k: m[0][k] for k in ("page", "line", "start", "end", "uncertain")}]))
-        assert [x["status"] for x in r["results"]] == ["vertical"] and r["changes"] is None
-
+        assert ok(c.call("raster.check", doc_id=doc, page=0, line=line))["editable"]
         # a corrected reading keeps its characters one below the other
         right = COLUMNS[1].replace("他人", "代理人")
         new = ok(c.call("ocr.correct", doc_id=doc, page=0, line=line, text=right, timeout=300))["line"]
@@ -223,5 +214,333 @@ def test_an_image_saved_as_pdf_can_be_searched_down_its_columns(tmp_path, page):
             r = pymupdf.Rect(want[0][0], want[0][1], want[3][2], want[3][3]) * k
             assert (hits[0] & r).get_area() > 0.7 * r.get_area()
             assert COLUMNS[0] in d[0].get_text("text").replace("\n", "")
+    finally:
+        c.close()
+
+
+# ------------------------------------------------------------------ the cells of an edit
+
+def column(n, cells=None):
+    return Column(100.0, 200, 0.0, 22, 10.0, 48.0, tuple(cells or range(n)), tuple(10 + 48 * k for k in range(n + 1)))
+
+
+def test_same_length_changes_only_the_cells_that_differ():
+    p = plan(column(5), "甲乙丙丁戊", "甲乙子丁戊")
+    assert (p.runs, p.drawn, p.gone, p.shift) == ([(0, 2, 0), (3, 5, 0)], [2], [(2, 3)], 0)
+
+
+def test_longer_and_shorter_move_what_follows_as_one_piece():
+    p = plan(column(5), "甲乙丙丁戊", "甲乙子丑丙丁戊")
+    assert (p.runs, p.at, p.drawn, p.gone, p.shift) == ([(0, 2, 0), (2, 5, 2)], [0, 1, 2, 3, 4, 5, 6], [2, 3], [], 2)
+    p = plan(column(5), "甲乙丙丁戊", "甲丁戊")
+    assert (p.runs, p.at, p.drawn, p.gone, p.shift) == ([(0, 1, 0), (3, 5, -2)], [0, 1, 2], [], [(1, 3)], -2)
+
+
+def test_half_of_a_shared_cell_is_not_changed():
+    col = column(4, (0, 1, 1, 2))  # two digits side by side in one cell
+    assert plan(col, "第12條", "第12項").drawn == [3]
+    with pytest.raises(NotCells):
+        plan(col, "第12條", "第13條")
+    assert plan(col, "第12條", "第二條").gone == [(1, 2)]
+
+
+def drawn_column(gaps):
+    """Blocks of 38 px one below the other at ``gaps``, and what a reading would say of them."""
+    img, chars, y = np.full((700, 200, 3), 250, np.uint8), [], 20
+    for g in gaps:
+        for k in range(4):  # strokes, not a block
+            img[y:y + 38, 80 + 10 * k:80 + 10 * k + 8] = 30
+        chars.append(("甲", (80.0, float(y), 118.0, y + 38.0), 0.9))
+        y += g
+    return img, [[78, 18], [120, 18], [120, y - gaps[-1] + 40], [78, y - gaps[-1] + 40]], chars
+
+
+def test_a_column_is_measured_or_refused():
+    col = measure(*drawn_column([46] * 10))
+    assert col.cells == tuple(range(10)) and abs(col.pitch - 46) < 1
+    assert all(20 + 46 * k + 36 <= col.cuts[k + 1] <= 20 + 46 * (k + 1) for k in range(9))  # cut on paper
+    # a mark read twice: too many characters for the cells; read right, but with the boxes it had, one in each
+    img, quad, chars = drawn_column([46] * 10)
+    c, (x0, y0, x1, y1), conf = chars[4]
+    halves = [("，", (x0, y0, x1, y0 + 19), conf), ("，", (x0, y0 + 19, x1, y1), conf)]
+    assert measure(img, quad, [*chars[:4], *halves, *chars[5:]]).cells[4:6] == (4, 4)
+    off = (c, (x0, y0 - 24, x1, y1 - 24), conf)
+    assert measure(img, quad, [*chars[:4], off, *chars[5:]]).cells == tuple(range(10))
+    with pytest.raises(NotCells):  # one character too few, and it is not clear which
+        measure(img, quad, [*chars[:4], off, *chars[6:]])
+    with pytest.raises(NotCells):
+        measure(*drawn_column([46, 70, 41, 90, 52, 46, 99, 44, 63, 46]))
+
+
+# ------------------------------------------------------------------ editing through the app's requests
+
+def _serif_client(tmp_path):
+    """A core that has the face the page is printed in."""
+    c = Client(tmp_path / "cache" / "tiles", {"REGLYPH_FONT_DIRS": str(SERIF.parent)})
+    c.wait(lambda m: m.get("method") == "core.ready", 60)
+    ok(c.call("fonts.rebuild", timeout=120))
+    return c
+
+
+class Page:
+    """The columns of ``page`` as an image document, and its pixels before and after."""
+
+    def __init__(self, c, path, tmp):
+        self.c, self.tmp = c, tmp
+        self.doc = ok(c.call("session.open", path=str(path)))["doc_id"]
+        self.lines = ok(c.call("ocr.page", doc_id=self.doc, page=0, timeout=300))["lines"]
+        self.before = cv2.imread(str(path))
+        self.n = 0
+
+    def call(self, method, **kw):
+        return ok(self.c.call(method, doc_id=self.doc, timeout=300, **kw))
+
+    def edit(self, i, text, **kw):
+        return self.call("raster.commit", page=0, line=self.lines[i], text=text, **kw)
+
+    def after(self):
+        self.n += 1
+        to = self.tmp / f"after{self.n}.png"
+        self.call("session.save_as", path=str(to))
+        return cv2.imread(str(to))
+
+    def read(self):
+        return [ln["text"] for ln in self.call("ocr.page", page=0)["lines"]]
+
+
+@pytest.fixture(scope="module")
+def opened(tmp_path_factory, page):
+    tmp = tmp_path_factory.mktemp("edit")
+    c = _serif_client(tmp)
+    pages = []
+
+    def fresh():
+        for d in pages:  # (the same file opened again would have the edits of the test before)
+            d.call("session.close")
+        pages[:] = [Page(c, page[1], tmp)]
+        assert not pages[0].call("edit.history")["edits"]
+        return pages[0]
+
+    yield fresh
+    c.close()
+
+
+def alike(text):
+    """What the reading writes one way or the other, for the same print."""
+    return text.replace("内", "內").replace(";", "；")
+
+
+def rows_px(cells, a, b):
+    """The rows and columns of the picture that the cells a..b of a column take."""
+    k = DPI / 72
+    return slice(round(cells[a][1] * k), round(cells[b][3] * k)), slice(round(cells[a][0] * k) - 4, round(cells[a][2] * k) + 4)
+
+
+@reads
+def test_one_character_for_another_leaves_all_other_pixels_as_they_were(opened, page):
+    d, cells = opened(), page[2][0]
+    new = COLUMNS[0].replace("地址", "住址")
+    r = d.edit(1, new)
+    assert r["status"] == "ok"
+    ys, xs = np.nonzero((d.after() != d.before).any(axis=2))
+    rows, cols = rows_px(cells, COLUMNS[0].index("地"), COLUMNS[0].index("地"))
+    slack = 6
+    assert len(ys) and rows.start - slack <= ys.min() and ys.max() < rows.stop + slack
+    assert cols.start - slack <= xs.min() and xs.max() < cols.stop + slack
+    assert d.read()[1] == new
+    d.call("edit.undo")
+    assert (d.after() == d.before).all() and d.read()[1] == COLUMNS[0]
+
+
+@reads
+def test_longer_and_shorter_move_the_rest_pixel_for_pixel(opened, page):
+    d, cells = opened(), page[2]
+    longer, shorter = COLUMNS[2].replace("三日", "三十日"), COLUMNS[0].replace("姓名與", "")
+    assert d.edit(3, longer)["status"] == "ok"
+    assert d.edit(1, shorter)["status"] == "ok"
+    out = d.after()
+    for col, first, by in ((cells[2], COLUMNS[2].index("日") + 1, 1), (cells[0], COLUMNS[0].index("地") + 1, -3)):
+        rows, cols = rows_px(col, first, len(col) - 2)  # (inside the piece that moves)
+        want = d.before[rows, cols]
+        pitch = (col[-1][1] - col[0][1]) * DPI / 72 / (len(col) - 1)
+        assert any((out[rows.start + n:rows.stop + n, cols] == want).all()
+                   for n in range(round(by * pitch) - 2, round(by * pitch) + 3))
+        head = rows_px(col, 0, 3)
+        assert (out[head] == d.before[head]).all()
+    assert (alike(d.read()[1]), alike(d.read()[3])) == (shorter, longer)
+    assert (out[:, 610:660] == d.before[:, 610:660]).all()  # the column between them
+
+
+@reads
+def test_marks_stand_where_vertical_text_has_them(opened, page):
+    d, cells = opened(), page[2]
+    new = COLUMNS[2].replace("後三日", "後，「三日」")  # the comma stands in the first column, the brackets in the second
+    assert d.edit(3, new)["status"] == "ok"
+    out = d.after()
+
+    def place(img, cell):
+        ys, xs = np.nonzero(img[cell].min(axis=2) < 130)
+        return ys.min(), ys.max(), xs.min(), xs.max()
+
+    for ch, col in (("，", 0), ("「", 1), ("」", 1)):
+        k, own = new.index(ch), COLUMNS[col].index(ch)
+        here = place(out, rows_px(cells[2], k, k))
+        there = place(d.before, rows_px(cells[col], own, own))
+        assert np.allclose(here, there, atol=3), (ch, here, there)
+    assert alike(d.read()[3]).replace("「", "").replace("」", "") == new.replace("「", "").replace("」", "")
+
+
+@reads
+def test_a_column_is_erased_and_its_neighbours_stay(opened, page):
+    d, cells = opened(), page[2][1]
+    assert d.edit(2, "")["status"] == "ok"
+    out = d.after()
+    rows, cols = rows_px(cells, 0, len(cells) - 1)
+    assert out[rows, cols].min() > 180
+    other = np.ones(out.shape[:2], bool)
+    other[:, cols.start - 8:cols.stop + 8] = False
+    assert (out[other] == d.before[other]).all()
+
+
+@reads
+def test_the_characters_chosen_get_another_colour(opened, page):
+    d, cells = opened(), page[2][0]
+    k = COLUMNS[0].index("姓名")
+    assert d.edit(1, COLUMNS[0], colors=[{"start": k, "end": k + 2, "color": [0.8, 0.0, 0.0]}])["status"] == "ok"
+    out = d.after().astype(int)
+    red = (out[:, :, 2] - out[:, :, 0]) > 60
+    ys = np.nonzero(red)[0]
+    rows, _ = rows_px(cells, k, k + 1)
+    assert red.sum() > 200 and rows.start - 4 <= ys.min() and ys.max() <= rows.stop + 4
+
+
+@reads
+def test_no_room_below_is_said_and_can_be_allowed(tmp_path, opened, page):
+    # the line of a table right below the third column: it is neither read as part of it nor drawn over
+    _pdf, png, cells, _H = page
+    img = cv2.imread(str(png))
+    rows, _ = rows_px(cells[2], len(cells[2]) - 1, len(cells[2]) - 1)
+    img[rows.stop + 14:rows.stop + 17, 100:590] = 20
+    path = write_png(tmp_path / "tight.png", img)
+    d = Page(opened().c, path, tmp_path)
+    line = next(i for i, ln in enumerate(d.lines) if ln["text"].startswith("三、"))
+    new = COLUMNS[2].replace("三日", "三十五日")
+    r = d.edit(line, new)
+    assert d.lines[line]["text"] == COLUMNS[2]
+    assert r["status"] == "overflow" and not d.call("edit.history")["edits"]
+    r = d.edit(line, new, allow_overflow=True)
+    assert r["status"] == "ok" and d.call("edit.history")["edits"]
+
+
+@reads
+def test_found_text_is_replaced_and_converted_in_columns_too(opened):
+    d = opened()
+    m = d.call("ocr.find", query="本人", recognise=True)["matches"]
+    keys = ("page", "line", "start", "end", "uncertain")
+    r = d.call("raster.replace_all", text="當事人", dry_run=False, matches=[{k: x[k] for k in keys} for x in m])
+    assert [x["status"] for x in r["results"]] == ["ok"] * len(m) and r["changes"]
+    assert alike(d.read()[2]) == COLUMNS[1].replace("本人", "當事人")
+    d.call("edit.undo")
+
+    r = d.call("ocr.find", convert="tw2s", recognise=True)
+    m = [x for x in r["matches"] if x["line"]["orientation"] == 90 and not x["uncertain"]]
+    assert len({x["line"]["text"] for x in m}) == 3
+    done = d.call("raster.replace_all", text="", dry_run=False, matches=[{k: x[k] for k in keys} for x in m],
+                  texts=[x["replacement"] for x in m])
+    assert {x["status"] for x in done["results"]} == {"ok"}
+    now = d.read()
+    assert "国民身分证" in now[1] and "委托书" in now[2] and "核发户籍" in now[3]
+
+
+@reads
+def test_a_scanned_pdf_with_an_edited_column_is_saved_and_its_hidden_text_follows(tmp_path, page):
+    c = _serif_client(tmp_path)
+    try:
+        scan, out = tmp_path / "scan.pdf", tmp_path / "out.pdf"
+        with pymupdf.open(page[0]) as was:  # a picture with invisible text over it, as a scanner writes it
+            for t, col in zip(COLUMNS, page[2]):
+                size = (col[-1][3] - col[0][1]) / len(t)
+                was[0].insert_text((col[0][0] + 0.15 * size, col[0][1]), t, fontsize=size, fontname="F9",
+                                   fontfile=str(SERIF), rotate=270, render_mode=3)
+            assert len(was[0].search_for("戶籍謄本")) == 1
+            was.save(scan)
+        d = Page.__new__(Page)
+        d.c, d.doc = c, ok(c.call("session.open", path=str(scan)))["doc_id"]
+        d.lines = d.call("ocr.page", page=0)["lines"]
+        new = COLUMNS[2].replace("謄本", "資料影本")
+        r = d.edit(3, new)
+        assert (r["status"], r["detail"]) == ("ok", "")
+        # what a column cannot do yet is said
+        r = c.call("raster.commit", doc_id=d.doc, page=0, line=d.lines[2], text=COLUMNS[1], timeout=300,
+                   style={"dx_pt": 10})
+        assert "error" in r and "column" in r["error"]["message"]
+        saved = d.call("session.save_as", path=str(out))
+        assert not saved["conflicts"]
+        with pymupdf.open(out) as got:
+            hits = got[0].search_for("資料影本")
+            assert len(hits) == 1 and not got[0].search_for("戶籍謄本")
+            assert hits[0].height > 2 * hits[0].width  # down the page
+            assert len(got[0].search_for("國民身分證")) == 1
+        doc = ok(c.call("session.open", path=str(out)))["doc_id"]
+        again = ok(c.call("ocr.page", doc_id=doc, page=0, timeout=300))["lines"]
+        assert new in [ln["text"] for ln in again]
+    finally:
+        c.close()
+
+
+@reads
+def test_a_dark_column_with_light_print_is_judged_as_it_is_edited(tmp_path, opened, page):
+    path = write_png(tmp_path / "dark.png", 255 - cv2.imread(str(page[1])))
+    d = Page(opened().c, path, tmp_path)
+    line = next(i for i, ln in enumerate(d.lines) if ln["text"].startswith("三、"))
+    assert d.call("raster.check", page=0, line=d.lines[line])["editable"]
+    new = d.lines[line]["text"].replace("三日", "五日")
+    assert d.edit(line, new)["status"] == "ok"
+    assert alike(d.read()[line]) == new
+
+
+def test_a_table_line_below_a_column_is_not_its_last_mark():
+    img, quad, _chars = drawn_column([46] * 10)
+    foot = int(quad[2][1])
+    img[foot + 10:foot + 13] = 30
+    q = np.array(quad, np.float32)
+    assert np.allclose(columns.with_end_marks(img, q), q)
+    img[foot + 2:foot + 8, 100:112] = 30  # ... and a mark before the line is still found
+    assert columns.with_end_marks(img, q)[2, 1] > foot + 5
+
+
+@reads
+def test_a_new_character_the_matched_face_lacks_is_drawn_in_another(tmp_path):
+    """Of horizontal lines too: it was left out without a word."""
+    from fontTools import subset
+    from fontTools.ttLib import TTFont
+
+    from reglyph_core.render.text_renderer import FaceRef, RenderParams, composite, render
+
+    text, new = "本公司設立於台北市", "本公司設立於高雄市"
+    fonts = tmp_path / "fonts"
+    fonts.mkdir()
+    font = TTFont(SERIF)
+    s = subset.Subsetter(subset.Options(name_IDs=["*"]))
+    s.populate(text=text + "，。之一二三")
+    s.subset(font)
+    for n in font["name"].names:
+        n.string = n.toUnicode().replace("Noto Serif CJK TC", "Few Glyphs").replace("NotoSerifCJKtc", "FewGlyphs")
+    font.save(fonts / "few.otf")
+    (fonts / "all.otf").symlink_to(SERIF.parent / "NotoSansCJKtc-Regular.otf")
+    p = RenderParams(FaceRef(str(SERIF), 0), 46)
+    img = np.random.default_rng(1).normal(247, 2, (200, 700, 3)).clip(0, 255).astype(np.uint8)
+    png = write_png(tmp_path / "line.png", composite(img, render(text, p), p, (80, 120)))
+    c = Client(tmp_path / "cache" / "tiles", {"REGLYPH_FONT_DIRS": str(fonts)})
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready", 60)
+        ok(c.call("fonts.rebuild", timeout=120))
+        doc = ok(c.call("session.open", path=str(png)))["doc_id"]
+        line = ok(c.call("ocr.page", doc_id=doc, page=0, timeout=300))["lines"][0]
+        assert line["text"] == text
+        r = ok(c.call("raster.commit", doc_id=doc, page=0, line=line, text=new, timeout=300,
+                      fonts=["FewGlyphs-Regular", "NotoSansCJKtc-Regular"]))
+        assert r["status"] == "ok"
+        assert ok(c.call("ocr.page", doc_id=doc, page=0, timeout=300))["lines"][0]["text"] == new
     finally:
         c.close()

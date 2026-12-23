@@ -33,6 +33,7 @@ MIN_HAN = 2  # fewer Han characters do not tell vertical writing from other tall
 CELL_SURE = 0.6  # a character only the cells show is believed from this confidence
 UNSURE = 0.79  # ... and stays below the app's low-confidence line, so it is marked
 MIN_INK = 0.006  # of a cell: less is dust, not a mark
+RULE_THICK = 0.2  # of the width: a line across the column is at most this thick, tilt included
 CUT_INK = 0.06  # share of the width a cut may cross in ink on average, for the cells to be told apart
 
 # marks as printed in vertical text -> as written; and what a turned 一 reads as
@@ -139,9 +140,12 @@ def with_end_marks(img: np.ndarray, q: np.ndarray) -> np.ndarray:
     to = np.array([[0, 0], [n, 0], [n, m + 2 * n], [0, m + 2 * n]], np.float32)
     crop = cv2.warpPerspective(img, cv2.getPerspectiveTransform(whole, to), (n, m + 2 * n),
                                borderMode=cv2.BORDER_REPLICATE)
-    rows = _ink(crop).sum(1) >= 2
+    on = _ink(crop, across=True)
+    rows, ruled = on.sum(1) >= 2, _rules_across(on).any(1)
     out = q.copy()
-    for part, side in ((rows[:n][::-1], 0), (rows[m + n:], 1)):  # from the column outwards
+    for part, rule, side in ((rows[:n][::-1], ruled[:n][::-1], 0), (rows[m + n:], ruled[m + n:], 1)):
+        # from the column outwards, up to the line of a table
+        part = part & ~np.logical_or.accumulate(rule)
         runs, at = [], 0
         for on in [*part, False]:
             if on:
@@ -177,15 +181,33 @@ def blocks(cols: list[np.ndarray]) -> list[list[np.ndarray]]:
     return out
 
 
-def _ink(crop: np.ndarray) -> np.ndarray:
-    """The column's strokes, without long rules beside it."""
+def _ink(crop: np.ndarray, across: bool = False) -> np.ndarray:
+    """The column's strokes, without long rules beside it or (unless ``across``)
+    lines of a table across it."""
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
     _, b = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    if (b > 0).mean() > 0.5 and (b[:, [0, -1]] > 0).mean() > 0.5:  # light print on a dark ground
+        b = cv2.bitwise_not(b)
     n = max(15, 3 * crop.shape[1])
     if crop.shape[0] > n:
         rules = cv2.morphologyEx(b, cv2.MORPH_OPEN, np.ones((n, 1), np.uint8))
         b = cv2.bitwise_and(b, cv2.bitwise_not(cv2.dilate(rules, np.ones((3, 3), np.uint8))))
-    return b > 0
+    on = b > 0
+    return on if across else on & ~_rules_across(on)
+
+
+def _rules_across(on: np.ndarray) -> np.ndarray:
+    """Thin lines from one side of a column's crop to the other: a character, even 一,
+    ends before the sides."""
+    n = on.shape[1]
+    out = np.zeros(on.shape, bool)
+    if n < 8 or not (on[:, :2].any() and on[:, -2:].any()):
+        return out
+    _, lab, stats, _ = cv2.connectedComponentsWithStats(on.astype(np.uint8), connectivity=8)
+    for k in range(1, len(stats)):
+        if stats[k][2] >= n - 2 and stats[k][3] <= max(3, RULE_THICK * n):
+            out |= lab == k
+    return out
 
 
 def ink_box(crop: np.ndarray) -> tuple[float, float, float, float]:
@@ -203,7 +225,8 @@ def find_grid(crop: np.ndarray) -> Grid | None:
     least ink. Characters are about as wide as the column's ink, and set solid or
     a little apart."""
     on = _ink(crop)
-    xs, ys = np.nonzero(on.sum(0) >= 2)[0], np.nonzero(on.any(1))[0]
+    # (as wide as the characters: not as a dash or an underline wider than they are)
+    xs, ys = np.nonzero(on.sum(0) >= max(2, 0.015 * len(on)))[0], np.nonzero(on.any(1))[0]
     if len(xs) < 4 or len(ys) < 4:
         return None
     w = float(xs[-1] - xs[0] + 1)

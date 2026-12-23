@@ -57,6 +57,7 @@ Click a line of text on a scanned page or in an image. ReGlyph reads that line (
 - Recognised text, at the top, is what was read. Change the text in the box below.
 - **Copy the page's own letters**: each changed character is copied from the same character printed on this page, so its shape, weight and grey match. Characters the page lacks are listed: frame one elsewhere on the page for it to use, or let the font draw it.
 - **Colour**: select a few characters in the recognised text or in the box, then pick a colour, and only those change; with nothing selected, the whole line changes.
+- **Vertical Chinese**: click a column to edit it. New characters go where they belong, what follows moves down or up, and marks stand where vertical text has them. You are told when there is not enough room below. A column cannot be moved, resized or changed with the page's own letters only.
 - **Correct reading**: change what the line reads as, without changing the picture. Search, copy and searchable PDFs then use the corrected text.
 - **Add to word list**: add the line (or the selected text) to your personal word list; later, a misreading of one or two characters is written as in the list, and the changed characters are marked.
 - Text under a stamp or seal is left alone by default; when that judgment is wrong you can confirm and edit it anyway. Text on a busy background (a photo, a security pattern) is refused, with the reason.
@@ -190,7 +191,7 @@ When ReGlyph cannot do something well it says so, rather than giving a result th
 - With fewer than 5 Chinese characters, or a scan below 200 dpi, similar Hei or Song typefaces cannot be told apart reliably.
 - When the original font is not on the computer, a substitute Chinese font may visibly differ in stroke style.
 - Text on photographs or security patterns is refused.
-- Vertical Chinese in images and scans can be clicked, found, copied and its reading corrected, but not edited yet. Reflowing paragraphs across lines, and table structure are not supported yet (vertical and rotated PDF text can be edited).
+- Vertical Chinese in images and scans can be edited within a column, but a column cannot be moved or resized, and one whose characters are not evenly spaced can only be read. Reflowing paragraphs across lines, and table structure are not supported yet (vertical and rotated PDF text can be edited).
 - Editing a digitally signed PDF always invalidates the signature.
 
 For more see the [README](../../README.md), the [changelog](../../CHANGELOG.md) and the [quality report](quality-report.md).

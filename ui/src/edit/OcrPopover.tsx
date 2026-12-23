@@ -75,7 +75,6 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
 
   // Similar installed fonts (plan section 6), found in the background; closing cancels it.
   useEffect(() => {
-    if (line.orientation === 90) return;  // nothing to choose a font for yet
     const abort = new AbortController();
     call("fonts.match", { doc_id: info.doc_id, page, line }, { signal: abort.signal })
       .then(setFonts)
@@ -142,18 +141,17 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   const [editError, setEditError] = useState<Reason | null>(null);  // why the last preview failed
   // Why this line can never be edited (the image it is in is refused, say a
   // picture used on other pages too): the box is then read-only, Copy still works.
-  const vertical = line.orientation === 90;  // read, found and copied, but not edited yet (ADR 0022)
-  const [refusal, setRefusal] = useState<Reason | null>(vertical ? { key: "rasterVertical" } : null);
+  const vertical = line.orientation === 90;  // a column: it grows down, and is not moved or resized (ADR 0022)
+  const [refusal, setRefusal] = useState<Reason | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    if (vertical) return;
     // asked up front (quick: no font is fitted), so no edit is offered that can never be applied
     const abort = new AbortController();
     call("raster.check", { doc_id: info.doc_id, page, line }, { signal: abort.signal })
       .then((r) => { if (!r.editable) setRefusal(describeRasterReason(r.reason)); })
       .catch(() => {});  // the preview says why if it fails too
     return () => abort.abort();
-  }, [info.doc_id, page, line, vertical]);
+  }, [info.doc_id, page, line]);
   // the user's own font for the new characters; for this line only (null: automatic)
   const [font, setFont] = useState<string | null>(null);
   // the line as an object: moved and resized with the pixels it has
@@ -261,10 +259,11 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   const last = typeof edit === "object" && edit?.layout ? edit.layout : null;
   const used = last ?? (grow === "left" ? "align_right" : "align_left");
   const ratio = lengthRatio(line.text, text);
-  const grown = used === "align_left" || used === "align_right" ? boxLength(1, ratio) : 1;  // the frame follows
+  const grown = vertical ? 1 : used === "align_left" || used === "align_right" ? boxLength(1, ratio) : 1;  // the frame follows
   const others = useOtherText(info, page, quadRect(line.quad), zoom);
   const shift = used === "align_right" ? box.width * (1 - grown) : 0;  // it grows to the left
-  const shown = objectOnScreen("align_left", "right", { ...box, left: box.left + shift, width: box.width * grown }, widthPct, heightPct, null, move, zoom);
+  const shown = objectOnScreen("align_left", "right", { ...box, left: box.left + shift, width: box.width * grown,
+    height: vertical && text ? box.height * ratio : box.height }, widthPct, heightPct, null, move, zoom);
   const low = Math.max(shown.top + shown.height, style && editBox ? editBox.top + editBox.height : 0);
   const pop = useInView({ ...box, top: shown.top, height: low - shown.top }, vertical);
   const flagged = line.chars.filter((c) => c.flags.some((f) => f !== "corrected"));
@@ -353,8 +352,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
         <img className="edit-preview" src={previewUrl(fit.file)} alt="" draggable={false} style={fitBox} />
       )}
       {style !== null && <div className="ocr-line" style={box} />}
-      <TextObject shown={shown} layout="align_left" end="right" zoom={zoom} move={move} onMove={setMove} onScale={onScale}
-        others={others} onDragging={setDragging} disabled={refusal !== null || !onCommitted} />
+      {vertical ? <div className="ocr-line" style={shown} /> : <TextObject shown={shown} layout="align_left" end="right" zoom={zoom} move={move} onMove={setMove} onScale={onScale}
+        others={others} onDragging={setDragging} disabled={refusal !== null || !onCommitted} />}
       {flagged.map((c, i) => (
         <div key={i} className={`ocr-flag ${c.flags.includes("cross_script") ? "cross" : ""}`}
           style={userRectToCss(info, page, quadRect(c.quad), zoom)} title={c.alternatives.join(" ")} />
@@ -430,7 +429,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             <button onClick={() => setLexWord(null)}>{t("cancel")}</button>
           </div>
         )}
-        {!vertical && <div className="fonts small">
+        <div className="fonts small">
           <strong>{t("fontsTitle")}</strong>
           {fonts === "busy" && <span className="muted"> {t("fontsMatching")}</span>}
           {fonts === "error" && <span className="muted"> {t("fontsNone")}</span>}
@@ -449,7 +448,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
                 <div className="muted">{t("fontsSize", { pt: fonts.size_pt.toFixed(1) })}
                   {fonts.close && <> · {t("fontsClose")}</>}</div>
               </>)}
-        </div>}
+        </div>
         {typeof fonts === "object" && fonts.candidates.length > 0 && (
           <div className="fonts small">
             {fit === null && <button onClick={reproduce}>{t("reproduce")}</button>}
@@ -472,7 +471,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             )}
           </div>
         )}
-        {vertical ? refusal && <div className="row small muted" role="status">{say(refusal)}</div> : <div className="ocr-edit">
+        <div className="ocr-edit">
           <div className="row">
             <input ref={editInput} value={refusal ? line.text : text} aria-label={t("editTitle")} spellCheck={false}
               readOnly={refusal !== null} title={refusal ? say(refusal) : undefined}
@@ -485,7 +484,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
               onCompositionEnd={(e) => { composing.current = false; changeText(e.currentTarget.value); }} />
             <button className="primary" disabled={!canApply} onClick={() => void apply()}>{t("apply")}</button>
           </div>
-          {!refusal && onCommitted && (
+          {!refusal && onCommitted && !vertical && (
             <div className="row small">
               <label title={t("copyGlyphsHint")}>
                 <input type="checkbox" checked={copyGlyphs} onChange={(e) => setCopyGlyphs(e.target.checked)} /> {t("copyGlyphs")}
@@ -530,8 +529,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             </div>
           )}
           <div className="row small">
-            <GrowControl value={grow} used={ratio > 1 ? last : null} disabled={refusal !== null} onChange={setGrow} />
-            <AlignControl value={align} disabled={refusal !== null} onChange={setAlign} />
+            {!vertical && <GrowControl value={grow} used={ratio > 1 ? last : null} disabled={refusal !== null} onChange={setGrow} />}
+            {!vertical && <AlignControl value={align} disabled={refusal !== null} onChange={setAlign} />}
             {edit === "busy" && <span className="muted">{t("rasterFitting")}</span>}
             {editOk && typeof edit === "object" && edit && edit.banked > 0 &&
               <span className="muted">{t("rasterBanked", { n: edit.banked })}</span>}
@@ -541,7 +540,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             {editOk && typeof edit === "object" && edit && edit.page_glyphs === "available" && pageGlyphs === "auto" &&
               <button title={t("pageGlyphsHint")} onClick={() => setPageGlyphs("read")}>{t("pageGlyphsRead")}</button>}
           </div>
-          {!refusal && (
+          {!refusal && !vertical && (
             <div className="row small sizes">
               <label>{t("textWidth")}{" "}
                 <input type="number" min={MIN_PERCENT} max={MAX_PERCENT} step={5} value={widthPct}
@@ -557,11 +556,13 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             label={t("rasterFont")} />
           {typeof edit === "object" && edit && edit.status === "complex_background" &&
             <div className="row small status overflow">{t("rasterComplex")}</div>}
+          {typeof edit === "object" && edit && edit.status === "vertical" &&
+            <div className="row small status overflow">{t("rasterVertical")}</div>}
           {typeof edit === "object" && edit && edit.status === "seal_text" &&
             <div className="row small status overflow">{t("ocrSeal")}</div>}
           {typeof edit === "object" && edit && edit.status === "stamp" && (<>
             <div className="row small status overflow">{t("rasterStamp")}</div>
-            <div className="row small"><button onClick={() => setIgnoreStamp(true)}>{t("notAStamp")}</button></div>
+            {!ignoreStamp && <div className="row small"><button onClick={() => setIgnoreStamp(true)}>{t("notAStamp")}</button></div>}
           </>)}
           {ignoreStamp && <div className="row small muted">{t("stampIgnored")}</div>}
           {typeof edit === "object" && edit && edit.status === "overflow" && (<>
@@ -571,7 +572,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
           </>)}
           {edit === "error" && !refusal && (
             <div className="row small muted">{editError ? say(editError) : t("reproduceFailed")}</div>)}
-        </div>}
+        </div>
         <div className="row small">
           <span className="spacer" />
           <button onClick={() => void copy()}>{copied ? t("copied") : t("copy")}</button>

@@ -567,7 +567,7 @@ ReGlyph/
 
 ### Version 2 and later
 
-- Vertical Chinese, rotated text, paragraph reflow and automatic wrapping
+- Vertical Chinese in images and scans (reading, and editing within a column, are implemented; see [ADR 0022](adr/0022-vertical-text-and-reflow-in-scans.md)), paragraph reflow in scans
 - Table cell mode, PP-Structure
 - Complex (photo) background repair, LaMa (after license confirmation); paper texture was handled in phase 10 with repair by copying and PatchMatch (ADR 0002, 0003)
 - Stage 2 inverse rendering, feature-embedding font recognition
