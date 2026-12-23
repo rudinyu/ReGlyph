@@ -190,7 +190,7 @@ When ReGlyph cannot do something well it says so, rather than giving a result th
 - With fewer than 5 Chinese characters, or a scan below 200 dpi, similar Hei or Song typefaces cannot be told apart reliably.
 - When the original font is not on the computer, a substitute Chinese font may visibly differ in stroke style.
 - Text on photographs or security patterns is refused.
-- Vertical text in images and scans, reflowing paragraphs across lines, and table structure are not supported yet (vertical and rotated PDF text can be edited).
+- Vertical Chinese in images and scans can be clicked, found, copied and its reading corrected, but not edited yet. Reflowing paragraphs across lines, and table structure are not supported yet (vertical and rotated PDF text can be edited).
 - Editing a digitally signed PDF always invalidates the signature.
 
 For more see the [README](../../README.md), the [changelog](../../CHANGELOG.md) and the [quality report](quality-report.md).

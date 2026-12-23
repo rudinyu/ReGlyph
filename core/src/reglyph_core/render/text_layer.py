@@ -35,6 +35,15 @@ class Line:
     char_quads: list[list[list[float]]]  # one per character of ``text`` when the reader gave them
 
 
+def column(text: str, quad: list, char_quads: list) -> Line:
+    """A column of vertical text as a line that runs down the page: found, selected
+    and copied from top to bottom."""
+    def turned(q):
+        return [q[1], q[2], q[3], q[0]]
+
+    return Line(text, turned(quad), [turned(q) for q in char_quads])
+
+
 @lru_cache(maxsize=1)
 def glyphless_font() -> bytes:
     """A TrueType font with one empty glyph, used for every code."""

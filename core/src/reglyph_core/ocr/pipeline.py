@@ -40,9 +40,10 @@ A small lexicon fixes look-alike misreadings that make no word in context
 (騰本 -> 謄本); the corrected characters keep a flag and the original
 reading as an alternative, so the user sees them.
 
-Horizontal text only: crops taller than 1.5x their width (vertical text) are
-returned with ``orientation=90`` and not recognised (plan section 12: vertical
-text is a version-2 feature).
+Crops taller than 1.5x their width are columns of vertical text (``columns``,
+ADR 0022): pieces of one column are joined, and it is read turned and cell by
+cell. They come back with ``orientation=90``, upright quads and the characters
+from top to bottom; what is no vertical writing has no text.
 """
 
 from __future__ import annotations
@@ -54,10 +55,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import seals
+from . import columns, seals
 from .ppocr_onnx import CTC_STRIDE, PUNCT_CLASSES, PpOcrDetector, PpOcrRecognizer, RecChar, RecResult
 
-PIPELINE_VERSION = 11  # bump when the same image can give different text (OCR caches are keyed by it)
+PIPELINE_VERSION = 12  # bump when the same image can give different text (OCR caches are keyed by it)
 COLUMN_GAP = 0.7  # blank run / ink height at which one detected line is two cells
 # ... unless a full-width mark beside it explains the blank: up to this (marks
 # at the left of their cell left 0.70-0.95 in the phase 10 dataset; a cell gap
@@ -308,7 +309,7 @@ class OcrLine:
     quad: Quad
     confidence: float
     chars: tuple[OcrChar, ...]
-    orientation: int = 0  # 0 = horizontal; 90 = vertical (not recognised yet)
+    orientation: int = 0  # 0 = horizontal; 90 = vertical (without text: no vertical writing)
     reading_order: int = 0
 
 
@@ -328,6 +329,10 @@ class DetParams:
 
 def _order(pts: np.ndarray) -> np.ndarray:
     """Order 4 points as top-left, top-right, bottom-right, bottom-left."""
+    e = pts[[1, 2]] - pts[[0, 1]]  # two sides of the rectangle
+    long = e[int(np.hypot(*e.T).argmax())]
+    if min(np.hypot(*e.T)) * columns.TALL <= np.hypot(*long) and abs(long[1]) > abs(long[0]):
+        return columns.order_tall(pts)
     pts = pts[np.argsort(pts[:, 0])]
     left, right = pts[:2], pts[2:]
     tl, bl = left[np.argsort(left[:, 1])]
@@ -422,9 +427,18 @@ def trim_overlaps(boxes: list[np.ndarray]) -> list[np.ndarray]:
 
 def reading_order(boxes: list[np.ndarray]) -> list[np.ndarray]:
     """Top to bottom; boxes whose vertical centres are within half a line height
-    form one row, read left to right."""
+    form one row, read left to right. Columns of vertical text come right to left,
+    a block of them before the first row that starts below its top."""
     if not boxes:
         return []
+    cols = [b for b in boxes if columns.is_tall(b)]
+    if cols:
+        out = reading_order([b for b in boxes if not columns.is_tall(b)])
+        for block in columns.blocks(cols):
+            top = min(float(b[:, 1].min()) for b in block)
+            at = next((i for i, b in enumerate(out) if not columns.is_tall(b) and b[:, 1].mean() > top), len(out))
+            out[at:at] = block
+        return out
     items = sorted(boxes, key=lambda b: (b[:, 1].mean(), b[:, 0].min()))
     rows: list[list[np.ndarray]] = []
     for b in items:
@@ -652,7 +666,7 @@ class OcrPipeline:
         h, w = img.shape[:2]
         prob = self.det.prob_map(img)
         boxes = boxes_from_prob(prob, self.params, w / prob.shape[1], h / prob.shape[0])
-        return reading_order(trim_overlaps(drop_overlapping(boxes)))
+        return reading_order(columns.join_pieces(trim_overlaps(drop_overlapping(boxes))))
 
     @staticmethod
     def line_boxes(img: np.ndarray, quads: list[np.ndarray]) -> list[Quad]:
@@ -706,6 +720,7 @@ class OcrPipeline:
     def _read(self, img: np.ndarray, quads: list[np.ndarray], batch: int = 8) -> list[OcrLine | None]:
         """Recognise each quad as one line, in order (its ``reading_order``)."""
         crops = []
+        quads = [columns.with_end_marks(img, q) if columns.is_tall(q) else q for q in quads]
         for q in quads:
             c = crop_quad(img, q)
             crops.append(c)
@@ -713,35 +728,78 @@ class OcrPipeline:
         horiz = [i for i, c in enumerate(crops) if c.shape[0] < 1.5 * c.shape[1]]
         for i, c in enumerate(crops):
             if i not in horiz:
-                q = quads[i]
-                lines[i] = OcrLine("", _quad(q), 0.0, (), orientation=90, reading_order=i)
+                lines[i] = self._read_column(c, np.asarray(quads[i], np.float32), i)
         for k in range(0, len(horiz), batch):
             ids = horiz[k:k + batch]
-            results = self.rec.recognize_batch([crops[i] for i in ids])
-            widths = {i: crops[i].shape[1] for i in ids}
-            others: dict[int, list[RecResult]] = {n: [] for n in range(len(ids))}
-            big = [n for n, i in enumerate(ids) if crops[i].shape[0] >= HALF_SCALE_MIN_H]
-            if big:
-                halves = [cv2.resize(crops[ids[n]], None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA) for n in big]
-                for n, h_img, h in zip(big, halves, self.rec.recognize_batch(halves)):
-                    if better_reading(results[n], h):
-                        others[n].append(results[n])
-                        results[n] = h
-                        widths[ids[n]] = h_img.shape[1]
-                    else:
-                        others[n].append(h)
-            for n, (i, r) in enumerate(zip(ids, results)):
+            for i, (r, others, width) in zip(ids, self._recognise([crops[i] for i in ids])):
                 q = quads[i]
                 lf, rt, tp, bt = ink_extent(crops[i])
                 chars = []
-                for c, alts in restore_commas(restore_punct(r, others[n]), r, others[n]):
-                    cq = sub_quad(q, max(lf, c.x0 / widths[i]), min(rt, c.x1 / widths[i]), tp, bt)
+                for c, alts in restore_commas(restore_punct(r, others), r, others):
+                    cq = sub_quad(q, max(lf, c.x0 / width), min(rt, c.x1 / width), tp, bt)
                     flags = () if alts is None else (FLAG_PUNCT,)
                     chars.append(OcrChar(c.char, cq, round(c.confidence, 4), flags, alts or ()))
                 chars = apply_lexicon(chars)
                 text = "".join(c.char for c in chars)
                 lines[i] = OcrLine(text, sub_quad(q, lf, rt, tp, bt), round(r.confidence, 4), tuple(chars), 0, i)
         return lines
+
+    def _recognise(self, crops: list[np.ndarray]) -> list[tuple[RecResult, list[RecResult], int]]:
+        """Each crop's reading, its other readings, and the width of the picture read:
+        large crops are read at half size too (see the module notes)."""
+        results = self.rec.recognize_batch(crops)
+        widths = [c.shape[1] for c in crops]
+        others: list[list[RecResult]] = [[] for _ in crops]
+        big = [n for n, c in enumerate(crops) if c.shape[0] >= HALF_SCALE_MIN_H]
+        if big:
+            halves = [cv2.resize(crops[n], None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA) for n in big]
+            for n, h_img, h in zip(big, halves, self.rec.recognize_batch(halves)):
+                if better_reading(results[n], h):
+                    others[n].append(results[n])
+                    results[n] = h
+                    widths[n] = h_img.shape[1]
+                else:
+                    others[n].append(h)
+        return list(zip(results, others, widths))
+
+    def _read_column(self, crop: np.ndarray, q: np.ndarray, order: int) -> OcrLine:
+        """Read a column of vertical text; without text when it is none."""
+        nothing = OcrLine("", _quad(q), 0.0, (), orientation=90, reading_order=order)
+        grid = columns.find_grid(crop)
+        if grid is None:
+            return nothing
+        h = crop.shape[0]
+        turned, strip = np.ascontiguousarray(np.rot90(crop)), columns.cells_image(crop, grid)
+        (r, others, w), (cr, _, cw) = self._recognise([turned, strip])
+        down = [(c.char, c.x0 / w * h, c.x1 / w * h, c.confidence, alts) for c, alts in restore_punct(r, others)]
+        upright = [(c.char, (c.x0 + c.x1) / 2 / cw * grid.count, c.confidence) for c in cr.chars if not c.char.isspace()]
+
+        def look(k: int) -> tuple[str, float] | None:
+            """A mark the readings left out: what the model nearly read there, or what
+            it reads with only the characters beside it."""
+            y0, y1 = grid.cell(k)
+            per = CTC_STRIDE * r.scale / w * h  # pixels down the column in one of the model's frames
+            mark, p = _gap_punct([r, *others], int(y0 / per), int(np.ceil(y1 / per)))
+            if p >= PUNCT_MIN_P:
+                return mark, p
+            a, b = max(0, int(y0 - 1.5 * grid.pitch)), min(h, int(np.ceil(y1 + 1.5 * grid.pitch)))
+            near = np.ascontiguousarray(turned[:, a:b])
+            half = cv2.resize(near, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+            found = [(c.char.translate(columns.UPRIGHT), c.confidence)
+                     for rr, k_ in zip(self.rec.recognize_batch([near, half]), (1, 2)) for c in rr.chars
+                     if y0 <= a + k_ * (c.x0 + c.x1) / 2 <= y1]
+            return max((f for f in found if f[0] in columns.MARKS), key=lambda f: f[1], default=None)
+
+        got = columns.merge(down, upright, grid, columns._ink(crop), look)
+        if not got:
+            return nothing
+        lf, rt, tp, bt = columns.ink_box(crop)
+        chars = [OcrChar(c, sub_quad(q, lf, rt, min(max(y0 / h, 0.0), 1.0), min(max(y1 / h, 0.0), 1.0)), round(conf, 4),
+                         (FLAG_PUNCT,) if flagged and c in PUNCT else (), alts)
+                 for c, y0, y1, conf, flagged, alts in got]
+        chars = apply_lexicon(chars)
+        return OcrLine("".join(c.char for c in chars), sub_quad(q, lf, rt, tp, bt),
+                       round(float(np.mean([c.confidence for c in chars])), 4), tuple(chars), 90, order)
 
     @staticmethod
     def prepare(img: np.ndarray) -> np.ndarray:

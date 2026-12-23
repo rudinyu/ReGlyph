@@ -1197,7 +1197,7 @@ class ImageReplaceParams(Model):
 # the line could not be fitted (unsupported: there is no image to edit); unreadable:
 # read back after the edit, the line does not show the new text (detail: what was read)
 ImageReplaceStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_text", "uncertain", "overlap",
-                             "shapes", "unsupported", "failed", "unreadable"]
+                             "shapes", "vertical", "unsupported", "failed", "unreadable"]
 
 
 class ImageReplaceOutcome(Model):

@@ -116,14 +116,20 @@ def _line_at(quads, pt, slack_px: float = 6.0):
     return [best[1]] if best else []
 
 
-def _row_at(quads, y: float):
+def _row_at(quads, x: float, y: float):
     """The detected lines whose height, and half as much above and below, takes in
     ``y``: all that ``rpc.server._piece_at`` can choose from on a whole page, and
     the neighbours that single characters of the row are joined with."""
+    from ..ocr import columns
+
     out = []
     for q in quads:
         top, bottom = float(q[:, 1].min()), float(q[:, 1].max())
         slack = 0.5 * (bottom - top)
+        if columns.is_tall(q):  # a column of vertical text: the one clicked, or one right beside the point
+            slack = 0.5 * float(q[:, 0].max() - q[:, 0].min())
+            if not q[:, 0].min() - slack <= x <= q[:, 0].max() + slack:
+                continue
         if top - slack <= y <= bottom + slack:
             out.append(q)
     return out
@@ -189,12 +195,15 @@ PART_LINES = 6  # about a second's work on a slow computer
 def find_lines(job: OcrJob) -> list[tuple]:
     """Where the text lines of a page are, in parts to be read one after the other
     (``OcrJob.quads``), so that a click does not wait for the whole page. Lines
-    side by side stay in one part: they can belong together (合　　計)."""
+    side by side stay in one part: they can belong together (合　　計); columns of
+    vertical text are whole and can be read apart."""
+    from ..ocr.columns import is_tall
+
     doc, page = _page(job)
     img = _prepared(job, page, _scale(doc, page, job), page.rect)
     parts, part, bottom = [], [], 0.0
     for q in _detected(img):
-        if len(part) >= PART_LINES and float(q[:, 1].min()) > bottom:
+        if len(part) >= PART_LINES and (float(q[:, 1].min()) > bottom or all(is_tall(x) for x in (*part, q))):
             parts.append(tuple(part))
             part, bottom = [], 0.0
         part.append(q)
@@ -288,6 +297,8 @@ def run(job: OcrJob) -> dict:
     import numpy as np
     import pymupdf
 
+    from ..ocr import columns
+
     t0 = time.perf_counter()
     doc, page = _page(job)
     clip = pymupdf.Rect(job.rect_mu) & page.rect if job.rect_mu else page.rect
@@ -298,7 +309,9 @@ def run(job: OcrJob) -> dict:
     quads = _detected(img) if job.quads is None else list(job.quads)
     if job.point_mu is not None:
         px = ((job.point_mu[0] - clip.x0) * scale, (job.point_mu[1] - clip.y0) * scale)
-        quads = _row_at(quads, px[1]) if job.row else _line_at(quads, px)
+        quads = _row_at(quads, *px) if job.row else _line_at(quads, px)
+        if job.rect_mu is not None and quads and columns.is_tall(quads[0]):
+            quads = []  # a band shows only a piece of a column: the caller asks for the whole page
     lines = pipe.recognize_quads(img, quads)
     t2 = time.perf_counter()
     quad = _to_user(page, scale, clip)

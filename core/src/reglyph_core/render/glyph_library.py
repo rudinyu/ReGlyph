@@ -352,7 +352,7 @@ def lines_in_pixels(path: str, pno: int, ocr_lines) -> tuple[np.ndarray, list] |
         H, W = im.original.shape[:2]
         lines = []
         for ln in ocr_lines:
-            if not ln.get("chars"):
+            if not ln.get("chars") or ln.get("orientation"):  # (a column's cells are no line's characters)
                 continue
             quad = [list(p) for p in px(ln["quad"])]
             if not all(-1 <= x <= W + 1 and -1 <= y <= H + 1 for x, y in quad):
