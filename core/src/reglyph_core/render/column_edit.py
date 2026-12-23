@@ -53,6 +53,7 @@ from .raster_edit import (
 from .text_renderer import Rendered, RenderParams, render
 
 SIDE = 0.15  # of the text's width: clear paper beside it that belongs to the band
+JUT = 0.1  # ... and how far its own strokes may stand out of the frame it was read in
 OFF_CELL = 0.4  # of the pitch: a character this far from the middle of a cell is not in it
 OFF_BOX = 1.1  # ... and from its own cell, when there are as many characters as cells with ink
 CUT_REACH = 0.15  # of the pitch: how far from the even grid the paper between two characters is looked for
@@ -180,8 +181,16 @@ def measure(pixels: np.ndarray, quad, chars) -> Column:
     dust = max(1, int(0.003 * len(on)))
     hit = on.sum(axis=0) > dust
     side = int(round(SIDE * wide))
-    left = next((k for k in range(1, side + 1) if hit[max(0, text.start - k)]), side + 1)
-    right = next((k for k in range(1, side + 1) if hit[min(2 * look - 1, text.stop - 1 + k)]), side + 1)
+    jut = int(math.ceil(JUT * wide))
+
+    def clear_beside(edge: int, step: int) -> int:
+        """How many columns out from ``edge`` the next ink is, past strokes of the text
+        itself (the frame may be a pixel or two off)."""
+        out = [bool(hit[min(max(edge + step * k, 0), 2 * look - 1)]) for k in range(1, jut + side + 1)]
+        own = out.index(False) if False in out[:jut + 1] and hit[edge] else 0
+        return next((k for k in range(own, own + side) if out[k]), own + side) + 1
+
+    left, right = clear_beside(text.start, -1), clear_beside(text.stop - 1, 1)
     half = int(wide / 2) + max(1, min(left, right) - 1)
     crop = b.pixels[:, look - half:look + half]
     g = columns.find_grid(crop)

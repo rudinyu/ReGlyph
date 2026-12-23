@@ -289,6 +289,17 @@ def test_a_column_is_measured_or_refused():
         measure(*drawn_column([46, 70, 41, 90, 52, 46, 99, 44, 63, 46]))
 
 
+def test_strokes_that_stand_out_of_the_frame_belong_to_the_column():
+    img, quad, chars = drawn_column([46] * 10)  # print from 80 to 118
+    for off in (-4, -2, 0, 2, 4):  # the frame it was read in, up to a tenth of its width aside
+        col = measure(img, [[x + off, y] for x, y in quad], chars)
+        assert col.x - col.half <= 80 and col.x + col.half >= 118, off
+    # but not a rule or a neighbour beyond clear paper
+    img[:, 124:127] = 30
+    col = measure(img, quad, chars)
+    assert 118 <= col.x + col.half <= 124
+
+
 # ------------------------------------------------------------------ editing through the app's requests
 
 def _serif_client(tmp_path):
@@ -391,6 +402,7 @@ def test_longer_and_shorter_move_the_rest_pixel_for_pixel(opened, page):
     out = d.after()
     for col, first, by in ((cells[2], COLUMNS[2].index("日") + 1, 1), (cells[0], COLUMNS[0].index("地") + 1, -3)):
         rows, cols = rows_px(col, first, len(col) - 2)  # (inside the piece that moves)
+        cols = slice(cols.start + 4, cols.stop - 4)  # the print; how much paper beside it goes along is no matter
         want = d.before[rows, cols]
         pitch = (col[-1][1] - col[0][1]) * DPI / 72 / (len(col) - 1)
         assert any((out[rows.start + n:rows.stop + n, cols] == want).all()
@@ -408,7 +420,8 @@ def test_a_character_the_reading_left_out_is_not_put_in_twice(opened, page):
 
     def moved(out, before, a, b, by):
         rows, cols = rows_px(cells, a, b)
-        rows = slice(rows.start + 3, rows.stop - 3)  # (the paper between two cells goes with either)
+        # the print: the paper around it may go with either cell, or stay
+        rows, cols = slice(rows.start + 3, rows.stop - 3), slice(cols.start + 4, cols.stop - 4)
         return any((out[rows.start + n:rows.stop + n, cols] == before[rows, cols]).all()
                    for n in range(round(by * pitch) - 2, round(by * pitch) + 3))
 
