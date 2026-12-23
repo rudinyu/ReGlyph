@@ -259,32 +259,86 @@ def _ascii_word(c: str) -> bool:
     return c.isascii() and c.isalnum()
 
 
-def _reads_as(got: str, old: str, new: str) -> bool:
-    """Whether OCR of an edited line (``got``) shows the edit: the changed words
-    read as the new ones, no longer as the old ones, and the rest of the line
-    mostly as it was (not wiped out around them)."""
+def _read_marks(t: str) -> list[int]:
+    """The positions in a line of what a reading of it is held to: not spaces, nor
+    the marks it often loses (a sentence's last 。). A mark between two letters or
+    digits is (1,000)."""
+    at = [i for i, c in enumerate(t) if not c.isspace()]
+    return [i for n, i in enumerate(at) if t[i] not in _LOOSE_MARKS
+            or (0 < n < len(at) - 1 and _ascii_word(t[at[n - 1]]) and _ascii_word(t[at[n + 1]]))]
+
+
+def _changed_parts(old: str, new: str) -> list[tuple[int, int, str]]:
+    """Where ``new`` differs from ``old``: (start, end in ``new``, what stood there
+    in ``old``) of each part. A word or number counts whole; a Chinese character
+    counts by itself, as a line of them is one long word. Where something was only
+    taken out, the characters on either side."""
     import difflib
 
+    def word(t: str, i: int) -> bool:  # characters i - 1 and i are of one word
+        return 0 < i < len(t) and all(_ascii_word(c) or c in ".,:/-" for c in (t[i - 1], t[i]))
+
+    out: list[tuple[int, int, str]] = []
+    for tag, i0, i1, j0, j1 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        while word(old, i0) and word(new, j0):
+            i0, j0 = i0 - 1, j0 - 1
+        while word(old, i1) and word(new, j1):
+            i1, j1 = i1 + 1, j1 + 1
+        if j0 == j1:
+            i0, j0, i1, j1 = i0 - (j0 > 0), max(0, j0 - 1), i1 + (j1 < len(new)), min(len(new), j1 + 1)
+        if out and j0 < out[-1][1]:  # the same word
+            continue
+        out.append((j0, j1, old[i0:i1]))
+    return out
+
+
+def _reads_as(readings: list[str], old: str, new: str) -> bool:
+    """Whether OCR of an edited line shows the edit (``_unread``)."""
+    return _unread(readings, old, new) == []
+
+
+def _unread(readings: list[str], old: str, new: str, either_script: bool = False) -> list[tuple[int, int]] | None:
+    """The changed parts of ``new`` (start, end) that OCR of the edited line does
+    not show. ``readings``: of the line alone, then of it with its surroundings;
+    what one misses the other may have. None when the edit went wrong otherwise:
+    the old text is still read, or the rest of the line is not mostly as it was
+    (wiped out around the change). Another character misread is no fault of the
+    edit: a line is not refused for it. ``either_script``: a character read in its
+    other form (货 for 貨) will do."""
+    import difflib
+    from bisect import bisect_left
+
     from ..text.normalize import for_matching
+    from ..text.script import char_script, counterparts
 
     def squash(t: str) -> str:
-        """Without spaces, and without the marks a reading often loses (a sentence's
-        last 。): a Chinese line has no spaces, so all of it is one word here. A mark
-        between two letters or digits stays (1,000)."""
-        t = for_matching(t).replace(" ", "")
-        return "".join(c for i, c in enumerate(t) if c not in _LOOSE_MARKS
-                       or (0 < i < len(t) - 1 and _ascii_word(t[i - 1]) and _ascii_word(t[i + 1])))
+        return "".join(t[i] for i in _read_marks(t))
 
-    span = _changed_words(old, new)
-    if span is None:
-        return True
-    a, b_old, b_new = span
-    g, new_seg, old_seg = squash(got), squash(new[a:b_new]), squash(old[a:b_old])
-    if new_seg and new_seg not in g:
-        return False
-    if old_seg and old_seg != new_seg and old_seg in g:
-        return False
-    return difflib.SequenceMatcher(None, squash(new), g).ratio() >= 0.8
+    def fold(t: str) -> str:
+        """In one script: in a line of Simplified characters OCR reads the few
+        Traditional ones left as Simplified too, and the reverse."""
+        return "".join(counterparts(c)[0] if char_script(c) == "zh-Hant" else c for c in t)
+
+    def alike(x: str, y: str) -> dict[int, int]:
+        return {i + k: j + k for i, j, size in difflib.SequenceMatcher(None, x, y, autojunk=False).get_matching_blocks()
+                for k in range(size)}
+
+    old, new = for_matching(old), for_matching(new)
+    held, want = _read_marks(new), squash(new)
+    parts = [(bisect_left(held, a), bisect_left(held, b), squash(was), (a, b)) for a, b, was in _changed_parts(old, new)]
+    parts = [p for p in parts if p[0] < p[1]]
+    left, share = set(range(len(parts))), 0.0
+    for n, got in enumerate(squash(for_matching(r)) for r in readings):
+        if n == 0 and any(was and was in got and was not in want and fold(was) != fold(squash(new[a:b]))
+                          for *_, was, (a, b) in parts):
+            return None
+        at = alike(fold(want), fold(got)) if either_script else alike(want, got)
+        share = max(share, len(alike(fold(want), fold(got))) / max(1, len(want)))
+        left -= {k for k in left if (r := range(*parts[k][:2])) and all(i in at for i in r)
+                 and at[r[-1]] - at[r[0]] == len(r) - 1}
+    return [parts[k][3] for k in sorted(left)] if share >= 0.8 else None
 
 
 def _changed_words(old: str, new: str) -> tuple[int, int, int] | None:
@@ -1024,8 +1078,9 @@ class EditSession:
         each (page, record, old text, new text) is checked as ``raster_commit``
         checks it, and those that pass are added together, as one undo step.
         With nobody looking at a preview, ``read_back`` (PNG bytes of the edited
-        line -> the text OCR reads there) must find the new text in it, or the
-        line is left alone as "unreadable". Nothing is kept on a dry run. One
+        line, and its corners there or None to read all of the picture -> the text
+        OCR reads) must find the new text in it, or the line is left alone as
+        "unreadable". Nothing is kept on a dry run. One
         outcome per item, in order."""
         outs: list[dict] = []
         recs: list[EditRecord] = []
@@ -1045,10 +1100,20 @@ class EditSession:
                     outs.append({"status": o.status, "detail": o.detail})
                     continue
                 if read_back is not None:
-                    got = read_back(self._edited_line_png(im, rec_raster, old_text, new_text, layout))
+                    png, quad = self._edited_line_png(im, rec_raster, old_text, new_text, layout)
+                    # the line by itself; with its surroundings only when that is not enough
+                    # (the new text is longer than the line was)
+                    got = [read_back(png, quad)]
                     if not _reads_as(got, old_text, new_text):
-                        outs.append({"status": "unreadable", "detail": got})
-                        continue
+                        got.append(read_back(png, None))
+                        unread = _unread(got, old_text, new_text)
+                        # among Simplified characters OCR reads 貨 as 货, whichever is there
+                        if unread and _unread(got, old_text, new_text, either_script=True) == [] \
+                                and self._drawn_as(png, quad, rec_raster, old_text, new_text, unread):
+                            unread = []
+                        if unread != []:
+                            outs.append({"status": "unreadable", "detail": got[0] or got[1]})
+                            continue
                 if dry_run:
                     outs.append({"status": "ok", "detail": ""})
                     continue
@@ -1071,9 +1136,10 @@ class EditSession:
                     o["status"] = report.statuses.get(o["edit_id"], "ok")
             return outs, report
 
-    def _edited_line_png(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str) -> bytes:
+    def _edited_line_png(self, im, rec_raster: dict, old_text: str, new_text: str,
+                         layout: str) -> tuple[bytes, list[list[float]]]:
         """The line as the edit would leave it (a PNG of it and a line's height
-        around), nothing kept."""
+        around, and the line's corners in it), nothing kept."""
         import cv2
 
         _o, pix = self._raster_apply(im, rec_raster, old_text, new_text, layout, False)
@@ -1082,10 +1148,41 @@ class EditSession:
         ys = [p[1] for p in rec_raster["quad"]]
         pad = max(4, int(0.6 * (max(ys) - min(ys))))
         h, w = pix.shape[:2]
-        crop = pix[max(0, int(min(ys)) - pad):min(h, int(max(ys)) + pad + 1),
-                   max(0, int(min(xs)) - 2 * pad):min(w, int(max(xs)) + 2 * pad + 1)]
-        ok, png = cv2.imencode(".png", crop)
-        return png.tobytes() if ok else b""
+        x0, y0 = max(0, int(min(xs)) - 2 * pad), max(0, int(min(ys)) - pad)
+        ok, png = cv2.imencode(".png", pix[y0:min(h, int(max(ys)) + pad + 1), x0:min(w, int(max(xs)) + 2 * pad + 1)])
+        return png.tobytes() if ok else b"", [[float(x) - x0, float(y) - y0] for x, y in rec_raster["quad"]]
+
+    @staticmethod
+    def _drawn_as(png: bytes, quad: list[list[float]], rec_raster: dict, old_text: str, new_text: str,
+                  parts: list[tuple[int, int]]) -> bool:
+        """Whether the characters of ``parts`` look more like the new text's than the
+        old text's in the picture of an edited line (its corners there: ``quad``)."""
+        import cv2
+        import numpy as np
+
+        from ..render.raster_edit import params_from_dict
+        from ..render.text_renderer import render
+
+        if not len(old_text) == len(new_text) == len(rec_raster["chars"]):
+            return False
+        gray = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_GRAYSCALE)
+        ink = (gray if rec_raster.get("inverted") else 255 - gray).astype(np.float32)
+        dx, dy = (quad[0][k] - rec_raster["quad"][0][k] for k in (0, 1))
+        p = params_from_dict(rec_raster["params"])
+        for i in (i for a, b in parts for i in range(a, b) if old_text[i] != new_text[i]):
+            x0, y0, x1, y1 = rec_raster["chars"][i][1]
+            m = 0.3 * (y1 - y0)
+            seen = ink[max(0, int(y0 + dy - m)):int(y1 + dy + m) + 1, max(0, int(x0 + dx - m)):int(x1 + dx + m) + 1]
+
+            def like(ch: str) -> float:
+                glyph = render(ch, p).coverage.astype(np.float32)
+                h, w = (min(n, k) for n, k in zip(glyph.shape, seen.shape))
+                return float(cv2.matchTemplate(seen, glyph[:h, :w], cv2.TM_CCOEFF_NORMED).max())
+
+            new, old = like(new_text[i]), like(old_text[i])
+            if new <= old:
+                return False
+        return True
 
     def _text_layer_edit(self, pno: int, im, rec_raster: dict, old_text: str,
                          new_text: str) -> tuple[dict | None, str]:

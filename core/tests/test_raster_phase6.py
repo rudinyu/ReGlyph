@@ -634,6 +634,38 @@ def test_han_replacements_land_in_their_cells_when_the_fit_drifts(changed):
         assert abs(int(a.sum()) - int(b.sum())) < 0.25 * b.sum(), (i, new[i])
 
 
+def test_marks_and_numbers_between_changed_han_stay_as_they_are():
+    """Han for Han: the comma and the A4 between them are not redrawn, and each new
+    character stands where the old one did, however uneven the line's blanks are."""
+    from reglyph_core.render.raster_edit import LineGeometry, apply
+
+    p = RenderParams(FaceRef(str(SANS)), 40, color=(20, 20, 20))
+    old, new = "確認A4紙張，開始裝訂", "确认A4纸张，开始装订"
+    img, x, chars = np.full((120, 700, 3), 245, np.uint8), 60.0, []
+    for c in old:
+        x += 14 if c in "A紙" else 0  # a blank before and after the A4
+        x -= 12 if c == "開" else 0  # and a mark set close
+        r = render(c, p)
+        img = composite(img, r, p, (x, 75.0))
+        chars.append((c, (x, 35.0, x + r.advance, 88.0), 0.99))
+        x += r.advance
+    quad = ((60, 33), (x, 33), (x, 90), (60, 90))
+    fit = p.with_(tracking_px=(x - 60 - render(old, p).advance) / len(old))  # the line's even pitch
+    o, out = apply(img, LineGeometry(quad, tuple(chars)), old, new, fit, (60.0, 75.0), "align_left", span=True)
+    assert o.status == "ok"
+
+    def ink(im, box):
+        cols = np.nonzero((im[35:90, int(box[0]) - 3:int(box[2]) + 3].min(axis=2) < 130).any(axis=0))[0]
+        return (cols[0] + cols[-1]) / 2
+
+    for a, b, (_c, box, _f), after in zip(old, new, chars, [*chars[1:], chars[-1]]):
+        x0, x1 = int(box[0]) + 3, int(min(box[2], max(box[0] + 20, after[1][0]))) - 3
+        if a == b:
+            assert np.array_equal(img[:, x0:x1], out[:, x0:x1]), a
+        else:
+            assert abs(ink(img, box) - ink(out, box)) < 5, (a, b)
+
+
 def test_new_digits_are_as_dark_as_the_digits_beside_them():
     """A bold print fitted with a thin face at screen resolution: the new
     digits must not come out as a pale ghost."""

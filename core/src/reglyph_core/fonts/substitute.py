@@ -78,6 +78,11 @@ def _classify(base_font: str, wide: bool, looks: str | None = None) -> tuple[str
     return ("serif" if wide else "sans"), region
 
 
+def is_kai(name: str) -> bool:
+    """Whether a font's name says Kai (楷)."""
+    return _classify(name, True)[0] == "kai"
+
+
 def usual_faces(index: FontIndex, text: str) -> list[FontFace]:
     """The Song and Hei faces documents are most often set in, as installed, for
     a line of Chinese or of amounts: candidates for matching a line in an image."""
@@ -122,15 +127,18 @@ def typewriter_faces(index: FontIndex, text: str) -> list[FontFace]:
 
 
 def substitute(index: FontIndex, base_font: str, text: str, looks: str | None = None,
-               stems: Callable[[FontFace], tuple[float, float] | None] | None = None) -> FontFace | None:
+               stems: Callable[[FontFace], tuple[float, float] | None] | None = None,
+               region: str | None = None) -> FontFace | None:
     """The installed face to draw ``text`` with in place of ``base_font``.
 
     The first family of the preference list that has a face of the original's
     weight; when none has, the nearest. ``stems`` gives the thickness of the
     original's strokes and of a face's (Chinese text only): a name says bold or
-    not, but regular faces differ by half (SimHei against Microsoft JhengHei)."""
+    not, but regular faces differ by half (SimHei against Microsoft JhengHei).
+    ``region`` ("TC" or "SC"): the Chinese variant wanted, when not the original's."""
     wide = any(_is_wide(c) for c in text)
-    cls, region = _classify(base_font, wide, looks)
+    cls, own_region = _classify(base_font, wide, looks)
+    region = region or own_region
     wanted = CJK[(cls, region)] + CJK_LAST if wide else LATIN[cls]
     k = _key(base_font)
     if "xihei" in k:
