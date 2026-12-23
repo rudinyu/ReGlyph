@@ -230,8 +230,9 @@ def _sha256(path: Path) -> str:
 
 def _raster_step(raster: dict, old_text: str, new_text: str, layout: str) -> str:
     # the hidden text layer an edit also changes (``text_layer``), carries (``hidden``) or
-    # deletes (``hidden_drop``) does not change its pixels
-    pixels = {k: v for k, v in raster.items() if k not in ("text_layer", "hidden", "over", "hidden_drop")}
+    # deletes (``hidden_drop``) does not change its pixels; nor does saying where they are (``areas``)
+    pixels = {k: v for k, v in raster.items()
+              if k not in ("text_layer", "text_layers", "hidden", "over", "hidden_drop", "areas")}
     return json.dumps([pixels, old_text, new_text, layout], sort_keys=True, ensure_ascii=False, default=str)
 
 
@@ -423,6 +424,7 @@ class EditSession:
         self._picture_pages: dict[int, list[int]] = {}  # image object -> the pages that draw it
         self.fits: dict[tuple, tuple] = {}  # line key -> (RenderParams, origin px, residual)
         self.raster_cache = RasterCache()
+        self._reflowed: tuple | None = None  # the last reflow previewed: its cache key and outcome
         self.editor = PdfEditor(self.doc, self._fallbacks(self.doc))
         self.records: list[EditRecord] = []
         self.statuses: dict[str, str] = {}
@@ -724,6 +726,14 @@ class EditSession:
 
     def _raster_apply(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str,
                       allow_overflow: bool, dry_run: bool = False):
+        if rec_raster.get("reflow"):  # and the lines after it in the paragraph (ADR 0022)
+            from types import SimpleNamespace
+
+            from ..render import reflow
+
+            alone = {k: v for k, v in rec_raster.items() if k != "reflow"}
+            return reflow.edit(im.pixels, rec_raster, old_text, new_text, lambda pixels: self._raster_apply(
+                SimpleNamespace(pixels=pixels), alone, old_text, new_text, layout, True), dry_run)
         if rec_raster.get("column"):  # a column of vertical text (ADR 0022), its colours too
             from ..render.column_edit import edit
             from ..render.raster_edit import params_from_dict
@@ -832,6 +842,8 @@ class EditSession:
         from ..render.raster_edit import params_from_dict
         from ..render.text_renderer import render
 
+        if rec_raster.get("reflow"):  # its first line starts where it did
+            return [Layout.ALIGN_LEFT.value]
         if rec_raster.get("column"):  # its first character stays, and it grows down
             return ["align_left"]
         place = Place.of(layout)
@@ -843,7 +855,10 @@ class EditSession:
         return self._ways(place, longer, old_text, bool(rec_raster.get("transform")))
 
     def raster_preview(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: Place | str | None,
-                       allow_overflow: bool, out_dir: Path, cancelled=None, draft: bool = False) -> dict:
+                       allow_overflow: bool, out_dir: Path, cancelled=None, draft: bool = False,
+                       paragraph: dict | None = None) -> dict:
+        """``paragraph``: the lines after this one in its paragraph, as ``reflow`` in a record has
+        them, to say whether the text could go on there (``past_edge``)."""
         import cv2
 
         # the same plain values the record will hold, so the preview is
@@ -865,6 +880,13 @@ class EditSession:
                     o, pix, layout = other, shown, lay
             res = {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1),
                    "banked": o.banked, "layout": layout}
+            if o.lines is not None:
+                self._reflowed = (self._next_key(pno, rec_raster, old_text, new_text, layout), o)
+            if paragraph is not None:
+                from ..render.reflow import past_edge
+
+                res["past_edge"] = o.status == "overflow" or o.bbox is not None and past_edge(
+                    dict(rec_raster, reflow=_plain(paragraph)), o.bbox, im.pixels.shape[1])
             if pix is None or o.bbox is None:  # no picture, or nothing to redraw (the same text)
                 return res
             if o.status == "ok" and not draft and (allow_overflow or o.overflow_px <= 0):
@@ -1081,9 +1103,19 @@ class EditSession:
                 if o.status != "ok":
                     return {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1)}, ApplyReport()
                 overflow = o.overflow_px
-            layer, note = self._text_layer_edit(pno, im, rec_raster, old_text, new_text)
-            if layer is not None:
-                rec_raster = dict(rec_raster, text_layer=layer)
+            if rec_raster.get("reflow"):
+                key = self._next_key(pno, rec_raster, old_text, new_text, layout)
+                if o is None or o.lines is None:  # as previewed, or worked out again
+                    o = self._reflowed[1] if self._reflowed and self._reflowed[0] == key else \
+                        self._raster_apply(im, rec_raster, old_text, new_text, layout, True, dry_run=True)[0]
+                rec_raster = dict(rec_raster, areas=o.areas)
+                layers, note = self._reflow_layers(pno, im, rec_raster, old_text, new_text, o.lines)
+                if layers:
+                    rec_raster["text_layers"] = layers
+            else:
+                layer, note = self._text_layer_edit(pno, im, rec_raster, old_text, new_text)
+                if layer is not None:
+                    rec_raster = dict(rec_raster, text_layer=layer)
             rec = EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, len(old_text), old_text, new_text, layout,
                              allow_overflow, True, "text", "raster", _plain(rec_raster),
                              style=style if rec_raster.get("transform") else None)
@@ -1284,6 +1316,29 @@ class EditSession:
         if o.status != EditStatus.OK:
             return None, f"it still reads {old_seg!r} ({o.detail})"
         return {"op": op, "start": k, "end": k + len(old_seg), "old": old_seg, "new": new_seg}, ""
+
+    def _reflow_layers(self, pno: int, im, rec_raster: dict, old_text: str, new_text: str,
+                       lines: dict[int, str]) -> tuple[list[dict], str]:
+        """``_text_layer_edit`` for a paragraph that was reflowed: every line's own invisible
+        text, the last line's with what went to new lines. When one of them cannot follow,
+        only the changed words do, which keeps them all searchable."""
+        own = rec_raster["reflow"]["lines"]
+        texts = {n: t for n, t in lines.items() if n < len(own)}
+        new = "".join(t for n, t in sorted(lines.items()) if n >= len(own))
+        if new:
+            last = len(own) - 1
+            texts[last] = texts.get(last, "".join(c for c, *_ in own[last][1])) + new
+        layers, note = [], ""
+        for n, text in sorted(texts.items()):
+            was = "".join(c for c, *_ in own[n][1])
+            layer, why = self._text_layer_edit(pno, im, dict(rec_raster, quad=own[n][0], chars=own[n][1]), was, text)
+            if layer is not None:
+                layers.append(layer)
+            note = note or why
+        if not note and len({d["op"] for d in layers}) == len(layers):
+            return layers, ""
+        layer, note = self._text_layer_edit(pno, im, rec_raster, old_text, new_text)
+        return ([layer] if layer is not None else []), note
 
     def _column_layer_edit(self, pno: int, m, line, at: float, old_seg: str, new_seg: str) -> tuple[dict | None, str]:
         """``_text_layer_edit`` for a column: its invisible text runs down the page."""
@@ -2790,8 +2845,8 @@ class EditSession:
                     continue
                 if r.engine == "raster":
                     # the pixels are done above; keep the page's invisible text layer in step
-                    tl = (r.raster or {}).get("text_layer")
-                    if tl:
+                    one = (r.raster or {}).get("text_layer")
+                    for tl in [*([one] if one else []), *(r.raster or {}).get("text_layers", ())]:
                         o = editor.replace(Anchor(pno, tl["op"], tl["start"], tl["end"], tl["old"]), tl["new"],
                                            Layout.ALIGN_LEFT, allow_overflow=True)
                         if editor is self.editor:
@@ -3058,6 +3113,17 @@ class EditSession:
                 tl = r.raster.get("text_layer")
                 if tl and self.layer_statuses.get(r.id) == "ok":
                     texts.append(TextCheck(r.page, tl["old"], tl["new"]))
+            elif r.engine == "raster" and r.raster and r.raster.get("reflow"):
+                # (its invisible text is not checked: what left one line is on the next, not gone)
+                to_page = self.page_image(r.page, xref=_xref(r)).to_page
+                for x0, y0, x1, y1 in r.raster.get("areas") or ():
+                    wide, high = x1 - x0, y1 - y0
+                    n = max(1, round(high / max(1.0, wide)))  # a column in pieces as high as wide, as below
+                    for k in range(n):
+                        pts = [pymupdf.Point(x, y) * to_page for x in (x0, x1)
+                               for y in (y0 + high * k / n, y0 + high * (k + 1) / n)]
+                        bands.append(Band(r.page, min(p.x for p in pts), min(p.y for p in pts),
+                                          max(p.x for p in pts), max(p.y for p in pts)))
             elif r.engine == "raster" and r.raster and r.raster.get("piece"):
                 to_page = self.page_image(r.page, xref=_xref(r)).to_page
                 p = r.raster["piece"]

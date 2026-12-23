@@ -1734,14 +1734,100 @@ class Server:
         if p.ignore_stamp:
             base = dict(base, ignore_stamp=True)
         base = self._with_colors(p, self._with_transform(s, p, base))
+        # whether the lines after it could take part: told only from a page read before
+        lines, para = (self._lines_read(d, p.page), None) if p.reflow == "off" and not p.style else (None, None)
+        if lines is not None:
+            para = self._paragraph(s, p, base, lines)
+        base = self._with_reflow(d, s, p, base, ctx)
         try:
             r = s.raster_preview(p.page, base, p.line.text, p.text, _place(p), p.allow_overflow, self.preview_dir,
-                                 cancelled=ctx.cancelled, draft=p.draft)
+                                 cancelled=ctx.cancelled, draft=p.draft, paragraph=para)
         except InterruptedError:
             raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
         self._prune_previews()
-        rect = r.pop("rect", None)
-        return P.RasterPreviewResult(**r, rect=list(rect) if rect else None, page_glyphs=glyphs)
+        rect, past = r.pop("rect", None), r.pop("past_edge", False)
+        unread = lines is None and p.reflow == "off" and not p.style and r["status"] == "overflow"
+        return P.RasterPreviewResult(
+            **r, rect=list(rect) if rect else None, page_glyphs=glyphs,
+            can_push=unread or past and (len(p.text) >= len(p.line.text) or r["status"] == "overflow"),
+            can_pull=para is not None and len(para["lines"]) > 1 and len(p.text) < len(p.line.text))
+
+    def _lines_read(self, d: _Doc, page: int) -> list | None:
+        """The page's lines as they are now, when it was read before."""
+        from ..ocr.models import find_models
+
+        models = find_models()
+        res = self._read_ocr_cache(self._ocr_cache_path(d, page, models.id)) if models else None
+        return res and self._flag(d, res["lines"])[0]
+
+    @staticmethod
+    def _paragraph(s: EditSession, p: P.RasterEditParams, base: dict, lines: list) -> dict | None:
+        """The line and those after it in its paragraph (``reflow`` in an edit record), or
+        None when the lines around it do not make one."""
+        from ..render.reflow import frame_of, row_of
+        from ..text.paragraph import even, find, pieces
+
+        xref, column = base.get("xref", 0), bool(base.get("column"))
+        im = s.page_image(p.page, xref=xref)
+        pixels = 255 - im.pixels if base.get("inverted") else im.pixels
+        H, W = pixels.shape[:2]
+        mid = [sum(v) / 4 for v in zip(*base["quad"])]
+        geos, at = [], None
+        for ln in lines:
+            if not ln.chars or bool(ln.orientation) != column:
+                continue
+            geo = s.raster_geometry(p.page, ln.quad, [(c.char, c.quad, c.confidence) for c in ln.chars], xref)
+            xs, ys = [q[0] for q in geo["quad"]], [q[1] for q in geo["quad"]]
+            if not (-1 <= min(xs) and max(xs) <= W + 1 and -1 <= min(ys) and max(ys) <= H + 1):
+                continue
+            if at is None and min(xs) <= mid[0] <= max(xs) and min(ys) <= mid[1] <= max(ys):
+                at, geo = len(geos), base  # as the user has it
+            geos.append(geo)
+        if at is None:
+            return None
+        f = frame_of([g["quad"] for g in geos], column, W)
+        turned = f.turn(pixels)
+        def text(g: dict) -> str:
+            return "".join(c for c, *_ in g["chars"])
+
+        rows, around = [row_of(f, turned, g["quad"], text(g)) for g in geos], ("", "")
+        if not column:  # OCR may give a line in pieces, parted at a bracket
+            whole = []
+            for part in pieces(rows):
+                if at in part:
+                    k = part.index(at)
+                    around = "".join(text(geos[i]) for i in part[:k]), "".join(text(geos[i]) for i in part[k + 1:])
+                    here = len(whole)
+                qs = [geos[i]["quad"] for i in part]
+                whole.append({"quad": [qs[0][0], qs[-1][1], qs[-1][2], qs[0][3]],
+                              "chars": [c for i in part for c in geos[i]["chars"]]})
+            geos, at = whole, here
+            rows = [row_of(f, turned, g["quad"], text(g)) for g in geos]
+        para = find(rows, at)
+        if para is None:
+            return None
+        here = para.lines.index(at)
+        after, mids = para.lines[here:], even([rows[i].mid for i in para.lines], rows[at].size)[here:]
+        return {"lines": [[geos[i]["quad"], geos[i]["chars"]] for i in after], "left": round(para.left, 2),
+                "right": round(para.right, 2), "pitch": round(para.pitch, 3), "angle": round(f.angle, 7),
+                "mids": [round(m, 2) for m in mids], "before": around[0], "after": around[1]}
+
+    def _with_reflow(self, d: _Doc, s: EditSession, p: P.RasterEditParams, base: dict, ctx: RequestContext) -> dict:
+        """The record plus the lines after it that the edit may change (``reflow``). Reads the
+        page when it was not. Refused where they do not make a paragraph."""
+        from ..render.reflow import NO_PARAGRAPH
+
+        if p.reflow == "off":
+            return base
+        if base.get("transform"):
+            raise RpcFailure(ErrorCode.UNSUPPORTED, REFLOW_MOVED)
+        lines = self._lines_read(d, p.page)
+        if lines is None:
+            lines = self.rpc_ocr_page(P.OcrPageParams(doc_id=p.doc_id, page=p.page), ctx).lines
+        para = self._paragraph(s, p, base, lines)
+        if para is None:
+            raise RpcFailure(ErrorCode.UNSUPPORTED, NO_PARAGRAPH)
+        return dict(base, reflow=dict(para, pull=p.reflow == "pull"))
 
     def rpc_raster_commit(self, p: P.RasterCommitParams, ctx: RequestContext):
         shapes = self._outline_args(p, ctx)
@@ -1779,7 +1865,7 @@ class Server:
         base = self._with_picked(s, p, base)
         if p.ignore_stamp:
             base = dict(base, ignore_stamp=True)
-        base = self._with_colors(p, self._with_transform(s, p, base))
+        base = self._with_reflow(d, s, p, self._with_colors(p, self._with_transform(s, p, base)), ctx)
         res, rep = s.raster_commit(p.page, base, p.line.text, p.text, _place(p), p.allow_overflow,
                                    p.style.model_dump() if p.style else None)
         return P.RasterCommitResult(status=res["status"], detail=res.get("detail", ""),
@@ -3445,6 +3531,7 @@ FIT_SIZE_TOL = 0.25  # of lines printed alike: a fitted size further off is a fa
 SHAPES_REFUSED = "this text is drawn as shapes that cannot be edited"
 RECOLOR_SHAPES = "text drawn as shapes cannot be given another colour yet"
 RECOLOR_MOVED = "a moved or resized line cannot be given another colour yet"
+REFLOW_MOVED = "a moved or resized line cannot push its text on to the next line"
 # tried for text drawn as shapes besides the faces found by its look
 OUTLINE_FACES = ["Helvetica", "ArialMT", "Helvetica-Bold", "Arial-BoldMT", "LiberationSans", "TimesNewRomanPSMT",
                  "TimesNewRomanPS-BoldMT", "Times-Roman", "CourierNewPSMT", "Calibri", "Verdana", "HelveticaNeue"]

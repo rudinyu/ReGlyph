@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import concurrent.futures as cf
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -60,6 +62,27 @@ def test_shutting_down_cancels_what_waits():
     assert left.cancelled() and ran == []
     with pytest.raises(RuntimeError):
         q.submit(ran.append, "late")
+
+
+def test_shutting_down_does_not_wait_for_the_job_being_done(tmp_path):
+    """A core told to leave while the models load, or a page is read, leaves at once."""
+    script = tmp_path / "core.py"
+    script.write_text("""
+import concurrent.futures as cf, multiprocessing as mp, time
+from reglyph_core.rpc.ocr_queue import OcrQueue
+
+if __name__ == "__main__":
+    q = OcrQueue(cf.ProcessPoolExecutor(max_workers=1, mp_context=mp.get_context("spawn")))
+    q.submit(time.monotonic).result()  # the worker runs
+    job = q.submit(time.sleep, 60)
+    while not job.running():
+        time.sleep(0.01)
+    time.sleep(0.5)
+    q.shutdown()
+    print("told to leave", flush=True)
+""")
+    r = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0 and "told to leave" in r.stdout, r.stderr
 
 
 def test_the_requests_that_wait_for_ocr_exist():

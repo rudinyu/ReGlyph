@@ -2,7 +2,7 @@
 
 [繁體中文](../../adr/0022-vertical-text-and-reflow-in-scans.md)
 
-Date: 2026-12-23 · Status: accepted (steps 1, reading, and 2, editing, are implemented; step 3 is not)
+Date: 2026-12-23 · Status: accepted (all three steps are implemented: reading, editing, reflow)
 
 ## Background
 
@@ -104,3 +104,35 @@ Measured with `core/bench/eval_vertical_edit.py` on the same 84 pages, one edit 
 - Preview: 1.6 s at the median, 8.1 s at most (development Mac, five running at once).
 
 These too are made-up pages; **no real vertical document has been tried yet**.
+
+## Step 3 as built (2026-12-23)
+
+What makes a paragraph is decided in `core/src/reglyph_core/text/paragraph.py`; the pixels are moved in `core/src/reglyph_core/render/reflow.py`. `raster.preview` and `raster.commit` take `reflow` (`off`, `push`, `pull`), and the preview answers `can_push` and `can_pull`, by which the interface shows "Push on to the next line" and "Fill up from the next line". Both are unticked by default.
+
+- **One way for columns and lines** (`Frame`): a vertical page is turned by 90 degrees, so columns become lines; turning it back gives the same pixels.
+- **Which lines are one paragraph** (`find`): pieces OCR made of one line are joined first (`pieces`). Then the size, the distance between lines and the left edge must agree, and every line but the last must run to the end. An indent, a wider gap, another size, or an item number after a line that ends in a full stop starts a new one. Forms (most lines are "name: value"), centred titles and single lines are no paragraph, and the option is not offered.
+- **How wide each character is** (`_cells_row`; columns use the cells of step 2): from the ink and the gaps. A full-width bracket that OCR reads as a narrow one is judged by the room it has.
+- **Back into lines** (`lay_out`): the line-breaking rules of `text/wrap.can_break`; words and numbers are not split. As soon as a line comes out as it was, the rest is left alone.
+- **Only new characters are drawn**, by the existing editor for one line, and cut out of its result. All others, those pushed to another line included, are the page's own pixels moved in one piece.
+- **A line more** needs clear paper along its whole length; otherwise the answer is `overflow` with the number of characters left over. The indent of the next paragraph is not clear paper.
+- The whole paragraph is one edit and one undo. The invisible text of a searchable scan follows line by line, and so does the area checked on saving.
+- **Not yet**: moving or resizing the text in the same edit, or letter-by-letter copying with it. A justified paragraph is not stretched to the right edge again.
+
+Fixed along the way: a letter is no longer borrowed out of ff, fi, fl, ffi or ffl. Fonts often draw these as one glyph; an i cut out of one keeps the bar of the f, and "main" looked like "mafn".
+
+Measured on the 84 pages of `tools/gen_testset/gen_paragraph.py` (21 each of vertical, horizontal, English and forms; 150, 200 and 300 dpi) with `core/bench/eval_reflow.py`: one edit per paragraph (shorter, 2 to 5 characters more, a dozen more), saved and read again.
+
+| | Paragraphs | Offered | Done | Edit reads right | Whole paragraph right |
+|---|---|---|---|---|---|
+| Vertical | 63 | 59 | 44 | 44 | 28 |
+| Horizontal | 63 | 63 | 56 | 56 | 39 |
+| English | 63 | 61 | 46 | 46 | 42 |
+| All | 189 | 183 | 146 | 146 (100%) | 109 (74.7%) |
+
+- "Edit reads right" looks at the changed characters and the one on either side. Whole paragraphs mostly miss because a character that was **not changed** reads otherwise this time; 0.36% of the characters do. Nine joints between lines did not read back; each was looked at, and all are errors of the second reading (a 一 at the end of a line missed) or a match with another paragraph.
+- The 43 not done: 35 had too little clear paper below (paragraphs on the test pages often follow closely), 5 columns could not be told apart into cells, 2 had other ink between the lines, and 1 was not taken for a paragraph. The page was left alone in all of them.
+- Pixels changed outside the edited area: none on any of the 84 pages. The option was not offered on any of the 63 lines of forms.
+- Preview: 0.4 s at the median, 1.7 s at most (development Mac, five running at once).
+- On a blurred scan, new characters in horizontal text can look darker and sharper than their neighbours. The editor for one line did this before (the blur of small print is limited); reflow does not change it.
+
+These too are made-up pages; **no real scanned document has been tried yet**.

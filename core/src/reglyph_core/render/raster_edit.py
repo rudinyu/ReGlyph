@@ -78,6 +78,8 @@ class RasterOutcome:
     bbox: tuple[int, int, int, int] | None = None  # changed area, image pixels
     banked: int = 0  # characters copied from the image
     anchor: tuple[float, float] | None = None  # of a moved line: what it was resized from, in the original
+    lines: dict[int, str] | None = None  # a paragraph reflowed: what its changed lines read now (0: the edited one)
+    areas: list[list[float]] | None = None  # ... and where they are
 
 
 def params_to_dict(p: RenderParams) -> dict:
@@ -366,6 +368,12 @@ def _drop_outsiders(alpha: np.ndarray, expected: np.ndarray) -> None:
         alpha[out > 0] = 0
 
 
+def _ligated(text: str) -> set[int]:
+    """The letters that fonts often draw as one glyph (ff fi fl ffi ffl). Cut out by
+    itself such an i keeps the bar of the f and reads as another f."""
+    return {i for m in re.finditer("ff[il]|f[fil]", text) for i in range(*m.span())}
+
+
 def _bank(crop, ink, geo: LineGeometry, old_text, p: RenderParams, origin, off, text_color, bg_lum):
     """Glyph images of this line's characters: char -> (alpha, dx, dy), with the
     offset from where the renderer puts the character's origin.
@@ -382,8 +390,9 @@ def _bank(crop, ink, geo: LineGeometry, old_text, p: RenderParams, origin, off, 
     conf = {j: c for j, (_, _, c) in enumerate(geo.chars)} if len(geo.chars) == len(old_text) else {}
     bank: dict[str, tuple[float, np.ndarray, float, float]] = {}
     grow = max(2, int(round(p.size_px * 0.06)))
+    joined = _ligated(old_text)
     for j, ch in enumerate(old_text):
-        if ch.isspace() or conf.get(j, 1.0) < 0.9 or j >= len(old.char_x):
+        if ch.isspace() or j in joined or conf.get(j, 1.0) < 0.9 or j >= len(old.char_x):
             continue
         g = render(ch, p)
         mask = (g.coverage > 0.15).astype(np.uint8) * 255
@@ -868,11 +877,12 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
             lends = dict.fromkeys(wanted, 0)
         ys = q[:, 1]
         one_each = all(len(c) == 1 for c, _, _ in chars)
+        joined = _ligated("".join(c for c, _, _ in chars)) if one_each else set()
         sure = _sure_marks("".join(c for c, _, _ in chars), [conf for _, _, conf in chars]) if one_each else set()
         seg = _ink_columns(pixels, q, chars, lh) if any(c in lends for c, _, _ in chars) else None
         r0, r1 = int(max(0, ys.min() - 0.15 * lh)), int(min(H, ys.max() + 0.15 * lh))
         for k, (ch, box, conf) in enumerate(chars):
-            if ch not in lends or (k not in sure if ch in ".," else conf < min_conf) \
+            if ch not in lends or k in joined or (k not in sure if ch in ".," else conf < min_conf) \
                     or (ch in found and found[ch][0] >= (-lends[ch], conf)):
                 continue
             # a window out to the neighbours' centres (OCR boxes are approximate)
