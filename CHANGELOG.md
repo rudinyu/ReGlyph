@@ -2,6 +2,11 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Replacing Chinese text in a PDF with a font other than the original: the new characters are now as heavy as those around them. The substitute was chosen by name alone, so bold text could get a thin one and regular text a heavier one. Replacing or converting many places at once is also faster.
+- Fixed: with the Find panel open, opening another document left the earlier one on the page beside it, also after Close File.
+
 ## 0.1.59
 
 - Traditional / Simplified conversion, in the Find panel: only when asked for, in either direction, with or without changing the words (軟體 / 软件). What would change is listed first with its new form, and what is unticked stays. Text in PDFs and in images and scans; in a scan, lines printed alike are drawn in one font.

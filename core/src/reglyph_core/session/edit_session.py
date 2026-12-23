@@ -2581,6 +2581,9 @@ class EditSession:
 
         images = self._images if images is None else images
         statuses = {}
+        if editor.fallback is not None:
+            editor.fallback.ahead = {c for r in self.records if r.enabled and r.engine == "pdf_text" and r.page in pages
+                                     for c in r.new_text}
         for pno in sorted(pages):
             if not self.is_image:
                 editor.restore_page(pno)

@@ -1018,8 +1018,9 @@ export function App() {
               ) : null}
               </>} />
           : <div className="empty">{t("emptyHint", { key: `${MOD}O` })}</div>}
+        {/* a key of its own: with DocumentView's, React left the closed document on the page */}
         {info && searching && (
-          <SearchPanel key={info.doc_id} info={info} page={page} revs={revs} onMatches={setHits} onImageMatches={setImageHits}
+          <SearchPanel key={`search_${info.doc_id}`} info={info} page={page} revs={revs} onMatches={setHits} onImageMatches={setImageHits}
             onOpenImage={(m, script) => {
               view.current?.scrollToPage(m.page);
               setSelection(null); setCovers(null); setOcr({ page: m.page, line: m.line, script });

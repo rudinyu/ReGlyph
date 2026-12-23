@@ -1108,7 +1108,7 @@ class PdfEditor:
                     return EditOutcome(EditStatus.MISSING_GLYPH, why, missing=uniq)
                 own = self._own_glyphs(pno, st.font)
                 fb_face, fb_widths, substituted, reason = self.fallback.choose(
-                    ps, new_text, preferred_font, class_from_strokes(own.items()))
+                    ps, new_text, preferred_font, class_from_strokes(own.items()), own)
                 if fb_face is None:
                     return EditOutcome(EditStatus.MISSING_GLYPH, f"{why}; {reason}", missing=uniq)
                 if substituted:
