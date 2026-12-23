@@ -1102,6 +1102,10 @@ class RasterEditParams(Model):
     font: str = Field("", description="installed PostScript name the user chose for the new glyphs; "
                                       "empty = automatic")
     style: TextStyle | None = Field(None, description="move or resize the line (box_width_pt and push: PDF text only)")
+    reflow: Literal["off", "push", "pull"] = Field("off", description=(
+        "text in an image, and the lines after it in its paragraph: push = what no longer fits goes to the next line, "
+        "and so on; pull = room left at the end is filled from the next line too. Only when asked for; refused where "
+        "the lines around do not make a paragraph"))
     colors: list[ColorRun] = Field(default_factory=list, description=(
         "characters of the new text in another colour (the ones the user selected); the others keep the colour "
         "they have. Not for a line drawn as shapes or moved"))
@@ -1172,8 +1176,8 @@ class RasterCommitParams(RasterEditParams):
 
 
 # stamp: the text lies under a seal; seal_text: it is the seal's own content; vertical: half of a cell of
-# a column would change
-RasterStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_text", "vertical"]
+# a column would change; paragraph: the lines after it cannot be moved (detail says why)
+RasterStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_text", "vertical", "paragraph"]
 
 
 class ImageReplaceMatch(Model):
@@ -1222,6 +1226,9 @@ class RasterPreviewResult(Model):
     detail: str
     overflow_px: float
     banked: int = Field(0, description="characters copied from the image itself (glyph bank)")
+    can_push: bool = Field(False, description="the text runs past the edge of its paragraph, or into something: "
+                                              "reflow=push may put the rest on the next line")
+    can_pull: bool = Field(False, description="the line got shorter and others follow it in its paragraph (reflow=pull)")
     library: str = Field("", description="copy_glyphs: the characters taken from the glyph library")
     file: str | None = None
     rect: list[float] | None = None

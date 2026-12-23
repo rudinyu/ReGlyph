@@ -12,7 +12,7 @@ import { BoxPicker } from "./BoxPicker";
 import { MoveRow } from "./MoveRow";
 import { TextObject, useOtherText } from "./TextObject";
 import { clampPercent, MAX_PERCENT, MIN_PERCENT, lengthRatio, objectOnScreen, scaledPercent, textStyle, type Move } from "./textStyle";
-import { describeRasterReason, rasterFailure, type Reason } from "./rasterErrors";
+import { describeRasterReason, describeReflow, isNoParagraph, rasterFailure, type Reason } from "./rasterErrors";
 import { colourItems, ContextMenu, fieldItems, menuAt, type Menu, type MenuItem } from "./ContextMenu";
 import { codePoints, colorRuns, hexColour, mapRange, paint, respliceColors, rgbColour, type CharColors } from "./colorRuns";
 
@@ -129,6 +129,10 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   const [align, setAlign] = useState<Align>(null); // where a shorter text stands
   const [dragging, setDragging] = useState(false);
   const [allowOverflow, setAllowOverflow] = useState(false);
+  // the paragraph the line is in: what no longer fits goes on to its next lines, or room left is filled
+  // from them. Only when the user asks for it (ADR 0022)
+  const [reflow, setReflow] = useState<"off" | "push" | "pull">("off");
+  const [noParagraph, setNoParagraph] = useState(false);  // asked for, and the lines around do not make one
   const [ignoreStamp, setIgnoreStamp] = useState(false);  // the user judged there is no stamp here
   // characters the line lacks: drawn with the font at once ("auto": from other lines only when the page was
   // read already), or cut from other lines after the whole page is read ("read", a minute on a slow computer)
@@ -165,6 +169,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
     setWidthPct(scaledPercent(sizeAtDrag.current.width, factor));
     setHeightPct(scaledPercent(sizeAtDrag.current.height, factor));
   };
+  const flow = style !== null || copyGlyphs ? "off" : reflow;
+  const setFlow = (how: "off" | "push" | "pull") => { setEdit("busy"); setReflow(how); };
   const changed = text !== line.text || style !== null || runs.length > 0;
   // characters the new text has and the line does not: drawn with the font, unless the user frames one
   // on the page to be used instead (a fax's typewriter letters match no installed font)
@@ -190,11 +196,16 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
       call("raster.preview", { doc_id: info.doc_id, page, line, text, grow, align, allow_overflow: allowOverflow,
                                ignore_stamp: ignoreStamp, fonts: fontNames, font: font ?? "", style, draft,
                                page_glyphs: pageGlyphs, picked_glyphs: pickedGlyphs, copy_glyphs: copyGlyphs, cells,
-                               colors: runs },
+                               colors: runs, reflow: flow },
            { signal: abort.signal });
     const failed = (e: unknown) => {
       const f = rasterFailure(e);
       if (!f) return;  // cancelled
+      if (isNoParagraph(e)) {  // the edit of the line alone is still there
+        setNoParagraph(true);
+        setReflow("off");
+        return;
+      }
       setEdit("error");
       setEditError(f.reason);
       if (f.final) setRefusal(f.reason);
@@ -213,7 +224,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
         .catch(failed);
     }, 250);
     return () => { clearTimeout(timer); clearTimeout(full); abort.abort(); };
-  }, [text, grow, align, allowOverflow, ignoreStamp, fonts, font, style, pageGlyphs, pickedGlyphs, copyGlyphs, cells, runs]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [text, grow, align, allowOverflow, ignoreStamp, fonts, font, style, pageGlyphs, pickedGlyphs, copyGlyphs, cells, runs, flow]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function apply(acknowledge = false) {
     setBusy(true);
@@ -225,10 +236,11 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
                                               page_glyphs: typeof edit === "object" && edit
                                                 ? (edit.page_glyphs === "used" ? "read" : "off") : pageGlyphs,
                                               picked_glyphs: pickedGlyphs, copy_glyphs: copyGlyphs, cells,
-                                              colors: runs, acknowledge_signature: acknowledge });
+                                              colors: runs, reflow: flow, acknowledge_signature: acknowledge });
       if (r.status === "ok") onCommitted?.(r.changes, r.detail);
       else setEdit({ status: r.status as RasterPreviewResult["status"], detail: r.detail, overflow_px: r.overflow_px,
-                     layout: null, banked: 0, library: "", file: null, rect: null, w: null, h: null, page_glyphs: "none" });
+                     layout: null, banked: 0, library: "", file: null, rect: null, w: null, h: null, page_glyphs: "none",
+                     can_push: false, can_pull: false });
     } catch (e) {
       if (e instanceof RpcError && e.code === ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED) {
         if (await ask(t("signedConfirm"), { title: t("signedConfirmTitle"), kind: "warning" })) {
@@ -252,13 +264,13 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   const editOk = typeof edit === "object" && edit !== null && edit.status === "ok";
   const canApply = !busy && !refusal && changed && (  // empty: the line is erased
     editOk ||
-    (typeof edit === "object" && edit !== null && edit.status === "overflow" && allowOverflow));
+    (typeof edit === "object" && edit !== null && edit.status === "overflow" && allowOverflow && flow === "off"));
   const editBox = typeof edit === "object" && edit?.file && edit.rect ? userRectToCss(info, page, edit.rect, zoom) : null;
 
   const box = userRectToCss(info, page, quadRect(line.quad), zoom);
   const last = typeof edit === "object" && edit?.layout ? edit.layout : null;
   const used = last ?? (grow === "left" ? "align_right" : "align_left");
-  const ratio = lengthRatio(line.text, text);
+  const ratio = flow === "off" ? lengthRatio(line.text, text) : 1;  // pushed on: the line keeps its edge
   const grown = vertical ? 1 : used === "align_left" || used === "align_right" ? boxLength(1, ratio) : 1;  // the frame follows
   const others = useOtherText(info, page, quadRect(line.quad), zoom);
   const shift = used === "align_right" ? box.width * (1 - grown) : 0;  // it grows to the left
@@ -528,9 +540,9 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
                 : <button title={t("deleteLineTitle")} onClick={() => setText("")}>{t("deleteLine")}</button>}
             </div>
           )}
-          <div className="row small">
-            {!vertical && <GrowControl value={grow} used={ratio > 1 ? last : null} disabled={refusal !== null} onChange={setGrow} />}
-            {!vertical && <AlignControl value={align} disabled={refusal !== null} onChange={setAlign} />}
+          <div className="row small wrap">
+            {!vertical && flow === "off" && <GrowControl value={grow} used={ratio > 1 ? last : null} disabled={refusal !== null} onChange={setGrow} />}
+            {!vertical && flow === "off" && <AlignControl value={align} disabled={refusal !== null} onChange={setAlign} />}
             {edit === "busy" && <span className="muted">{t("rasterFitting")}</span>}
             {editOk && typeof edit === "object" && edit && edit.banked > 0 &&
               <span className="muted">{t("rasterBanked", { n: edit.banked })}</span>}
@@ -565,11 +577,22 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             {!ignoreStamp && <div className="row small"><button onClick={() => setIgnoreStamp(true)}>{t("notAStamp")}</button></div>}
           </>)}
           {ignoreStamp && <div className="row small muted">{t("stampIgnored")}</div>}
-          {typeof edit === "object" && edit && edit.status === "overflow" && (<>
+          {typeof edit === "object" && edit && flow !== "off" && (edit.status === "overflow" || edit.status === "paragraph") &&
+            <div className="row small status overflow" role="status">{say(describeReflow(edit.detail))}</div>}
+          {typeof edit === "object" && edit && edit.status === "ok" && flow === "off" && edit.can_push && !noParagraph &&
+            <div className="row small muted">{t("pastEdge")}</div>}
+          {typeof edit === "object" && edit && edit.status === "overflow" && flow === "off" && (<>
             <div className="row small status overflow">{t("rasterOverflow", { px: Math.round(edit.overflow_px) })}</div>
             <label className="row small"><input type="checkbox" checked={allowOverflow}
               onChange={(e) => setAllowOverflow(e.target.checked)} />{t("allowOverflow")}</label>
           </>)}
+          {!refusal && !noParagraph && (flow !== "off" || (typeof edit === "object" && edit && edit.can_push)) && flow !== "pull" &&
+            <label className="row small"><input type="checkbox" checked={flow === "push"}
+              onChange={(e) => setFlow(e.target.checked ? "push" : "off")} />{t("pushToNext")}</label>}
+          {!refusal && !noParagraph && (flow === "pull" || (flow === "off" && typeof edit === "object" && edit && edit.can_pull)) &&
+            <label className="row small"><input type="checkbox" checked={flow === "pull"}
+              onChange={(e) => setFlow(e.target.checked ? "pull" : "off")} />{t("pullFromNext")}</label>}
+          {noParagraph && <div className="row small muted" role="status">{t("rasterNoParagraph")}</div>}
           {edit === "error" && !refusal && (
             <div className="row small muted">{editError ? say(editError) : t("reproduceFailed")}</div>)}
         </div>

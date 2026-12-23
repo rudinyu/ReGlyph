@@ -1129,6 +1129,8 @@ export interface RasterCommitParams {
   font?: string;
   /** move or resize the line (box_width_pt and push: PDF text only) */
   style?: TextStyleInput | null;
+  /** text in an image, and the lines after it in its paragraph: push = what no longer fits goes to the next line, and so on; pull = room left at the end is filled from the next line too. Only when asked for; refused where the lines around do not make a paragraph */
+  reflow?: "off" | "push" | "pull";
   /** characters of the new text in another colour (the ones the user selected); the others keep the colour they have. Not for a line drawn as shapes or moved */
   colors?: ColorRun[];
   acknowledge_signature?: boolean;
@@ -1172,6 +1174,8 @@ export interface RasterPreviewParams {
   font?: string;
   /** move or resize the line (box_width_pt and push: PDF text only) */
   style?: TextStyleInput | null;
+  /** text in an image, and the lines after it in its paragraph: push = what no longer fits goes to the next line, and so on; pull = room left at the end is filled from the next line too. Only when asked for; refused where the lines around do not make a paragraph */
+  reflow?: "off" | "push" | "pull";
   /** characters of the new text in another colour (the ones the user selected); the others keep the colour they have. Not for a line drawn as shapes or moved */
   colors?: ColorRun[];
   /** quicker, slightly rougher background repair while typing (commits are always full quality) */
@@ -1179,7 +1183,7 @@ export interface RasterPreviewParams {
 }
 
 export interface RasterPreviewResult {
-  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "vertical";
+  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "vertical" | "paragraph";
   /** used: characters cut from other lines (commit with page_glyphs=read); available: the line lacks some, and reading the page might find them (preview again with page_glyphs=read); none: not needed or not found */
   page_glyphs: "used" | "available" | "none";
   /** the layout used, also when it was chosen automatically */
@@ -1188,6 +1192,10 @@ export interface RasterPreviewResult {
   overflow_px: number;
   /** characters copied from the image itself (glyph bank) */
   banked: number;
+  /** the text runs past the edge of its paragraph, or into something: reflow=push may put the rest on the next line */
+  can_push: boolean;
+  /** the line got shorter and others follow it in its paragraph (reflow=pull) */
+  can_pull: boolean;
   /** copy_glyphs: the characters taken from the glyph library */
   library: string;
   file: string | null;
@@ -1205,7 +1213,7 @@ export interface RebuildParams {
 }
 
 export interface RebuildResult {
-  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "vertical";
+  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "vertical" | "paragraph";
   /** lines rebuilt as text */
   lines: number;
   /** objects the rest of the picture was split into */

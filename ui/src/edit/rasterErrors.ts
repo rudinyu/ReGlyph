@@ -17,6 +17,8 @@ const NO_CHARS = "the line has no recognised characters";
 const SHAPES_REFUSED = "this text is drawn as shapes that cannot be edited: ";
 const PICTURE_REFUSED = "this picture cannot be edited in place: ";
 const RECOLOR_SHAPES = "text drawn as shapes cannot be given another colour yet";
+const NO_PARAGRAPH = "the lines around this one do not make a paragraph";
+const REFLOW_MOVED = "a moved or resized line cannot push its text on to the next line";
 const RECOLOR_MOVED = "a moved or resized line cannot be given another colour yet";
 
 const PICTURE_RULES: [RegExp, Key, ((m: RegExpMatchArray) => Record<string, string>)?][] = [
@@ -37,6 +39,8 @@ export function describeRasterReason(message: string): Reason {
   if (message === VERTICAL_SHAPES) return { key: "shapesVertical" };
   if (message === NO_CHARS) return { key: "rasterNoChars" };
   if (message === RECOLOR_SHAPES) return { key: "rasterColorShapes" };
+  if (message === NO_PARAGRAPH) return { key: "rasterNoParagraph" };
+  if (message === REFLOW_MOVED) return { key: "rasterReflowMoved" };
   if (message === RECOLOR_MOVED) return { key: "rasterColorMoved" };
   if (message.startsWith(SHAPES_REFUSED)) {
     const why = message.slice(SHAPES_REFUSED.length);
@@ -54,6 +58,18 @@ export function describeRasterReason(message: string): Reason {
   return { key: "rasterFailed", vars: { reason: message } };
 }
 
+/** Why text could not go on to the next lines of its paragraph (core/src/reglyph_core/render/reflow.py). */
+export function describeReflow(detail: string): Reason {
+  const room = detail.match(/^there is no clear paper below the paragraph for (\d+) characters/);
+  if (room) return { key: "reflowNoRoom", vars: { n: room[1] } };
+  if (detail.startsWith("the characters of these lines touch")) return { key: "reflowNoCut" };
+  if (detail.startsWith("something else is printed")) return { key: "reflowInTheWay" };
+  return describeRasterReason(detail);
+}
+
+/** Pushing text on was refused because the lines around do not make a paragraph. */
+export const isNoParagraph = (e: unknown) => e instanceof Error && e.message === NO_PARAGRAPH;
+
 /**
  * A failed raster.preview or raster.commit: what to say, and whether the line
  * can never be edited (the image it is in is refused, or nothing was read),
@@ -65,8 +81,8 @@ export function rasterFailure(e: unknown): { reason: Reason; final: boolean } | 
   const message = e instanceof Error ? e.message : String(e);
   // a character the page lacks: the user can frame one (Take from the page), so not final
   const missing = /the page has no .+ to copy/.test(message);
-  // about the colour chosen, not the line: without it the line can be edited
-  const colour = message === RECOLOR_SHAPES || message === RECOLOR_MOVED;
+  // about the colour or the reflow chosen, not the line: without it the line can be edited
+  const colour = message === RECOLOR_SHAPES || message === RECOLOR_MOVED || message === REFLOW_MOVED || message === NO_PARAGRAPH;
   const final = !missing && !colour && (code === ErrorCode.UNSUPPORTED || code === ErrorCode.INVALID_PARAMS);
   return { reason: describeRasterReason(message), final };
 }

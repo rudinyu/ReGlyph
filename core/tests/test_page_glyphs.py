@@ -435,6 +435,15 @@ def test_only_a_line_printed_alike_lends_its_glyphs(own, face, ratio, lends):
     assert set(donor_glyphs(img, [other], {"4", "9"})) == {"4", "9"}  # without ``like``: any line lends
 
 
+@pytest.mark.parametrize("words,lent", [("office of 1987", False), ("in office 1987", True)])
+def test_a_letter_of_a_ligature_is_not_lent(words, lent):
+    """Fonts draw ffi as one glyph: its i cut out alone keeps the bar of the f, and
+    "main" would read as "mafn"."""
+    img = np.full((160, 700, 3), 245, np.uint8)
+    img, line = _line(img, words, TIMES, 40, 90.5)
+    assert ("i" in donor_glyphs(img, [line], {"i", "9"})) == lent
+
+
 def test_a_line_without_digits_takes_digits_of_its_size_and_weight():
     """No digit on the line to compare with: its height and strokes decide."""
     img = np.full((360, 700, 3), 245, np.uint8)

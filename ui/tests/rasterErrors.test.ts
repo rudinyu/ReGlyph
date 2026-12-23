@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import enUS from "../src/i18n/en-US.json";
-import { describeRasterReason, rasterFailure } from "../src/edit/rasterErrors";
+import { describeRasterReason, describeReflow, isNoParagraph, rasterFailure } from "../src/edit/rasterErrors";
 import { ErrorCode } from "../src/rpc/protocol.gen";
 
 const refused = (why: string) => `this picture cannot be edited in place: ${why}`;
@@ -46,4 +46,13 @@ describe("raster reasons", () => {
     // a font that is missing can still be chosen by hand: not final
     expect(rasterFailure(rpcError(ErrorCode.NOT_FOUND, "no installed font matches this line"))?.final).toBe(false);
   });
+});
+
+it("why text cannot go on to the next line is said in the user's language, and the line stays editable", () => {
+  expect(describeReflow("there is no clear paper below the paragraph for 7 characters")).toEqual({ key: "reflowNoRoom", vars: { n: "7" } });
+  expect(describeReflow("the characters of these lines touch, and cannot be told apart").key).toBe("reflowNoCut");
+  expect(describeReflow("something else is printed among the lines of this paragraph").key).toBe("reflowInTheWay");
+  const none = rpcError(ErrorCode.UNSUPPORTED, "the lines around this one do not make a paragraph");
+  expect(isNoParagraph(none)).toBe(true);
+  expect(rasterFailure(none)?.final).toBe(false);
 });
