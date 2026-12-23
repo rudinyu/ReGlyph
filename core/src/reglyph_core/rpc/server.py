@@ -747,7 +747,7 @@ class Server:
 
         line = self.rpc_ocr_at(P.OcrAtParams(doc_id=d.doc_id, page=page, x=(rect[0] + rect[2]) / 2,
                                              y=(rect[1] + rect[3]) / 2), ctx).line
-        if line is None or not line.chars:
+        if line is None or not line.chars or line.orientation:
             return None
         out: dict = {}
         img, _clip, _chars, _scale = self._line_crop(d, page, line)
@@ -978,7 +978,7 @@ class Server:
         """What OCR read on an image document, for its PDF's invisible text: from the
         page read before, or (``read``) by reading it now. None when there is nothing."""
         from ..ocr.models import find_models
-        from ..render.text_layer import Line
+        from ..render.text_layer import Line, column
 
         models = find_models()
         if models is None:
@@ -1000,7 +1000,8 @@ class Server:
         def view(quad):
             return [[a * x + c * y + e, b * x + dd * y + f] for x, y in quad]
 
-        return [Line(ln.text, view(ln.quad), [view(ch.quad) for ch in ln.chars] if len(ln.chars) == len(ln.text) else [])
+        return [(column if ln.orientation else Line)(
+                    ln.text, view(ln.quad), [view(ch.quad) for ch in ln.chars] if len(ln.chars) == len(ln.text) else [])
                 for ln in sorted(lines, key=lambda ln: ln.reading_order)]
 
     def rpc_session_to_pdf(self, p: P.ToPdfParams, ctx: RequestContext):
@@ -1272,6 +1273,7 @@ class Server:
         d = self._doc(p.doc_id)
         if p.page >= len(d.pages):
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
+        _horizontal(p.line)
         faces = [f for f in (self.fonts.by_postscript_name(n) for n in p.fonts) if f is not None]
         if not faces:
             raise RpcFailure(ErrorCode.NOT_FOUND, "none of the fonts is installed")
@@ -1362,7 +1364,7 @@ class Server:
         H, W = im.original.shape[:2]
         cand = []
         for ln in lines:
-            if not any(c["char"] in wanted for c in ln.get("chars", [])):
+            if ln.get("orientation") or not any(c["char"] in wanted for c in ln.get("chars", [])):
                 continue
             geo = s.raster_geometry(page, ln["quad"], [(c["char"], c["quad"], c["confidence"]) for c in ln["chars"]],
                                     xref)
@@ -1401,7 +1403,7 @@ class Server:
         def page_lines(hit) -> list:
             out = []
             for ln in (hit or {}).get("lines", []):
-                if ln["text"] == p.line.text or not ln.get("chars"):
+                if ln["text"] == p.line.text or not ln.get("chars") or ln.get("orientation"):
                     continue
                 g = s.raster_geometry(p.page, ln["quad"],
                                       [(c["char"], c["quad"], c["confidence"]) for c in ln["chars"]], xref)
@@ -1474,6 +1476,7 @@ class Server:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
         if not p.line.text.strip() or not p.line.chars:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, "the line has no recognised characters")
+        _horizontal(p.line)
         rf = self._raster_fit(d, p.page, p.line, p.fonts, ctx, p.font, need=True)
         if rf is None:
             raise RpcFailure(ErrorCode.UNSUPPORTED, NO_IMAGE_TEXT)
@@ -1491,6 +1494,8 @@ class Server:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
         if not p.line.text.strip() or not p.line.chars:
             return P.RasterCheck(editable=False, reason="the line has no recognised characters")
+        if p.line.orientation:
+            return P.RasterCheck(editable=False, reason=VERTICAL_LATER)
         _d, s = self._session(d.doc_id)
         why = self._shapes_refused(d, s, p.page, p.line)
         if not why:
@@ -1523,6 +1528,7 @@ class Server:
         d = self._doc(p.doc_id)
         if p.page >= len(d.pages) or not p.line.text.strip() or not p.line.chars:
             return None  # (``_raster_args`` says what is wrong)
+        _horizontal(p.line)
         _d, s = self._session(d.doc_id)
         why = self._shapes_refused(d, s, p.page, p.line)
         if why:
@@ -1679,6 +1685,7 @@ class Server:
                 taken.append(i)
             q = P.RasterCommitParams(doc_id=p.doc_id, page=first.page, line=first.line, text=text, page_glyphs="auto")
             try:
+                _horizontal(q.line)
                 if not self._shapes_refused(d, s, q.page, q.line):
                     raise RpcFailure(ErrorCode.UNSUPPORTED, "drawn as shapes")
                 _d, (s, base, ranked, _bbox, _scale) = self._raster_args(q, ctx)
@@ -1687,7 +1694,7 @@ class Server:
                     outs[i] = P.ImageReplaceOutcome(index=i, status="failed", detail=str(e))
                 continue
             except RpcFailure as e:
-                status = "shapes" if e.message == "drawn as shapes" else (
+                status = "shapes" if e.message == "drawn as shapes" else "vertical" if e.message == VERTICAL_LATER else (
                     "unsupported" if e.code == ErrorCode.UNSUPPORTED else "failed")
                 for i in taken:
                     outs[i] = P.ImageReplaceOutcome(index=i, status=status, detail=e.message)
@@ -2060,7 +2067,8 @@ class Server:
         cache = self._ocr_cache_path(d, p.page, models.id, original=True)
         res = self._read_ocr_cache(cache) or self._ocr_page_to(
             d, d.path if d.rev(p.page) else d.render_path, p.page, cache, ctx)
-        lines = [ln for ln in res["lines"] if ln["text"].strip() and ln.get("chars")
+        # (a column of vertical text stays as it is, part of the picture)
+        lines = [ln for ln in res["lines"] if ln["text"].strip() and ln.get("chars") and not ln.get("orientation")
                  and len(ln["chars"]) == len(ln["text"]) and ln.get("confidence", 1) >= 0.5]
         if not lines:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, "no text was read on this page")
@@ -2176,6 +2184,7 @@ class Server:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
         if not p.line.text.strip() or not p.line.chars:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, "the line has no recognised characters")
+        _horizontal(p.line)
         key = (p.page, d.rev(p.page), str(d.render_path), d.script.script, p.line.text,
                tuple(tuple(round(v, 1) for v in q) for q in p.line.quad),
                tuple((c.char, tuple(tuple(round(v, 1) for v in q) for q in c.quad)) for c in p.line.chars))
@@ -2442,7 +2451,7 @@ class Server:
         a, b, c, dd, e, f = to_view
         pts = [(a * x + c * y + e, b * x + dd * y + f) for x, y in quad]
         xs, ys = [q[0] for q in pts], [q[1] for q in pts]
-        pad = 0.15 * (max(ys) - min(ys))
+        pad = 0.15 * min(max(ys) - min(ys), max(xs) - min(xs))
         with pymupdf.open(d.render_path) as doc:
             pg = doc[page]
             scale = ocr_worker._scale(doc, pg, ocr_worker.OcrJob(d.render_path, page, None, None))
@@ -2950,7 +2959,7 @@ class Server:
             chars = ln.chars[sp.start:sp.end] if len(ln.chars) == len(ln.text) else []
             out.append(P.OcrFindMatch(
                 page=q, line=ln, start=sp.start, end=sp.end, uncertain=sp.uncertain, replacement=new,
-                rect=span_rect(ln.quad, [c.quad for c in ln.chars], len(ln.text), sp.start, sp.end),
+                rect=span_rect([ln.quad[i] for i in (0, 3, 2, 1)] if ln.orientation else ln.quad, [c.quad for c in ln.chars], len(ln.text), sp.start, sp.end),
                 confidence=min((c.confidence for c in chars if not c.char.isspace()), default=ln.confidence)))
         return P.OcrFindResult(matches=out, truncated=truncated, pending=pending, pages=len(kinds), script=script)
 
@@ -3033,6 +3042,12 @@ _DEFERRED = object()
 AT_MAX_TILT_DEG = 3.0  # a clicked line steeper than this is read again from the whole page
 
 
+def _horizontal(line: P.OcrLine) -> None:
+    """Refuse what is made for horizontal lines only."""
+    if line.orientation:
+        raise RpcFailure(ErrorCode.UNSUPPORTED, VERTICAL_LATER)
+
+
 def _tilt(quad) -> float:
     """How far a line's top edge is from level, in degrees."""
     (x0, y0), (x1, y1) = quad[0], quad[1]
@@ -3071,9 +3086,12 @@ def _piece_at(lines: list[dict], pt, row_slack: float = 0.25) -> dict | None:
         if _contains(ln["quad"], pt):
             return ln
         xs, ys = [q[0] for q in ln["quad"]], [q[1] for q in ln["quad"]]
-        h = max(ys) - min(ys)
         dx = max(min(xs) - pt[0], pt[0] - max(xs), 0.0)
         dy = max(min(ys) - pt[1], pt[1] - max(ys), 0.0)
+        if ln.get("orientation"):  # a column: its characters are as high as it is wide, and it runs down
+            h, dx, dy = max(xs) - min(xs), dy, dx
+        else:
+            h = max(ys) - min(ys)
         if dx <= 2 * h and dy <= h * row_slack and (best is None or (dy, dx) < best[0]):
             best = ((dy, dx), ln)
     return best[1] if best else None
@@ -3247,6 +3265,7 @@ def _page_pitch(lines: list[list[float]], h: float) -> float:
 NO_IMAGE_TEXT = "this page has no image text to edit"
 ALREADY_TEXT = "the text on this page is already PDF text: nothing to rebuild"
 NO_CLIP_IMAGE = "only a scanned page or an image file has a picture to copy from"
+VERTICAL_LATER = "vertical text in a picture cannot be edited yet"
 PICTURE_REFUSED = "this picture cannot be edited in place"
 NO_LIKE_FACE = "no installed font looks like this line"
 UNLIKE_ANY_FACE = 0.9  # appearance error of a line's best fit: print is under 0.3, a word spread wide 0.5

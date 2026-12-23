@@ -89,6 +89,8 @@ button.link { background: none; border: none; color: inherit; text-decoration: u
 .edit-popover { position: absolute; z-index: 5; pointer-events: auto; cursor: default; min-width: min(320px, calc(100vw - 32px)); max-width: min(520px, calc(100vw - 32px));
   background: var(--chrome); color: var(--text); border: 1px solid var(--border); border-radius: 8px;
   box-shadow: 0 6px 24px rgba(0, 0, 0, .25); padding: 8px; font-size: 13px; display: flex; flex-direction: column; gap: 6px; }
+/* next to a column of vertical text: narrow, so that there is room for it */
+.edit-popover.beside { width: min(320px, calc(100vw - 32px)); }
 .edit-popover .row { display: flex; gap: 6px; align-items: center; }
 .password-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, .3);
   display: flex; align-items: center; justify-content: center; }

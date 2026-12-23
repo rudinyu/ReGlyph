@@ -2,6 +2,10 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Vertical Chinese in scans and images is read: click a column to see and copy its text or correct the reading, and Find looks in it too. Columns are read from right to left, and an image saved as a searchable PDF holds their text. Such text cannot be edited yet, and ReGlyph says so.
+
 ## 0.1.60
 
 - Replacing Chinese text in a PDF with a font other than the original: the new characters are now as heavy as those around them. The substitute was chosen by name alone, so bold text could get a thin one and regular text a heavier one. Replacing or converting many places at once is also faster.

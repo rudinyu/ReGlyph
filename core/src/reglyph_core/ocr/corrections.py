@@ -103,7 +103,11 @@ def apply_line(line: dict, fixes: list[dict]) -> dict:
         start, end = span
         old = out["chars"]
         first, last = old[start]["quad"], old[end - 1]["quad"]
-        quads = _split([first[0], first[3]], [last[1], last[2]], len(fix["text"]))
+        if line.get("orientation"):  # a column: from the top edge down
+            quads = [[tl, tr, br, bl] for tl, bl, br, tr in
+                     _split([first[0], first[1]], [last[3], last[2]], len(fix["text"]))]
+        else:
+            quads = _split([first[0], first[3]], [last[1], last[2]], len(fix["text"]))
         new_chars = [{"char": ch, "quad": q, "confidence": 1.0, "flags": [FLAG], "alternatives": []}
                      for ch, q in zip(fix["text"], quads)]
         chars2 = [*old[:start], *new_chars, *old[end:]]

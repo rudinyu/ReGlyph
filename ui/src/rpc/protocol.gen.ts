@@ -547,7 +547,7 @@ export interface ImageReplaceMatch {
 
 export interface ImageReplaceOutcome {
   index: number;
-  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "uncertain" | "overlap" | "shapes" | "unsupported" | "failed" | "unreadable";
+  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "uncertain" | "overlap" | "shapes" | "vertical" | "unsupported" | "failed" | "unreadable";
   detail: string;
   edit_id: string | null;
 }
