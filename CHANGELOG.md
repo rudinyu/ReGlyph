@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.59
 
 - Traditional / Simplified conversion, in the Find panel: only when asked for, in either direction, with or without changing the words (軟體 / 软件). What would change is listed first with its new form, and what is unticked stays. Text in PDFs and in images and scans; in a scan, lines printed alike are drawn in one font.
 - Replacing text in images: a line is no longer refused because reading it back lost a punctuation mark.
