@@ -110,20 +110,17 @@ def _flat_paper(crop: np.ndarray, bg: np.ndarray) -> bool:
 class Ink:
     """Draws glyph coverage onto the image like ink on paper (multiply), with
     the image's grain. ``paper``: the background colour beside the line;
-    ``grain``: the spread of fine noise there (gray levels)."""
+    ``grain``: the spread of fine noise there (gray levels). Not measured in
+    the strokes: soft ones are all edge, which passes for coarse grain and
+    leaves the new ones speckled."""
 
-    def __init__(self, crop: np.ndarray, ink: np.ndarray, near: np.ndarray, seed: int, blur: float = 0.0,
-                 strokes: np.ndarray | None = None):
+    def __init__(self, crop: np.ndarray, ink: np.ndarray, near: np.ndarray, seed: int, blur: float = 0.0):
         bg = (ink == 0) & (near > 0)
         self.paper = np.median(crop[bg], axis=0).astype(np.float32) if bg.sum() >= 20 else np.full(3, 255.0, np.float32)
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.float32)
         fine = gray - cv2.GaussianBlur(gray, (0, 0), 1.5)
-        # the grain the old strokes show (inside them, away from their edges);
-        # the paper's when there are too few stroke pixels
-        inner = None
-        if strokes is not None and not as_soft.get():  # (thin strokes are mostly edge, and measure as rough)
-            inner = cv2.erode(strokes.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-        src = inner if inner is not None and inner.sum() >= 30 else bg
+        clear = bg & (cv2.dilate(ink, np.ones((7, 7), np.uint8)) == 0)  # nor in the soft edges around the strokes
+        src = clear if clear.sum() >= 50 else bg
         self.grain = float(np.std(fine[src])) if src.sum() >= 20 and not _flat_paper(crop, bg) else 0.0
         self.blur = blur
         self.rng = np.random.default_rng(seed)
@@ -414,7 +411,9 @@ def _bank(crop, ink, geo: LineGeometry, old_text, p: RenderParams, origin, off, 
         union = np.logical_or(src_ink > 0, expected > 0).sum()
         if union == 0 or inter / union < 0.5:
             continue  # the source glyph does not look like its rendering: do not copy it
-        alpha = np.clip((bg_lum - gray[y0:y1, x0:x1]) / span, 0, 1) * (allowed > 0)
+        # above 1 where a stroke's core is darker than the line's ink colour (soft
+        # print reaches its full ink only there): cut off, moved text looks faded
+        alpha = np.clip((bg_lum - gray[y0:y1, x0:x1]) / span, 0, max(1.0, bg_lum / span)) * (allowed > 0)
         _drop_outsiders(alpha, expected > 0)
         dx = x0 - px
         dy = y0 - py
@@ -547,8 +546,6 @@ def _kind_region(shape, line_region: np.ndarray, boxes, text: str, kind: str,
 
 # how much the picture being edited was enlarged (``_apply_enlarged``)
 _enlarged: ContextVar[int] = ContextVar("enlarged", default=1)
-# draw Han as soft as the line's own strokes measure, not nearly sharp, with the paper's grain (``column_edit``)
-as_soft: ContextVar[bool] = ContextVar("as_soft", default=False)
 
 
 def _measures_strokes(line_h: float) -> bool:
@@ -988,6 +985,7 @@ def _stroke_width(mask: np.ndarray) -> float:
 
 
 WEIGHT_TOLERANCE = 0.2  # stroke width differences below this are left alone
+HAN_SOFTEST = 3.0  # pixels: the most blur looked for in a line's strokes
 CALIBRATION_FAR = 5.0  # size corrections up to this factor when the line's glyphs agree
 CALIBRATION_SPREAD = 0.15  # ... agreeing: interquartile range within this share of the median
 WEIGHT_MIN_LINE_PX = 32  # shorter lines (150 dpi and below): strokes too few pixels wide to measure
@@ -995,18 +993,71 @@ SPLIT_BOX_SPREAD = 0.3  # of the line height: touching glyphs told apart further
 HAN_DRIFT = 0.04  # of the line height: Han characters fitted further than this from their boxes are moved onto them
 DIGIT_MISFIT_MAX = 0.45  # squared difference, as a share of the digits' own: above it nothing was learnt from them
 DIGIT_GAIN_MAX = 1.8  # a new digit is darkened at most this much to match the line's own
-HAN_RENDER_BLUR_MAX = 0.25  # extra blur hides fine strokes in rendered Han at scan resolution
 
 
 def _han_blur(measured: float) -> float:
-    """How soft to draw a Han character, in the pixels being drawn. The
-    measure of small print is too high for fine strokes, so it is limited. In
-    an enlarged picture it is right, and strokes need at least the softness
-    one pixel of the original gives: without it thin ones come out broken."""
+    """How soft to draw a Han character, in the pixels being drawn: as the
+    line's own strokes. In an enlarged picture strokes need at least the
+    softness one pixel of the original gives: without it thin ones come out
+    broken."""
     k = _enlarged.get()
-    if as_soft.get() and k == 1:
-        return measured
-    return min(measured, HAN_RENDER_BLUR_MAX) if k == 1 else max(measured, PIXEL_BLUR * k)
+    return measured if k == 1 else max(measured, PIXEL_BLUR * k)
+
+
+def _han_ink(gray: np.ndarray, area: np.ndarray, sharp: np.ndarray, bg_lum: float) -> tuple[float, float] | None:
+    """How soft the line's own strokes are, and how dark their full ink (gray levels
+    below the paper), or None when it cannot be told. ``sharp``: the old text drawn
+    sharp, 0-1. The softness is the blur at which that has edges as steep, for how
+    dark it gets, as the print has in the same ``area``. Thin strokes never reach
+    the full ink: steepness alone would read as more blur than there is, and the
+    darkest tones as paler ink; drawn ones fall short in the same way. The blur of
+    the fit is no measure: it is traded for a heavier or lighter face."""
+    def look(ink: np.ndarray) -> tuple[float, float]:
+        v = cv2.GaussianBlur(ink, (0, 0), 0.6)  # not the grain
+        edge = np.hypot(cv2.Sobel(v, cv2.CV_32F, 1, 0), cv2.Sobel(v, cv2.CV_32F, 0, 1))[area]
+        core = max(float(np.percentile(v[area], 98)), 1e-3)
+        return float(np.percentile(edge, 95)) / core, core
+
+    if area.sum() < 100 or (sharp[area] > 0.4).sum() < 30:
+        return None
+    goal, dark = look(np.clip(bg_lum - gray.astype(np.float32), 0, None))
+    if dark < 40:
+        return None
+    low, high = 0.0, HAN_SOFTEST * _enlarged.get()
+    for _ in range(7):
+        mid = (low + high) / 2
+        steep, core = look(cv2.GaussianBlur(sharp, (0, 0), max(mid, 0.05)))
+        if steep > goal:
+            low = mid
+        else:
+            high = mid
+    return (low + high) / 2, dark / core
+
+
+def _toned(color, paper: np.ndarray, depth: float):
+    """``color`` made as dark as ``depth`` gray levels below the paper, its hue kept."""
+    full = float(np.mean(paper)) - float(np.mean(color))
+    if full < 30:
+        return color
+    return tuple(int(v) for v in np.clip(paper + (np.array(color, np.float32) - paper) * (depth / full), 0, 255))
+
+
+def _lent_color(gray: np.ndarray, boxes, text: str, band: tuple[int, int], paper: np.ndarray, color):
+    """The ink colour for a glyph cut from elsewhere, whose alpha is 1 at its darkest:
+    as dark as this line's own glyphs are at theirs. The colour of the fit is that of
+    full ink, which soft or thin strokes never reach."""
+    centres = [(b[0] + b[2]) / 2 for b in boxes]
+    found = []
+    for i, ch in enumerate(text[:len(boxes)]):
+        if not _kind(ch):
+            continue
+        half = (boxes[i][2] - boxes[i][0]) / 2
+        a = centres[i - 1] if i else boxes[i][0] - half
+        z = centres[i + 1] if i + 1 < len(boxes) else boxes[i][2] + half
+        cell = gray[band[0]:band[1], max(0, int(a)):max(0, int(math.ceil(z)))]
+        if cell.size >= 16:
+            found.append(float(np.percentile(cell, 2)))
+    return _toned(color, paper, max(0.0, float(np.mean(paper)) - float(np.median(found)))) if len(found) > 1 else color
 
 
 def _match_weight(coverage: np.ndarray, width_ratio: float, density: float,
@@ -1582,7 +1633,7 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
     p = p.with_(color=color_t, blur_sigma=blur, rotation_deg=rot)
     tan = math.tan(math.radians(rot))
     inkpen = Ink(crop, ink, cv2.dilate(line_region, np.ones((int(line_h) | 1, int(line_h) | 1), np.uint8)), seed + 1,
-                 blur=p.blur_sigma, strokes=slot_ink)
+                 blur=p.blur_sigma)
     # How the line's own glyphs compare with the fitted font, by kind: their ink
     # height and width over the rendering's. A substitute font (the original not
     # installed) has other proportions; the new glyphs take the line's.
@@ -1938,7 +1989,8 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             cx = centre if centre is not None else old_cx
             bottom = base_y + ink_bottom(render(ch, p))
             ax, ay = int(round(cx - (l_ + r_) / 2)), int(round(bottom - b_))
-            out = inkpen.draw_alpha(out, alpha, ax, ay, p.color, copied=True)
+            out = inkpen.draw_alpha(out, alpha, ax, ay, _lent_color(gray, boxes, old_text, band, inkpen.paper, p.color),
+                                    copied=True)
             banked += 1
             continue
         q = calibrated(ch)
@@ -2834,7 +2886,7 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
     seen = _local_blur(gray, strokes, abs(bg_lum - float(np.mean(p.color))))
     qd = q2.with_(blur_sigma=seen) if 0 < seen < q2.blur_sigma else q2
     inkpen = Ink(crop, ink, cv2.dilate(line_region, np.ones((int(line_h) | 1, int(line_h) | 1), np.uint8)), seed + 1,
-                 blur=qd.blur_sigma, strokes=strokes)
+                 blur=qd.blur_sigma)
     start = (pl.origin[0] + shift + push, pl.origin[1])
     ys_weight = np.nonzero(line_region.any(axis=1))[0]
     band_weight = ((int(ys_weight.min()), int(ys_weight.max()) + 1) if len(ys_weight)
@@ -2846,14 +2898,23 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
     pw = p.with_(blur_sigma=qd.blur_sigma)
     rendered_old = composite(np.zeros(crop.shape, np.uint8), render(old_text, pw),
                              pw.with_(color=(255, 255, 255)), o)[:, :, 0]
+    han_blur, han_color = _han_blur(qd.blur_sigma), p.color
+    if any(_kind(new_text[i]) == "han" for i in redraw_new):
+        plain = p.with_(blur_sigma=0.0, color=(255, 255, 255))
+        sharp = composite(np.zeros(crop.shape, np.uint8), render(old_text, plain), plain, o)[:, :, 0]
+        seen_ink = _han_ink(gray, (line_region > 0) & (rule == 0), sharp.astype(np.float32) / 255, bg_lum)
+        if seen_ink is not None:
+            han_blur, han_color = _han_blur(seen_ink[0]), _toned(p.color, inkpen.paper, seen_ink[1])
+    lent = _lent_color(gray, weight_boxes, old_text, band_weight, inkpen.paper, p.color)
     weights = {}
     for kind in ("digit", "han"):
         if not any(_kind(c) == kind for c in old_text):
             continue
         area = _kind_region(crop.shape, line_region, weight_boxes, old_text, kind,
                             band_weight, line_h)
-        ratio = (_han_ink_weight(gray, weight_ink, weight_boxes, old_text, band_weight, p,
-                                 bg_lum, float(np.mean(p.color)), line_h)
+        # (Han compared as soft as it will be drawn: at another blur its strokes are of another width and tone)
+        ratio = (_han_ink_weight(gray, weight_ink, weight_boxes, old_text, band_weight, p.with_(blur_sigma=han_blur),
+                                 bg_lum, float(np.mean(han_color)), line_h)
                  if kind == "han" else None)
         if ratio is None:
             ratio = _ink_weight(gray, area, weight_ink, bg_lum, float(np.mean(p.color)), rendered_old, line_h)
@@ -2897,7 +2958,7 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
             banked += 1
             continue
         han = _kind(ch) == "han"
-        draw_params = qd.with_(blur_sigma=_han_blur(qd.blur_sigma)) if han else qd
+        draw_params = qd.with_(blur_sigma=han_blur, color=han_color) if han else qd
         r = render(ch, draw_params)
         if currency_alignment is not None and currency_alignment[0] == i:
             cols = np.nonzero(_solid(r.coverage).any(axis=0))[0]
@@ -2918,17 +2979,15 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
                     continue
                 gx = cx - r.origin[0] + (cols[0] + cols[-1] + 1) / 2
                 gb = cy - r.origin[1] + rows[-1] + 1
-                out = inkpen.draw_alpha(out, alpha, int(round(gx - (l_ + r_) / 2)), int(round(gb - b_)), p.color, copied=True)
+                out = inkpen.draw_alpha(out, alpha, int(round(gx - (l_ + r_) / 2)), int(round(gb - b_)), lent, copied=True)
                 banked += 1
                 continue
         weight = weights.get(_kind(ch))
         if weight is not None:
             r = replace(r, coverage=_match_weight(r.coverage, *weight, match_width=not han))
         if han:
-            # The renderer already antialiases at 4x. A second blur and a
-            # fractional warp at image resolution wash out the thin strokes in
-            # printed Han, so keep the supersampled coverage and place it at an
-            # integer pixel origin.
+            # A fractional warp at image resolution washes out the thin strokes
+            # in printed Han: placed at an integer pixel origin.
             ax, ay = int(round(cx - r.origin[0])), int(round(cy - r.origin[1]))
             out = inkpen.draw_alpha(out, r.coverage * draw_params.opacity, ax, ay, draw_params.color)
             continue

@@ -44,7 +44,7 @@ def test_a_digit_the_line_lacks_is_drawn_with_the_one_the_user_framed(tmp_path):
         picked = c.call("raster.preview", picked_glyphs=[four], **args)["result"]
         assert font["status"] == picked["status"] == "ok" and picked["page_glyphs"] == "none"
         a, b = cv2.imread(font["file"]), cv2.imread(picked["file"])
-        assert a.shape != b.shape or np.abs(a.astype(int) - b.astype(int)).max() > 60  # drawn otherwise
+        assert a.shape != b.shape or np.abs(a.astype(int) - b.astype(int)).max() > 40  # drawn otherwise, in the same tones
         empty = c.call("raster.preview", picked_glyphs=[{"char": "4", "rect": [600 * k, 400 * k, 640 * k, 440 * k]}],
                        **args)
         assert "no character in the box" in empty["error"]["message"]
