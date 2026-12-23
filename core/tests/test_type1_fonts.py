@@ -381,6 +381,29 @@ def test_text_rise_is_tracked():
     assert [o.state.rise for o in ops] == [3, 5, 3]
 
 
+@pytest.mark.parametrize("name,encoding,want", [
+    ("楷体", "gb18030", "Kaiti"), ("楷体", "utf-8", "Kaiti"), ("標楷體", "big5", "DFKaiShu-SB"), ("宋体", "gb18030", "SimSun"),
+    ("微軟正黑體", "big5", "SimHei"), ("新細明體", "big5", "SimSun"), ("仿宋_GB2312", "gb18030", "SimSun")])
+def test_a_font_with_a_chinese_name_keeps_its_class(tmp_path, name, encoding, want):
+    from reglyph_core.document.pdf.font_codec import load_codec
+    from reglyph_core.fonts.report import document_fonts
+    from reglyph_core.fonts.substitute import substitute
+
+    index, _ = _test_index(tmp_path, [(n, "合", 0) for n in ("Kaiti", "DFKaiShu-SB", "SimSun", "SimHei")])
+    path = tmp_path / "named.pdf"
+    with pymupdf.open() as doc:
+        doc.new_page().insert_text((50, 50), "abc")
+        xref = doc[0].get_fonts()[0][0]
+        doc.xref_set_key(xref, "BaseFont", "/" + "".join(f"#{b:02X}" for b in name.encode(encoding)))
+        doc.xref_set_key(xref, "Subtype", "/TrueType")
+        doc.save(path)
+    with pymupdf.open(path) as doc:
+        xref = doc[0].get_fonts()[0][0]
+        assert load_codec(doc, xref, "F").base_font == name
+    assert [f.name for f in document_fonts(str(path), index)] == [name]
+    assert substitute(index, name, "合").postscript_name == want
+
+
 @pytest.mark.parametrize("rise", [0, 2])
 def test_a_substitute_is_drawn_at_the_size_of_the_original(tmp_path, rise):
     """The substitute's digits are twice as tall as the original's would need:

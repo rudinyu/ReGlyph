@@ -7,6 +7,11 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - Replacing Chinese text in a PDF with a font other than the original: the new characters are now as heavy as those around them. The substitute was chosen by name alone, so bold text could get a thin one and regular text a heavier one. Replacing or converting many places at once is also faster.
 - Fixed: with the Find panel open, opening another document left the earlier one on the page beside it, also after Close File.
 - Traditional / Simplified conversion of scans: far fewer lines are refused. A line was left alone when OCR misread any character in it, changed or not, or read the lines around it too; only the changed characters count now. New text in Kai print is Kai, commas and numbers between converted characters stay as they are, and each new character stands where the old one was. A company name stamped in a hand of its own is left alone, and so are lines of Japanese.
+- Traditional / Simplified conversion with words: everyday words are no longer taken for computing terms. 信用代码 became 信用程式碼, 项目名称 became 專案名稱 and 行程安排 became 进程安排; such words now keep their meaning and change only their characters. Compounds like 源代码 and 应用程序 still change.
+- Replacing or converting many places shows how far it is, and can be cancelled until something has changed.
+- The Find panel's list is readable after a check: the text no longer shrinks to one character a line beside the status.
+- Compare: a large character whose parts stand apart is one place, not two.
+- A PDF font with a Chinese name (楷体, 標楷體, 宋体, 微軟正黑體) is recognised, also when the name is stored in a Windows code page: Kai text gets a Kai substitute instead of a Hei one, and the Document fonts panel shows the name.
 
 ## 0.1.59
 

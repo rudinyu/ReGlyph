@@ -46,6 +46,7 @@ from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont
 
 from ...fonts.shape import outline
+from ...fonts.substitute import readable_name
 from .content_stream import tokenize
 
 
@@ -781,7 +782,7 @@ def descendant_font(doc: pymupdf.Document, xref: int) -> int | None:
 
 def load_codec(doc: pymupdf.Document, xref: int, resource: str) -> FontCodec:
     subtype = doc.xref_get_key(xref, "Subtype")[1].lstrip("/")
-    base = doc.xref_get_key(xref, "BaseFont")[1].lstrip("/")
+    base = readable_name(doc.xref_get_key(xref, "BaseFont")[1].lstrip("/"))
     tu: dict[int, str] = {}
     t, v = doc.xref_get_key(xref, "ToUnicode")
     if t == "xref":

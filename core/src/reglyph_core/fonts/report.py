@@ -22,7 +22,7 @@ import re
 from dataclasses import dataclass, field
 
 from .index import FontFace, FontIndex
-from .substitute import substitute
+from .substitute import readable_name, substitute
 
 # The 14 fonts every PDF viewer has built in (ISO 32000-1, 9.6.2.2), by their
 # names without spaces, hyphens and case.
@@ -86,7 +86,7 @@ def document_fonts(path: str, index: FontIndex) -> list[DocFont]:
         for number in range(doc.page_count):
             for entry in doc[number].get_fonts(full=True):
                 ext, kind, basefont = entry[1], entry[2], entry[3]  # (xref, ext, type, basefont, ...)
-                name = strip_subset_tag(basefont or "")
+                name = readable_name(strip_subset_tag(basefont or ""))
                 if not name:
                     continue
                 f = found.setdefault((name, kind), DocFont(

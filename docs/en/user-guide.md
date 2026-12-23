@@ -122,10 +122,10 @@ ReGlyph never converts between Traditional and Simplified on its own, only when 
 1. Press Find, switch to Traditional / Simplified, and choose the direction.
 2. "Change the words too" also changes vocabulary (軟體 ↔ 软件, 滑鼠 ↔ 鼠标); unticked, only the characters change.
 3. Press "Find what changes". Every place is listed with its new form; untick what should stay.
-4. Press "Check all", then "Convert". It is one step, undone at once.
+4. Press "Check all", then "Convert". The progress is shown, and you can cancel. It is one step, undone at once.
 5. Text in images and scans is listed below, and checked and converted apart, about 1 to 3 seconds a line; lines printed alike are drawn in one font. Doubtful readings are not converted: click the page number to open that line yourself. Seals, stamped company names and lines of Japanese are left alone too.
 
-The conversion follows OpenCC's dictionaries; look over the words (設備 may become 裝置, and 台湾 is written 臺灣).
+The conversion follows OpenCC's dictionaries; but everyday words (項目, 設備, 文件, 行程) are not turned into computing terms. Still look over the words (台湾 is written 臺灣).
 
 ## 9. Saving
 

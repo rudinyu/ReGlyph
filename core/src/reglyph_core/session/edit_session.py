@@ -435,6 +435,7 @@ class EditSession:
         self._save_plans: dict[str, tuple[list, list, int]] = {}
         self._undo: list[_Cmd] = []
         self._redo: list[_Cmd] = []
+        self._tick = None  # called for each text edit made, while a batch is applied
         self.page_rev: dict[int, int] = {}
         # Page revisions restart at 1 in every session, so cached tiles of edited
         # pages are also keyed by this session (a new run must not reuse them).
@@ -695,6 +696,20 @@ class EditSession:
         pts = [pymupdf.Point(x, y) * im.to_page * inv for x, y in ((x0, y0), (x1, y0), (x0, y1), (x1, y1))]
         return (round(min(q.x for q in pts), 3), round(min(q.y for q in pts), 3),
                 round(max(q.x for q in pts), 3), round(max(q.y for q in pts), 3))
+
+    def image_lines(self, pno: int) -> list[tuple[float, float, float, float]]:
+        """Where the edited lines of the page's images stand (user space)."""
+        out = []
+        with self._open():
+            for r in self.records:
+                quad = (r.raster or {}).get("quad") if r.engine == "raster" else None
+                if r.page == pno and r.enabled and quad:
+                    xs, ys = [q[0] for q in quad], [q[1] for q in quad]
+                    try:
+                        out.append(self.px_rect_to_user(pno, (min(xs), min(ys), max(xs), max(ys)), _xref(r)))
+                    except SessionError:  # a picture that can no longer be edited: its edit is not applied
+                        continue
+        return out
 
     def raster_geometry(self, pno: int, quad_user, chars_user, xref: int = 0) -> dict:
         """Line geometry in image pixels, as stored in raster edit records; for a
@@ -1073,19 +1088,21 @@ class EditSession:
                     "overflow_px": round(overflow, 1)}, report
 
     def raster_commit_many(self, items: list[tuple[int, dict, str, str]], dry_run: bool,
-                           read_back=None) -> tuple[list[dict], ApplyReport]:
+                           read_back=None, progress=None) -> tuple[list[dict], ApplyReport]:
         """Several image lines edited at once (image text replaced in a batch):
         each (page, record, old text, new text) is checked as ``raster_commit``
         checks it, and those that pass are added together, as one undo step.
         With nobody looking at a preview, ``read_back`` (PNG bytes of the edited
         line, and its corners there or None to read all of the picture -> the text
         OCR reads) must find the new text in it, or the line is left alone as
-        "unreadable". Nothing is kept on a dry run. One
-        outcome per item, in order."""
+        "unreadable". Nothing is kept on a dry run. ``progress(done)`` hears of
+        each item. One outcome per item, in order."""
         outs: list[dict] = []
         recs: list[EditRecord] = []
         with self._open():
-            for pno, rec_raster, old_text, new_text in items:
+            for n, (pno, rec_raster, old_text, new_text) in enumerate(items):
+                if progress is not None:
+                    progress(n)
                 rec_raster = _plain(rec_raster)
                 im = self.page_image(pno, xref=rec_raster.get("xref", 0))
                 ways = self._raster_ways(rec_raster, old_text, new_text, None)
@@ -2600,11 +2617,14 @@ class EditSession:
     def replace_all(self, selections: list[Selection], new_text: str, layout: str | None = None,
                     allow_overflow: bool = False, dry_run: bool = False,
                     preferred_font: str | None = None,
-                    texts: list[str] | None = None) -> tuple[list[dict], ApplyReport]:
+                    texts: list[str] | None = None, progress=None) -> tuple[list[dict], ApplyReport]:
         """Batch replace (plan section 12, with batch preview). ``dry_run`` checks
         every match without changing anything; otherwise the ones that pass are
         applied together as one undo step. ``texts`` gives each selection its own
-        new text (a regex replacement expanded per match) instead of ``new_text``."""
+        new text (a regex replacement expanded per match) instead of ``new_text``.
+        ``progress(done, total)`` hears of each match checked, and then, up to twice as
+        many, of the edits made; it may raise to stop while nothing has changed yet
+        (``done`` below the number of matches)."""
         if texts is not None and len(texts) != len(selections):
             raise SessionError("invalid_params", "texts must give one new text per selection")
 
@@ -2620,7 +2640,10 @@ class EditSession:
 
             order = sorted(range(len(selections)), key=place)
             checks: dict[int, dict] = {}
-            for k in order:
+            count = len(selections)
+            for n, k in enumerate(order):
+                if progress is not None:
+                    progress(n, count if dry_run else 2 * count)
                 sel = selections[k]
                 refused = self._refuse_hidden(sel)
                 if refused is not None:
@@ -2645,7 +2668,20 @@ class EditSession:
             self._do(cmd)
             self._undo.append(cmd)
             self._redo.clear()
-            report = self._replay({r.page for r in recs})
+            pages = {r.page for r in recs}
+            if progress is not None:
+                of, made = sum(r.enabled and r.engine == "pdf_text" and r.page in pages for r in self.records), 0
+
+                def tick():
+                    nonlocal made
+                    made = min(made + 1, of)
+                    progress(count + made * count // of, 2 * count)
+
+                self._tick = tick
+            try:
+                report = self._replay(pages)
+            finally:
+                self._tick = None
             for k, r in zip(sorted(ok, key=place),
                             recs):
                 results[k]["status"] = report.statuses.get(r.id, results[k]["status"])
@@ -2732,6 +2768,8 @@ class EditSession:
                 else:
                     o = editor.replace(r.anchor, r.new_text, Layout(r.layout), allow_overflow=True,
                                        preferred_font=r.preferred_font, style=TextStyle.of(r.style))
+                    if self._tick is not None:
+                        self._tick()
                     statuses[r.id] = o.status.value
                     if editor is self.editor:
                         if o.status == EditStatus.OK and o.rect_mu:

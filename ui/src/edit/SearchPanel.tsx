@@ -4,7 +4,7 @@ import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
 import type { Changes, FindMatch, OcrFindMatch, ReplaceOutcome } from "../rpc/protocol.gen";
 import { coreText, errorText, t } from "../i18n";
 import { FallbackFontSelect } from "./FallbackFontSelect";
-import { ImageMatches, toggled, useImageSearch, type ConversionName } from "./ImageMatches";
+import { BatchProgress, ImageMatches, toggled, useImageSearch, type ConversionName, type Progress } from "./ImageMatches";
 import { setPreferredFallbackFont, usePreferredFallbackFont } from "./fallbackFontPreference";
 
 interface Props {
@@ -54,6 +54,9 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
   const [truncated, setTruncated] = useState(false);
   const [checks, setChecks] = useState<ReplaceOutcome[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [batch, setBatch] = useState<Progress | null>(null);
+  const abort = useRef<AbortController | null>(null);
+  useEffect(() => () => abort.current?.abort(), []);
   const [note, setNote] = useState("");
   const preferredFont = usePreferredFallbackFont();
   const around = converting ? 6 : 12;  // characters shown on either side; a conversion's list is long
@@ -109,7 +112,9 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
 
   async function replaceAll(dry: boolean, acknowledge = false, selectedFont = preferredFont) {
     if (!matches?.length) return;
-    setBusy(true);
+    const mine = new AbortController();
+    abort.current = mine;
+    setBusy(true); setNote("");
     try {
       // a check looks at every place; ticking one off later needs no new check
       const kept = matches.map((_, i) => i).filter((i) => dry || !converting || !skipped.has(i));
@@ -128,11 +133,13 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
         }
       }
       if (!current.length) return;
+      setBatch({ done: 0, total: 0 });
       const r = await call("edit.replace_all", { doc_id: info.doc_id, selections: current.map((m) => m.selection),
                                                  text: converting ? "" : replacement,
                                                  texts: perMatch ? current.map((m) => m.replacement ?? replacement) : null,
                                                  dry_run: dry, acknowledge_signature: acknowledge,
-                                                 preferred_font: selectedFont });
+                                                 preferred_font: selectedFont },
+                           { signal: mine.signal, onProgress: (p) => setBatch({ done: p.done, total: p.total }) });
       setChecks(dry || !converting ? r.results : null);  // applied without the unticked: not in step with the list
       if (!dry && r.changes) {
         const n = r.results.filter((x) => x.edit_id).length;
@@ -141,13 +148,17 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
         setMatches(null); setChecks(null); onMatches([]);
       }
     } catch (e) {
+      if (mine.signal.aborted || (e instanceof RpcError && e.code === ErrorCode.CANCELLED)) return;
       if (e instanceof RpcError && e.code === ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED) {
         if (await ask(t("signedConfirm"), { title: t("signedConfirmTitle"), kind: "warning" })) {
-          setBusy(false);
+          setBusy(false); setBatch(null);
           return replaceAll(dry, true, selectedFont);
         }
       } else setNote(errorText(e));
-    } finally { setBusy(false); }
+    } finally {
+      if (abort.current === mine) abort.current = null;
+      setBusy(false); setBatch(null);
+    }
   }
 
   const okCount = checks?.filter((c, i) => c.status === "ok" && !(converting && skipped.has(i))).length ?? 0;
@@ -213,6 +224,7 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
           ? [...new Set((matches ?? []).flatMap((m) => [...(m.replacement ?? "")]))].join("") : replacement} preferredFont={preferredFont}
           onChange={changePreferredFont} disabled={busy} />}
       </div>
+      {batch && <BatchProgress at={batch} start={t("working")} onCancel={() => abort.current?.abort()} />}
       {note && <p className="muted">{note}</p>}
       {matches && (
         <>
@@ -230,7 +242,7 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
                   <button className="link" onClick={() => onGoTo(s.page)}>{t("pageN", { n: s.page + 1 })}</button>
                   <span className="ctx">{m.context.slice(Math.max(0, at - around), at)}
                     <mark>{m.context.slice(at, to)}</mark>{m.context.slice(to, to + around)}</span>
-                  {perMatch && m.replacement != null && <span className="ctx">→ {m.replacement}</span>}
+                  {perMatch && m.replacement != null && <span className="ctx new">→ {m.replacement}</span>}
                   {c && <span className={`badge ${c.status === "ok" ? "ok" : "warn"}`}
                     title={coreText(c.detail)}>{t(`status_${c.status}` as const)}</span>}
                 </li>

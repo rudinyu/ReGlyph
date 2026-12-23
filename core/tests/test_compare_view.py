@@ -11,6 +11,7 @@ import numpy as np
 import pymupdf
 import pytest
 
+from reglyph_core.fonts.index import bundled_font_dir
 from reglyph_core.rpc.protocol import ErrorCode
 from reglyph_core.session.verify import changed_areas
 
@@ -111,3 +112,32 @@ def test_changes_far_apart_are_places_of_their_own():
     got = changed_areas(a[0], b[0])
     assert len(got) == 3 and changed_areas(a[0], a[0]) == []
     assert [round(r[1]) for r in got] == sorted(round(r[1]) for r in got)
+
+
+def test_the_parts_of_a_large_character_are_one_place():
+    """The strokes of 三 or 昌 in a heading stand further apart than small lines do."""
+    font = str(bundled_font_dir() / "NotoSerifCJKtc-Regular.otf")
+
+    def page(heading, small, rotate=0):
+        d = pymupdf.open()
+        pg = d.new_page(width=400, height=300)
+        pg.insert_font("F", font)
+        pg.insert_text((40, 80), heading, fontname="F", fontsize=48)
+        for i, t in enumerate(small):
+            pg.insert_text((40, 120 + 11 * i), t, fontname="F", fontsize=9)
+        pg.set_rotation(rotate)
+        return d
+
+    a, b = page("二口合約", ["甲乙", "丙丁"]), page("三口合約", ["甲己", "丙千"])
+    assert len(changed_areas(a[0], b[0])) == 3  # the heading's character, and one in each small line
+    a, b = page("二口合約", [], 90), page("三口合約", [], 90)
+    assert len(changed_areas(a[0], b[0])) == 1
+    # the same on a picture, where the edited line is known from the edit
+    def scan(d):
+        pic = d[0].get_pixmap(dpi=144)
+        out = pymupdf.open()
+        out.new_page(width=400, height=300).insert_image((0, 0, 400, 300), pixmap=pic)
+        return out
+
+    a, b = scan(page("二口合約", [])), scan(page("三口合約", []))
+    assert len(changed_areas(a[0], b[0])) > 1 == len(changed_areas(a[0], b[0], [(40, 35, 240, 92)]))

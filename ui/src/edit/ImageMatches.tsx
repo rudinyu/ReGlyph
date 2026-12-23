@@ -105,6 +105,19 @@ export function useImageSearch(info: DocumentInfo, page: number, revs: Record<nu
   return { state, reading, error, search, clear, stop, readRest, docId: info.doc_id };
 }
 
+/** How far a batch is, with a way to stop it. */
+export interface Progress { done: number; total: number }
+
+export function BatchProgress({ at, start, onCancel }: { at: Progress; start: string; onCancel: () => void }) {
+  return (
+    <div className="batch-progress" role="status">
+      <progress max={at.total || 1} value={at.total ? at.done : undefined} aria-label={t("working")} />
+      <span className="muted">{at.total ? `${Math.floor((100 * at.done) / at.total)}%` : start}</span>
+      <button className="link" onClick={onCancel}>{t("cancel")}</button>
+    </div>
+  );
+}
+
 type Search = ReturnType<typeof useImageSearch>;
 
 interface MatchesProps {
@@ -128,7 +141,7 @@ export function ImageMatches({ search, onOpen, replacement, converting = false, 
   const [checks, setChecks] = useState<ImageReplaceOutcome[] | null>(null);
   const [checked, setChecked] = useState<{ matches: OcrFindMatch[]; text: string } | null>(null);
   const [skipped, setSkipped] = useState<ReadonlySet<number>>(new Set());
-  const [busy, setBusy] = useState<{ done: number; total: number } | null>(null);
+  const [busy, setBusy] = useState<Progress | null>(null);
   const [note, setNote] = useState("");
   const abort = useRef<AbortController | null>(null);
   // a check holds for the matches and the text it was made for
@@ -194,9 +207,7 @@ export function ImageMatches({ search, onOpen, replacement, converting = false, 
                   : checks ? t("imageReplaceN", { n: okCount }) : t("imageReplace")}</button>
             </div>
           )}
-          {busy && <p className="muted" role="status">
-            {busy.total ? t("imageChecking", { n: Math.min(busy.done + 1, busy.total), total: busy.total }) : t("imageCheckingStart")}{" "}
-            <button className="link" onClick={() => abort.current?.abort()}>{t("cancel")}</button></p>}
+          {busy && <BatchProgress at={busy} start={t("imageCheckingStart")} onCancel={() => abort.current?.abort()} />}
           {note && <p className="muted">{note}</p>}
           <ol className="matches">
             {state.matches.map((m, i) => {
@@ -209,7 +220,7 @@ export function ImageMatches({ search, onOpen, replacement, converting = false, 
                   <button className="link" onClick={() => onOpen(m, state.script)}>{t("pageN", { n: m.page + 1 })}</button>
                   <span className="ctx">{m.line.text.slice(Math.max(0, m.start - around), m.start)}
                     <mark>{m.line.text.slice(m.start, m.end)}</mark>{m.line.text.slice(m.end, m.end + around)}</span>
-                  {converting && m.replacement != null && <span className="ctx">→ {m.replacement}</span>}
+                  {converting && m.replacement != null && <span className="ctx new">→ {m.replacement}</span>}
                   <span className={`badge ${m.uncertain || pct < 80 ? "warn" : "ok"}`}>
                     {m.uncertain ? t(converting ? "imageStatus_uncertain" : "imageUncertain") : `OCR ${pct}%`}</span>
                   {c && <span className={`badge ${c.status === "ok" ? "ok" : "warn"}`}

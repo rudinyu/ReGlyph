@@ -93,11 +93,50 @@ def _difference(a: pymupdf.Page, b: pymupdf.Page, threshold: int) -> tuple[np.nd
     return cv2.absdiff(ga[:h, :w], gb[:h, :w]).max(axis=2) > threshold, zoom
 
 
-def changed_areas(a: pymupdf.Page, b: pymupdf.Page) -> list[tuple[float, float, float, float]]:
+def _text_lines(page: pymupdf.Page) -> list[tuple[pymupdf.Rect, bool]]:
+    """The page's lines of text as displayed, and whether each runs down the page."""
+    turn, out = page.rotation_matrix, []
+    for block in page.get_text("dict", flags=pymupdf.TEXTFLAGS_TEXT)["blocks"]:
+        for line in block.get("lines", ()):
+            dx, dy = line["dir"]
+            down = abs(dx * turn.b + dy * turn.d) > abs(dx * turn.a + dy * turn.c)
+            out.append((pymupdf.Rect(line["bbox"]) * turn, down != bool(line["wmode"] and abs(dx) > abs(dy))))
+    return out
+
+
+def _join_in_lines(boxes: list[tuple], lines: list[tuple[pymupdf.Rect, bool]]) -> list[tuple]:
+    """Boxes of one line of text that meet along it are one place: in a heading, the
+    upper and the lower part of one character stand further apart than small lines do."""
+    rows: dict[int, list[tuple]] = {}
+    out = []
+    for box in boxes:
+        x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        at = min((n for n, (r, _down) in enumerate(lines) if r.x0 <= x <= r.x1 and r.y0 <= y <= r.y1),
+                 key=lambda n: abs((lines[n][0].y0 + lines[n][0].y1) / 2 - y), default=None)
+        if at is None:
+            out.append(box)
+        else:
+            rows.setdefault(at, []).append(box)
+    for at, row in rows.items():
+        i = 1 if lines[at][1] else 0  # along the line
+        row.sort(key=lambda b: b[i])
+        joined = [row[0]]
+        for box in row[1:]:
+            last = joined[-1]
+            if box[i] <= last[i + 2]:
+                joined[-1] = (min(last[0], box[0]), min(last[1], box[1]), max(last[2], box[2]), max(last[3], box[3]))
+            else:
+                joined.append(box)
+        out += joined
+    return out
+
+
+def changed_areas(a: pymupdf.Page, b: pymupdf.Page, lines: list = ()) -> list[tuple[float, float, float, float]]:
     """The places where a page (``b``) looks different from what it was (``a``), for
     showing them: boxes in points of the page as displayed (top-left origin), from
     top to bottom. The changed letters of a word or a line make one place
-    (``JOIN_PT``); lines apart stay apart."""
+    (``JOIN_PT``); lines apart stay apart. ``lines``: where edited lines stand in
+    the page's images (same space), beside the page's own text."""
     import cv2
 
     diff, zoom = _difference(a, b, THRESHOLD)
@@ -114,6 +153,9 @@ def changed_areas(a: pymupdf.Page, b: pymupdf.Page) -> list[tuple[float, float, 
         rows, cols = np.nonzero(on.any(axis=1))[0], np.nonzero(on.any(axis=0))[0]
         out.append(tuple(round(float(v) / zoom, 2) for v in (
             x + cols[0], y + rows[0], x + cols[-1] + 1, y + rows[-1] + 1)))
+    if len(out) > 1:
+        across = [(pymupdf.Rect(r), r[3] - r[1] > r[2] - r[0]) for r in lines]
+        out = _join_in_lines(out, across + _text_lines(b))
     return sorted(out, key=lambda r: (r[1], r[0]))
 
 

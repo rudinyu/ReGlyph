@@ -58,12 +58,12 @@ def warm(path: str) -> int:
     return os.getpid()
 
 
-def changed_areas(original: str, edited: str, page: int) -> list[tuple[float, float, float, float]]:
+def changed_areas(original: str, edited: str, page: int, lines: list) -> list[tuple[float, float, float, float]]:
     """Where an edited page looks different from the page as opened
     (``session.verify.changed_areas``)."""
     from ..session.verify import changed_areas as compare
 
-    return compare(_doc(original)[page], _doc(edited)[page])
+    return compare(_doc(original)[page], _doc(edited)[page], lines)
 
 
 def encode_png(pix) -> bytes:
