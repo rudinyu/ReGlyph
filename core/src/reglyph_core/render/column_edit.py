@@ -53,6 +53,8 @@ from .raster_edit import (
 from .text_renderer import Rendered, RenderParams, render
 
 SIDE = 0.15  # of the text's width: clear paper beside it that belongs to the band
+LEAN = 0.05  # ... from end to end, a frame leaning less than this stands upright: the reading is no finer
+JUT = 0.1  # ... and how far its own strokes may stand out of the frame it was read in
 OFF_CELL = 0.4  # of the pitch: a character this far from the middle of a cell is not in it
 OFF_BOX = 1.1  # ... and from its own cell, when there are as many characters as cells with ink
 CUT_REACH = 0.15  # of the pitch: how far from the even grid the paper between two characters is looked for
@@ -171,6 +173,8 @@ def measure(pixels: np.ndarray, quad, chars) -> Column:
     y, x = int(round((y0 + y1) / 2)), float(q[:, 0].mean())
     wide = max(6.0, float(np.median([b[2] - b[0] for _c, b, _f in chars])) if abs(slope) < 0.01 else
                float(np.linalg.norm(across)))
+    if abs(slope) * (y1 - y0) < LEAN * wide:  # (moved along such a line, strokes would only be broken by a pixel)
+        slope = 0.0
     r0, r1 = int(y0) - 3, int(math.ceil(y1)) + 4
     look = int(math.ceil(0.9 * wide))
     b = Band(pixels, x, y, slope, look, r0, r1)
@@ -180,8 +184,16 @@ def measure(pixels: np.ndarray, quad, chars) -> Column:
     dust = max(1, int(0.003 * len(on)))
     hit = on.sum(axis=0) > dust
     side = int(round(SIDE * wide))
-    left = next((k for k in range(1, side + 1) if hit[max(0, text.start - k)]), side + 1)
-    right = next((k for k in range(1, side + 1) if hit[min(2 * look - 1, text.stop - 1 + k)]), side + 1)
+    jut = int(math.ceil(JUT * wide))
+
+    def clear_beside(edge: int, step: int) -> int:
+        """How many columns out from ``edge`` the next ink is, past strokes of the text
+        itself (the frame may be a pixel or two off)."""
+        out = [bool(hit[min(max(edge + step * k, 0), 2 * look - 1)]) for k in range(1, jut + side + 1)]
+        own = out.index(False) if False in out[:jut + 1] and hit[edge] else 0
+        return next((k for k in range(own, own + side) if out[k]), own + side) + 1
+
+    left, right = clear_beside(text.start, -1), clear_beside(text.stop - 1, 1)
     half = int(wide / 2) + max(1, min(left, right) - 1)
     crop = b.pixels[:, look - half:look + half]
     g = columns.find_grid(crop)
