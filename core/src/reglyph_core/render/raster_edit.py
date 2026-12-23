@@ -829,6 +829,11 @@ def _same_print(a: dict, b: dict, ch: str) -> int | None:
     return 1 if kind == "han" and min(na, nb) < PRINT_HAN_MIN and off <= PRINT_FEW_HAN_TOL * wa else None
 
 
+def printed_alike(a: dict | None, b: dict | None) -> bool:
+    """Whether two Chinese lines (``line_print``) are surely printed at one size and weight."""
+    return a is not None and b is not None and _same_print(a, b, "字") == 0
+
+
 def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = DONOR_MIN_CONF,
                  ink_box: bool = False, like: dict | None = None) -> dict[str, dict]:
     """Glyphs for characters a line does not have, cut from other lines of the

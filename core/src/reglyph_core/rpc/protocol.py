@@ -583,20 +583,26 @@ class SendBehindResult(Model):
     changes: Changes
 
 
+# Traditional <-> Simplified, only when the user asks: s = Simplified, tw = Traditional as
+# written in Taiwan; p = the words are changed too (軟體 / 软件), not only the characters
+ConversionName = Literal["tw2s", "tw2sp", "s2tw", "s2twp"]
+
+
 class FindParams(Model):
     doc_id: str
-    query: str = Field(min_length=1)
+    query: str = Field("", description="needed unless convert is given")
     case_sensitive: bool = False
     pages: list[int] | None = Field(None, description="0-based pages; None = whole document")
     regex: bool = Field(False, description="query is a regular expression (matched on normalised text)")
     replacement: str | None = Field(None, description="with regex: a template (\\1, \\g<name>) expanded per match")
+    convert: ConversionName | None = Field(None, description="instead of query: what this conversion would change")
 
 
 class FindMatch(Model):
     selection: Selection
     context: str
     context_start: int = Field(0, description="where in context the match is")
-    replacement: str | None = Field(None, description="the replacement template expanded for this match")
+    replacement: str | None = Field(None, description="the new text for this match (regex template, or convert)")
 
 
 class FindResult(Model):
@@ -892,7 +898,8 @@ class OcrAtResult(Model):
 
 class OcrFindParams(Model):
     doc_id: str
-    query: str = Field(min_length=1)
+    query: str = Field("", description="needed unless convert is given")
+    convert: ConversionName | None = Field(None, description="instead of query: what this conversion would change")
     case_sensitive: bool = False
     regex: bool = False
     uncertain: bool = Field(False, description="also match the other possible readings of doubtful characters")
@@ -908,7 +915,9 @@ class OcrFindMatch(Model):
     end: int
     rect: list[float] = Field(description="PDF user space [x0, y0, x1, y1]")
     confidence: float = Field(description="of the least certain character of the match")
-    uncertain: bool = Field(description="matched only by another possible reading")
+    uncertain: bool = Field(description="matched only by another possible reading; with convert: a character of it "
+                                        "was read doubtfully")
+    replacement: str | None = Field(None, description="with convert: the new text for this match")
 
 
 class OcrFindResult(Model):
@@ -1178,6 +1187,7 @@ class ImageReplaceParams(Model):
     doc_id: str
     matches: list[ImageReplaceMatch]
     text: str = Field(description="put in place of every match")
+    texts: list[str] | None = Field(None, description="one new text per match (a conversion); overrides text")
     dry_run: bool = True
     acknowledge_signature: bool = False
 

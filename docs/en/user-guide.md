@@ -115,6 +115,18 @@ Press Find (⌘F / Ctrl+F).
 - Text in images and scans is found too. Pages not read yet are read one by one, and their results appear as they come. With Also match doubtful characters, characters that are hard to read are also compared by their other possible readings.
 - Replacing in images is done on its own: Check replacements in images tries each one, then Replace N in images. Every changed line is read again, and one that does not read as the new text is left alone.
 
+### Traditional / Simplified
+
+ReGlyph never converts between Traditional and Simplified on its own, only when you ask for it here.
+
+1. Press Find, switch to Traditional / Simplified, and choose the direction.
+2. "Change the words too" also changes vocabulary (軟體 ↔ 软件, 滑鼠 ↔ 鼠标); unticked, only the characters change.
+3. Press "Find what changes". Every place is listed with its new form; untick what should stay.
+4. Press "Check all", then "Convert". It is one step, undone at once.
+5. Text in images and scans is listed below, and checked and converted apart, about 1 to 3 seconds a line; lines printed alike are drawn in one font. Doubtful readings are not converted: click the page number to open that line yourself.
+
+The conversion follows OpenCC's dictionaries; look over the words (設備 may become 裝置, and 台湾 is written 臺灣).
+
 ## 9. Saving
 
 - **Save As** (⇧⌘S / Ctrl+Shift+S) writes a new PDF or image; **the original is never overwritten**. A PDF records "modified by ReGlyph", the version and the time in its XMP metadata, nothing of its content.

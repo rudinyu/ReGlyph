@@ -911,10 +911,13 @@ class Server:
         return self._changes(d, s, rep.page_revs)
 
     def rpc_edit_find(self, p: P.FindParams, ctx: RequestContext):
+        if not p.query and not p.convert:
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, "nothing to find")
         d, s = self._session(p.doc_id, write=False)
         try:
             matches, truncated = s.find(p.query, p.case_sensitive, p.pages, cancelled=ctx.cancelled,
-                                        regex=p.regex, replacement=p.replacement if p.regex else None)
+                                        regex=p.regex, replacement=p.replacement if p.regex else None,
+                                        convert=p.convert)
         except SessionError as e:
             raise _failure(e) from e
         ctx.check()
@@ -1640,6 +1643,8 @@ class Server:
         if not p.dry_run and s.is_signed and not (p.acknowledge_signature or s.signature_warning_acknowledged):
             raise RpcFailure(ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED,
                              "this document is digitally signed; editing invalidates the signature")
+        if p.texts is not None and len(p.texts) != len(p.matches):
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, "texts must give one new text per match")
         outs: list[P.ImageReplaceOutcome | None] = [None] * len(p.matches)
         lines: dict[tuple, list[int]] = {}
         for i, m in enumerate(p.matches):
@@ -1650,7 +1655,7 @@ class Server:
             else:
                 key = (m.page, json.dumps(m.line.quad), m.line.text)
                 lines.setdefault(key, []).append(i)
-        items, owners = [], []
+        items, owners, fitted = [], [], []
         for n, idx in enumerate(lines.values()):
             ctx.check()
             ctx.progress(n, len(lines), "fit")
@@ -1661,14 +1666,13 @@ class Server:
                 if m.end > end:
                     outs[i] = P.ImageReplaceOutcome(index=i, status="overlap", detail="")
                     continue
-                text, end = text[:m.start] + p.text + text[m.end:], m.start
+                text, end = text[:m.start] + (p.text if p.texts is None else p.texts[i]) + text[m.end:], m.start
                 taken.append(i)
             q = P.RasterCommitParams(doc_id=p.doc_id, page=first.page, line=first.line, text=text, page_glyphs="auto")
             try:
                 if not self._shapes_refused(d, s, q.page, q.line):
                     raise RpcFailure(ErrorCode.UNSUPPORTED, "drawn as shapes")
-                _d, (s, base, _ranked, _bbox, _scale) = self._raster_args(q, ctx)
-                base, _glyphs = self._with_donors(d, s, q.page, q.line, text, base, ctx, "auto")
+                _d, (s, base, ranked, _bbox, _scale) = self._raster_args(q, ctx)
             except SessionError as e:
                 for i in taken:
                     outs[i] = P.ImageReplaceOutcome(index=i, status="failed", detail=str(e))
@@ -1679,8 +1683,15 @@ class Server:
                 for i in taken:
                     outs[i] = P.ImageReplaceOutcome(index=i, status=status, detail=e.message)
                 continue
-            items.append((q.page, base, q.line.text, text))
+            fitted.append((q, base, ranked[0].face_id))
             owners.append(taken)
+        bases = [base for _q, base, _f in fitted]
+        if p.texts is not None:  # a conversion redraws whole pages: one font for lines printed alike
+            bases = self._one_font(s, fitted, ctx)
+        for (q, _base, _face), base in zip(fitted, bases):
+            ctx.check()
+            base, _glyphs = self._with_donors(d, s, q.page, q.line, q.text, base, ctx, "auto")
+            items.append((q.page, base, q.line.text, q.text))
         ctx.progress(len(lines), len(lines), "fit")
         if not p.dry_run and s.is_signed:
             s.signature_warning_acknowledged = True
@@ -1695,6 +1706,53 @@ class Server:
                                                 edit_id=r.get("edit_id"))
         changes = None if p.dry_run or not any(r.get("edit_id") for r in results) else self._changes(d, s, rep.page_revs)
         return P.ImageReplaceResult(results=[o for o in outs if o is not None], changes=changes)
+
+    def _one_font(self, s: EditSession, fitted: list, ctx: RequestContext) -> list[dict]:
+        """The records of several lines (commit parameters, record, fitted face) with
+        those printed alike on a page in one font: each line is fitted on its own,
+        and here and there one takes a bolder face or another style, which shows
+        when a page is converted. The face most of their characters were fitted
+        with is used, if it has the new text's characters; a line fitted with a face
+        that lacks them gets a usual one that has them."""
+        from ..fonts.substitute import usual_faces
+        from ..render.raster_edit import line_print, printed_alike
+
+        faces = {f.id: f for f in self.fonts.faces()}
+
+        def covers(face_id: int, text: str) -> bool:
+            return face_id in faces and self.fonts.covers(faces[face_id], "".join(text.split()))
+
+        groups: list[tuple[int, dict | None, list[int]]] = []
+        for n, (q, base, _face) in enumerate(fitted):
+            im = s.page_image(q.page, xref=base.get("xref", 0))
+            pixels = 255 - im.original if base.get("inverted") else im.original
+            how = line_print(pixels, base["quad"], base["chars"])
+            group = next((g for g in groups if g[0] == q.page and printed_alike(g[1], how)), None)
+            if group is None:
+                groups.append((q.page, how, [n]))
+            else:
+                group[2].append(n)
+        out = [base for _q, base, _face in fitted]
+        for _page, _how, members in groups:
+            votes: dict[int, int] = {}
+            for n in members:
+                votes[fitted[n][2]] = votes.get(fitted[n][2], 0) + len(fitted[n][0].line.text)
+            ranking = sorted(votes, key=lambda f: -votes[f])
+            for n in members:
+                ctx.check()
+                q, _base, own = fitted[n]
+                pick = next((f for f in ranking if covers(f, q.text)), None)
+                if pick is None:
+                    pick = next((f.id for f in usual_faces(self.fonts, q.text) if covers(f.id, q.text)), own)
+                if pick == own:
+                    continue
+                try:
+                    _d, (_s, out[n], *_rest) = self._raster_args(
+                        q.model_copy(update={"font": faces[pick].postscript_name}), ctx)
+                except (SessionError, RpcFailure) as e:
+                    if isinstance(e, RpcFailure) and e.code == ErrorCode.CANCELLED:
+                        raise
+        return out
 
     def _signature_ok(self, s, acknowledged: bool) -> None:
         if s.is_signed and not (acknowledged or s.signature_warning_acknowledged):
@@ -2727,17 +2785,19 @@ class Server:
 
     def rpc_ocr_find(self, p: P.OcrFindParams, ctx: RequestContext):
         from ..ocr.models import find_models
-        from ..text import regex_worker
+        from ..text import conversion, regex_worker
         from ..text.normalize import for_matching
         from ..text.ocr_search import Span, find_spans, span_rect
         from ..text.pattern import PatternError, compile_pattern
 
+        if not p.query and not p.convert:
+            raise RpcFailure(ErrorCode.INVALID_PARAMS, "nothing to find")
         d = self._doc(p.doc_id)
         pages = sorted(set(p.pages)) if p.pages is not None else list(range(len(d.pages)))
         if any(not 0 <= q < len(d.pages) for q in pages):
             raise RpcFailure(ErrorCode.INVALID_PARAMS, "page out of range")
         rx = None
-        if p.regex:
+        if p.regex and not p.convert:
             try:
                 rx = compile_pattern(p.query, p.case_sensitive)
             except PatternError as e:
@@ -2764,7 +2824,17 @@ class Server:
                 _d, s = self._session(p.doc_id, write=False)
                 lines = [lines[i] for i in s.picture_lines(q, [ln.quad for ln in lines])]
             found += [(q, ln) for ln in lines]
-        if rx is not None:
+        news: list[str | None] | None = None
+        if p.convert:
+            spans, news = [], []
+            for i, (_, ln) in enumerate(found):
+                doubtful = {k for k, c in enumerate(ln.chars) if {"low_confidence", "cross_script"} & set(c.flags)} \
+                    if len(ln.chars) == len(ln.text) else set()
+                for c in conversion.changes(ln.text, p.convert):
+                    spans.append((i, Span(c.start, c.end, not doubtful.isdisjoint(range(c.start, c.end)))))
+                    news.append(c.new)
+            truncated = len(spans) > OCR_FIND_LIMIT
+        elif rx is not None:
             try:
                 hits, truncated = regex_worker.search(rx.pattern, rx.flags, [for_matching(ln.text, True) for _, ln in found],
                                                       OCR_FIND_LIMIT, cancelled=ctx.cancelled)
@@ -2782,11 +2852,11 @@ class Server:
                                           [c.alternatives for c in ln.chars] if p.uncertain else None)]
             truncated = len(spans) > OCR_FIND_LIMIT
         out = []
-        for i, sp in spans[:OCR_FIND_LIMIT]:
+        for (i, sp), new in zip(spans[:OCR_FIND_LIMIT], news or [None] * len(spans)):
             q, ln = found[i]
             chars = ln.chars[sp.start:sp.end] if len(ln.chars) == len(ln.text) else []
             out.append(P.OcrFindMatch(
-                page=q, line=ln, start=sp.start, end=sp.end, uncertain=sp.uncertain,
+                page=q, line=ln, start=sp.start, end=sp.end, uncertain=sp.uncertain, replacement=new,
                 rect=span_rect(ln.quad, [c.quad for c in ln.chars], len(ln.text), sp.start, sp.end),
                 confidence=min((c.confidence for c in chars if not c.char.isspace()), default=ln.confidence)))
         return P.OcrFindResult(matches=out, truncated=truncated, pending=pending, pages=len(kinds), script=script)

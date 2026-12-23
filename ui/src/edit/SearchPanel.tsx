@@ -4,7 +4,7 @@ import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
 import type { Changes, FindMatch, OcrFindMatch, ReplaceOutcome } from "../rpc/protocol.gen";
 import { coreText, errorText, t } from "../i18n";
 import { FallbackFontSelect } from "./FallbackFontSelect";
-import { ImageMatches, useImageSearch } from "./ImageMatches";
+import { ImageMatches, toggled, useImageSearch, type ConversionName } from "./ImageMatches";
 import { setPreferredFallbackFont, usePreferredFallbackFont } from "./fallbackFontPreference";
 
 interface Props {
@@ -25,9 +25,18 @@ interface Props {
  * every match is checked first and only those that pass are replaced, together,
  * as one undo step. Text in images is found too (``ImageMatches``) and replaced
  * there apart, checked and applied the same way.
+ *
+ * The other tab converts between Traditional and Simplified the same way: what
+ * would change is listed with its new form, and a place unticked is left alone.
+ * Nothing is converted unless it is asked for here.
  */
 type SearchArgs = { query: string; case_sensitive: boolean; pages: number[] | null; regex: boolean;
-                    replacement: string | null };
+                    replacement: string | null; convert: ConversionName | null };
+
+/** The conversion for a direction, with or without changing words (軟體 / 软件) too. */
+export function conversionName(toSimplified: boolean, words: boolean): ConversionName {
+  return toSimplified ? (words ? "tw2sp" : "tw2s") : (words ? "s2twp" : "s2tw");
+}
 
 export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpenImage, onGoTo, onApplied, onClose }: Props) {
   const [query, setQuery] = useState("");
@@ -36,6 +45,10 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
   const [regex, setRegex] = useState(false);
   const [thisPage, setThisPage] = useState(false);
   const [uncertain, setUncertain] = useState(false);
+  const [converting, setConverting] = useState(false);
+  const [toSimplified, setToSimplified] = useState(true);
+  const [words, setWords] = useState(true);
+  const [skipped, setSkipped] = useState<ReadonlySet<number>>(new Set());
   const images = useImageSearch(info, page, revs, onImageMatches);
   const [matches, setMatches] = useState<FindMatch[] | null>(null);
   const [truncated, setTruncated] = useState(false);
@@ -43,6 +56,8 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const preferredFont = usePreferredFallbackFont();
+  const around = converting ? 6 : 12;  // characters shown on either side; a conversion's list is long
+  const perMatch = regex || converting;  // each match has its own new text
   // The search behind the last "Check all", so "Replace" acts on exactly the
   // matches that were checked, whatever the inputs or the page are now.
   const checkedSearch = useRef<SearchArgs | null>(null);
@@ -54,13 +69,18 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
   // regex syntax, groups taken from the original text), so the matches are
   // read again with the replacement as it is now.
   function searchArgs(withReplacement: boolean): SearchArgs {
-    return { query, case_sensitive: caseSensitive, pages: thisPage ? [page] : null, regex,
-             replacement: regex && withReplacement ? replacement : null };
+    const pages = thisPage ? [page] : null;
+    if (converting) {
+      return { query: "", case_sensitive: true, pages, regex: false, replacement: null,
+               convert: conversionName(toSimplified, words) };
+    }
+    return { query, case_sensitive: caseSensitive, pages, regex,
+             replacement: regex && withReplacement ? replacement : null, convert: null };
   }
 
   async function search(withReplacement: boolean, args = searchArgs(withReplacement)): Promise<FindMatch[]> {
     const r = await call("edit.find", { doc_id: info.doc_id, ...args });
-    setMatches(r.matches); setTruncated(r.truncated); onMatches(r.matches);
+    setMatches(r.matches); setTruncated(r.truncated); onMatches(r.matches); setSkipped(new Set());
     return r.matches;
   }
 
@@ -68,14 +88,18 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
   useEffect(() => { setChecks(null); }, [caseSensitive, thisPage]);
   useEffect(() => { if (thisPage) setChecks(null); }, [page]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** What was found belongs to the other tab, or to another conversion. */
+  function reset() { setMatches(null); setChecks(null); setNote(""); onMatches([]); images.clear(); }
+
   async function find() {
-    if (!query) return;
+    if (!query && !converting) return;
     setBusy(true); setChecks(null); setNote("");
     try {
       const found = info.kind === "pdf" ? await search(regex && replacement !== "") : [];
       if (found.length) onGoTo(found[0].selection.page);
-      const { query: q, case_sensitive, regex: rx, pages } = searchArgs(false);
-      const pictured = await images.search({ query: q, case_sensitive, regex: rx, uncertain: uncertain && !rx, pages });
+      const { query: q, case_sensitive, regex: rx, pages, convert } = searchArgs(false);
+      const pictured = await images.search({ query: q, case_sensitive, regex: rx, pages, convert,
+                                             uncertain: uncertain && !rx && !convert });
       if (!found.length && pictured.length) onGoTo(pictured[0].page);
     } catch (e) {
       setMatches(null); onMatches([]); images.clear();
@@ -87,8 +111,10 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
     if (!matches?.length) return;
     setBusy(true);
     try {
-      let current = matches;
-      if (regex) {
+      // a check looks at every place; ticking one off later needs no new check
+      const kept = matches.map((_, i) => i).filter((i) => dry || !converting || !skipped.has(i));
+      let current = kept.map((i) => matches[i]);
+      if (regex && !converting) {
         // checking reads the matches as the inputs are now; replacing re-reads
         // the ones that were checked (their replacements are expanded again)
         const args = dry ? searchArgs(true) : checkedSearch.current;
@@ -103,11 +129,11 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
       }
       if (!current.length) return;
       const r = await call("edit.replace_all", { doc_id: info.doc_id, selections: current.map((m) => m.selection),
-                                                 text: replacement,
-                                                 texts: regex ? current.map((m) => m.replacement ?? replacement) : null,
+                                                 text: converting ? "" : replacement,
+                                                 texts: perMatch ? current.map((m) => m.replacement ?? replacement) : null,
                                                  dry_run: dry, acknowledge_signature: acknowledge,
                                                  preferred_font: selectedFont });
-      setChecks(r.results);
+      setChecks(dry || !converting ? r.results : null);  // applied without the unticked: not in step with the list
       if (!dry && r.changes) {
         const n = r.results.filter((x) => x.edit_id).length;
         onApplied(r.changes);
@@ -124,7 +150,7 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
     } finally { setBusy(false); }
   }
 
-  const okCount = checks?.filter((c) => c.status === "ok").length ?? 0;
+  const okCount = checks?.filter((c, i) => c.status === "ok" && !(converting && skipped.has(i))).length ?? 0;
   const needsFallbackChoice = checks?.some((c) => c.fallback_font || c.status === "missing_glyph") ?? false;
 
   function changePreferredFont(font: string | null) {
@@ -137,11 +163,28 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
   return (
     <aside className="history search" aria-label={t("search")}>
       <div className="history-head">
-        <strong>{t("search")}</strong>
+        <strong>{converting ? t("convert") : t("search")}</strong>
         <span className="spacer" />
         <button onClick={onClose} aria-label={t("close")}>×</button>
       </div>
+      <div className="segments" role="group" aria-label={t("search")}>
+        <button aria-pressed={!converting} disabled={busy}
+          onClick={() => { if (converting) { setConverting(false); reset(); } }}>{t("search")}</button>
+        <button aria-pressed={converting} disabled={busy} title={t("convertHint")}
+          onClick={() => { if (!converting) { setConverting(true); reset(); } }}>{t("convert")}</button>
+      </div>
       <div className="search-form">
+        {converting ? <>
+          <label><input type="radio" name="convert-to" checked={toSimplified} disabled={busy}
+            onChange={() => { setToSimplified(true); reset(); }} />{" "}{t("convertToHans")}</label>
+          <label><input type="radio" name="convert-to" checked={!toSimplified} disabled={busy}
+            onChange={() => { setToSimplified(false); reset(); }} />{" "}{t("convertToHant")}</label>
+          <label title={t("convertWordsHint")}><input type="checkbox" checked={words} disabled={busy}
+            onChange={(e) => { setWords(e.target.checked); reset(); }} />{" "}{t("convertWords")}</label>
+          <label><input type="checkbox" checked={thisPage} onChange={(e) => setThisPage(e.target.checked)} />
+            {" "}{t("thisPageOnly")}</label>
+          <p className="muted">{t("convertHint")}</p>
+        </> : <>
         <input ref={input} value={query} placeholder={t("findPlaceholder")} aria-label={t("findPlaceholder")}
           onChange={(e) => { setQuery(e.target.value); setChecks(null); }}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void find(); }} />
@@ -157,13 +200,17 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
         {!regex && <label title={t("imageUncertainHint")}><input type="checkbox" checked={uncertain}
           onChange={(e) => setUncertain(e.target.checked)} />{" "}{t("imageUncertainOption")}</label>}
         {regex && <p className="muted">{t("regexHint")}</p>}
+        </>}
         <div className="row">
-          <button onClick={() => void find()} disabled={!query || busy}>{t("find")}</button>
+          <button onClick={() => void find()} disabled={(!query && !converting) || busy}>
+            {converting ? t("convertFind") : t("find")}</button>
           <button onClick={() => void replaceAll(true)} disabled={!matches?.length || busy}>{t("checkAll")}</button>
           <button className="primary" disabled={!checks || okCount === 0 || busy}
-            onClick={() => void replaceAll(false)}>{checks ? t("replaceAllN", { n: okCount }) : t("replaceAll")}</button>
+            onClick={() => void replaceAll(false)}>{converting ? (checks ? t("convertN", { n: okCount }) : t("convertDo"))
+              : checks ? t("replaceAllN", { n: okCount }) : t("replaceAll")}</button>
         </div>
-        {needsFallbackChoice && <FallbackFontSelect text={replacement} preferredFont={preferredFont}
+        {needsFallbackChoice && <FallbackFontSelect text={converting
+          ? [...new Set((matches ?? []).flatMap((m) => [...(m.replacement ?? "")]))].join("") : replacement} preferredFont={preferredFont}
           onChange={changePreferredFont} disabled={busy} />}
       </div>
       {note && <p className="muted">{note}</p>}
@@ -178,10 +225,12 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
               const c = checks?.[i];
               return (
                 <li key={`${s.page}_${s.op}_${s.start}`}>
+                  {converting && <input type="checkbox" checked={!skipped.has(i)} aria-label={t("convertThis")}
+                    title={t("convertThis")} onChange={() => setSkipped(toggled(skipped, i))} />}
                   <button className="link" onClick={() => onGoTo(s.page)}>{t("pageN", { n: s.page + 1 })}</button>
-                  <span className="ctx">{m.context.slice(Math.max(0, at - 12), at)}
-                    <mark>{m.context.slice(at, to)}</mark>{m.context.slice(to, to + 12)}</span>
-                  {regex && m.replacement != null && <span className="ctx">→ {m.replacement}</span>}
+                  <span className="ctx">{m.context.slice(Math.max(0, at - around), at)}
+                    <mark>{m.context.slice(at, to)}</mark>{m.context.slice(to, to + around)}</span>
+                  {perMatch && m.replacement != null && <span className="ctx">→ {m.replacement}</span>}
                   {c && <span className={`badge ${c.status === "ok" ? "ok" : "warn"}`}
                     title={coreText(c.detail)}>{t(`status_${c.status}` as const)}</span>}
                 </li>
@@ -190,7 +239,8 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
           </ol>
         </>
       )}
-      <ImageMatches search={images} onOpen={onOpenImage} replacement={regex ? null : replacement} onApplied={onApplied} />
+      <ImageMatches search={images} onOpen={onOpenImage} replacement={regex && !converting ? null : replacement} converting={converting}
+        onApplied={onApplied} />
     </aside>
   );
 }

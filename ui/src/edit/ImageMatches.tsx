@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ask } from "../dialogs";
 import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
-import type { Changes, ImageReplaceOutcome, OcrFindMatch } from "../rpc/protocol.gen";
+import type { Changes, FindParams, ImageReplaceOutcome, OcrFindMatch } from "../rpc/protocol.gen";
 import { coreText, errorText, t } from "../i18n";
 
-export interface ImageQuery { query: string; case_sensitive: boolean; regex: boolean; uncertain: boolean; pages: number[] | null }
+/** A conversion between Traditional and Simplified the core knows. */
+export type ConversionName = NonNullable<FindParams["convert"]>;
+
+export interface ImageQuery { query: string; case_sensitive: boolean; regex: boolean; uncertain: boolean; pages: number[] | null;
+                              convert: ConversionName | null }
 
 interface State { matches: OcrFindMatch[]; pending: number[]; pages: number; truncated: boolean; script: string }
 
@@ -12,6 +16,13 @@ interface State { matches: OcrFindMatch[]; pending: number[]; pages: number; tru
 const READ_AT_ONCE = 3;
 
 const inOrder = (a: OcrFindMatch, b: OcrFindMatch) => a.page - b.page;
+
+/** The set with ``i`` put in, or taken out when it was in. */
+export function toggled(set: ReadonlySet<number>, i: number): Set<number> {
+  const next = new Set(set);
+  if (!next.delete(i)) next.add(i);
+  return next;
+}
 
 /** Pages to read, the one on screen and those after it first. */
 export function readingOrder(pending: number[], page: number): number[] {
@@ -101,6 +112,8 @@ interface MatchesProps {
   onOpen: (m: OcrFindMatch, script: string) => void;
   /** What replaces each match; null when the search cannot replace in images (a regex). */
   replacement: string | null;
+  /** A conversion between Traditional and Simplified: every match has its own new text. */
+  converting?: boolean;
   onApplied: (c: Changes) => void;
 }
 
@@ -110,19 +123,22 @@ interface MatchesProps {
  * a single image edit is, about a second or more a line), then those that pass
  * are replaced together, as one undo step. Doubtful readings are left alone.
  */
-export function ImageMatches({ search, onOpen, replacement, onApplied }: MatchesProps) {
+export function ImageMatches({ search, onOpen, replacement, converting = false, onApplied }: MatchesProps) {
   const { state, reading, error } = search;
   const [checks, setChecks] = useState<ImageReplaceOutcome[] | null>(null);
   const [checked, setChecked] = useState<{ matches: OcrFindMatch[]; text: string } | null>(null);
+  const [skipped, setSkipped] = useState<ReadonlySet<number>>(new Set());
   const [busy, setBusy] = useState<{ done: number; total: number } | null>(null);
   const [note, setNote] = useState("");
   const abort = useRef<AbortController | null>(null);
   // a check holds for the matches and the text it was made for
   useEffect(() => { setChecks(null); setChecked(null); }, [state?.matches, replacement]);
+  useEffect(() => { setSkipped(new Set()); }, [state?.matches]);
   useEffect(() => () => abort.current?.abort(), []);
 
   async function replace(dry: boolean, acknowledge = false): Promise<void> {
-    const ms = dry ? state?.matches : checked?.matches;
+    // a check looks at every place; ticking one off later needs no new check
+    const ms = dry ? state?.matches : checked?.matches.filter((_, i) => !(converting && skipped.has(i)));
     const text = dry ? replacement : checked?.text;
     if (!ms?.length || text == null) return;
     const mine = new AbortController();
@@ -130,8 +146,9 @@ export function ImageMatches({ search, onOpen, replacement, onApplied }: Matches
     setBusy({ done: 0, total: 0 }); setNote("");
     try {
       const r = await call("raster.replace_all", {
-        doc_id: search.docId, text, dry_run: dry, acknowledge_signature: acknowledge,
+        doc_id: search.docId, text: converting ? "" : text, dry_run: dry, acknowledge_signature: acknowledge,
         matches: ms.map((m) => ({ page: m.page, line: m.line, start: m.start, end: m.end, uncertain: m.uncertain })),
+        texts: converting ? ms.map((m) => m.replacement ?? m.line.text.slice(m.start, m.end)) : null,
       }, { signal: mine.signal, onProgress: (p) => setBusy({ done: p.done, total: p.total }) });
       if (dry) { setChecks(r.results); setChecked({ matches: ms, text }); return; }
       const n = r.results.filter((x) => x.edit_id).length;
@@ -153,7 +170,8 @@ export function ImageMatches({ search, onOpen, replacement, onApplied }: Matches
   }
 
   if (!state || state.pages === 0) return null;
-  const okCount = checks?.filter((c) => c.status === "ok").length ?? 0;
+  const around = converting ? 6 : 12;
+  const okCount = checks?.filter((c) => c.status === "ok" && !(converting && skipped.has(c.index))).length ?? 0;
   const outcome = (i: number) => checks?.find((c) => c.index === i);
   return (
     <>
@@ -168,11 +186,12 @@ export function ImageMatches({ search, onOpen, replacement, onApplied }: Matches
       {error && <p className="muted" role="alert">{error}</p>}
       {state.matches.length > 0 && (
         <>
-          {replacement !== null && (
+          {(converting || replacement !== null) && (
             <div className="row">
-              <button onClick={() => void replace(true)} disabled={!!busy || !!reading}>{t("imageCheck")}</button>
+              <button onClick={() => void replace(true)} disabled={!!busy || !!reading}>{converting ? t("imageConvertCheck") : t("imageCheck")}</button>
               <button className="primary" disabled={!checks || okCount === 0 || !!busy || !!reading}
-                onClick={() => void replace(false)}>{checks ? t("imageReplaceN", { n: okCount }) : t("imageReplace")}</button>
+                onClick={() => void replace(false)}>{converting ? (checks ? t("imageConvertN", { n: okCount }) : t("imageConvert"))
+                  : checks ? t("imageReplaceN", { n: okCount }) : t("imageReplace")}</button>
             </div>
           )}
           {busy && <p className="muted" role="status">
@@ -185,18 +204,21 @@ export function ImageMatches({ search, onOpen, replacement, onApplied }: Matches
               const c = outcome(i);
               return (
                 <li key={`${m.page}_${m.line.reading_order}_${m.rect[0]}_${m.rect[1]}_${m.start}`}>
+                  {converting && <input type="checkbox" checked={!m.uncertain && !skipped.has(i)} disabled={m.uncertain}
+                    aria-label={t("convertThis")} title={t("convertThis")} onChange={() => setSkipped(toggled(skipped, i))} />}
                   <button className="link" onClick={() => onOpen(m, state.script)}>{t("pageN", { n: m.page + 1 })}</button>
-                  <span className="ctx">{m.line.text.slice(Math.max(0, m.start - 12), m.start)}
-                    <mark>{m.line.text.slice(m.start, m.end)}</mark>{m.line.text.slice(m.end, m.end + 12)}</span>
+                  <span className="ctx">{m.line.text.slice(Math.max(0, m.start - around), m.start)}
+                    <mark>{m.line.text.slice(m.start, m.end)}</mark>{m.line.text.slice(m.end, m.end + around)}</span>
+                  {converting && m.replacement != null && <span className="ctx">→ {m.replacement}</span>}
                   <span className={`badge ${m.uncertain || pct < 80 ? "warn" : "ok"}`}>
-                    {m.uncertain ? t("imageUncertain") : `OCR ${pct}%`}</span>
+                    {m.uncertain ? t(converting ? "imageStatus_uncertain" : "imageUncertain") : `OCR ${pct}%`}</span>
                   {c && <span className={`badge ${c.status === "ok" ? "ok" : "warn"}`}
                     title={coreText(c.detail)}>{t(`imageStatus_${c.status}` as const)}</span>}
                 </li>
               );
             })}
           </ol>
-          <p className="muted">{t("imageEditHint")}</p>
+          <p className="muted">{t(converting ? "imageConvertHint" : "imageEditHint")}</p>
         </>
       )}
     </>
