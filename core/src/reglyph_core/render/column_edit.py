@@ -49,7 +49,6 @@ from .raster_edit import (
     _stroke_color,
     _under_stamp,
     apply,
-    as_soft,
 )
 from .text_renderer import Rendered, RenderParams, render
 
@@ -600,12 +599,8 @@ def _fill(b: Band, before: np.ndarray, on: np.ndarray, off: int, col: Column, to
         st = _strip(col, b, lit, off, [(old_c, k, top, a, z, conf) for k, old_c, _c, top, a, z, conf in items])
         if want != st.text:
             geo = LineGeometry(st.quad, tuple(st.chars))
-            soft = as_soft.set(True)
-            try:
-                o, got = apply(st.pixels, geo, st.text, want, p, tuple(rec["origin"]), "align_left", True, True, False,
-                               True, donors=rec.get("donors"), ignore_stamp=True, fine=True)
-            finally:
-                as_soft.reset(soft)
+            o, got = apply(st.pixels, geo, st.text, want, p, tuple(rec["origin"]), "align_left", True, True, False,
+                           True, donors=rec.get("donors"), ignore_stamp=True, fine=True)
             if o.status != "ok" or got is None:
                 return o
             banked += o.banked

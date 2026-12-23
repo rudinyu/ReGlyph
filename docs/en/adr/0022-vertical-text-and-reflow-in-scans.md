@@ -77,7 +77,7 @@ The code is in `core/src/reglyph_core/render/column_edit.py`; `EditSession._rast
 - **The cells of a column** (`measure`): where the column is, its slope and pitch, the start of each cell, and between two cells the row with the least ink (the cut). Measured once and kept in the edit record, so doing it again gives the same pixels. When the cells do not match what was read, a character takes two cells, or a cut can only go through a character, `NotCells` is raised and the column can only be read.
 - **Made upright** (`Band`): each row is shifted by whole pixels, nothing is resampled, and it goes back the same way, so pixels that were not touched are identical.
 - **Which cell goes where** (`plan`): characters the old and new text share keep their pixels; when the text gets longer or shorter, what follows moves in one piece.
-- **New Han characters**: the cells are laid side by side (`strip`) and `raster_edit.apply` replaces characters there, with its fitted font, weight, paper grain and glyphs from the page. A cell is as wide as it is high; anything wider is fitted as larger type. Edges are as soft as the column's own measure (`as_soft`); otherwise new characters look sharper than their neighbours.
+- **New Han characters**: the cells are laid side by side (`strip`) and `raster_edit.apply` replaces characters there, with its fitted font, weight, paper grain and glyphs from the page. A cell is as wide as it is high; anything wider is fitted as larger type. Edges are as soft as the column's own measure; otherwise new characters look sharper than their neighbours.
 - **Marks**: the same mark is copied from this column, then from another column of the page (`lend_mark`), and only then drawn in the font's `vert` form. For a font without one, brackets are turned by 90 degrees and 、。， moved to the upper right.
 - **Font weight**: all weights of a family are judged by how they look, not by their ink alone, which prefers bold on a scan.
 - **No room**: when there is not enough clear paper below the column the answer is `overflow`; text or lines below are not covered.
@@ -133,6 +133,6 @@ Measured on the 84 pages of `tools/gen_testset/gen_paragraph.py` (21 each of ver
 - The 43 not done: 35 had too little clear paper below (paragraphs on the test pages often follow closely), 5 columns could not be told apart into cells, 2 had other ink between the lines, and 1 was not taken for a paragraph. The page was left alone in all of them.
 - Pixels changed outside the edited area: none on any of the 84 pages. The option was not offered on any of the 63 lines of forms.
 - Preview: 0.4 s at the median, 1.7 s at most (development Mac, five running at once).
-- On a blurred scan, new characters in horizontal text can look darker and sharper than their neighbours. The editor for one line did this before (the blur of small print is limited); reflow does not change it.
+- ~~On a blurred scan, new characters in horizontal text can look darker and sharper than their neighbours.~~ Fixed 2026-12-23: horizontal text too is drawn as soft as the line measures, with the paper's grain (see the quality report).
 
 These too are made-up pages; **no real scanned document has been tried yet**.

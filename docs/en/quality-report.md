@@ -71,7 +71,26 @@ Every scan sample also has the ideal result of "change one number (or one word w
 | Pixels changed outside the edited line | 0 | 1,215 | 0 |
 | 150 dpi: read-back / SSIM ≥ 0.9 (no target) | — | 87.3% / 34.0% | 94.0% / 69.3% |
 
-How edits are done (ADR 0002): only changed characters are touched; with the same character count they are put back one by one (positions from the ink, not OCR boxes), colour, blur and baseline measured from the old character, size and width calibrated on same-class characters in the line; new characters are multiply-blended with the original grain; textured paper repaired by copying; no editing under stamps.
+How edits are done (ADR 0002): only changed characters are touched; with the same character count they are put back one by one (positions from the ink, not OCR boxes), colour, blur and baseline measured from the old character, size and width calibrated on same-class characters in the line; new characters are multiply-blended with the grain of the paper; textured paper repaired by copying; no editing under stamps.
+
+### New Han characters in blurred scans (2026-12-23)
+
+`core/bench/eval_new_characters.py`: 7 fonts × 150/200/300 dpi × blur σ 0.3–1.5, 84 pages with 504 lines of made-up text; one character replaced or two put in, compared with the same page had it been written that way. Only lines that OCR read without an error are edited: all 389 horizontal ones, and 338 of 359 vertical ones, the same before and after. "Borrowed": the new characters are taken from elsewhere on the page; otherwise the font draws them. The values are ratios to the ideal result, 1 being equal (median, 10th to 90th percentile in brackets).
+
+| At the new characters | Before | After |
+| --- | --- | --- |
+| Horizontal, steepness of edges, all | 1.16 (0.96–1.82) | 1.02 (0.89–1.10) |
+| Horizontal, steepness of edges, σ 1.5 | 1.76 (1.24–2.31) | 1.02 (0.91–1.09) |
+| Horizontal, darkest ink, σ 1.5 | 1.20 (0.99–1.47) | 0.99 (0.88–1.05) |
+| Horizontal, ink of the whole character, σ 1.5 | 1.11 (0.95–1.22) | 1.10 (0.87–1.25) |
+| Horizontal, similarity (SSIM), σ 1.5 | 0.80 (0.61–0.91) | 0.88 (0.69–0.96) |
+| Horizontal, borrowed, darkest ink, all | 1.02 (0.91–1.35) | 0.99 (0.94–1.05) |
+| Vertical, steepness of edges, all | 0.99 (0.86–1.12) | 1.02 (0.88–1.11) |
+| Vertical, borrowed, darkest ink, all | 1.07 (0.96–1.29) | 1.00 (0.94–1.06) |
+
+Causes: the softness of Han characters was limited (0.25 px), and softness and ink came from the font fit, which trades softness for stroke weight; both are now measured on the old characters of the line. Grain was measured in the old strokes, where blurred edges pass for grain. Old characters moved along by an insertion had the cores of their strokes cut off at the line's average ink, which faded them. Borrowed characters were drawn at full ink, which soft or thin strokes never reach. Not improved is the ink of the whole character: where the font's strokes are heavier or lighter than the print's, it can still be off by about a fifth.
+
+Image edits on the standard data set (seed 7): at 300 dpi read back 100% as before, SSIM ≥ 0.9 up from 95.3% to 96.0%; at 150 dpi read back 96.7% as before, SSIM ≥ 0.9 up from 90.7% to 91.3%; no pixel changed outside the edited line in either.
 
 ### Measurement method
 

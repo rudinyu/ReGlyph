@@ -350,9 +350,9 @@ def test_a_font_drawn_digit_on_a_clean_image_gets_no_grain(tmp_path):
     img = composite(np.full((140, 620, 3), 255, np.uint8), render("QS-3630945", p), p, (40.3, 95.5))
     crop = img[30:120, 30:420]
     ink = (cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) < 128).astype(np.uint8) * 255
-    assert Ink(crop, ink, np.full(ink.shape, 255, np.uint8), 1, strokes=ink > 0).grain == 0.0
+    assert Ink(crop, ink, np.full(ink.shape, 255, np.uint8), 1).grain == 0.0
     noisy = np.clip(crop + np.random.default_rng(0).normal(0, 6, crop.shape[:2])[..., None], 0, 255).astype(np.uint8)
-    assert Ink(noisy, ink, np.full(ink.shape, 255, np.uint8), 1, strokes=ink > 0).grain > 2.0
+    assert Ink(noisy, ink, np.full(ink.shape, 255, np.uint8), 1).grain > 2.0
 
 
 def test_a_preview_of_the_same_text_draws_nothing_and_does_not_fail(tmp_path):
