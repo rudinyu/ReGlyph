@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.58
 
 - Compare: each page as it was opened beside the page as edited, scrolling together, with the places that differ framed and Previous and Next to go through them. The edited one can be edited as usual.
 - Editing text in a scan: a character the line lacks is now copied only from other lines of the page printed at the same size and weight. A bold heading's digit or a small footnote's one came out too heavy or too light among the line's own; such characters are now drawn with the font.
