@@ -85,7 +85,12 @@ def test_a_file_changed_on_disk_is_not_shown_as_the_original(client, tmp_path):
     client.call("view.set_visible", doc_id=doc, first=0, last=1)
     _edit(client, doc, 105, 225, "4321")
     other = _pdf(tmp_path / "b.pdf", 90)
-    os.replace(other, src)
+    try:
+        os.replace(other, src)
+    except PermissionError:  # Windows: the core has the file open, so nothing can take its place ...
+        ok(client.call("page.render_tile", doc_id=doc, page=0, scale=3.0, rev=0))  # ... and it is still the original
+        assert ok(client.call("page.differences", doc_id=doc, page=0))["areas"]
+        return
     for r in (client.call("page.render_tile", doc_id=doc, page=0, scale=3.0, rev=0),
               client.call("page.differences", doc_id=doc, page=0)):
         assert r["error"]["code"] == ErrorCode.SOURCE_CHANGED
