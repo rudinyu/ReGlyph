@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.61
 
 - Vertical Chinese in scans and images is read: click a column to see and copy its text or correct the reading, and Find looks in it too. Columns are read from right to left, and an image saved as a searchable PDF holds their text. A column whose characters cannot be told apart one by one can be read but not edited, and ReGlyph says so.
 - Vertical Chinese in scans and images can be edited: change, add or remove characters, delete a column or give characters another colour. Characters that stay keep their pixels, and what follows moves down or up as it is. Marks such as ，。「」 stand where vertical text has them. Find and replace and Traditional / Simplified conversion change columns too. A column cannot be moved or resized yet.
