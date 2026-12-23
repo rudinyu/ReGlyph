@@ -1179,7 +1179,7 @@ export interface RasterPreviewParams {
 }
 
 export interface RasterPreviewResult {
-  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text";
+  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "vertical";
   /** used: characters cut from other lines (commit with page_glyphs=read); available: the line lacks some, and reading the page might find them (preview again with page_glyphs=read); none: not needed or not found */
   page_glyphs: "used" | "available" | "none";
   /** the layout used, also when it was chosen automatically */
@@ -1205,7 +1205,7 @@ export interface RebuildParams {
 }
 
 export interface RebuildResult {
-  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text";
+  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "vertical";
   /** lines rebuilt as text */
   lines: number;
   /** objects the rest of the picture was split into */

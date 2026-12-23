@@ -724,6 +724,12 @@ class EditSession:
 
     def _raster_apply(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str,
                       allow_overflow: bool, dry_run: bool = False):
+        if rec_raster.get("column"):  # a column of vertical text (ADR 0022), its colours too
+            from ..render.column_edit import edit
+            from ..render.raster_edit import params_from_dict
+
+            return edit(im.pixels, rec_raster, old_text, new_text, params_from_dict(rec_raster["params"]),
+                        allow_overflow, dry_run)
         o, pix = self._raster_apply_base(im, rec_raster, old_text, new_text, layout, allow_overflow, dry_run)
         colors = rec_raster.get("colors")
         if not colors or o.status != "ok" or dry_run:  # (a dry run asks only whether the edit can be made)
@@ -826,6 +832,8 @@ class EditSession:
         from ..render.raster_edit import params_from_dict
         from ..render.text_renderer import render
 
+        if rec_raster.get("column"):  # its first character stays, and it grows down
+            return ["align_left"]
         place = Place.of(layout)
         if place.layout is not None:
             return [place.layout]
@@ -1161,13 +1169,18 @@ class EditSession:
 
         _o, pix = self._raster_apply(im, rec_raster, old_text, new_text, layout, False)
         pix = im.pixels if pix is None else pix
-        xs = [p[0] for p in rec_raster["quad"]]
-        ys = [p[1] for p in rec_raster["quad"]]
-        pad = max(4, int(0.6 * (max(ys) - min(ys))))
+        quad = rec_raster["quad"]
+        if rec_raster.get("column"):
+            from ..render.column_edit import new_quad
+
+            quad = new_quad(rec_raster, old_text, new_text)
+        xs = [p[0] for p in quad]
+        ys = [p[1] for p in quad]
+        pad = max(4, int(0.6 * min(max(ys) - min(ys), max(xs) - min(xs))))
         h, w = pix.shape[:2]
         x0, y0 = max(0, int(min(xs)) - 2 * pad), max(0, int(min(ys)) - pad)
         ok, png = cv2.imencode(".png", pix[y0:min(h, int(max(ys)) + pad + 1), x0:min(w, int(max(xs)) + 2 * pad + 1)])
-        return png.tobytes() if ok else b"", [[float(x) - x0, float(y) - y0] for x, y in rec_raster["quad"]]
+        return png.tobytes() if ok else b"", [[float(x) - x0, float(y) - y0] for x, y in quad]
 
     @staticmethod
     def _drawn_as(png: bytes, quad: list[list[float]], rec_raster: dict, old_text: str, new_text: str,
@@ -1226,6 +1239,8 @@ class EditSession:
                             max(p.y for p in pts))
         # where the changed words sit along the line
         want_x = line.x0 + line.width * (a + b_old) / 2 / max(1, len(old_text))
+        if rec_raster.get("column"):
+            return self._column_layer_edit(pno, m, line, (a + b_old) / 2 / max(1, len(old_text)), old_seg, new_seg)
         best = None
         layer_here = False  # invisible text over the line, whatever it reads
         for op in m.ops:
@@ -1266,6 +1281,32 @@ class EditSession:
         _, op, k = best
         anchor = Anchor(pno, op, k, k + len(old_seg), old_seg)
         o = self.editor.replace(anchor, new_seg, Layout.ALIGN_LEFT, allow_overflow=True, dry_run=True)
+        if o.status != EditStatus.OK:
+            return None, f"it still reads {old_seg!r} ({o.detail})"
+        return {"op": op, "start": k, "end": k + len(old_seg), "old": old_seg, "new": new_seg}, ""
+
+    def _column_layer_edit(self, pno: int, m, line, at: float, old_seg: str, new_seg: str) -> tuple[dict | None, str]:
+        """``_text_layer_edit`` for a column: its invisible text runs down the page."""
+        want, best, here = line.y0 + line.height * at, None, False
+        for op in m.ops:
+            glyphs = m.by_op.get(op.ordinal, [])
+            over = [not g.painted and line.x0 <= (g.bbox[0] + g.bbox[2]) / 2 <= line.x1
+                    and g.bbox[3] >= line.y0 and g.bbox[1] <= line.y1 for g in glyphs]
+            here = here or any(over)
+            text = "".join(g.char for g in glyphs)
+            k = text.find(old_seg)
+            while k >= 0:
+                n = k + len(old_seg)
+                if all(over[k:n]):
+                    d = abs((min(g.bbox[1] for g in glyphs[k:n]) + max(g.bbox[3] for g in glyphs[k:n])) / 2 - want)
+                    if best is None or d < best[0]:
+                        best = (d, op.ordinal, k)
+                k = text.find(old_seg, k + 1)
+        if best is None:
+            return None, (f"it does not read {old_seg!r} as one piece of text there" if here else "")
+        _, op, k = best
+        o = self.editor.replace(Anchor(pno, op, k, k + len(old_seg), old_seg), new_seg, Layout.ALIGN_LEFT,
+                                allow_overflow=True, dry_run=True)
         if o.status != EditStatus.OK:
             return None, f"it still reads {old_seg!r} ({o.detail})"
         return {"op": op, "start": k, "end": k + len(old_seg), "old": old_seg, "new": new_seg}, ""
@@ -3043,8 +3084,21 @@ class EditSession:
                                       max(p.x for p in pts), max(p.y for p in pts)))
             elif r.engine == "raster" and r.raster:
                 to_page = self.page_image(r.page, xref=_xref(r)).to_page
+                if r.raster.get("column"):  # in pieces as high as wide: a band's margins go by its height
+                    from ..render.column_edit import new_quad
+
+                    qs = [r.raster["quad"], new_quad(r.raster, r.old_text, r.new_text)]
+                    x0, x1 = min(x for q in qs for x, _ in q), max(x for q in qs for x, _ in q)
+                    y0, y1 = min(y for q in qs for _, y in q), max(y for q in qs for _, y in q)
+                    n = max(1, round((y1 - y0) / max(1.0, x1 - x0)))
+                    for k in range(n):
+                        ends = y0 + (y1 - y0) * k / n, y0 + (y1 - y0) * (k + 1) / n
+                        pts = [pymupdf.Point(x, y) * to_page for x in (x0, x1) for y in ends]
+                        bands.append(Band(r.page, min(p.x for p in pts), min(p.y for p in pts),
+                                          max(p.x for p in pts), max(p.y for p in pts)))
                 pts = [pymupdf.Point(*pt) * to_page for pt in r.raster["quad"]]
-                bands.append(Band(r.page, min(p.x for p in pts), min(p.y for p in pts),
+                if not r.raster.get("column"):
+                    bands.append(Band(r.page, min(p.x for p in pts), min(p.y for p in pts),
                                   max(p.x for p in pts), max(p.y for p in pts)))
                 if r.raster.get("transform"):  # where the line is now
                     t, q = r.raster["transform"], r.raster["quad"]

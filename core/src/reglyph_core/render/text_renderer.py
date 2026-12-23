@@ -42,6 +42,7 @@ class RenderParams:
     opacity: float = 1.0
     blur_sigma: float = 0.0
     variations: tuple[tuple[str, float], ...] = ()
+    vertical: bool = False  # the forms of marks for vertical text (``vert``), in their place in the cell
 
     def with_(self, **kw) -> RenderParams:
         return replace(self, **kw)
@@ -62,6 +63,7 @@ class Rendered:
     origin: tuple[float, float]  # baseline start inside ``coverage`` (x, y)
     advance: float  # total advance width in pixels
     char_x: list[float] = field(default_factory=list)  # start x of each character (cluster), relative to origin
+    vertical: bool = False  # drawn in the font's forms for vertical text, which it has
 
 
 _lock = threading.Lock()  # FreeType faces are not thread-safe
@@ -98,7 +100,7 @@ def _covered(font, text: str) -> str:
     return "".join(out)
 
 
-def shape(face: FaceRef, text: str, size_px: float, variations=()) -> list[ShapedGlyph]:
+def shape(face: FaceRef, text: str, size_px: float, variations=(), vertical: bool = False) -> list[ShapedGlyph]:
     import uharfbuzz as hb
 
     with _lock:
@@ -108,7 +110,7 @@ def shape(face: FaceRef, text: str, size_px: float, variations=()) -> list[Shape
         buf = hb.Buffer()
         buf.add_str(_covered(font, text))
         buf.guess_segment_properties()
-        hb.shape(font, buf, {"kern": True, "liga": True})
+        hb.shape(font, buf, {"kern": True, "liga": True, **({"vert": True} if vertical else {})})
         k = size_px / upem
         return [ShapedGlyph(i.codepoint, i.cluster, p.x_advance * k, p.x_offset * k, p.y_offset * k)
                 for i, p in zip(buf.glyph_infos, buf.glyph_positions)]
@@ -136,7 +138,8 @@ def _glyph_bitmap(face: FaceRef, gid: int, size_ss: float, h_scale: float, skew:
 
 def render(text: str, p: RenderParams) -> Rendered:
     """Render one line. ``origin`` is where the baseline starts in the result."""
-    shaped = shape(p.face, text, p.size_px * SS, p.variations)
+    shaped = shape(p.face, text, p.size_px * SS, p.variations, p.vertical)
+    has_vert = p.vertical and [g.gid for g in shaped] != [g.gid for g in shape(p.face, text, p.size_px * SS, p.variations)]
     pen = 0.0
     pieces = []
     char_x: dict[int, float] = {}
@@ -182,7 +185,7 @@ def render(text: str, p: RenderParams) -> Rendered:
     for i in range(len(xs)):  # characters inside a ligature share its start
         if xs[i] is None:
             xs[i] = xs[i - 1] if i else 0.0
-    return Rendered(np.clip(small, 0, 1), (ox / SS, oy / SS), advance, xs)
+    return Rendered(np.clip(small, 0, 1), (ox / SS, oy / SS), advance, xs, has_vert)
 
 
 def composite(bg: np.ndarray, r: Rendered, p: RenderParams, at: tuple[float, float]) -> np.ndarray:

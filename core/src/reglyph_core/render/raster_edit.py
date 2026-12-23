@@ -119,7 +119,7 @@ class Ink:
         # the grain the old strokes show (inside them, away from their edges);
         # the paper's when there are too few stroke pixels
         inner = None
-        if strokes is not None:
+        if strokes is not None and not as_soft.get():  # (thin strokes are mostly edge, and measure as rough)
             inner = cv2.erode(strokes.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
         src = inner if inner is not None and inner.sum() >= 30 else bg
         self.grain = float(np.std(fine[src])) if src.sum() >= 20 and not _flat_paper(crop, bg) else 0.0
@@ -538,6 +538,8 @@ def _kind_region(shape, line_region: np.ndarray, boxes, text: str, kind: str,
 
 # how much the picture being edited was enlarged (``_apply_enlarged``)
 _enlarged: ContextVar[int] = ContextVar("enlarged", default=1)
+# draw Han as soft as the line's own strokes measure, not nearly sharp, with the paper's grain (``column_edit``)
+as_soft: ContextVar[bool] = ContextVar("as_soft", default=False)
 
 
 def _measures_strokes(line_h: float) -> bool:
@@ -992,6 +994,8 @@ def _han_blur(measured: float) -> float:
     an enlarged picture it is right, and strokes need at least the softness
     one pixel of the original gives: without it thin ones come out broken."""
     k = _enlarged.get()
+    if as_soft.get() and k == 1:
+        return measured
     return min(measured, HAN_RENDER_BLUR_MAX) if k == 1 else max(measured, PIXEL_BLUR * k)
 
 

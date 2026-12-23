@@ -1200,6 +1200,10 @@ class Server:
                 faces += [f for f in typewriter_faces(self.fonts, line.text) if f.id not in {x.id for x in faces}]
         if not faces:
             raise RpcFailure(ErrorCode.NOT_FOUND, "no installed font matches this line")
+        if line.orientation:
+            out = self._column_fit(s, im, geo, line, faces, chosen, ctx)
+            s.fits[key] = out
+            return out
         H, W = im.pixels.shape[:2]
         whole = geo["quad"]
         # light text on a darker ground is fitted and edited on the negative
@@ -1255,10 +1259,59 @@ class Server:
             base["inverted"] = True
         if not chosen:  # the line is fitted as a whole; its digits may be nearer to another candidate
             base["digit_faces"] = [[f.path, f.index] for f in faces]
-        px_per_pt = 1 / math.sqrt(abs(im.to_page.a * im.to_page.d - im.to_page.b * im.to_page.c))
-        out = (s, base, ranked, (x0, y0, x1, y1), px_per_pt)
+        out = (s, base, ranked, (x0, y0, x1, y1), self._px_per_pt(im))
         s.fits[key] = out
         return out
+
+    @staticmethod
+    def _px_per_pt(im) -> float:
+        return 1 / math.sqrt(abs(im.to_page.a * im.to_page.d - im.to_page.b * im.to_page.c))
+
+    def _column_fit(self, s: EditSession, im, geo: dict, line: P.OcrLine, faces: list, chosen: str,
+                    ctx: RequestContext):
+        """``_raster_fit`` for a column of vertical text: its characters are fitted side by
+        side, as a horizontal line (``render.column_edit``)."""
+        import cv2
+
+        from ..fonts.match import CharBox, _binarize, _snap_to_gaps
+        from ..render.column_edit import measure, strip
+        from ..render.inverse import light_text, rerank
+        from ..render.raster_edit import params_to_dict
+
+        inverted = _light_line(im.pixels, geo["quad"], light_text)
+        pixels = 255 - im.pixels if inverted else im.pixels
+        try:
+            col = measure(pixels, geo["quad"], geo["chars"])
+            st = strip(pixels, col, geo["chars"])
+        except ValueError as e:
+            raise _not_cells(e) from None
+        side = int(0.7 * col.side)  # a third of a line of paper all around, as for a horizontal one
+        crop = st.pixels[side:-side, side:-side]
+        boxes = [CharBox(c, tuple(v - side for v in b)) for c, b, _ in st.chars]
+        chars = [(b.char, box) for b, box in
+                 zip(boxes, _snap_to_gaps(_binarize(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)), boxes))]
+        if not chosen:
+            # the other weights of the best matches, each judged by how it looks: within a family
+            # the ink alone prefers the bolder one on a scan
+            near = [f for g in faces[:2] for f in self.fonts.faces() if f.family == g.family and f.italic == g.italic
+                    and f.embeddable and abs(f.weight - g.weight) <= 300]
+            faces = list({f.id: f for f in [*faces, *near]}.values())
+        try:
+            ranked = rerank(crop, st.text, chars, faces, self.fonts, top=len(faces), cancelled=ctx.cancelled,
+                            weights=False, level=True)[:3]
+        except InterruptedError:
+            raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
+        best = ranked[0].result
+        base = dict(geo, params=params_to_dict(best.params), origin=[best.origin[0] + side, best.origin[1] + side],
+                    column=col.plain())
+        if inverted:
+            base["inverted"] = True
+        xs, ys = [q[0] for q in geo["quad"]], [q[1] for q in geo["quad"]]
+        H, W = pixels.shape[:2]
+        pad = 0.3 * col.pitch
+        box = (int(max(0, min(xs) - pad)), int(max(0, min(ys) - pad)), int(min(W, max(xs) + pad)),
+               int(min(H, max(ys) + pad)))
+        return s, base, ranked, box, self._px_per_pt(im)
 
     def rpc_render_fit(self, p: P.RenderFitParams, ctx: RequestContext):
         import uuid
@@ -1273,7 +1326,6 @@ class Server:
         d = self._doc(p.doc_id)
         if p.page >= len(d.pages):
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
-        _horizontal(p.line)
         faces = [f for f in (self.fonts.by_postscript_name(n) for n in p.fonts) if f is not None]
         if not faces:
             raise RpcFailure(ErrorCode.NOT_FOUND, "none of the fonts is installed")
@@ -1288,7 +1340,12 @@ class Server:
             xref = base.get("xref", 0)
             img = s.page_image(p.page, xref=xref).pixels[y0:y1, x0:x1]
             org = (base["origin"][0] - x0, base["origin"][1] - y0)
-            rep = composite(np.full_like(img, best.measured.bg_color), render(p.line.text, bp), bp, org)
+            if base.get("column"):
+                from ..render.column_edit import reproduced
+
+                rep = reproduced(base, p.line.text, bp, (x0, y0, x1, y1), best.measured.bg_color)
+            else:
+                rep = composite(np.full_like(img, best.measured.bg_color), render(p.line.text, bp), bp, org)
             if base.get("inverted"):  # fitted on the negative: shown as the page has it
                 rep = 255 - rep
             out = self.preview_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
@@ -1296,6 +1353,7 @@ class Server:
             self._prune_previews()
             return self._fit_result(out, list(s.px_rect_to_user(p.page, (x0, y0, x1, y1), xref)), rep, ranked, bp,
                                     best.residual, scale, t)
+        _horizontal(p.line)
         img, clip, chars, scale = self._line_crop(d, p.page, p.line)
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         snapped = _snap_to_gaps(_binarize(gray), [CharBox(c, b) for c, b in chars])
@@ -1362,6 +1420,8 @@ class Server:
             return base, "none"
         im = s.page_image(page, xref=xref)
         H, W = im.original.shape[:2]
+        if base.get("column"):
+            return self._column_donors(s, page, lines, wanted, base, im, xref)
         cand = []
         for ln in lines:
             if ln.get("orientation") or not any(c["char"] in wanted for c in ln.get("chars", [])):
@@ -1379,12 +1439,57 @@ class Server:
         donors = donor_glyphs(source, cand, wanted, like=like) if cand else {}
         return (dict(base, donors=donors), "used") if donors else (base, "none")
 
+    @staticmethod
+    def _column_donors(s: EditSession, page: int, lines: list[dict], wanted: set[str], base: dict, im,
+                       xref: int) -> tuple[dict, str]:
+        """``_with_donors`` for a column: from the page's other columns printed like it, then
+        from its horizontal lines; marks from the columns only, where they stand as here."""
+        from ..render.column_edit import Column, NotCells, fills_cell, lend_mark, measure, strip
+        from ..render.raster_edit import donor_glyphs, line_print
+
+        H, W = im.original.shape[:2]
+        source = 255 - im.original if base.get("inverted") else im.original
+        col = Column.of(base["column"])
+        own = strip(source, col, base["chars"])  # (as opened: an edit before may have changed some of it)
+        like = line_print(own.pixels, own.quad, own.chars)
+        donors, marks, rows = {}, {}, []
+        for ln in lines:
+            lack = {c["char"] for c in ln.get("chars", [])} & (wanted - set(donors) - set(marks))
+            if not lack:
+                continue
+            geo = s.raster_geometry(page, ln["quad"], [(c["char"], c["quad"], c["confidence"]) for c in ln["chars"]],
+                                    xref)
+            if xref and not all(-1 <= x <= W + 1 and -1 <= y <= H + 1 for x, y in geo["quad"]):
+                continue
+            if not ln.get("orientation"):
+                rows.append((geo["quad"], [(c, b, conf) for c, b, conf in geo["chars"]]))
+                continue
+            try:
+                other = measure(source, geo["quad"], geo["chars"])
+                if abs(other.pitch / col.pitch - 1) > 0.08:
+                    continue
+                st = strip(source, other, geo["chars"])
+            except NotCells:
+                continue
+            donors.update(donor_glyphs(st.pixels, [(st.quad, st.chars)], {c for c in lack if fills_cell(c)}, like=like))
+            for c in lack:
+                if not fills_cell(c) and (m := lend_mark(source, other, geo["chars"], c)):
+                    marks[c] = m
+        lack = {c for c in wanted if fills_cell(c)} - set(donors)
+        if rows and lack:
+            donors.update(donor_glyphs(source, rows, lack, like=like))
+        if not donors and not marks:
+            return base, "none"
+        return dict(base, **({"donors": donors} if donors else {}), **({"marks": marks} if marks else {})), "used"
+
     def _glyph_rec(self, d: _Doc, s: EditSession, p, ctx: RequestContext) -> dict:
         """The plan of a copy_glyphs edit: where the line's cells are and which letters go
         in them, from this line, the user's picks, or other lines of the page (as read)."""
         from ..ocr.models import find_models
         from ..render.glyph_copy import MissingGlyphs
 
+        if p.line.orientation:
+            raise RpcFailure(ErrorCode.UNSUPPORTED, NO_COPY_COLUMN)
         xref = 0
         try:
             if not self._image_page(d, p.page):
@@ -1458,7 +1563,8 @@ class Server:
         im = s.page_image(p.page, xref=xref)
         source = 255 - im.original if base.get("inverted") else im.original
         q = base.get("quad") or s.raster_geometry(p.page, p.line.quad, [], xref)["quad"]
-        line_h = max(abs(q[3][1] - q[0][1]), abs(q[2][1] - q[1][1]), 1.0)
+        line_h = base["column"]["pitch"] if base.get("column") else \
+            max(abs(q[3][1] - q[0][1]), abs(q[2][1] - q[1][1]), 1.0)
         picked = {}
         for g in p.picked_glyphs:
             x0, y0, x1, y1 = g.rect
@@ -1476,11 +1582,29 @@ class Server:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
         if not p.line.text.strip() or not p.line.chars:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, "the line has no recognised characters")
-        _horizontal(p.line)
         rf = self._raster_fit(d, p.page, p.line, p.fonts, ctx, p.font, need=True)
         if rf is None:
             raise RpcFailure(ErrorCode.UNSUPPORTED, NO_IMAGE_TEXT)
+        if not p.font:
+            rf = self._with_the_glyphs(d, p, rf, ctx)
         return d, rf
+
+    def _with_the_glyphs(self, d: _Doc, p, rf, ctx: RequestContext):
+        """The fit, in a face that has the new Han characters: the one most like the line may
+        not (one made for Simplified Chinese has no 關), and would leave them out."""
+        from ..fonts.substitute import substitute, usual_faces
+
+        new = "".join(dict.fromkeys(c for c in p.text if "\u3400" <= c <= "\u9fff" and c not in p.line.text))
+        faces = {f.id: f for f in self.fonts.faces()}
+        ranked = [faces[r.face_id] for r in rf[2] if r.face_id in faces]
+        if not new or not ranked or self.fonts.covers(ranked[0], new):
+            return rf
+        face = next((f for f in ranked if self.fonts.covers(f, new)), None) \
+            or substitute(self.fonts, ranked[0].postscript_name, new) \
+            or next((f for f in usual_faces(self.fonts, new)), None)
+        if face is None:
+            return rf
+        return self._raster_fit(d, p.page, p.line, p.fonts, ctx, face.postscript_name) or rf
 
     def rpc_raster_check(self, p: P.RasterCheckParams, ctx: RequestContext):
         """Whether the image a line is in can be edited, judged as ``_raster_fit``
@@ -1494,17 +1618,29 @@ class Server:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
         if not p.line.text.strip() or not p.line.chars:
             return P.RasterCheck(editable=False, reason="the line has no recognised characters")
-        if p.line.orientation:
-            return P.RasterCheck(editable=False, reason=VERTICAL_LATER)
         _d, s = self._session(d.doc_id)
         why = self._shapes_refused(d, s, p.page, p.line)
         if not why:
             return P.RasterCheck(editable=True)
         try:
+            xref = 0
             if self._image_page(d, p.page):
                 s.page_image(p.page)
             else:
-                s.picture_at(p.page, p.line.quad)
+                xref = s.picture_at(p.page, p.line.quad)
+            if p.line.orientation:  # are its characters each in a cell of their own?
+                from ..render.column_edit import measure, strip
+                from ..render.inverse import light_text
+
+                geo = s.raster_geometry(p.page, p.line.quad, [(c.char, c.quad, c.confidence) for c in p.line.chars],
+                                        xref)
+                pixels = s.page_image(p.page, xref=xref).pixels
+                if _light_line(pixels, geo["quad"], light_text):
+                    pixels = 255 - pixels
+                try:
+                    strip(pixels, measure(pixels, geo["quad"], geo["chars"]), geo["chars"])
+                except ValueError as e:
+                    return P.RasterCheck(editable=False, reason=_not_cells(e).message)
         except SessionError as e:
             if why != NO_SHAPES:
                 reason = f"{SHAPES_REFUSED}: {why}"
@@ -1528,7 +1664,6 @@ class Server:
         d = self._doc(p.doc_id)
         if p.page >= len(d.pages) or not p.line.text.strip() or not p.line.chars:
             return None  # (``_raster_args`` says what is wrong)
-        _horizontal(p.line)
         _d, s = self._session(d.doc_id)
         why = self._shapes_refused(d, s, p.page, p.line)
         if why:
@@ -1550,6 +1685,9 @@ class Server:
         looking for a picture: shapes over a picture are what is seen."""
         from ..document.pdf.outline_text import NO_SHAPES
 
+        if line.orientation and d.kind == "pdf":
+            why = s.outline_check(page, self._outline_line(line))
+            return why if why == NO_SHAPES else VERTICAL_SHAPES
         return s.outline_check(page, self._outline_line(line)) if d.kind == "pdf" else NO_SHAPES
 
     @staticmethod
@@ -1561,6 +1699,8 @@ class Server:
     def _with_transform(s, p: P.RasterEditParams, base: dict) -> dict:
         if p.style is None:
             return base
+        if base.get("column"):
+            raise RpcFailure(ErrorCode.UNSUPPORTED, NO_MOVE_COLUMN)
         t = s.raster_transform(p.page, p.style.model_dump(), base.get("xref", 0))
         return dict(base, transform=t) if t else base
 
@@ -1685,7 +1825,6 @@ class Server:
                 taken.append(i)
             q = P.RasterCommitParams(doc_id=p.doc_id, page=first.page, line=first.line, text=text, page_glyphs="auto")
             try:
-                _horizontal(q.line)
                 if not self._shapes_refused(d, s, q.page, q.line):
                     raise RpcFailure(ErrorCode.UNSUPPORTED, "drawn as shapes")
                 _d, (s, base, ranked, _bbox, _scale) = self._raster_args(q, ctx)
@@ -1694,7 +1833,7 @@ class Server:
                     outs[i] = P.ImageReplaceOutcome(index=i, status="failed", detail=str(e))
                 continue
             except RpcFailure as e:
-                status = "shapes" if e.message == "drawn as shapes" else "vertical" if e.message == VERTICAL_LATER else (
+                status = "shapes" if e.message == "drawn as shapes" else "vertical" if e.message == NOT_IN_CELLS else (
                     "unsupported" if e.code == ErrorCode.UNSUPPORTED else "failed")
                 for i in taken:
                     outs[i] = P.ImageReplaceOutcome(index=i, status=status, detail=e.message)
@@ -1753,6 +1892,7 @@ class Server:
         are done."""
         from ..fonts.match import script_ok
         from ..fonts.substitute import is_kai, substitute, usual_faces
+        from ..render.column_edit import Column, strip
         from ..render.raster_edit import line_print, printed_alike
 
         faces = {f.id: f for f in self.fonts.faces()}
@@ -1777,7 +1917,11 @@ class Server:
         for n, (q, base, _fit) in enumerate(fitted):
             im = s.page_image(q.page, xref=base.get("xref", 0))
             pixels = 255 - im.original if base.get("inverted") else im.original
-            how = line_print(pixels, base["quad"], base["chars"])
+            if base.get("column"):
+                st = strip(pixels, Column.of(base["column"]), base["chars"])
+                how = line_print(st.pixels, st.quad, st.chars)
+            else:
+                how = line_print(pixels, base["quad"], base["chars"])
             group = next((g for g in groups if g[0] == q.page and printed_alike(g[1], how)), None)
             if group is None:
                 groups.append((q.page, how, [n]))
@@ -1800,8 +1944,10 @@ class Server:
                 if seen is not None:
                     shapes[seen.id] = shapes.get(seen.id, 0) + size
                     likeness = max(likeness, found[0].score)
-            ys = [y for _x, y in fitted[members[0]][1]["quad"]]
-            if shapes and likeness < UNLIKE_ANY_SHAPE and max(ys) - min(ys) >= SHAPE_MIN_LINE_PX:
+            first = fitted[members[0]][1]
+            ys = [y for _x, y in first["quad"]]
+            high = first["column"]["pitch"] if first.get("column") else max(ys) - min(ys)
+            if shapes and likeness < UNLIKE_ANY_SHAPE and high >= SHAPE_MIN_LINE_PX:
                 error = [math.inf if n in members else e for n, e in enumerate(error)]
                 continue
             kai = {f: v for f, v in shapes.items() if is_kai(faces[f].postscript_name)}
@@ -2184,7 +2330,6 @@ class Server:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, f"page {p.page} out of range")
         if not p.line.text.strip() or not p.line.chars:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, "the line has no recognised characters")
-        _horizontal(p.line)
         key = (p.page, d.rev(p.page), str(d.render_path), d.script.script, p.line.text,
                tuple(tuple(round(v, 1) for v in q) for q in p.line.quad),
                tuple((c.char, tuple(tuple(round(v, 1) for v in q) for q in c.quad)) for c in p.line.chars))
@@ -2200,7 +2345,7 @@ class Server:
 
         pts = [mu(q) for q in p.line.quad]
         xs, ys = [q[0] for q in pts], [q[1] for q in pts]
-        pad = (max(ys) - min(ys)) * 0.3
+        pad = min(max(ys) - min(ys), max(xs) - min(xs) if p.line.orientation else math.inf) * 0.3
         clip = pymupdf.Rect(min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad)
         scale = 300 / 72
         with pymupdf.open(d.render_path) as doc:
@@ -2213,6 +2358,20 @@ class Server:
             cx, cy = [q[0] for q in cp], [q[1] for q in cp]
             chars.append(CharBox(ch.char, ((min(cx) - clip.x0) * scale, (min(cy) - clip.y0) * scale,
                                            (max(cx) - clip.x0) * scale, (max(cy) - clip.y0) * scale)))
+        if p.line.orientation:  # its characters side by side
+            from ..render.column_edit import measure, strip
+            from ..render.inverse import light_text
+
+            crop = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+            quad = [((q[0] - clip.x0) * scale, (q[1] - clip.y0) * scale) for q in pts]
+            boxes = [(c.char, c.box, 1.0) for c in chars]
+            if _light_line(crop, quad, light_text):
+                crop = 255 - crop
+            try:
+                st = strip(crop, measure(crop, quad, boxes), boxes)
+            except ValueError as e:
+                raise _not_cells(e) from None
+            gray, chars = cv2.cvtColor(st.pixels, cv2.COLOR_BGR2GRAY), [CharBox(c, b) for c, b, _ in st.chars]
         script = d.script.script
         try:
             r = match(self.fonts, cv2.GaussianBlur(gray, (3, 3), 0) if min(gray.shape) > 8 else gray, chars,
@@ -3045,7 +3204,14 @@ AT_MAX_TILT_DEG = 3.0  # a clicked line steeper than this is read again from the
 def _horizontal(line: P.OcrLine) -> None:
     """Refuse what is made for horizontal lines only."""
     if line.orientation:
-        raise RpcFailure(ErrorCode.UNSUPPORTED, VERTICAL_LATER)
+        raise RpcFailure(ErrorCode.UNSUPPORTED, NOT_IN_CELLS)
+
+
+def _not_cells(e: ValueError) -> RpcFailure:
+    """Why a column cannot be edited, as a refusal."""
+    from ..render.column_edit import TURNED
+
+    return RpcFailure(ErrorCode.UNSUPPORTED, f"{PICTURE_REFUSED}: {e}" if str(e) == TURNED else NOT_IN_CELLS)
 
 
 def _tilt(quad) -> float:
@@ -3265,7 +3431,10 @@ def _page_pitch(lines: list[list[float]], h: float) -> float:
 NO_IMAGE_TEXT = "this page has no image text to edit"
 ALREADY_TEXT = "the text on this page is already PDF text: nothing to rebuild"
 NO_CLIP_IMAGE = "only a scanned page or an image file has a picture to copy from"
-VERTICAL_LATER = "vertical text in a picture cannot be edited yet"
+NOT_IN_CELLS = "the characters of this column do not stand each in a cell of its own"
+VERTICAL_SHAPES = "vertical text"  # (after ``SHAPES_REFUSED``)
+NO_COPY_COLUMN = "letters cannot be copied into a column of vertical text yet"
+NO_MOVE_COLUMN = "a column of vertical text cannot be moved or resized yet"
 PICTURE_REFUSED = "this picture cannot be edited in place"
 NO_LIKE_FACE = "no installed font looks like this line"
 UNLIKE_ANY_FACE = 0.9  # appearance error of a line's best fit: print is under 0.3, a word spread wide 0.5

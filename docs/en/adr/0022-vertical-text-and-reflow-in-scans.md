@@ -2,7 +2,7 @@
 
 [繁體中文](../../adr/0022-vertical-text-and-reflow-in-scans.md)
 
-Date: 2026-12-23 · Status: accepted (step 1, reading, is implemented; steps 2 and 3 are not)
+Date: 2026-12-23 · Status: accepted (steps 1, reading, and 2, editing, are implemented; step 3 is not)
 
 ## Background
 
@@ -56,7 +56,7 @@ The code is in `core/src/reglyph_core/ocr/columns.py`, called by `_read_column` 
 - **Two readings into one** (`merge`): the turned one leads; cells it missed come from the cell-by-cell one and are marked low confidence. A cell with ink that neither read is read once more on its own. When only one half of a bracket was read and one inked cell is left over, the other half goes there.
 - **What is not vertical is not read**: at least two Han characters, and four in ten or more must read the same cell by cell. Horizontal text lying on its side is nonsense cell by cell, and is refused.
 - A click looks one inch above and below first; when that shows a piece of a column, the whole page is looked at and only that column is read.
-- Not edited yet: `raster.*`, copying letters and font matching refuse lines with `orientation = 90` (`VERTICAL_LATER`); a batch marks them `vertical`; Rebuild page leaves them in the picture; the glyph library and lent characters do not use them.
+- Editing is step 2. Rebuild page leaves columns in the picture, and the glyph library does not collect from them.
 
 Measured on 84 pages from `tools/gen_testset/gen_vertical.py` (7 fonts, 150 / 200 / 300 dpi, some tilted up to 1.2 degrees) with `core/bench/eval_vertical.py`:
 
@@ -69,3 +69,38 @@ Measured on 84 pages from `tools/gen_testset/gen_vertical.py` (7 fonts, 150 / 20
 Pages on their side and columns of one number below another were never read as vertical. All 78 clicks tried gave the whole column, in 0.13 s at the median (development Mac). The 450 scans of the horizontal quality set read exactly as before, text and boxes.
 
 What is left is mostly a missed 、 or pair of brackets. These numbers are from made-up pages; **no real vertical document has been tried yet**.
+
+## Step 2 as built (2026-12-23)
+
+The code is in `core/src/reglyph_core/render/column_edit.py`; `EditSession._raster_apply` hands it every record with a `column`.
+
+- **The cells of a column** (`measure`): where the column is, its slope and pitch, the start of each cell, and between two cells the row with the least ink (the cut). Measured once and kept in the edit record, so doing it again gives the same pixels. When the cells do not match what was read, a character takes two cells, or a cut can only go through a character, `NotCells` is raised and the column can only be read.
+- **Made upright** (`Band`): each row is shifted by whole pixels, nothing is resampled, and it goes back the same way, so pixels that were not touched are identical.
+- **Which cell goes where** (`plan`): characters the old and new text share keep their pixels; when the text gets longer or shorter, what follows moves in one piece.
+- **New Han characters**: the cells are laid side by side (`strip`) and `raster_edit.apply` replaces characters there, with its fitted font, weight, paper grain and glyphs from the page. A cell is as wide as it is high; anything wider is fitted as larger type. Edges are as soft as the column's own measure (`as_soft`); otherwise new characters look sharper than their neighbours.
+- **Marks**: the same mark is copied from this column, then from another column of the page (`lend_mark`), and only then drawn in the font's `vert` form. For a font without one, brackets are turned by 90 degrees and 、。， moved to the upper right.
+- **Font weight**: all weights of a family are judged by how they look, not by their ink alone, which prefers bold on a scan.
+- **No room**: when there is not enough clear paper below the column the answer is `overflow`; text or lines below are not covered.
+- Colours, deleting a column, batch replacement, Traditional / Simplified conversion, the invisible text of a searchable scan and the check on saving all work.
+- **Not yet**: moving or resizing a column, letter-by-letter copying (only characters found on the page), vertical text drawn as shapes, and changing one of several digits set side by side in one cell. The interface does not offer these, and the core says why.
+
+Fixed along the way:
+
+- When the matched font lacks a new Han character (a Simplified font has no 關), the character vanished without a word, in horizontal lines too. A font that has it is now used (`_with_the_glyphs`).
+- Two gaps in step 1: a column with a table line right below it was read as empty, and light columns on a dark ground were read in part.
+
+Measured with `core/bench/eval_vertical_edit.py` on the same 84 pages, one edit per column (one character, a word, longer, shorter, a mark added, added at the end, the whole column deleted), saved and read again.
+
+| | Columns | Edited | Edit reads right | All Han right | With marks |
+|---|---|---|---|---|---|
+| 150 dpi | 194 | 192 | 191 | 186 | 167 |
+| 200 dpi | 195 | 194 | 190 | 185 | 164 |
+| 300 dpi | 195 | 195 | 193 | 190 | 155 |
+| All | 584 | 581 | 574 (98.8%) | 561 (96.6%) | 486 (83.6%) |
+
+- "Edit reads right" looks at the changed characters and the one on either side. The other two columns mostly miss because a character that was **not changed** reads otherwise this time (謄 as 腾, a missed 、), as also happens on the original; the edit did not damage it. Marks were not verified on their own, only looked at on some of the pages.
+- Pixels changed outside the edited area: none on any of the 84 pages.
+- The 3 refused columns had a bracket read twice, so the characters did not match the cells; correcting the reading makes them editable.
+- Preview: 1.6 s at the median, 8.1 s at most (development Mac, five running at once).
+
+These too are made-up pages; **no real vertical document has been tried yet**.

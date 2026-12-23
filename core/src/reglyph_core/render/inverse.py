@@ -18,7 +18,7 @@ done yet.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -456,12 +456,15 @@ class Ranked:
 
 
 def rerank(img, text, chars, candidates, index, top: int = 3, cancelled=None,
-           weights: bool = True) -> list[Ranked]:
+           weights: bool = True, level: bool = False) -> list[Ranked]:
     """Plan section 6, level 4: inverse-render the best matches (each with its
     family's other weights) and order them by how closely the fitted rendering
     reproduces the image in grayscale (``appearance_error``). ``weights``
-    False: only the given faces, not their family's other weights."""
+    False: only the given faces, not their family's other weights. ``level``: the
+    line is known not to be tilted."""
     m = measure(img, chars)
+    if level:
+        m = replace(m, rotation_deg=0.0)
     out = []
     for face in candidates[:top]:
         if cancelled and cancelled():

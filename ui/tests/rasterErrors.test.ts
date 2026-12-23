@@ -12,7 +12,8 @@ describe("raster reasons", () => {
     const cases: [string, string, Record<string, string>?][] = [
       ["this page has no image text to edit", "rasterNoImage"],
       ["the line has no recognised characters", "rasterNoChars"],
-      ["vertical text in a picture cannot be edited yet", "rasterVertical"],
+      ["the characters of this column do not stand each in a cell of its own", "rasterVertical"],
+      ["this text is drawn as shapes that cannot be edited: vertical text", "shapesVertical"],
       [refused("the picture is an inline image, not an image object of its own"), "rasterPicInline"],
       [refused("the picture is drawn more than once on this page"), "rasterPicTwice"],
       [refused("the same picture is used on other pages too (2, 3): editing it would change them all"),

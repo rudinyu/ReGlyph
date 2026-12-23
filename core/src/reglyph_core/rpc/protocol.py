@@ -1171,8 +1171,9 @@ class RasterCommitParams(RasterEditParams):
     acknowledge_signature: bool = False
 
 
-# stamp: the text lies under a seal; seal_text: it is the seal's own content
-RasterStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_text"]
+# stamp: the text lies under a seal; seal_text: it is the seal's own content; vertical: half of a cell of
+# a column would change
+RasterStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_text", "vertical"]
 
 
 class ImageReplaceMatch(Model):

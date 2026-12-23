@@ -11,7 +11,8 @@ export interface Reason {
 
 // The core's own wording (core/src/reglyph_core/rpc/server.py and document/raster.py).
 const NO_IMAGE_TEXT = "this page has no image text to edit";
-const VERTICAL = "vertical text in a picture cannot be edited yet";
+const NOT_IN_CELLS = "the characters of this column do not stand each in a cell of its own";
+const VERTICAL_SHAPES = "this text is drawn as shapes that cannot be edited: vertical text";
 const NO_CHARS = "the line has no recognised characters";
 const SHAPES_REFUSED = "this text is drawn as shapes that cannot be edited: ";
 const PICTURE_REFUSED = "this picture cannot be edited in place: ";
@@ -32,7 +33,8 @@ const PICTURE_RULES: [RegExp, Key, ((m: RegExpMatchArray) => Record<string, stri
 /** The reason in the core's words, as a translated message key (the core's text when it is not known). */
 export function describeRasterReason(message: string): Reason {
   if (message === NO_IMAGE_TEXT) return { key: "rasterNoImage" };
-  if (message === VERTICAL) return { key: "rasterVertical" };
+  if (message === NOT_IN_CELLS) return { key: "rasterVertical" };
+  if (message === VERTICAL_SHAPES) return { key: "shapesVertical" };
   if (message === NO_CHARS) return { key: "rasterNoChars" };
   if (message === RECOLOR_SHAPES) return { key: "rasterColorShapes" };
   if (message === RECOLOR_MOVED) return { key: "rasterColorMoved" };
