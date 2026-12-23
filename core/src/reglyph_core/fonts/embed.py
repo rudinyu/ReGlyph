@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 import pymupdf
 
 from .index import FontFace, FontIndex
-from .shape import outline
+from .shape import is_ideograph, outline, stem_runs, stem_width
 from .substitute import substitute
 
 SUBSET_TAG_CHARS = string.ascii_uppercase
@@ -157,6 +157,9 @@ class FallbackFonts:
         self.doc = doc
         self.index = index
         self._by_face: dict[tuple[int, bool], EmbeddedFallback] = {}
+        # characters the edits being applied will ask for: written with the first of them,
+        # as writing the subset of a large Chinese font again for each took most of a batch
+        self.ahead: set[str] = set()
         self._plain: dict[int, str] = {}  # page xref -> resource of a horizontal font that draws nothing
 
     def find_face(self, postscript_name: str) -> FontFace | None:
@@ -165,11 +168,13 @@ class FallbackFonts:
         return self.index.by_postscript_name(postscript_name)
 
     def choose(self, postscript_name: str, text: str, preferred_font: str | None = None,
-               looks: str | None = None) -> tuple[FontFace | None, dict[str, float], bool, str]:
+               looks: str | None = None, drawn: dict[str, list] | None = None
+               ) -> tuple[FontFace | None, dict[str, float], bool, str]:
         """The face to draw ``text`` with when the font ``postscript_name`` cannot:
         its full installed copy, then the user's preferred face, else an automatic
-        substitute. Returns (face, advance widths, whether it is a substitute,
-        why none was found)."""
+        substitute, as heavy as the original's own characters (``drawn``: their
+        contours) when they can tell. Returns (face, advance widths, whether it is
+        a substitute, why none was found)."""
         own = self.find_face(postscript_name)
         if own is None:
             why = f"{postscript_name} is not installed"
@@ -188,7 +193,7 @@ class FallbackFonts:
                     widths = measure(face, text)
                     if widths is not None:
                         return face, widths, True, ""
-            other = substitute(self.index, postscript_name, text, looks)
+            other = substitute(self.index, postscript_name, text, looks, _stems(drawn or {}))
             widths = measure(other, text) if other else None
             if widths is not None:
                 return other, widths, True, ""
@@ -216,7 +221,8 @@ class FallbackFonts:
             self._by_face[(face.id, vertical)] = fb
         need = {c for c in text if not c.isspace() or c == " "}
         if not need <= fb.chars:
-            self._write(fb, fb.chars | need)
+            known = {c for c in self.ahead if not c.isspace() and measure(face, c) is not None}
+            self._write(fb, fb.chars | need | known)
         if page.xref not in fb.resources:
             fb.resources[page.xref] = self._add_resource(page, fb.xrefs["type0"])
         return fb
@@ -304,18 +310,59 @@ class FallbackFonts:
 _measure_cache: dict[tuple[int, str, int], tuple[dict[int, str], dict[str, int], int]] = {}
 
 
+OUTLINES_KEPT = 2000  # some 15 KB each
+_outline_cache: dict[tuple[str, int, str], list | None] = {}  # None: the font lacks the character
+
+
 def outlines(face: FontFace, chars: set[str]) -> dict[str, list]:
-    """Contours (1/1000 em) of those ``chars`` the full font has."""
+    """Contours (1/1000 em) of those ``chars`` the full font has. Not to be changed: they are kept."""
     from fontTools.ttLib import TTFont
 
-    font = TTFont(face.path, fontNumber=face.index, lazy=True)
-    try:
-        cmap = font.getBestCmap() or {}
-        glyphs = font.getGlyphSet()
-        scale = 1000 / font["head"].unitsPerEm
-        return {c: outline(glyphs, cmap[ord(c)], scale) for c in chars if ord(c) in cmap}
-    finally:
-        font.close()
+    out = {c: _outline_cache[k] for c in chars if (k := (face.path, face.index, c)) in _outline_cache}
+    if new := set(chars) - set(out):
+        font = TTFont(face.path, fontNumber=face.index, lazy=True)
+        try:
+            cmap = font.getBestCmap() or {}
+            glyphs = font.getGlyphSet()
+            scale = 1000 / font["head"].unitsPerEm
+            read = {c: outline(glyphs, cmap[ord(c)], scale) if ord(c) in cmap else None for c in new}
+        finally:
+            font.close()
+        if len(_outline_cache) + len(read) > OUTLINES_KEPT:
+            _outline_cache.clear()
+        _outline_cache.update({(face.path, face.index, c): o for c, o in read.items()})
+        out.update(read)
+    return {c: o for c, o in out.items() if o is not None}
+
+
+STEM_GLYPHS = 24  # of the original compared with a substitute's
+_stem_cache: dict[tuple[str, int, str], list[float] | None] = {}  # None: the font lacks the character
+
+
+def _face_stems(face: FontFace, chars: list[str]) -> dict[str, list[float]]:
+    """``stem_runs`` of those ``chars`` the full font has."""
+    new = {c for c in chars if (face.path, face.index, c) not in _stem_cache}
+    if new:
+        drawn = outlines(face, new)
+        for c in new:
+            _stem_cache[(face.path, face.index, c)] = stem_runs(drawn[c]) if c in drawn else None
+    return {c: r for c in chars if (r := _stem_cache[(face.path, face.index, c)]) is not None}
+
+
+def _stems(own: dict[str, list]):
+    """For ``substitute``: how thick the original's strokes and a face's are, over
+    the Chinese characters both have. None when the original has none to measure."""
+    chars = [c for c in own if is_ideograph(c)][:STEM_GLYPHS]
+    if not chars:
+        return None
+    mine = {c: stem_runs(own[c]) for c in chars}
+
+    def both(face: FontFace) -> tuple[float, float] | None:
+        theirs = _face_stems(face, chars)
+        a, b = stem_width(mine[c] for c in theirs), stem_width(theirs.values())
+        return None if a is None or b is None else (a, b)
+
+    return both
 
 
 def measure(face: FontFace, text: str) -> dict[str, float] | None:

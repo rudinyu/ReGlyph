@@ -9,6 +9,7 @@ fonts, so replaying an edit picks the same face.
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Callable
 
 from .index import FontFace, FontIndex
 
@@ -37,6 +38,8 @@ LATIN = {
     "mono": ("couriernewps", "courier", "liberationmono"),
 }
 HEAVY = ("bold", "semibold", "demibold", "heavy", "black", "w6", "w7", "w8", "w9")
+STEM_RATIO = 1.15  # strokes this much thicker or thinner than the original's are told apart ...
+STEM_CLOSE = 10.0  # ... unless they differ by no more than this (1/1000 em)
 LIGHT = ("light", "thin", "ultralight", "extralight", "w0", "w1", "w2")
 
 
@@ -118,8 +121,14 @@ def typewriter_faces(index: FontIndex, text: str) -> list[FontFace]:
     return found[:TYPEWRITER_FACES]
 
 
-def substitute(index: FontIndex, base_font: str, text: str, looks: str | None = None) -> FontFace | None:
-    """The installed face to draw ``text`` with in place of ``base_font``."""
+def substitute(index: FontIndex, base_font: str, text: str, looks: str | None = None,
+               stems: Callable[[FontFace], tuple[float, float] | None] | None = None) -> FontFace | None:
+    """The installed face to draw ``text`` with in place of ``base_font``.
+
+    The first family of the preference list that has a face of the original's
+    weight; when none has, the nearest. ``stems`` gives the thickness of the
+    original's strokes and of a face's (Chinese text only): a name says bold or
+    not, but regular faces differ by half (SimHei against Microsoft JhengHei)."""
     wide = any(_is_wide(c) for c in text)
     cls, region = _classify(base_font, wide, looks)
     wanted = CJK[(cls, region)] + CJK_LAST if wide else LATIN[cls]
@@ -131,14 +140,30 @@ def substitute(index: FontIndex, base_font: str, text: str, looks: str | None = 
     bold = any(s in k for s in HEAVY)
     italic = "italic" in k or "oblique" in k
     faces = [f for f in index.covering(text) if f.embeddable]
-    for start in wanted:
-        family = [f for f in faces if _key(f.postscript_name).startswith(start)]
-        if family:
-            def rank(f: FontFace):
-                name = _key(f.postscript_name + f.style)
-                heavy = f.weight >= 600 or any(s in name for s in HEAVY)
-                return (heavy != bold, f.italic != italic, any(s in name for s in LIGHT) and bold,
-                        abs(f.weight - (700 if bold else 400)), len(f.postscript_name), f.postscript_name, f.path)
+    families = [fam for start in wanted if (fam := [f for f in faces if _key(f.postscript_name).startswith(start)])]
 
-            return min(family, key=rank)
-    return None
+    def heavy(f: FontFace) -> bool:
+        return f.weight >= 600 or any(s in _key(f.postscript_name + f.style) for s in HEAVY)
+
+    def rank(f: FontFace):
+        name = _key(f.postscript_name + f.style)
+        return (heavy(f) != bold, f.italic != italic, any(s in name for s in LIGHT) and bold,
+                abs(f.weight - (700 if bold else 400)), len(f.postscript_name), f.postscript_name, f.path)
+
+    if wide and stems is not None:
+        nearest: tuple[float, FontFace] | None = None
+        for family in families:
+            upright = [f for f in family if f.italic == italic] or family
+            sized = [(max(a, b) / min(a, b), abs(a - b), f) for f in sorted(upright, key=rank)
+                     if (s := stems(f)) is not None for a, b in (s,)]
+            if not sized:
+                continue
+            ratio, apart, face = min(sized, key=lambda r: r[0])  # the first by rank of equals
+            if ratio <= STEM_RATIO or apart <= STEM_CLOSE:
+                return face
+            if nearest is None or ratio < nearest[0]:
+                nearest = ratio, face
+        if nearest is not None:
+            return nearest[1]
+    best = [min(family, key=rank) for family in families]
+    return next((f for f in best if heavy(f) == bold), best[0] if best else None)

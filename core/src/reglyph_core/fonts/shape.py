@@ -25,6 +25,7 @@ SCALE_LIMITS = (0.75, 1.25)
 SCALE_DEADBAND = 0.02
 SHIFT_LIMIT = 150.0
 SHIFT_DEADBAND = 15.0
+MIN_RUNS = 100  # fewer say nothing reliable about the strokes
 SERIF_CONTRAST = 1.6  # vertical strokes this much thicker than horizontal ones
 
 
@@ -145,9 +146,21 @@ def stroke_contrast(glyphs: Iterable[list[Contour]]) -> float | None:
     for g in glyphs:
         across += _runs(g, 0)
         down += _runs(g, 1)
-    if len(across) < 100 or len(down) < 100:
+    if len(across) < MIN_RUNS or len(down) < MIN_RUNS:
         return None
     return median(across) / median(down)
+
+
+def stem_runs(contours: list[Contour]) -> list[float]:
+    """Thicknesses of a glyph's upright strokes, along lines across it."""
+    return _runs(contours, 0)
+
+
+def stem_width(runs: Iterable[list[float]]) -> float | None:
+    """How thick the upright strokes of some glyphs (their ``stem_runs``) are, or
+    None when there is too little ink to say."""
+    every = [r for one in runs for r in one]
+    return median(every) if len(every) >= MIN_RUNS else None
 
 
 def class_from_strokes(glyphs: Iterable[tuple[str, list[Contour]]]) -> str | None:

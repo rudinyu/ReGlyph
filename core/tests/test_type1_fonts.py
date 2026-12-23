@@ -452,6 +452,109 @@ def test_bundled_faces_stand_in(tmp_path, base, text, installed, want):
     assert substitute(index, base, text).postscript_name == want
 
 
+HEI = {"SimHei": 75, "NotoSansCJKtc-Light": 48, "NotoSansCJKtc-Regular": 74, "NotoSansCJKtc-Bold": 115}
+
+
+@pytest.mark.parametrize("original, stem, installed, want", [
+    # Microsoft JhengHei is thinner than SimHei when regular, and thicker when bold
+    ("MicrosoftJhengHeiRegular", 53, list(HEI), "NotoSansCJKtc-Light"),
+    ("MicrosoftYaHei-Bold", 125, list(HEI), "NotoSansCJKtc-Bold"),
+    # as heavy as the first of the list: that one, as before
+    ("SourceHanSansTC-Regular", 74, list(HEI), "SimHei"),
+    # nothing near: the nearest there is
+    ("MicrosoftJhengHeiRegular", 53, ["SimHei", "NotoSansCJKtc-Bold"], "SimHei"),
+    ("MicrosoftYaHei-Bold", 160, ["SimHei", "NotoSansCJKtc-Bold"], "NotoSansCJKtc-Bold"),
+])
+def test_the_substitute_is_as_heavy_as_the_original(tmp_path, original, stem, installed, want):
+    from reglyph_core.fonts.substitute import substitute
+
+    index, _ = _test_index(tmp_path, [(name, "涨", 0) for name in installed])
+    face = substitute(index, original, "涨", None, lambda f: (stem, HEI[f.postscript_name]))
+    assert face.postscript_name == want
+
+
+@pytest.mark.parametrize("original, want", [("MicrosoftJhengHeiBold", "NotoSansCJKtc-Bold"),
+                                            ("MicrosoftJhengHeiRegular", "SimHei")])
+def test_without_strokes_to_measure_a_bold_name_gets_a_bold_face(tmp_path, original, want):
+    from reglyph_core.fonts.substitute import substitute
+
+    index, _ = _test_index(tmp_path, [(name, "涨", 0) for name in HEI])
+    assert substitute(index, original, "涨").postscript_name == want
+    assert substitute(index, original, "涨", None, lambda f: None).postscript_name == want
+
+
+def test_strokes_are_measured_on_the_characters_both_fonts_have(monkeypatch):
+    from types import SimpleNamespace
+
+    from reglyph_core.fonts import embed
+
+    def bars(width):  # two upright strokes
+        return [_box(x, 0, x + width, 800) for x in (100, 600)]
+
+    monkeypatch.setattr(embed, "outlines", lambda face, chars: {c: bars(110) for c in chars if c == "船"})
+    stems = embed._stems({"船": bars(50), "價": bars(90), "A": bars(10)})
+    assert stems(SimpleNamespace(path="a test face", index=0)) == pytest.approx((50, 110))
+    assert embed._stems({"A": bars(10)}) is None  # nothing Chinese to go by
+
+
+def test_an_edit_chooses_the_face_by_the_strokes_on_the_page(tmp_path, monkeypatch):
+    from reglyph_core.fonts import embed
+
+    def bars(width):
+        return [_box(x, 0, x + width, 800) for x in (100, 600)]
+
+    index, _ = _test_index(tmp_path, [(name, "涨船", 0) for name in HEI])
+    monkeypatch.setattr(embed, "outlines", lambda face, chars: {c: bars(HEI[face.postscript_name]) for c in chars})
+    doc = pymupdf.open()
+    fonts = embed.FallbackFonts(doc, index)
+    for stem, want in ((53, "NotoSansCJKtc-Light"), (75, "SimHei"), (125, "NotoSansCJKtc-Bold")):
+        face, _, substituted, _ = fonts.choose("MicrosoftJhengHeiRegular", "涨", None, "sans", {"船": bars(stem)})
+        assert (face.postscript_name, substituted) == (want, True)
+    doc.close()
+
+
+def test_a_batch_writes_each_font_once(tmp_path, monkeypatch):
+    from reglyph_core.fonts import embed
+
+    index, _ = _test_index(tmp_path, [("SimHei", "涨船价", 0)])
+    written = []
+    write = embed.FallbackFonts._write
+    monkeypatch.setattr(embed.FallbackFonts, "_write", lambda self, fb, chars: (written.append(set(chars)),
+                                                                                write(self, fb, chars))[1])
+    doc = pymupdf.open()
+    page = doc.new_page()
+    fonts, face = embed.FallbackFonts(doc, index), index.by_postscript_name("SimHei")
+    fonts.ahead = set("涨船价 Ω")  # Ω: for another font, this one lacks it
+    for c in "涨船价":
+        assert c in fonts.prepare(page, face, c).codes
+    assert written == [set("涨船价")]
+    doc.close()
+
+
+def test_replacing_all_writes_the_substitute_once(tmp_path, monkeypatch):
+    from reglyph_core.fonts import embed
+    from reglyph_core.session.edit_session import EditSession
+
+    index, _ = _test_index(tmp_path, [("SimHei", "涨船价", 0)])
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for i in range(3):
+        page.insert_text((72, 100 + 40 * i), f"item {i}", fontname="helv", fontsize=14)
+    doc.save(tmp_path / "a.pdf")
+    doc.close()
+    written = []
+    write = embed.FallbackFonts._write
+    monkeypatch.setattr(embed.FallbackFonts, "_write", lambda self, fb, chars: (written.append(set(chars)),
+                                                                                write(self, fb, chars))[1])
+    (tmp_path / "work").mkdir()
+    s = EditSession(tmp_path / "a.pdf", tmp_path / "work", font_index=index)
+    found, _ = s.find("item")
+    results, _ = s.replace_all([m.selection for m in found], "", allow_overflow=True, texts=list("涨船价"))
+    assert [r["status"] for r in results] == ["ok"] * 3
+    assert written == [set("涨船价")]
+    s.close()
+
+
 def test_bundled_fonts_are_indexed_unless_folders_are_given(monkeypatch):
     from reglyph_core.fonts.index import bundled_font_dir, default_font_dirs
 
