@@ -420,6 +420,13 @@ LINE_DONOR_MIN_CONF = 0.5  # the same line: the right typeface even when the rea
 SEPARATOR_MIN_CONF = 0.9  # a comma or point read with less may be the other, unless its amount says which it is
 AMOUNT = re.compile(r"(?<![0-9.,])[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?(?![0-9.,])")
 DONOR_MIN_SCALE = 0.7  # a donor this much smaller than needed turns to a blur when enlarged: draw the font
+PRINT_SIZE_TOL = 0.2  # two lines' digits (or Han) within 20% in ink height: the same size
+PRINT_STROKE_TOL = {"digit": 0.12, "han": 0.17}  # ... and their strokes this close: the same weight
+PRINT_STROKE_TOL_PX = 0.4  # ... or within this many pixels: small print's strokes are a pixel or two
+PRINT_HAN_MIN = 5  # fewer different Han on a line do not tell its weight (dot-matrix runs dense ones together) ...
+PRINT_FEW_HAN_TOL = 0.4  # ... strokes up to this far apart may still be the same
+PRINT_LINE_TOL = 0.4  # no kind in common: line heights within 40% (OCR's box is lower around digits alone) ...
+PRINT_ANY_STROKE_TOL = 0.2  # ... and the strokes of all their glyphs within 20%
 
 
 def _sure_marks(text: str, confs) -> set[int]:
@@ -780,8 +787,50 @@ def _drop_stray_rows(alpha: np.ndarray, ch: str, lh: float) -> None:
             alpha[max(0, a - gap):min(len(mass), b + gap + 1)] = 0
 
 
+def line_print(pixels: np.ndarray, quad, chars) -> dict | None:
+    """How a line is printed, to tell which other lines of its page lend it glyphs
+    (``donor_glyphs``' ``like``): its height, the stroke width of its glyphs, and
+    by kind (digits, Han) their ink height, stroke width and how many there are.
+    ``quad`` and ``chars`` as in ``donor_glyphs``. None when no glyph of it can be cut."""
+    q = np.array(quad, np.float32)
+    lh = float(max(np.linalg.norm(q[0] - q[3]), np.linalg.norm(q[1] - q[2])))
+    own = donor_glyphs(pixels, [(quad, chars)], {c for c, _, _ in chars if not c.isspace()}, LINE_DONOR_MIN_CONF)
+    if not own:
+        return None
+    kinds: dict[str, list[tuple[int, float]]] = {}
+    for ch, g in own.items():
+        if _kind(ch):
+            kinds.setdefault(_kind(ch), []).append((g["ink_h"], g["stroke"]))
+    return {"line_h": lh, "stroke": float(np.median([g["stroke"] for g in own.values()])),
+            # the upper quartile: some Han are low by nature (口, 四, 二)
+            "kinds": {k: (float(np.percentile([h for h, _ in v], 75)), float(np.median([w for _, w in v])), len(v))
+                      for k, v in kinds.items()}}
+
+
+def _same_print(a: dict, b: dict, ch: str) -> int | None:
+    """Whether two lines (``line_print``) are printed at one size and weight, so that
+    ``b`` can lend ``a`` its ``ch``: 0 when they are, 1 when they may be (lent only
+    when no line of 0 has it), None when they are not: a heading's bold digit or a
+    footnote's small one would stand out. Lines are compared, not the glyph with the
+    line: one character says little (口 is lower than 號, and 聯 has thinner strokes).
+    The kind of ``ch`` decides when both lines have it (a bold amount after a regular
+    label), else a kind both have."""
+    kind = next((k for k in (_kind(ch), "digit", "han") if k in a["kinds"] and k in b["kinds"]), None)
+    if kind is None:
+        alike = (abs(b["line_h"] / a["line_h"] - 1) <= PRINT_LINE_TOL
+                 and abs(b["stroke"] - a["stroke"]) <= max(PRINT_ANY_STROKE_TOL * a["stroke"], PRINT_STROKE_TOL_PX))
+        return 1 if alike else None
+    (ha, wa, na), (hb, wb, nb) = a["kinds"][kind], b["kinds"][kind]
+    if abs(hb / ha - 1) > PRINT_SIZE_TOL:
+        return None
+    off = abs(wb - wa)
+    if off <= max(PRINT_STROKE_TOL[kind] * wa, PRINT_STROKE_TOL_PX):
+        return 0
+    return 1 if kind == "han" and min(na, nb) < PRINT_HAN_MIN and off <= PRINT_FEW_HAN_TOL * wa else None
+
+
 def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = DONOR_MIN_CONF,
-                 ink_box: bool = False) -> dict[str, dict]:
+                 ink_box: bool = False, like: dict | None = None) -> dict[str, dict]:
     """Glyphs for characters a line does not have, cut from other lines of the
     same page (the document's own print head or typeface beats any font).
 
@@ -789,26 +838,35 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
     Each glyph is the ink between the midpoints to its neighbours, as alpha
     (0 = paper, 1 = the line's darkest ink) in a tight box, PNG-encoded so an
     edit record can carry it and replay it exactly. Returns char -> {"png",
-    "line_h", "ink_h"}; the most confident reading of each char wins. With ``ink_box``
+    "line_h", "ink_h", "stroke"}; the most confident reading of each char wins. With
+    ``like`` (``line_print`` of the line to lend to) only lines printed like it lend
+    theirs, the surely alike first (``_same_print``). With ``ink_box``
     each also gives "ink_box": where its ink is in ``pixels`` (x0, y0, x1, y1), and
     "conf", for the glyph library (``render.glyph_library``)."""
     import base64
 
-    found: dict[str, tuple[float, dict]] = {}
+    found: dict[str, tuple[tuple[int, float], dict]] = {}  # char -> (how alike its line is, confidence), glyph
     H, W = pixels.shape[:2]
     for quad, chars in lines:
         q = np.array(quad, np.float32)
         lh = float(max(np.linalg.norm(q[0] - q[3]), np.linalg.norm(q[1] - q[2])))
         if lh < 8:
             continue
+        if like is not None:
+            own = line_print(pixels, quad, chars)
+            lends = {c: r for c in wanted if own is not None and (r := _same_print(like, own, c)) is not None}
+            if not lends:
+                continue
+        else:
+            lends = dict.fromkeys(wanted, 0)
         ys = q[:, 1]
         one_each = all(len(c) == 1 for c, _, _ in chars)
         sure = _sure_marks("".join(c for c, _, _ in chars), [conf for _, _, conf in chars]) if one_each else set()
-        seg = _ink_columns(pixels, q, chars, lh) if any(c in wanted for c, _, _ in chars) else None
+        seg = _ink_columns(pixels, q, chars, lh) if any(c in lends for c, _, _ in chars) else None
         r0, r1 = int(max(0, ys.min() - 0.15 * lh)), int(min(H, ys.max() + 0.15 * lh))
         for k, (ch, box, conf) in enumerate(chars):
-            if ch not in wanted or (k not in sure if ch in ".," else conf < min_conf) \
-                    or (ch in found and found[ch][0] >= conf):
+            if ch not in lends or (k not in sure if ch in ".," else conf < min_conf) \
+                    or (ch in found and found[ch][0] >= (-lends[ch], conf)):
                 continue
             # a window out to the neighbours' centres (OCR boxes are approximate)
             left = (chars[k - 1][1][0] + chars[k - 1][1][2]) / 2 if k > 0 else box[0] - 0.4 * lh
@@ -862,11 +920,11 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
             if not ok:
                 continue
             g = {"png": base64.b64encode(buf.tobytes()).decode("ascii"), "line_h": round(lh, 2),
-                 "ink_h": int(rows[-1] - rows[0] + 1)}
+                 "ink_h": int(rows[-1] - rows[0] + 1), "stroke": round(_stroke_width(alpha > 0.5), 2)}
             if ink_box:
                 g.update(ink_box=[int(c0 + cols[0]), int(r0 + rows[0]), int(c0 + cols[-1] + 1), int(r0 + rows[-1] + 1)],
                          conf=round(float(conf), 4))
-            found[ch] = (conf, g)
+            found[ch] = ((-lends[ch], conf), g)
     return {ch: d for ch, (_c, d) in found.items()}
 
 

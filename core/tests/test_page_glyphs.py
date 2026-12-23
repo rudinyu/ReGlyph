@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 import pytest
 
-from reglyph_core.render.raster_edit import Ink, LineGeometry, _donor_alpha, _ink_gray, apply, donor_glyphs
+from reglyph_core.render.raster_edit import Ink, LineGeometry, _donor_alpha, _ink_gray, _same_print, apply, donor_glyphs, line_print
 from reglyph_core.render.text_renderer import FaceRef, RenderParams, composite, render
 
 from .test_raster_phase6 import SANS, ok, write_png
@@ -400,3 +400,84 @@ def test_the_page_is_read_for_its_glyphs_only_when_asked(tmp_path):
         assert off["page_glyphs"] == "none" and off["banked"] == 0
     finally:
         c.close()
+
+
+TIMES_BOLD = TIMES.with_name("Times New Roman Bold.ttf")
+
+
+def _line(img, text, face, size, y):
+    """``text`` printed at baseline ``y``: the page and the line as OCR gives it (quad, chars)."""
+    p = RenderParams(FaceRef(str(face)), size, color=(30, 30, 30))
+    r = render(text, p)
+    img = composite(img, r, p, (60.3, y))
+    xs = [60.3 + x for x in (*r.char_x, r.advance)]
+    top, bottom = y - 0.85 * size, y + 0.25 * size
+    chars = [(c, (xs[i], top, xs[i + 1], bottom), 0.99) for i, c in enumerate(text)]
+    return img, ([[xs[0], top], [xs[-1], top], [xs[-1], bottom], [xs[0], bottom]], chars)
+
+
+@pytest.mark.parametrize("own", [24, 40])
+@pytest.mark.parametrize("face,ratio,lends", [(TIMES, 1, True), (TIMES_BOLD, 1, False),
+                                              (TIMES, 0.7, False), (TIMES, 1.5, False)])
+def test_only_a_line_printed_alike_lends_its_glyphs(own, face, ratio, lends):
+    """A heading's bold digit, or a footnote's small one, would stand out among
+    the line's own: the font draws it instead."""
+    if not face.exists():
+        pytest.skip(f"{face.name} not installed")
+    img = np.full((260, 700, 3), 245, np.uint8)
+    img, target = _line(img, "8372.16", TIMES, own, 80.5)
+    img, other = _line(img, "Paid 2468 49", face, own * ratio, 190.5)
+    img = cv2.GaussianBlur(img, (0, 0), 0.6)
+    like = line_print(img, *target)
+    assert like is not None and "digit" in like["kinds"]
+    got = donor_glyphs(img, [other], {"4", "9"}, like=like)
+    assert (set(got) == {"4", "9"}) if lends else not got
+    assert set(donor_glyphs(img, [other], {"4", "9"})) == {"4", "9"}  # without ``like``: any line lends
+
+
+def test_a_line_without_digits_takes_digits_of_its_size_and_weight():
+    """No digit on the line to compare with: its height and strokes decide."""
+    img = np.full((360, 700, 3), 245, np.uint8)
+    img, target = _line(img, "Paid now", TIMES, 40, 80.5)
+    img, alike = _line(img, "Ref 4", TIMES, 40, 190.5)
+    img, bold = _line(img, "Ref 9", TIMES_BOLD, 40, 300.5)
+    img = cv2.GaussianBlur(img, (0, 0), 0.6)
+    like = line_print(img, *target)
+    assert like is not None and "digit" not in like["kinds"]
+    assert set(donor_glyphs(img, [alike, bold], {"4", "9"}, like=like)) == {"4"}
+
+
+HAN_LINE, HAN_OTHER = "出貨單號客戶營業", "日期四口二小工品項回田中山數量聯繫電話"
+
+
+@pytest.mark.parametrize("size", [24, 40])
+def test_low_and_dense_han_are_lent_between_lines_printed_alike(size):
+    """口, 四 and 二 are lower than 號, and 聯 has thinner strokes: one character does
+    not tell how its line is printed."""
+    if not SANS.exists():
+        pytest.skip("Source Han Sans not installed")
+    bold = SANS.with_name("SourceHanSansTC-Bold.otf")
+    img = np.full((260, 1000, 3), 245, np.uint8)
+    img, target = _line(img, HAN_LINE, SANS, size, 80.5)
+    img, other = _line(img, HAN_OTHER, SANS, size, 190.5)
+    img = cv2.GaussianBlur(img, (0, 0), 0.6)
+    wanted = set(HAN_OTHER)
+    got = donor_glyphs(img, [other], wanted, like=line_print(img, *target))
+    assert set(got) == set(donor_glyphs(img, [other], wanted)) and len(got) >= 18
+    if bold.exists():
+        img = np.full((260, 1000, 3), 245, np.uint8)
+        img, target = _line(img, HAN_LINE, SANS, size, 80.5)
+        img, other = _line(img, HAN_OTHER, bold, size, 190.5)
+        assert not donor_glyphs(img, [other], wanted, like=line_print(img, *target))
+
+
+def test_the_line_surely_printed_alike_lends_first():
+    """Few Han do not tell a line's weight: such a line lends only what no surer one has."""
+    a = {"line_h": 40.0, "stroke": 5.0, "kinds": {"han": (32.0, 5.0, 6)}}
+    b = {"line_h": 40.0, "stroke": 6.4, "kinds": {"han": (32.0, 6.4, 2)}}
+    assert _same_print(a, a, "號") == 0 and _same_print(a, b, "號") == 1
+    assert _same_print(a, {**b, "kinds": {"han": (32.0, 6.4, 6)}}, "號") is None
+    # a bold amount after a regular label: the digits decide for a digit
+    c = {"line_h": 40.0, "stroke": 5.0, "kinds": {"han": (32.0, 5.0, 6), "digit": (28.0, 5.0, 4)}}
+    d = {"line_h": 40.0, "stroke": 5.0, "kinds": {"han": (32.0, 5.0, 6), "digit": (28.0, 6.4, 4)}}
+    assert _same_print(c, d, "7") is None and _same_print(c, d, "號") == 0
