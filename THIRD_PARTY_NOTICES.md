@@ -27,6 +27,12 @@ PDF rendering and editing use MuPDF and PyMuPDF (Artifex), under AGPL-3.0.
 OCR models from PaddlePaddle (Apache-2.0), converted to ONNX; sources and
 hashes in `models/manifest.json`.
 
+## OpenCC dictionaries
+
+The Traditional / Simplified dictionaries of OpenCC (https://github.com/BYVoid/OpenCC,
+Apache-2.0) in `core/src/reglyph_core/text/`: `script_tables.json` and
+`conversion.txt.gz`, converted by `tools/gen_script_tables`.
+
 ## Bundled fonts
 
 Installers carry these fonts, unmodified, under the SIL Open Font License 1.1.

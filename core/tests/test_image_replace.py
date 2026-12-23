@@ -69,3 +69,7 @@ def test_an_edit_counts_only_when_it_reads_as_the_new_text():
     assert not _reads_as("Collect", old, new)  # the new word, but the rest of the line is gone
     assert not _reads_as("", old, new)
     assert _reads_as("合計 888 元", "合計 777 元", "合計 888 元")
+    # a line without spaces is one word: the marks a reading loses do not count, the characters do
+    a, b = "货物已于上周寄出，请查收。", "貨物已於上週寄出，請查收。"
+    assert _reads_as("貨物已於上週寄出請查收", a, b) and not _reads_as("貨物已于上週寄出，請查收。", a, b)
+    assert not _reads_as("合計1000元", "合計2,000元", "合計1,000元")  # a mark inside a number does

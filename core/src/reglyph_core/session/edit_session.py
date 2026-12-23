@@ -252,6 +252,13 @@ def _chain_seed(source_sha256: str, pno: int, xref: int = 0) -> str:
     return hashlib.sha1(tag.encode()).hexdigest()
 
 
+_LOOSE_MARKS = frozenset(",;:!?。、「」『』《》〈〉…")
+
+
+def _ascii_word(c: str) -> bool:
+    return c.isascii() and c.isalnum()
+
+
 def _reads_as(got: str, old: str, new: str) -> bool:
     """Whether OCR of an edited line (``got``) shows the edit: the changed words
     read as the new ones, no longer as the old ones, and the rest of the line
@@ -261,7 +268,12 @@ def _reads_as(got: str, old: str, new: str) -> bool:
     from ..text.normalize import for_matching
 
     def squash(t: str) -> str:
-        return for_matching(t).replace(" ", "")
+        """Without spaces, and without the marks a reading often loses (a sentence's
+        last 。): a Chinese line has no spaces, so all of it is one word here. A mark
+        between two letters or digits stays (1,000)."""
+        t = for_matching(t).replace(" ", "")
+        return "".join(c for i, c in enumerate(t) if c not in _LOOSE_MARKS
+                       or (0 < i < len(t) - 1 and _ascii_word(t[i - 1]) and _ascii_word(t[i + 1])))
 
     span = _changed_words(old, new)
     if span is None:
@@ -2397,7 +2409,7 @@ class EditSession:
 
     def find(self, query: str, case_sensitive: bool = False, pages: list[int] | None = None,
              limit: int = 2000, cancelled=None, regex: bool = False,
-             replacement: str | None = None) -> tuple[list[Match], bool]:
+             replacement: str | None = None, convert: str | None = None) -> tuple[list[Match], bool]:
         """Native text only (plan section 12). A match lies inside one run of
         text-show operators that go on from each other (``editor.Run``); text that
         is further apart is not found as one (same limit as editing).
@@ -2407,14 +2419,20 @@ class EditSession:
         expanded for each match (``Match.replacement``), its groups taken from
         the original text. An invalid pattern or template raises SessionError
         ``invalid_params``, and so does a pattern that runs longer than
-        ``regex_worker.TIMEOUT_S`` (the search runs in a child process)."""
+        ``regex_worker.TIMEOUT_S`` (the search runs in a child process).
+
+        ``convert`` (a mode of ``text.conversion``) finds what that conversion
+        between Traditional and Simplified would change instead of ``query``,
+        each match with its new form in ``Match.replacement``."""
         from ..document.pdf.editor import SUBSET_TAG
-        from ..text import regex_worker
+        from ..text import conversion, regex_worker
         from ..text.normalize import for_matching
         from ..text.pattern import PatternError, check_template, compile_pattern, expand_spans
 
-        if not query:
+        if not query and not convert:
             return [], False
+        if convert:
+            regex = False
         if regex:  # checked first, so an image document reports a bad pattern too
             try:
                 rx = compile_pattern(query, case_sensitive)
@@ -2453,6 +2471,9 @@ class EditSession:
                 hits = [(i, spans[0][0], spans[0][1],
                          expand_spans(replacement, rx, spans, todo[i][3]) if replacement is not None else None)
                         for i, spans in found]
+            elif convert:
+                hits = [(i, *c) for i, (*_, text) in enumerate(todo) for c in conversion.changes(text, convert)]
+                truncated = False
             else:
                 hits, truncated = [], False
                 for i, (*_, text) in enumerate(todo):

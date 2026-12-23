@@ -1,0 +1,159 @@
+"""Traditional / Simplified conversion with OpenCC's dictionaries (plan section 5).
+
+Nothing in ReGlyph converts on its own: this is only called for the conversion
+the user asks for. OpenCC's rules are applied here instead of its library, so
+no native code is shipped and no dictionary is opened by path (the library
+cannot open one under every Windows user name). ``conversion.txt.gz`` is made by
+``tools/gen_script_tables``; ``tests/test_conversion.py`` compares with OpenCC.
+
+The rules: the text is cut at the words of a dictionary, longest first; each part
+then goes through one or two steps, each replacing the longest entry at every
+place. A step's dictionaries are asked in order; the first with an entry wins.
+"""
+
+from __future__ import annotations
+
+import gzip
+from functools import lru_cache
+from importlib.resources import files
+from typing import NamedTuple
+
+# (the dictionaries the text is cut with, the steps); "a+b": the longer entry of the two
+_ST = "STPhrases+STPhrases_GeneratedFromRegionalPhrases"
+_TS = ("TSPhrases", "TSCharacters")
+_RULES: dict[str, tuple[str, tuple[tuple[str, ...], ...]]] = {
+    "tw2s": ("TSPhrases", (("TWVariantsRevPhrases", "TWVariantsRev"), _TS)),
+    "tw2sp": ("TSPhrases", (("TWPhrasesRev", "TWVariantsRevPhrases", "TWVariantsRev"), _TS)),
+    "s2tw": (_ST, ((_ST, "STCharacters"), ("TWVariantsPhrases", "TWVariants"))),
+    "s2twp": (_ST, ((_ST, "STCharacters"), ("TWPhrases", "TWVariantsPhrases", "TWVariants"))),
+}
+MODES = tuple(_RULES)
+
+
+class Change(NamedTuple):
+    start: int  # in the text
+    end: int
+    new: str
+
+
+class _Dict(NamedTuple):
+    words: dict[str, str]
+    longest: dict[str, int]  # first character -> length of its longest entry
+
+    def match(self, text: str, at: int, end: int) -> tuple[int, str] | None:
+        for n in range(min(self.longest.get(text[at], 0), end - at), 0, -1):
+            new = self.words.get(text[at:at + n])
+            if new is not None:
+                return n, new
+        return None
+
+
+@lru_cache(maxsize=1)
+def _tables() -> dict[str, dict[str, str]]:
+    raw = gzip.decompress(files(__package__).joinpath("conversion.txt.gz").read_bytes()).decode("utf-8")
+    out: dict[str, dict[str, str]] = {}
+    for line in raw.splitlines():
+        if line.startswith("# "):
+            continue
+        if line.startswith("@"):
+            table = out[line[1:]] = {}
+            continue
+        key, _, new = line.partition("\t")
+        table[key] = new
+    return out
+
+
+@lru_cache(maxsize=None)
+def _dict(name: str) -> _Dict:
+    words: dict[str, str] = {}
+    for part in reversed(name.split("+")):  # the first one named wins
+        words.update(_tables()[part])
+    longest: dict[str, int] = {}
+    for w in words:
+        longest[w[0]] = max(longest.get(w[0], 0), len(w))
+    return _Dict(words, longest)
+
+
+def _step(text: str, names: tuple[str, ...]) -> list[tuple[int, int, str]]:
+    """The parts of ``text`` and what each becomes; together they cover it."""
+    dicts, out, i = [_dict(n) for n in names], [], 0
+    while i < len(text):
+        hit = next((m for d in dicts if (m := d.match(text, i, len(text)))), None) or (1, text[i])
+        out.append((i, i + hit[0], hit[1]))
+        i += hit[0]
+    return out
+
+
+def _parts(text: str, name: str) -> list[tuple[int, int]]:
+    """``text`` cut at the dictionary's words; what lies between two words is one part."""
+    d, out, i, loose = _dict(name), [], 0, 0
+    while i < len(text):
+        hit = d.match(text, i, len(text))
+        if hit is None:
+            i += 1
+            continue
+        if loose < i:
+            out.append((loose, i))
+        out.append((i, i + hit[0]))
+        i = loose = i + hit[0]
+    if loose < len(text):
+        out.append((loose, len(text)))
+    return out
+
+
+def _pieces(text: str, mode: str) -> list[tuple[int, int, str]]:
+    """Which characters of ``text`` become what, in order; together they cover it."""
+    cut, steps = _RULES[mode]
+    out = []
+    for a, b in _parts(text, cut):
+        pieces = [(a + i, a + j, new) for i, j, new in _step(text[a:b], steps[0])]
+        for names in steps[1:]:
+            now = "".join(new for *_, new in pieces)
+            ends, at = [], 0  # where each piece ends in ``now``
+            for *_, new in pieces:
+                at += len(new)
+                ends.append(at)
+            merged, k, begun, held = [], 0, 0, ""
+            for _i, j, new in _step(now, names):
+                held += new
+                if j not in ends[k:]:
+                    continue  # ends inside a piece: that piece is taken whole, with the next match
+                last = k + ends[k:].index(j)
+                while last + 1 < len(ends) and ends[last + 1] == j:
+                    last += 1
+                merged.append((pieces[begun][0], pieces[last][1], held))
+                k = begun = last + 1
+                held = ""
+            pieces = merged
+        out += pieces
+    return out
+
+
+def convert(text: str, mode: str) -> str:
+    return "".join(new for *_, new in _pieces(_normal(text), mode))
+
+
+def changes(text: str, mode: str) -> list[Change]:
+    """What the conversion changes, left to right: neighbours in one, and without
+    the characters at either end that stay as they are."""
+    plain = _normal(text)
+    out: list[Change] = []
+    for a, b, new in _pieces(plain, mode):
+        old = plain[a:b]
+        if new == old:
+            continue
+        while len(old) > 1 and len(new) > 1 and old[0] == new[0]:
+            a, old, new = a + 1, old[1:], new[1:]
+        while len(old) > 1 and len(new) > 1 and old[-1] == new[-1]:
+            b, old, new = b - 1, old[:-1], new[:-1]
+        if out and out[-1].end == a:
+            out[-1] = Change(out[-1].start, b, out[-1].new + new)
+        else:
+            out.append(Change(a, b, new))
+    return out
+
+
+def _normal(text: str) -> str:
+    """Compatibility ideographs read as the characters they stand for."""
+    table = _tables()["CJK_Compatibility_Ideographs"]
+    return "".join(table.get(c, c) for c in text)

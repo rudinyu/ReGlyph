@@ -40,7 +40,9 @@
 
 **sidecar 實際打包的內容**（`packaging/build_sidecar.sh`，ADR 0006）：以 py2bin 組裝的 CPython 3.12 與鎖定的執行期套件，加上 OCR 模型（行動版偵測、伺服器版辨識與字典）、版面分析模型（只有 macOS，ADR 0015）與內建字型。組裝後移除：PyMuPDF wheel 附帶的 `pymupdf/layout` 目錄（約 49 MB 的版面分析模型）、`mupdf-devel` 標頭檔、pymupdf4llm、ONNX Runtime 的 `tools`、`transformers` 與 `quantization`、networkx、psutil、PyYAML 與 tabulate；OpenCV 的 `cv2` 換成 `tools/build_opencv.py` 建置的單一模組（ADR 0013）。Windows 版（`packaging/build_windows_on_mac.sh`）移除相同的套件，另外移除 Python 的 `_ssl.pyd` 與 `libssl-3.dll`（完全離線，不開 TLS 連線）。
 
-**繁簡字表** `core/src/reglyph_core/text/script_tables.json`：由 `tools/gen_script_tables/gen_script_tables.py` 從 OpenCC（Apache-2.0）的 TSCharacters／STCharacters 字典產生，移除兩種書寫系統都使用的字；只用來判定書寫系統與標記 OCR 結果，不做轉換。OpenCC 只在建置時使用，產品不依賴它。
+**繁簡字表** `core/src/reglyph_core/text/script_tables.json`：由 `tools/gen_script_tables/gen_script_tables.py` 從 OpenCC（Apache-2.0）的 TSCharacters／STCharacters 字典產生，移除兩種書寫系統都使用的字；只用來判定書寫系統與標記 OCR 結果，不做轉換。OpenCC 的程式只在建置時使用，產品不依賴它。
+
+**繁簡轉換詞典** `core/src/reglyph_core/text/conversion.txt.gz`：同一支工具從 OpenCC 1.4.2（Apache-2.0，授權文字在同資料夾的 `LICENSE-OpenCC.txt`）的詞典轉成，只用於使用者自己按下的繁簡轉換（`text/conversion.py`）。
 
 ### 開發與測試用（不隨產品發行）
 
@@ -51,7 +53,7 @@
 | pillow | 13.0.0 | MIT-CMU | ReportLab 的相依；產生器用來產生測試圖片 |
 | pypdfium2 | 5.15.2 | Apache-2.0 / BSD-3-Clause | 用第二個渲染器與文字抽取器交叉驗證匯出檔 |
 | charset-normalizer、iniconfig、pluggy、pygments | — | MIT / MIT / MIT / BSD-2-Clause | pytest 與 ReportLab 的相依 |
-| opencc | 1.4.2 | Apache-2.0 | 只用於 `tools/gen_testset` 產生平行的簡體測試文字與量測繁簡互換；產品中的 OpenCC 轉換是預設關閉的選用功能 |
+| opencc | 1.4.2 | Apache-2.0 | 只用於建置字表與詞典、產生平行的簡體測試文字、量測繁簡互換，以及測試核對轉換結果；不隨產品附上 |
 
 ### 打包用（只在建置時使用）
 

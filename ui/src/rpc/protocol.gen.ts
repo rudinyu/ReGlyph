@@ -338,13 +338,14 @@ export interface FindMatch {
   context: string;
   /** where in context the match is */
   context_start: number;
-  /** the replacement template expanded for this match */
+  /** the new text for this match (regex template, or convert) */
   replacement: string | null;
 }
 
 export interface FindParams {
   doc_id: string;
-  query: string;
+  /** needed unless convert is given */
+  query?: string;
   case_sensitive?: boolean;
   /** 0-based pages; None = whole document */
   pages?: number[] | null;
@@ -352,6 +353,8 @@ export interface FindParams {
   regex?: boolean;
   /** with regex: a template (\1, \g<name>) expanded per match */
   replacement?: string | null;
+  /** instead of query: what this conversion would change */
+  convert?: "tw2s" | "tw2sp" | "s2tw" | "s2twp" | null;
 }
 
 export interface FindResult {
@@ -554,6 +557,8 @@ export interface ImageReplaceParams {
   matches: ImageReplaceMatch[];
   /** put in place of every match */
   text: string;
+  /** one new text per match (a conversion); overrides text */
+  texts?: string[] | null;
   dry_run?: boolean;
   acknowledge_signature?: boolean;
 }
@@ -785,13 +790,18 @@ export interface OcrFindMatch {
   rect: number[];
   /** of the least certain character of the match */
   confidence: number;
-  /** matched only by another possible reading */
+  /** matched only by another possible reading; with convert: a character of it was read doubtfully */
   uncertain: boolean;
+  /** with convert: the new text for this match */
+  replacement: string | null;
 }
 
 export interface OcrFindParams {
   doc_id: string;
-  query: string;
+  /** needed unless convert is given */
+  query?: string;
+  /** instead of query: what this conversion would change */
+  convert?: "tw2s" | "tw2sp" | "s2tw" | "s2twp" | null;
   case_sensitive?: boolean;
   regex?: boolean;
   /** also match the other possible readings of doubtful characters */

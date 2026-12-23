@@ -12,6 +12,8 @@
   {"ecosystem": "font", "name": "noto-sans-cjk-tc", "version": "2.004", "license": "OFL-1.1",
    "purl": "pkg:github/notofonts/noto-cjk@Sans2.004", "license_files": ["fonts/bundled/LICENSE-NotoCJK.txt"]},
   {"ecosystem": "font", "name": "courier-prime", "version": "3.018", "license": "OFL-1.1",
-   "purl": "pkg:github/quoteunquoteapps/CourierPrime@3.018", "license_files": ["fonts/bundled/LICENSE-CourierPrime.txt"]}
+   "purl": "pkg:github/quoteunquoteapps/CourierPrime@3.018", "license_files": ["fonts/bundled/LICENSE-CourierPrime.txt"]},
+  {"ecosystem": "generic", "name": "opencc-dictionaries", "version": "1.4.2", "license": "Apache-2.0",
+   "purl": "pkg:github/byvoid/OpenCC@ver.1.4.2", "license_files": ["core/src/reglyph_core/text/LICENSE-OpenCC.txt"]}
  ]
 }
