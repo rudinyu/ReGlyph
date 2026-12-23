@@ -165,7 +165,7 @@ class TileParams(Model):
     tx: int = Field(-1, ge=-1, description="tile column, -1 = whole page thumbnail")
     ty: int = Field(-1, ge=-1)
     tile_px: int = Field(1024, ge=64, le=4096)
-    rev: int = Field(0, ge=0, description="page revision the UI expects (bumped by edits)")
+    rev: int = Field(0, ge=0, description="page revision the UI expects (bumped by edits); 0 = the page as opened")
     fmt: Literal["png", "jpeg"] = "png"
 
 
@@ -924,6 +924,11 @@ class PageParams(Model):
     page: int = Field(ge=0)
 
 
+class PageDifferences(Model):
+    rev: int = Field(description="the page revision compared with the page as opened")
+    areas: list[list[float]] = Field(description="places that look different, top to bottom; PDF user space")
+
+
 class PageKind(Model):
     scanned: bool = Field(description="the page is one image without a text layer (images: always)")
 
@@ -1263,6 +1268,7 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("session.close", DocParams, Ok, "inline", "forget an open document"),
     Method("view.set_visible", VisibleParams, Ok, "inline", "pages currently on screen"),
     Method("page.render_tile", TileParams, TileResult, "tile", "render one tile into the cache"),
+    Method("page.differences", PageParams, PageDifferences, "thread", "where an edited page differs from the page as opened"),
     Method("page.kind", PageParams, PageKind, "thread", "whether a page is a scanned image"),
     Method("bench.write_report", BenchReportParams, Ok, "thread", "write a benchmark report"),
     Method("edit.select", SelectParams, SelectResult, "thread", "selection under a point"),

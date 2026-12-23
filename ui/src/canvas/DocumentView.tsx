@@ -10,6 +10,8 @@ export interface DocumentViewHandle {
   visibleRange: () => [number, number];
   pageTop: (page: number) => number;
   scrollToPage: (page: number) => void;
+  /** Bring a spot of a page (pt, top-left origin) to the middle of the view. */
+  scrollToSpot: (page: number, xPt: number, yPt: number) => void;
 }
 
 interface Props {
@@ -24,11 +26,13 @@ interface Props {
   onPick?: (page: number, xPt: number, yPt: number, mode: PickMode) => void;
   onMenu?: (page: number, xPt: number, yPt: number, e: ReactMouseEvent<HTMLDivElement>) => void;
   overlayFor?: (page: number) => ReactNode;
+  /** Each page twice, side by side: as opened, with its own overlays, and as edited. */
+  compare?: { before: string; after: string; overlayFor: (page: number) => ReactNode };
 }
 
 /** Virtualised vertical page list: only pages near the viewport are mounted. */
 export const DocumentView = forwardRef<DocumentViewHandle, Props>(function DocumentView(
-  { info, mode, epoch, onPageChange, onZoom, revs, onPick, onMenu, overlayFor }, ref) {
+  { info, mode, epoch, onPageChange, onZoom, revs, onPick, onMenu, overlayFor, compare }, ref) {
   const scroller = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
 
@@ -41,7 +45,9 @@ export const DocumentView = forwardRef<DocumentViewHandle, Props>(function Docum
   }, []);
 
   const maxW = useMemo(() => Math.max(...info.pages.map((p) => p.w)), [info]);
-  const zoom = resolveZoom(mode, width, maxW);
+  const pair = !!compare;
+  const zoom = pair ? resolveZoom(mode, width - GAP, 2 * maxW) : resolveZoom(mode, width, maxW);
+  const shift = pair ? (maxW * zoom + GAP) / 2 : 0;  // each copy's middle from the middle of the two
   const scale = quantiseScale(zoom * (window.devicePixelRatio || 1));
 
   const v = useVirtualizer({
@@ -98,6 +104,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, Props>(function Docum
     return () => { el.removeEventListener("scroll", onScroll); if (raf) cancelAnimationFrame(raf); };
   }, [starts, onPageChange]);
 
+  const contentW = (pair ? 2 * maxW * zoom + GAP : maxW * zoom) + 2 * PAD;
   useImperativeHandle(ref, () => ({
     scroller: scroller.current,
     visibleRange: () => {
@@ -111,15 +118,28 @@ export const DocumentView = forwardRef<DocumentViewHandle, Props>(function Docum
       const p = Math.max(0, Math.min(info.page_count - 1, page));
       if (scroller.current) scroller.current.scrollTop = starts[p] - PAD / 2;
     },
+    scrollToSpot: (page: number, xPt: number, yPt: number) => {
+      const el = scroller.current;
+      if (!el) return;
+      el.scrollTop = starts[page] + yPt * zoom - el.clientHeight / 2;
+      // across only when it is out of sight (a page wider than the view), the edited copy's spot
+      const x = Math.max(contentW, width) / 2 + shift + (xPt - info.pages[page].w / 2) * zoom;
+      if (x < el.scrollLeft || x > el.scrollLeft + el.clientWidth) el.scrollLeft = x - el.clientWidth / 2;
+    },
   }));
 
-  const contentW = maxW * zoom + 2 * PAD;
   return (
     <div className="scroller" ref={scroller}>
       <div style={{ height: v.getTotalSize(), width: Math.max(contentW, width), position: "relative" }}>
+        {compare && items.map((it) => (
+          <PageView key={`before_${it.index}_${epoch}`} doc={info.doc_id} page={it.index} rev={0} original
+            wPt={info.pages[it.index].w} hPt={info.pages[it.index].h} zoom={zoom} scale={scale} top={it.start}
+            shift={-shift} caption={compare.before} overlay={compare.overlayFor(it.index)} />
+        ))}
         {items.map((it) => (
           <PageView key={`${it.index}_${epoch}`} doc={info.doc_id} page={it.index} rev={revs?.[it.index] ?? 0}
             wPt={info.pages[it.index].w} hPt={info.pages[it.index].h} zoom={zoom} scale={scale} top={it.start}
+            shift={shift} caption={compare?.after}
             onPick={onPick} onMenu={onMenu} overlay={overlayFor?.(it.index)} />
         ))}
       </div>

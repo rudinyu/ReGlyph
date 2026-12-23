@@ -43,6 +43,12 @@ button.link { background: none; border: none; color: inherit; text-decoration: u
 .workspace { flex: 1; display: flex; min-height: 0; }
 .workspace .scroller { flex: 1; }
 .page { cursor: text; }
+.page.original { cursor: default; }
+.page-caption { position: absolute; left: 0; top: -15px; font-size: 11px; line-height: 14px; opacity: .75; white-space: nowrap; }
+.changed-place { position: absolute; outline: 2px solid #e08a00; outline-offset: 2px; background: rgba(255, 179, 0, .16); border-radius: 2px; }
+.changed-place.current { outline: 3px solid #d6336c; background: rgba(214, 51, 108, .12); }
+.compare-bar { display: flex; align-items: center; gap: 8px; padding: 5px 10px; font-size: 12px; background: var(--chrome); border-bottom: 1px solid var(--border); }
+.compare-bar .spacer { flex: 1; }
 .page-overlay { position: absolute; inset: 0; pointer-events: none; }
 .edit-highlight { position: absolute; outline: 2px solid #4a7dff; background: rgba(74, 125, 255, .12); border-radius: 2px; }
 .edit-highlight.movable { pointer-events: auto; cursor: move; touch-action: none; }
