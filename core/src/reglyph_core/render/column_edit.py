@@ -57,6 +57,7 @@ OFF_CELL = 0.4  # of the pitch: a character this far from the middle of a cell i
 OFF_BOX = 1.1  # ... and from its own cell, when there are as many characters as cells with ink
 CUT_REACH = 0.15  # of the pitch: how far from the even grid the paper between two characters is looked for
 CUT_THROUGH = 0.35  # of the text's width: more ink than this on every row near a cut is a character it goes through
+NARROW = 0.4  # of the pitch: ink less high or less wide than this is a mark, or 一
 END_GAP = 0.1  # of the pitch: paper left before what stands below the column
 TURNED = "the picture is rotated, mirrored or skewed"
 UNEVEN = "the characters of this column do not stand each in a cell of its own"
@@ -79,6 +80,7 @@ class Column:
     pitch: float
     cells: tuple[int, ...]  # the cell of each character of the text
     cuts: tuple[int, ...]  # the row between cell k - 1 and k, on paper where there is any
+    unread: tuple[tuple[int, bool], ...] = ()  # cells with ink but no character of the text; whether narrow
 
     @property
     def count(self) -> int:
@@ -99,12 +101,13 @@ class Column:
 
     def plain(self) -> dict:
         return {"x": self.x, "y": self.y, "slope": self.slope, "half": self.half, "start": self.start,
-                "pitch": self.pitch, "cells": list(self.cells), "cuts": list(self.cuts)}
+                "pitch": self.pitch, "cells": list(self.cells), "cuts": list(self.cuts),
+                "unread": [list(u) for u in self.unread]}
 
     @staticmethod
     def of(d: dict) -> Column:
         return Column(d["x"], d["y"], d["slope"], d["half"], d["start"], d["pitch"], tuple(d["cells"]),
-                      tuple(d["cuts"]))
+                      tuple(d["cuts"]), tuple((int(k), bool(m)) for k, m in d.get("unread", ())))
 
 
 class Band:
@@ -209,7 +212,14 @@ def measure(pixels: np.ndarray, quad, chars) -> Column:
         if 0 < k < count and min(ink) > CUT_THROUGH * wide:  # through a character
             raise NotCells(UNEVEN)
         cuts.append(r + near[int(np.argmin(ink))])
-    return Column(round(x, 3), y, round(slope, 6), half, round(start, 3), round(pitch, 4), tuple(cells), tuple(cuts))
+    unread = []
+    for k in sorted(set(range(count)) - set(cells)):
+        cell = on[max(0, cuts[k] - b.r0):max(0, cuts[k + 1] - b.r0), max(0, look - half):look + half]
+        if cell.sum() >= columns.MIN_INK * pitch ** 2:
+            ys, xs = np.nonzero(cell)
+            unread.append((k, bool(min(np.ptp(ys), np.ptp(xs)) + 1 < NARROW * pitch)))
+    return Column(round(x, 3), y, round(slope, 6), half, round(start, 3), round(pitch, 4), tuple(cells), tuple(cuts),
+                  tuple(unread))
 
 
 # ------------------------------------------------------------------ which cell goes where
@@ -223,8 +233,21 @@ class Plan:
     shift: int  # cells the column got longer
 
 
+def _left_out(col: Column, k0: int, k1: int, chars: str) -> bool:
+    """Whether ``chars``, put in where the cells k0..k1 are, name what the reading left
+    out there: every cell has ink, and there are enough of them of its kind. (A 、 left
+    out stays when a character is put in beside it.)"""
+    cells = [narrow for k, narrow in col.unread if k0 <= k < k1]
+    chars = "".join(chars.split())
+    slim = sum(not fills_cell(c) or c in "一卜" for c in chars)
+    broad = sum(c.isalnum() and c != "一" or c in "？《》" for c in chars)
+    return 0 < len(cells) == k1 - k0 and len(cells) <= len(chars) and cells.count(True) <= slim \
+        and cells.count(False) <= broad
+
+
 def plan(col: Column, old: str, new: str) -> Plan:
-    """The cells of ``new``. Raises NotCells when half of a cell would change."""
+    """The cells of ``new``. A character typed where the reading left one out takes its
+    cell. Raises NotCells when half of a cell would change."""
     n = len(old)
     if len(col.cells) != n:
         raise NotCells(UNEVEN)
@@ -260,8 +283,22 @@ def plan(col: Column, old: str, new: str) -> Plan:
             seen = col.cells[i2 - 1] + 1
             continue
         m = j2 - j1
-        if i2 > i1:
+        before = col.cells[i1 - 1] + 1 if i1 else 0
+        after = col.cells[i2] if i2 < n else col.count
+        if i2 == i1 and _left_out(col, before, after, new[j1:j2]):
+            keep(seen, before)
+            gone.append((before, after))
+            at += [before + shift + j for j in range(m)]
+            shift += m - (after - before)
+            seen = after
+        elif i2 > i1:
             first, last = col.cells[i1], col.cells[i2 - 1] + 1
+            if m > i2 - i1:  # more than there was: also what was left out beside it
+                extra = "".join(c for c in new[j1:j2] if c not in old[i1:i2])
+                if _left_out(col, before, first, extra):
+                    first = before
+                elif _left_out(col, last, after, extra):
+                    last = after
             keep(seen, first)
             gone.append((first, last))
             if m == i2 - i1 and len(set(col.cells[i1:i2])) == m:
