@@ -8,6 +8,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - Vertical Chinese in scans and images can be edited: change, add or remove characters, delete a column or give characters another colour. Characters that stay keep their pixels, and what follows moves down or up as it is. Marks such as ，。「」 stand where vertical text has them. Find and replace and Traditional / Simplified conversion change columns too. A column cannot be moved or resized yet.
 - Scans and images: text that has become too long for its paragraph can be pushed on to the next lines, and shorter text can be filled up from them, in horizontal and vertical text. Only when ticked, with a preview, as one edit. Characters already on the page are moved, not redrawn. When there is no clear paper for a line more, ReGlyph says how many characters do not fit; it is not offered in forms or where no paragraph can be told.
 - Fixed: in scans and images, a letter borrowed from the page could come out of a joined "ffi" or "fi" and look like another one ("main" like "mafn").
+- Quitting no longer waits for text recognition that is still loading or reading a page.
 - Fixed: in scans and images, a new Chinese character that the matched font does not have was left out without a word. It is now drawn in a similar font that has it.
 
 ## 0.1.60

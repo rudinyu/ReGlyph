@@ -60,6 +60,10 @@ class OcrQueue:
                 fut.set_result(result)
 
     def shutdown(self, wait: bool = False, cancel_futures: bool = True) -> None:
+        """Without ``wait`` the job being done is dropped and its worker ended: Python
+        waits for a pool's workers before it exits, and loading the models or reading
+        a page kept a core that was told to leave for 2 to more than 10 seconds. A
+        worker writes only what the next start can do without (the models' cache)."""
         with self._cv:
             self._closed = True
             left, self._heap = self._heap, []
@@ -67,4 +71,8 @@ class OcrQueue:
         if cancel_futures:
             for _key, fut, _fn, _args in left:
                 fut.cancel()
+        workers = list((getattr(self.pool, "_processes", None) or {}).values())  # gone after the shutdown
         self.pool.shutdown(wait=wait, cancel_futures=cancel_futures)
+        if not wait:
+            for p in workers:
+                p.terminate()
