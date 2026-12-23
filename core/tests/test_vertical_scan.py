@@ -300,6 +300,13 @@ def test_strokes_that_stand_out_of_the_frame_belong_to_the_column():
     assert 118 <= col.x + col.half <= 124
 
 
+def test_a_frame_that_leans_by_a_hair_stands_upright():
+    img, quad, chars = drawn_column([46] * 10)
+    lean = lambda px: [[x + (px if k > 1 else 0), y] for k, (x, y) in enumerate(quad)]
+    assert measure(img, lean(1), chars).slope == measure(img, lean(-1), chars).slope == 0
+    assert measure(img, lean(6), chars).slope > 0.01  # a page that does lean
+
+
 # ------------------------------------------------------------------ editing through the app's requests
 
 def _serif_client(tmp_path):
@@ -377,6 +384,13 @@ def rows_px(cells, a, b):
     return slice(round(cells[a][1] * k), round(cells[b][3] * k)), slice(round(cells[a][0] * k) - 4, round(cells[a][2] * k) + 4)
 
 
+def moved_aside(before, after, rows, cols, n):
+    """How far to the side each row of the print stands, ``n`` rows further down (None: not there as
+    it was). A column read as leaning by a hair moves along that line, so a row may be a pixel off."""
+    return [next((h for h in (0, 1, -1) if (after[y + n, cols.start + h:cols.stop + h] == before[y, cols]).all()), None)
+            for y in range(rows.start, rows.stop)]
+
+
 @reads
 def test_one_character_for_another_leaves_all_other_pixels_as_they_were(opened, page):
     d, cells = opened(), page[2][0]
@@ -403,10 +417,11 @@ def test_longer_and_shorter_move_the_rest_pixel_for_pixel(opened, page):
     for col, first, by in ((cells[2], COLUMNS[2].index("日") + 1, 1), (cells[0], COLUMNS[0].index("地") + 1, -3)):
         rows, cols = rows_px(col, first, len(col) - 2)  # (inside the piece that moves)
         cols = slice(cols.start + 4, cols.stop - 4)  # the print; how much paper beside it goes along is no matter
-        want = d.before[rows, cols]
         pitch = (col[-1][1] - col[0][1]) * DPI / 72 / (len(col) - 1)
-        assert any((out[rows.start + n:rows.stop + n, cols] == want).all()
-                   for n in range(round(by * pitch) - 2, round(by * pitch) + 3))
+        tries = [moved_aside(d.before, out, rows, cols, n) for n in range(round(by * pitch) - 2, round(by * pitch) + 3)]
+        best = min(tries, key=lambda t: t.count(None))
+        # all rows whole, in a few unbroken pieces
+        assert None not in best and sum(a != b for a, b in zip(best, best[1:])) <= 6, (best, d.lines[1]["quad"], d.lines[3]["quad"])
         head = rows_px(col, 0, 3)
         assert (out[head] == d.before[head]).all()
     assert (alike(d.read()[1]), alike(d.read()[3])) == (shorter, alike(longer))
@@ -422,7 +437,7 @@ def test_a_character_the_reading_left_out_is_not_put_in_twice(opened, page):
         rows, cols = rows_px(cells, a, b)
         # the print: the paper around it may go with either cell, or stay
         rows, cols = slice(rows.start + 3, rows.stop - 3), slice(cols.start + 4, cols.stop - 4)
-        return any((out[rows.start + n:rows.stop + n, cols] == before[rows, cols]).all()
+        return any(None not in moved_aside(before, out, rows, cols, n)
                    for n in range(round(by * pitch) - 2, round(by * pitch) + 3))
 
     below = slice(rows_px(cells, len(cells) - 1, len(cells) - 1)[0].stop + 8, None), rows_px(cells, k, k)[1]

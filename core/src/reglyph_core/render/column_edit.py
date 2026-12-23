@@ -53,6 +53,7 @@ from .raster_edit import (
 from .text_renderer import Rendered, RenderParams, render
 
 SIDE = 0.15  # of the text's width: clear paper beside it that belongs to the band
+LEAN = 0.05  # ... from end to end, a frame leaning less than this stands upright: the reading is no finer
 JUT = 0.1  # ... and how far its own strokes may stand out of the frame it was read in
 OFF_CELL = 0.4  # of the pitch: a character this far from the middle of a cell is not in it
 OFF_BOX = 1.1  # ... and from its own cell, when there are as many characters as cells with ink
@@ -172,6 +173,8 @@ def measure(pixels: np.ndarray, quad, chars) -> Column:
     y, x = int(round((y0 + y1) / 2)), float(q[:, 0].mean())
     wide = max(6.0, float(np.median([b[2] - b[0] for _c, b, _f in chars])) if abs(slope) < 0.01 else
                float(np.linalg.norm(across)))
+    if abs(slope) * (y1 - y0) < LEAN * wide:  # (moved along such a line, strokes would only be broken by a pixel)
+        slope = 0.0
     r0, r1 = int(y0) - 3, int(math.ceil(y1)) + 4
     look = int(math.ceil(0.9 * wide))
     b = Band(pixels, x, y, slope, look, r0, r1)
