@@ -364,16 +364,23 @@ def _changed_words(old: str, new: str) -> tuple[int, int, int] | None:
     return a, len(old) - tail, len(new) - tail
 
 
+def _wide(text: str) -> float:
+    """The room a text takes, about, in full-width characters."""
+    return sum(1.0 if unicodedata.east_asian_width(c) in "WF" else 0.5 for c in text)
+
+
 class RasterCache:
     """Page images after a chain of raster edits (see ``EditSession._chain``),
     least recently used first out, within a memory budget. Stored arrays are
-    read-only: the raster editor never writes into its input."""
+    read-only: the raster editor never writes into its input. What became of each
+    edit is kept when its image goes: the edits before one still held are not run again."""
 
     def __init__(self, budget_bytes: int = 512 << 20):  # about 20 states of a 300-dpi A4 page
         from collections import OrderedDict
 
         self.budget = budget_bytes
         self.items: OrderedDict[str, tuple] = OrderedDict()
+        self.statuses: dict[str, str] = {}
         self.bytes = 0
 
     def get(self, key: str):
@@ -388,6 +395,7 @@ class RasterCache:
             return
         pixels.flags.writeable = False
         self.items[key] = (pixels, status)
+        self.statuses[key] = status
         # the same array may stand for several steps (an edit that changed nothing)
         if not any(v[0] is pixels for k, v in self.items.items() if k != key):
             self.bytes += pixels.nbytes
@@ -1438,7 +1446,7 @@ class EditSession:
         return p.x, p.y
 
     def _rect_to_user(self, pno: int, r) -> tuple[float, float, float, float]:
-        inv = ~self.doc[pno].transformation_matrix
+        inv = ~pymupdf.Matrix(self.doc[pno].transformation_matrix)  # an image document gives a tuple
         rr = pymupdf.Rect(r)
         pts = [rr.tl * inv, rr.br * inv, rr.tr * inv, rr.bl * inv]
         xs, ys = [p.x for p in pts], [p.y for p in pts]
@@ -2955,7 +2963,7 @@ class EditSession:
         statuses = {}
         for i, r in enumerate(recs):
             if i < start:
-                statuses[r.id] = self.raster_cache.get(keys[i])[1]
+                statuses[r.id] = self.raster_cache.statuses[keys[i]]
                 continue
             o, pix = self._raster_apply(im, r.raster, r.old_text, r.new_text, r.layout, True)
             if pix is not None:
@@ -3164,6 +3172,14 @@ class EditSession:
                                           max(p.x for p in pts), max(p.y for p in pts)))
                 pts = [pymupdf.Point(*pt) * to_page for pt in r.raster["quad"]]
                 if not r.raster.get("column"):
+                    # a longer text runs on past where the line ended, on the side its layout leaves free
+                    more = max(0.0, _wide(r.new_text) / max(0.5, _wide(r.old_text)) - 1)
+                    left, right = {"align_left": (0.0, more), "align_right": (more, 0.0),
+                                   "align_decimal": (more, more)}.get(r.layout, (more / 2, more / 2))
+                    q = r.raster["quad"]
+                    pts += [pymupdf.Point(a[0] + (a[0] - b[0]) * k, a[1] + (a[1] - b[1]) * k) * to_page
+                            for a, b, k in ((q[0], q[1], left), (q[3], q[2], left), (q[1], q[0], right),
+                                            (q[2], q[3], right)) if k]
                     bands.append(Band(r.page, min(p.x for p in pts), min(p.y for p in pts),
                                   max(p.x for p in pts), max(p.y for p in pts)))
                 if r.raster.get("transform"):  # where the line is now
@@ -3181,7 +3197,7 @@ class EditSession:
             elif not self.is_image:
                 area = self.areas.get(r.id)
                 if area:
-                    bands.append(Band(r.page, *area))
+                    bands.append(Band(r.page, *area, r.engine != "insert"))
                 if r.engine == "insert":
                     if self._added_plain.get(r.id):
                         texts.append(TextCheck(r.page, "", self._added_plain[r.id], True))
