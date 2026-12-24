@@ -6,7 +6,7 @@ A cross-platform (macOS / Windows) editor for text in PDFs and images: open a fi
 
 > **Open → Click → Edit → Preview → Save**
 
-Current version: **0.1.61 (public preview)**. Changes in each version are listed in [`CHANGELOG.md`](CHANGELOG.md). For what each phase contains and measured results see [`docs/roadmap.md`](docs/en/roadmap.md), for quality measurements [`docs/quality-report.md`](docs/en/quality-report.md), and for the full design [`docs/architecture-plan.md`](docs/en/architecture-plan.md). The Python core has a [reading guide and per-function reference](docs/python/en/guide.md).
+Current version: **0.1.62 (public preview)**. Changes in each version are listed in [`CHANGELOG.md`](CHANGELOG.md). For what each phase contains and measured results see [`docs/roadmap.md`](docs/en/roadmap.md), for quality measurements [`docs/quality-report.md`](docs/en/quality-report.md), and for the full design [`docs/architecture-plan.md`](docs/en/architecture-plan.md). The Python core has a [reading guide and per-function reference](docs/python/en/guide.md).
 
 **How to use it:** the [user guide](docs/en/user-guide.md) ([繁體中文](docs/user-guide.md), [简体中文](docs/zh-CN/user-guide.md)) walks through opening files, editing text, Copy part, Rebuild page, find and replace, saving and the keyboard shortcuts.
 
