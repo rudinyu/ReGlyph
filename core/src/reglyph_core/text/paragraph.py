@@ -10,6 +10,7 @@ distance from one edge to the other: what cannot be told is not guessed at.
 
 from __future__ import annotations
 
+import math
 import re
 import statistics
 from dataclasses import dataclass
@@ -86,6 +87,28 @@ def pieces(rows: list[Row]) -> list[list[int]]:
         else:
             out.append([i])
     return out
+
+
+def joined(quads: list[list]) -> list[list[float]]:
+    """The quad (corners from the top left, clockwise) of a line whose pieces have ``quads``,
+    from left to right. A full stop or a colon read by itself has a small, low box: the edges
+    of the longest piece run on to its end instead, or the line would pass for smaller print."""
+    def high(q) -> float:
+        return (math.dist(q[0], q[3]) + math.dist(q[1], q[2])) / 2
+
+    main = max(quads, key=lambda q: math.dist(q[0], q[1]))
+
+    def end(q, i: int, j: int) -> list[list[float]]:
+        if high(q) >= SIZE * high(main):
+            return [list(q[i]), list(q[j])]
+        x = (q[i][0] + q[j][0]) / 2
+        out = []
+        for a, b in ((main[0], main[1]), (main[3], main[2])):
+            out.append([x, a[1] + (b[1] - a[1]) * (x - a[0]) / ((b[0] - a[0]) or 1.0)])
+        return out
+
+    (tl, bl), (tr, br) = end(quads[0], 0, 3), end(quads[-1], 1, 2)
+    return [tl, tr, br, bl]
 
 
 def _chain(rows: list[Row], k: int, step: int) -> list[int]:

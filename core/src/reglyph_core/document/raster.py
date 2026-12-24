@@ -110,6 +110,9 @@ def load(doc: pymupdf.Document, pno: int, source_path: str | None = None, xref: 
         # image document: decode the file itself (full quality), the page is the image
         data = np.fromfile(source_path, np.uint8) if source_path else None
         img = cv2.imdecode(data, cv2.IMREAD_UNCHANGED) if data is not None else None
+        if img is not None and img.dtype == np.uint8 and (img.ndim == 2 or img.shape[2] == 3):
+            # as the page shows it: a phone's JPEG has a mark that it is to be turned
+            img = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE if img.ndim == 2 else cv2.IMREAD_COLOR)
         if img is None:
             img, gray = _to_bgr(page.get_pixmap(alpha=False))
         else:
@@ -161,6 +164,17 @@ def _put_stored(doc: pymupdf.Document, xref: int, obj: str, stream: bytes) -> No
             doc.xref_set_key(xref, k, val)
 
 
+def encode_jpeg(pixels: np.ndarray, quality: int = 95) -> bytes:
+    """Pixels (BGR or gray) as JPEG with colour at full resolution. With the halved
+    colour resolution OpenCV writes by default, coloured stamps and signatures anywhere on
+    the page came out a little different, and more so each time the copy was edited again."""
+    ok, buf = cv2.imencode(".jpg", pixels, [cv2.IMWRITE_JPEG_QUALITY, quality, cv2.IMWRITE_JPEG_SAMPLING_FACTOR,
+                                            cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
+    if not ok:
+        raise RasterError("JPEG encoding failed")
+    return buf.tobytes()
+
+
 def write_back(doc: pymupdf.Document, pno: int, im: PageImage) -> None:
     """Store the edited pixels in the page's image object, in place (same xref,
     so restoring and replaying never chase a moving object). JPEG stays JPEG;
@@ -176,10 +190,7 @@ def write_back(doc: pymupdf.Document, pno: int, im: PageImage) -> None:
     head = f"<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace {cs} /BitsPerComponent 8"
     if im.jpeg:
         src = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY) if im.gray else pixels
-        ok, buf = cv2.imencode(".jpg", src, [cv2.IMWRITE_JPEG_QUALITY, 95])
-        if not ok:
-            raise RasterError("JPEG encoding failed")
-        _put_stored(doc, im.xref, head + " /Filter /DCTDecode >>", buf.tobytes())
+        _put_stored(doc, im.xref, head + " /Filter /DCTDecode >>", encode_jpeg(src))
     else:
         arr = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY) if im.gray else cv2.cvtColor(pixels, cv2.COLOR_BGR2RGB)
         doc.update_object(im.xref, head + " >>")

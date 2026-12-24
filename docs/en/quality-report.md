@@ -92,6 +92,18 @@ Causes: the softness of Han characters was limited (0.25 px), and softness and i
 
 Image edits on the standard data set (seed 7): at 300 dpi read back 100% as before, SSIM ≥ 0.9 up from 95.3% to 96.0%; at 150 dpi read back 96.7% as before, SSIM ≥ 0.9 up from 90.7% to 91.3%; no pixel changed outside the edited line in either.
 
+### The right font for new characters (2026-12-24)
+
+The font of new characters used to be chosen by comparing a whole line at once. In a long line with wide spacing every character is a little off its place, and there a Song face with its thin strokes was "less wrong" than the right one: forms set in Kai got new characters in Song or Hei. Now each Chinese character is also laid on its own best place, and fonts that are plainly not alike go behind the others (`shape_error` in `render/inverse.py`); a font that meets the line as a whole three times worse than the best one is not put first for its characters alone.
+
+| | Before | After |
+| --- | --- | --- |
+| Made-up pages (120 lines in Song, Kai, Hei): right class | 92 | 119 |
+| A scanned form in Kai (26 lines, a private file): right class | 16 | 26 |
+| SSIM of new characters to the ideal result, mean of 115 lines | 0.862 | 0.864 (no line worse by 0.03 or more) |
+
+Fitting changed in three ways: the text no longer slides on to the next row or off the picture, dirt beside a line and the sides of small cells no longer make the letters larger, and wide spacing ("金　額") is measured. On a very blurred fax, 18 of 121 lines were laid beside their place, now about 8; **a line that was misread can still be drawn in a wrong size, so look at the preview before applying**.
+
 ### Measurement method
 
 - **Character error rate**: edit distance ÷ reference characters. Spaces are ignored (OCR does not output spaces across writing systems; layout handles them). Differences in full / half width punctuation and Latin case are folded first and counted separately so real wrong characters are not hidden (section 14 point 5). "Trad." includes both Traditional Chinese and household / land administration categories.

@@ -2,6 +2,17 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Fixed: in scans and images, new Chinese characters could be in another kind of font than the line, most often Song or Hei in a form set in Kai. Each character of the line is now compared with the font, not only the line as a whole.
+- Fixed: after about 20 edits of the text on one scanned page (300 dpi A4), every later edit and every undo on it failed.
+- Fixed: "Push on to the next lines" said that there was no room below when the full stop at the end of the paragraph had been read by itself.
+- Fixed: the check after saving reported changes outside the edited lines in scans with a coloured stamp, for lines that became longer, and in PDFs whose fonts hold traced strokes. It works for JPEG and other image files now, where it could fail or report the whole picture.
+- Coloured stamps in JPEG scans keep their colours better when a page is edited and saved again.
+- Fixed: a JPEG that is stored turned, as phones do, was edited at the wrong place.
+- Fixed: in small table cells and under dirty or crowded lines, new characters could be much too large or stand on the next row.
+- Clicking a picture that holds only a line, with no text, no longer ends in an internal error.
+
 ## 0.1.61
 
 - Vertical Chinese in scans and images is read: click a column to see and copy its text or correct the reading, and Find looks in it too. Columns are read from right to left, and an image saved as a searchable PDF holds their text. A column whose characters cannot be told apart one by one can be read but not edited, and ReGlyph says so.

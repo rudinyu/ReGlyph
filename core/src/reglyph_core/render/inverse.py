@@ -26,6 +26,19 @@ import numpy as np
 from .text_renderer import FaceRef, Rendered, RenderParams, render
 
 DESCENDERS = set("gjpqyQ,;()[]{}|/_")
+TALLEST = 1.1  # of the characters' boxes: a line's ink is not higher than this
+SPREAD = 0.06  # of the size: more room than this between the characters is spacing, not a wider face
+WIDE = 0.4  # ... and more than this is a gap to begin from
+SHAPE_CHARS = 12  # characters of a line compared one by one (``shape_error``), at most
+SHAPE_LEAST = 3  # ... and at least: fewer say nothing about the face
+SHAPE_NEAR = (0.15, 0.06, 0.02)  # a face whose characters are off by no more than the best one's and this part of
+# that (at most the second) and the third may be the line's as well
+
+LINE_NEAR = 3.0  # ... unless the line as a whole is met this many times worse than by the best face
+
+
+class NoInk(ValueError):
+    """A crop with nothing in it that could be text."""
 
 
 @dataclass
@@ -45,6 +58,7 @@ class InverseResult:
     origin: tuple[float, float]  # baseline start in the input image (pixels)
     measured: Measured
     evaluations: int
+    confined: bool = False  # held to the line's own ink (``fit``)
 
 
 def _is_punct(c: str) -> bool:
@@ -99,11 +113,13 @@ def measure(img: np.ndarray, chars: list[tuple[str, tuple[float, float, float, f
     from .inpaint import rules
 
     box_h = [b[3] - b[1] for c, b in chars if not c.isspace()]
-    ink = cv2.bitwise_and(ink, cv2.bitwise_not(rules(ink, float(np.median(box_h)) if box_h else 20.0)))
+    ink = cv2.bitwise_and(ink, cv2.bitwise_not(rules(ink, float(np.median(box_h)) if box_h else 20.0, around=True)))
     ink = _own_line(ink, chars)
     bgr = img if img.ndim == 3 else cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
     # text colour: the most saturated ink (blur lightens stroke edges and thin strokes)
     fg = ink > 0
+    if not fg.any():
+        raise NoInk("there is no text here, only rules or bare paper")
     gvals = gray[fg].astype(np.float32)
     dark_is_ink = gray[fg].mean() < gray[~fg].mean() if (~fg).any() else True
     cut = np.percentile(gvals, 30 if dark_is_ink else 70)
@@ -184,24 +200,40 @@ def _line_extent(ink: np.ndarray, rotation_deg: float = 0.0) -> float:
     return float(rows[-1] - rows[0] + 1) if len(rows) else float(ink.shape[0])
 
 
-def _width_ratio(ink: np.ndarray, text: str, face: FaceRef, size: float, rotation_deg: float) -> float | None:
-    """Measured ink width of the line / rendered ink width at ``size`` (no
-    stretching, no tracking); None when either is empty."""
+def _width_ratio(ink: np.ndarray, text: str, face: FaceRef, size: float, rotation_deg: float) -> tuple[float, float] | None:
+    """Measured ink width of the line over the rendered ink width at ``size`` (no
+    stretching, no tracking), and how much wider it is; None when either is empty."""
     cols = np.nonzero((ink > 0).any(axis=0))[0]
     r = render(text, RenderParams(face, size))
     rc = np.nonzero((r.coverage > 0.5).any(axis=0))[0]
     if not len(cols) or not len(rc):
         return None
     measured = (cols[-1] - cols[0] + 1) / max(1e-6, np.cos(np.radians(rotation_deg)))
-    return float(measured / (rc[-1] - rc[0] + 1))
+    return float(measured / (rc[-1] - rc[0] + 1)), float(measured - (rc[-1] - rc[0] + 1))
+
+
+def _middle_row(ink: np.ndarray) -> float:
+    """The row with as much ink above it as below."""
+    rows = np.cumsum(ink.sum(axis=1))
+    return float(np.searchsorted(rows, rows[-1] / 2)) if len(rows) and rows[-1] > 0 else ink.shape[0] / 2
+
+
+def _ends(ink: np.ndarray) -> tuple[int, int]:
+    """The first and the last column with ink."""
+    cols = np.nonzero(ink.any(axis=0))[0]
+    return (int(cols[0]), int(cols[-1])) if len(cols) else (0, ink.shape[1] - 1)
 
 
 class _Objective:
-    def __init__(self, text: str, m: Measured, base: RenderParams):
+    def __init__(self, text: str, m: Measured, base: RenderParams, confined: bool = False):
         self.text, self.m, self.base = text, m, base
+        self.confined = confined  # only where the line's own ink is
+        self.strays: set[tuple] = set()  # trials laid beside the line's ink
         self.edge_img = cv2.morphologyEx(m.ink, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
         self.dt_img = cv2.distanceTransform(255 - self.edge_img, cv2.DIST_L2, 3)
         self.ink_f = (m.ink > 0).astype(np.float32)
+        self.ink_mid = _middle_row(self.ink_f)
+        self.ink_ends = _ends(self.ink_f)
         self.evals = 0
         self.cache: dict[tuple, tuple[float, tuple[float, float]]] = {}
         self._big = None
@@ -215,11 +247,17 @@ class _Objective:
         self.evals += 1
         p = self.base.with_(size_px=size, h_scale=h_scale, tracking_px=tracking)
         r = render(self.text, p)
-        out = self._residual(r, size)
-        self.cache[key] = out
-        return out
+        *out, astray = self._residual(r, size)
+        self.cache[key] = tuple(out)
+        if astray:
+            self.strays.add(key)
+        return self.cache[key]
 
-    def _residual(self, r: Rendered, size: float) -> tuple[float, tuple[float, float]]:
+    def strayed(self, size: float, h_scale: float, tracking: float) -> bool:
+        self(size, h_scale, tracking)
+        return (round(size, 3), round(h_scale, 4), round(tracking, 3)) in self.strays
+
+    def _residual(self, r: Rendered, size: float) -> tuple[float, tuple[float, float], bool]:
         mask = (r.coverage > 0.5).astype(np.float32)
         H, W = self.ink_f.shape
         h, w = mask.shape
@@ -232,22 +270,37 @@ class _Objective:
                                            cv2.BORDER_CONSTANT, value=0)
         bpy, bpx = self._big_pad
         big = self._big
+        # The text can only be where the line's ink is: with characters that do not meet theirs
+        # (two set wide apart in a form, "金　額") it slid on to the row above, or off the picture.
+        near = max(2.0, 0.2 * h)
+        ends = _ends(mask)
+        at = [bpx + i - r for i, r in zip(self.ink_ends, ends)]  # its left end on the ink's, its right end
+        # ... and it is not longer than the ink (a character more than there is may have been read)
+        over = max(0.0, (ends[1] - ends[0]) - (self.ink_ends[1] - self.ink_ends[0]) - h) / h
+        top = bpy + self.ink_mid - _middle_row(mask)
+        left, right, high, low = min(at) - near, max(at) + near, top - near, top + near
+        vx0, vy0, vx1, vy1 = 0, 0, big.shape[1], big.shape[0]
+        if self.confined:
+            vx0 = int(np.clip(math.floor(left), 0, big.shape[1] - w))
+            vx1 = int(np.clip(math.ceil(right) + w, vx0 + w, big.shape[1]))
+            vy0 = int(np.clip(math.floor(high), 0, big.shape[0] - h))
+            vy1 = int(np.clip(math.ceil(low) + h, vy0 + h, big.shape[0]))
         # After the first trial the placement is known within a few pixels: search
         # only around it (correlating over the whole image was most of the cost).
         if self._last is not None:
             lx, ly = self._last
             rad = max(8, int(0.3 * h))
-            cx0 = max(0, lx + bpx - rad)
-            cy0 = max(0, ly + bpy - rad)
-            cx1 = min(big.shape[1], lx + bpx + w + rad)
-            cy1 = min(big.shape[0], ly + bpy + h + rad)
-            window = big[cy0:cy1, cx0:cx1]
+            cx0 = max(vx0, lx + bpx - rad)
+            cy0 = max(vy0, ly + bpy - rad)
+            cx1 = min(vx1, lx + bpx + w + rad)
+            cy1 = min(vy1, ly + bpy + h + rad)
+            window = big[cy0:max(cy0, cy1), cx0:max(cx0, cx1)]
         else:
-            cx0 = cy0 = 0
-            window = big
+            cx0, cy0 = vx0, vy0
+            window = big[vy0:vy1, vx0:vx1]
         if window.shape[0] < h or window.shape[1] < w:
-            cx0 = cy0 = 0
-            window = big
+            cx0, cy0 = vx0, vy0
+            window = big[vy0:vy1, vx0:vx1]
         if self._last is not None and min(h, w) >= 16:
             # coarse to fine: find the peak at half resolution, then refine it at
             # full resolution in a small neighbourhood (≈ 15× fewer operations)
@@ -274,6 +327,7 @@ class _Objective:
             d = u - 2 * c + dn
             fy += 0.5 * (u - dn) / d if d else 0.0
         bx, by = bx + cx0, by + cy0
+        astray = over > 0 or not (left - 1 <= bx <= right + 1 and high - 1 <= by <= low + 1)
         fx, fy = fx + cx0, fy + cy0
         px, py = bpx, bpy
         ox, oy = bx - px, by - py  # top-left of the rendering in image coordinates (integer)
@@ -284,7 +338,7 @@ class _Objective:
         if x1 > x0 and y1 > y0:
             placed[y0:y1, x0:x1] = (mask[y0 - oy:y1 - oy, x0 - ox:x1 - ox] > 0) * 255
         if not placed.any():
-            return 1e3, (0.0, 0.0)
+            return 1e3, (0.0, 0.0), True
         edge_r = cv2.morphologyEx(placed, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
         dt_r = cv2.distanceTransform(255 - edge_r, cv2.DIST_L2, 3)
         a = float(self.dt_img[edge_r > 0].mean())
@@ -294,7 +348,8 @@ class _Objective:
         iou = inter / union if union else 0.0
         origin = (fx - px + r.origin[0], fy - py + r.origin[1])
         # edge distance (smooth, tolerant to small offsets) + overlap (sees size mismatches)
-        return (a + b) / 2 / max(size, 1.0) + 0.5 * (1 - iou), origin
+        off = (a + b) / 2 / max(size, 1.0) + 0.5 * (1 - iou)
+        return off + (over if self.confined else 0.0), origin, astray
 
 
 def _nelder_mead(f, x0: np.ndarray, step: np.ndarray, iters: int = 40, tol: float = 1e-4) -> tuple[np.ndarray, float]:
@@ -328,17 +383,24 @@ def _nelder_mead(f, x0: np.ndarray, step: np.ndarray, iters: int = 40, tol: floa
 
 
 def fit(img: np.ndarray, text: str, chars: list[tuple[str, tuple[float, float, float, float]]],
-        face: FaceRef, measured: Measured | None = None) -> InverseResult:
-    """Stage 1 for one face."""
+        face: FaceRef, measured: Measured | None = None, confined: bool = False) -> InverseResult:
+    """Stage 1 for one face. A fit that ends beside the line's own ink is made again
+    ``confined`` to it."""
     m = measured or measure(img, chars)
     base = RenderParams(face, 10.0, rotation_deg=m.rotation_deg, blur_sigma=m.blur_sigma,
                         color=m.text_color)
-    size0 = _line_extent(m.ink, m.rotation_deg) / _extent_per_em(face, text)
-    obj = _Objective(text, m, base)
+    high = _line_extent(m.ink, m.rotation_deg)
+    if boxes := [b[3] - b[1] for c, b in chars if not c.isspace()]:  # ink of the rows beside it, or dirt
+        high = min(high, TALLEST * float(np.median(boxes)))
+    size0 = high / _extent_per_em(face, text)
+    obj = _Objective(text, m, base, confined)
+    ratio, more = _width_ratio(m.ink, text, face, size0, m.rotation_deg) or (0.0, 0.0)
+    apart = more / (len(text) - 1) if len(text) > 1 else 0.0
+    most = max(0.5 * size0, min(1.2 * apart, 2.5 * size0))  # "金　額" has a character's room and more between
 
     def f(x) -> float:
         size, hs, tr = x
-        if not (0.5 * size0 < size < 2 * size0 and 0.7 < hs < 1.3 and -0.3 * size0 < tr < 0.5 * size0):
+        if not (0.5 * size0 < size < 2 * size0 and 0.7 < hs < 1.3 and -0.3 * size0 < tr < most):
             return 1e3
         return obj(size, hs, tr)[0]
 
@@ -346,11 +408,13 @@ def fit(img: np.ndarray, text: str, chars: list[tuple[str, tuple[float, float, f
     # (as a wider face or as a larger size). The objective is sharp (a 1 px
     # tracking error moves the line's end by a character's stroke), so a start
     # near the right width matters more than a wide grid (phase 10 dataset).
-    ratio = _width_ratio(m.ink, text, face, size0, m.rotation_deg)
+    # Or set with more room between the characters, as justified lines and forms are.
     starts = [np.array([size0, 1.0, 0.0])]
-    if ratio and 0.8 < ratio < 1.25:
+    if 0.8 < ratio < 1.25:
         starts += [np.array([size0, ratio, 0.0]), np.array([size0 * ratio, 1.0, 0.0])]
-    best = min(starts, key=f)
+    if SPREAD * size0 < apart < most:
+        starts.append(np.array([size0, 1.0, apart]))
+    best = starts[-1] if confined and apart > WIDE * size0 and len(starts) > 1 else min(starts, key=f)
     # coarse: one dimension at a time, around the best start
     for dim, rel in ((0, (0.96, 0.98, 1.0, 1.02, 1.04)), (1, (0.96, 0.98, 1.0, 1.02, 1.04)),
                      (2, None), (0, (0.99, 1.0, 1.01))):
@@ -364,10 +428,18 @@ def fit(img: np.ndarray, text: str, chars: list[tuple[str, tuple[float, float, f
         best = min(cands, key=lambda c: c[0])[1]
     x, _ = _nelder_mead(f, best, np.array([size0 * 0.02, 0.02, size0 * 0.01]))
     resid, origin = obj(*x)
+    if not confined and obj.strayed(*x):
+        return fit(img, text, chars, face, m, True)
     params = base.with_(size_px=float(x[0]), h_scale=float(x[1]), tracking_px=float(x[2]))
     params = _fit_blur(img, text, params, origin, m)
     params = _fit_color(img, text, params, origin, m)
-    return InverseResult(params, round(resid, 5), origin, m, obj.evals)
+    out = InverseResult(params, round(resid, 5), origin, m, obj.evals, confined)
+    if not confined and WIDE * size0 < apart < most and x[2] < 0.5 * apart:
+        # shorter than its ink: characters set wide apart, or one of them was not read
+        spread = fit(img, text, chars, face, m, True)
+        if spread.residual < out.residual:
+            return spread
+    return out
 
 
 def _fit_color(img: np.ndarray, text: str, p: RenderParams, origin, m: Measured) -> RenderParams:
@@ -415,13 +487,13 @@ def fit_family(img, text, chars, faces: list[FaceRef], measured: Measured | None
     first = fit(img, text, chars, faces[0], m)
     best = first
     for face in faces[1:]:
-        obj = _Objective(text, m, first.params.with_(face=face))
+        obj = _Objective(text, m, first.params.with_(face=face), first.confined)
         p = first.params
         for k in (0.98, 1.0, 1.02):
             r, origin = obj(p.size_px * k, p.h_scale, p.tracking_px)
             if r < best.residual:
                 best = InverseResult(p.with_(face=face, size_px=p.size_px * k), round(r, 5), origin, m,
-                                     best.evaluations + obj.evals)
+                                     best.evaluations + obj.evals, first.confined)
     return best
 
 
@@ -448,18 +520,56 @@ def appearance_error(img: np.ndarray, text: str, r: InverseResult) -> float:
     return round(float((((rep - gray) / contrast)[roi] ** 2).mean()), 5)
 
 
+def shape_error(img: np.ndarray, chars: list[tuple[str, tuple[float, float, float, float]]], m: Measured,
+                p: RenderParams, size: float) -> float | None:
+    """How far the Chinese characters of a line are from those of a face, each laid on its own
+    best place: the median share of the ink's energy it leaves unexplained (0 the same, 1 as good
+    as blank paper), or None with too few characters. Over a whole line the spacing is never quite
+    met, and where characters lie beside their places a face with thin strokes is less wrong than
+    the right one: lines in Kai were taken for Song."""
+    gray = (cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img).astype(np.float32)
+    paper, print_ = float(np.mean(m.bg_color)), float(np.mean(m.text_color))
+    if abs(paper - print_) < 16:
+        return None
+    ink = (paper - gray) / (paper - print_)
+    han = [(c, b) for c, b in chars if "\u3400" <= c <= "\u9fff" and b[2] - b[0] > 0.5 * m.ink_height]
+    if len(han) < SHAPE_LEAST:
+        return None
+    pad, room, off = 0.12 * size, int(0.15 * size) + 1, []
+    for i in np.unique(np.linspace(0, len(han) - 1, min(SHAPE_CHARS, len(han))).astype(int)):
+        c, (x0, y0, x1, y1) = han[i]
+        cell = np.pad(ink[max(0, int(y0 - pad)):max(0, int(y1 + pad)), max(0, int(x0 - pad)):max(0, int(x1 + pad))],
+                      room)
+        energy, best = float((cell ** 2).sum()), 1.0
+        for k in (0.94, 1.0, 1.06):  # the fitted size is that of the line's height, near enough
+            glyph = render(c, RenderParams(p.face, size * k, rotation_deg=m.rotation_deg,
+                                           blur_sigma=max(m.blur_sigma, 0.3), variations=p.variations)).coverage
+            ys, xs = np.nonzero(glyph > 0.05)
+            if not len(ys) or not energy:
+                continue
+            glyph = glyph[ys.min():ys.max() + 1, xs.min():xs.max() + 1].astype(np.float32)
+            if glyph.shape[0] > cell.shape[0] or glyph.shape[1] > cell.shape[1]:
+                continue
+            met = max(0.0, float(cv2.matchTemplate(cell, glyph, cv2.TM_CCORR).max()))
+            best = min(best, 1 - met * met / (float((glyph ** 2).sum()) * energy))
+        off.append(best)
+    return round(float(np.median(off)), 5)
+
+
 @dataclass
 class Ranked:
     face_id: int
     result: InverseResult
     appearance: float = 0.0  # appearance_error of the fitted rendering (ranking key)
+    alike: bool = True  # its characters are as near as any face's (``shape_error``); others rank after these
 
 
 def rerank(img, text, chars, candidates, index, top: int = 3, cancelled=None,
            weights: bool = True, level: bool = False) -> list[Ranked]:
     """Plan section 6, level 4: inverse-render the best matches (each with its
     family's other weights) and order them by how closely the fitted rendering
-    reproduces the image in grayscale (``appearance_error``). ``weights``
+    reproduces the image in grayscale (``appearance_error``), after leaving behind
+    the faces whose characters are plainly not those of the line. ``weights``
     False: only the given faces, not their family's other weights. ``level``: the
     line is known not to be tilted."""
     m = measure(img, chars)
@@ -476,5 +586,15 @@ def rerank(img, text, chars, candidates, index, top: int = 3, cancelled=None,
         chosen = next((f for f in [face, *family] if (f.path, f.index) == (r.params.face.path, r.params.face.index)),
                       face)
         out.append(Ranked(chosen.id, r, appearance_error(img, text, r)))
-    out.sort(key=lambda x: x.appearance)
+    if len(out) > 1:
+        size = float(np.median([x.result.params.size_px for x in out]))
+        off = [shape_error(img, chars, m, x.result.params, size) for x in out]
+        if None not in off:
+            most = min(off) + min(SHAPE_NEAR[0] * min(off), SHAPE_NEAR[1]) + SHAPE_NEAR[2]
+            # On a blurred line the characters of a thin face look like those of a heavy one, while
+            # it was only laid over the line by another size: that is no better than another face.
+            worst = LINE_NEAR * min(x.result.residual for x in out)
+            for x, v in zip(out, off):
+                x.alike = bool(v <= most and x.result.residual <= worst)
+    out.sort(key=lambda x: (not x.alike, x.appearance))
     return out

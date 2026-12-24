@@ -145,6 +145,7 @@
  "no update to install": "没有可以安装的更新",
  "a backslash in the replacement must start \\1, \\g<name> or \\\\": "替换文字中的反斜杠只能用于 \\1、\\g<名称> 或 \\\\",
  "text can be added to PDF pages only, not to image files yet": "目前只能在 PDF 页面上添加文字，图片文件还不支持",
+ "there is no text here, only rules or bare paper": "这里没有文字，只有线条或空白",
  "there is no text to add": "没有要添加的文字",
  "no fonts are installed to draw the text with": "没有可以用来写这些文字的字体",
  "the formula plugin is not installed, or is turned off": "公式插件尚未安装，或已关闭",

@@ -111,6 +111,31 @@ def test_rerank_keeps_a_blurred_ming_face(tmp_path):
     assert Path(next(f for f in idx.faces() if f.id == ranked[0].face_id).path).name == sung.name
 
 
+def test_a_long_uneven_line_in_kai_is_not_taken_for_song(tmp_path):
+    """Justified lines leave room between the characters, not quite evenly: no fit of the whole
+    line meets them all, and beside their places thin strokes cost less than the right ones."""
+    from reglyph_core.fonts.index import FontIndex
+
+    sung, text = FONTS / "TW-Sung-98_1.ttf", "申請人應於期限內提出書面文件並檢附相關證明資料送交主管機關審核"
+    if not sung.exists():
+        pytest.skip("TW-Sung not installed")
+    d = tmp_path / "fonts"
+    d.mkdir()
+    for f in (KAI, sung):
+        (d / f.name).symlink_to(f)
+    idx = FontIndex(tmp_path / "f.sqlite", [d])
+    idx.rebuild()
+    p, x, chars = RenderParams(face(KAI), 34, color=(25, 25, 25), blur_sigma=0.6), 20.0, []
+    img = np.full((80, 1420, 3), 252, np.uint8)
+    for i, c in enumerate(text):
+        img = composite(img, render(c, p), p, (x, 54.0))
+        chars.append((c, (x, 54 - 0.88 * 34, x + 34, 54 + 0.14 * 34)))
+        x += 34 * (1.18 + (0.1 if i % 9 < 4 else 0.0))
+    ranked = rerank(img, text, chars, list(idx.faces()), idx)
+    assert Path(next(f for f in idx.faces() if f.id == ranked[0].face_id).path).name == KAI.name
+    assert ranked[0].alike and not ranked[-1].alike
+
+
 def test_rotation_ignores_centred_punctuation():
     """Taiwanese 、 and ： sit in the middle of their cells; their ink bottoms are
     not the baseline (a 0.6 degree tilt was measured on a level line)."""
@@ -197,3 +222,43 @@ def test_tilted_long_line_starts_from_the_right_size():
     size0 = _line_extent(meas.ink, meas.rotation_deg) / _extent_per_em(face(), text)
     assert abs(size0 - 44) / 44 < 0.06
     assert abs(_line_extent(meas.ink) / _extent_per_em(face(), text) - 44) / 44 > 0.15  # straight up and down: wrong
+
+
+def test_two_characters_set_wide_apart_in_a_small_cell(tmp_path):
+    """"金　額" in a form, with the cell's lines around it: the text stays on its own row and
+    keeps the room between its characters."""
+    import cv2
+
+    p = RenderParams(face(), 14, tracking_px=16, color=(30, 30, 30))
+    img = np.full((34, 62, 3), 255, np.uint8)
+    r = render("金額", p)
+    img = composite(img, r, p, (8.0, 22.0))
+    img[2:4], img[30:32], img[:, 2:4], img[:, 58:60] = 0, 0, 0, 0
+    chars = [(c, (8 + r.char_x[i], 9, 8 + r.char_x[i] + 14, 25)) for i, c in enumerate("金額")]
+    got = fit(img, "金額", chars, face())
+    assert got.params.size_px == pytest.approx(14, rel=0.1)
+    assert got.params.tracking_px == pytest.approx(16, abs=2.5)
+    assert got.origin[0] == pytest.approx(8, abs=1.5) and got.origin[1] == pytest.approx(22, abs=1.5)
+    assert not cv2.absdiff(got.measured.ink[:, 58:60], np.zeros((34, 2), np.uint8)).any()
+
+
+def test_dirt_above_a_line_does_not_make_its_letters_larger():
+    p = RenderParams(face(), 30, color=(30, 30, 30))
+    img = np.full((90, 420, 3), 250, np.uint8)
+    r = render("Place of Delivery", p)
+    img = composite(img, r, p, (20.0, 60.0))
+    img[4:12, 60:75], img[80:86, 200:220] = 60, 60  # the rows beside it
+    chars = [(c, (20 + r.char_x[i], 32, 20 + (r.char_x[i + 1] if i + 1 < len(r.char_x) else r.advance), 68))
+             for i, c in enumerate("Place of Delivery")]
+    got = fit(img, "Place of Delivery", chars, face())
+    assert got.params.size_px == pytest.approx(30, rel=0.12)
+    assert got.origin[1] == pytest.approx(60, abs=3)
+
+
+def test_a_picture_with_only_a_rule_has_no_text():
+    from reglyph_core.render.inverse import NoInk, measure
+
+    img = np.full((40, 300, 3), 255, np.uint8)
+    img[30:32] = 0
+    with pytest.raises(NoInk):
+        measure(img, [(c, (10 + 20 * i, 5, 30 + 20 * i, 28)) for i, c in enumerate("金額合計")])

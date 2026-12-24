@@ -9,7 +9,7 @@ import pytest
 
 from reglyph_core.render import reflow
 from reglyph_core.render.reflow import Cells, Frame, Stop, lay_out
-from reglyph_core.text.paragraph import Row, even, find, pieces
+from reglyph_core.text.paragraph import Row, even, find, joined, pieces
 
 from .test_raster_phase6 import ok, write_png
 from .test_vertical_scan import SERIF, _serif_client, reads
@@ -64,6 +64,15 @@ def test_words_leave_a_ragged_edge():
 def test_the_pieces_of_a_line_are_put_together_and_cells_of_a_table_are_not():
     rows = [row("登記」", 0, left=7), row("戶籍（謄本）", 0), row("所有權狀", 1), row("另一格", 1, left=9)]
     assert sorted(pieces(rows)) == [[1, 0], [2], [3]]
+
+
+def test_a_full_stop_read_by_itself_does_not_make_the_line_small_print():
+    line, stop = [[10, 100], [210, 104], [210, 134], [10, 130]], [[214, 118], [226, 118], [226, 130], [214, 130]]
+    q = joined([line, stop])
+    assert q[0] == [10, 100] and q[3] == [10, 130]
+    assert np.allclose(q[1:3], [[226, 104.32], [226, 134.32]])  # the line's own edges, as far as the stop goes
+    assert np.allclose(joined([stop, [[x + 220, y] for x, y in line]])[0], [214, 99.68])
+    assert joined([line, [[x + 210, y] for x, y in line]]) == [[10, 100], [420, 104], [420, 134], [10, 130]]
 
 
 def test_lines_stand_at_an_even_distance_unless_they_do_not():

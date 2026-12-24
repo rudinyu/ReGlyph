@@ -145,6 +145,66 @@ def test_cli_edit_verify_and_compare(testset, tmp_path):
 # ---------------------------------------------------------------- an image document, through the core
 
 
+@pytest.mark.parametrize("turned", [0, 90])
+def test_a_coloured_scan_encoded_again_shows_only_what_changed(tmp_path, turned):
+    """Encoding a JPEG again moves pixels all over the page, most beside coloured strokes (a
+    stamp): no change outside the edit. A pale smudge elsewhere is one."""
+    import cv2
+    import numpy as np
+
+    from reglyph_core.document.raster import encode_jpeg
+
+    img = np.full((700, 900, 3), 250, np.uint8)
+    for r in range(40, 170, 9):
+        cv2.circle(img, (620, 420), r, [(20, 20, 220), (190, 40, 20)][r % 2], 2, cv2.LINE_AA)
+    img = np.clip(img + np.random.default_rng(0).normal(0, 3, img.shape), 0, 255).astype(np.uint8)
+
+    def write(name, data):
+        d = pymupdf.open()
+        page = d.new_page(width=450, height=350)
+        page.insert_image(page.rect, stream=data)
+        page.set_rotation(turned)
+        d.save(str(tmp_path / name))
+        return tmp_path / name
+
+    def read(data):  # as the app reads a page's image
+        pix = pymupdf.Pixmap(data)
+        return np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w, 3)[:, :, ::-1].copy()
+
+    stored = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()  # as scanners do, colour halved
+    before = write("scan.pdf", stored)
+    now = read(stored)
+    for _ in range(3):  # edited, saved, and edited again
+        now = read(encode_jpeg(now))
+    cv2.putText(now, "1234", (60, 100), 0, 1.2, (20, 20, 20), 3)
+    band = [Band(0, 28, 34, 80, 52)]
+    assert compare(before, write("saved.pdf", encode_jpeg(now)), band).ok
+    now[600:640, 100:160] -= 28
+    r = compare(before, write("smudged.pdf", encode_jpeg(now)), band)
+    assert len(r.outside) == 1 and not r.ok
+    x0, y0, x1, y1 = r.outside[0]["rect"]
+    assert x0 <= 51 and x1 >= 79 and y0 <= 301 and y1 >= 319 and x1 - x0 < 36 and y1 - y0 < 26
+
+
+def test_a_glyph_larger_than_its_font_says_is_the_edits_own(tmp_path, monkeypatch):
+    """A scanning program's font holds traced strokes, some far larger than their boxes."""
+    def write(name, texts):
+        d = pymupdf.open()
+        page = d.new_page(width=300, height=200)
+        for at, size, t in texts:
+            page.insert_text(at, t, fontsize=size)
+        d.save(str(tmp_path / name))
+        return tmp_path / name
+
+    a = write("a.pdf", [((40, 100), 60, "S"), ((200, 100), 60, "O")])
+    b = write("b.pdf", [((200, 100), 60, "O")])
+    small = (45, 74, 70, 94)  # what the font says of the "S"
+    assert not compare(a, b, [Band(0, *small)]).ok
+    assert compare(a, b, [Band(0, *small, True)]).ok
+    c = write("c.pdf", [])
+    assert not compare(a, c, [Band(0, *small, True)]).ok  # the other letter is not the edit's
+
+
 def test_verify_an_edited_image_over_rpc(tmp_path):
     from .test_raster_phase6 import OLD, SANS, find_models, ocr_line, scene, write_png
     from .test_rpc import Client
@@ -169,6 +229,13 @@ def test_verify_an_edited_image_over_rpc(tmp_path):
             assert "result" in c.call("session.save_as", doc_id=doc, path=str(out))
             v = c.call("session.verify", doc_id=doc, path=str(out), timeout=60)["result"]
             assert v["ok"] and v["changed_pages"] == [0], (name, v)
+        r = c.call("raster.commit", doc_id=doc, page=0, line=ocr_line(c, doc), text=OLD + "9999",
+                    fonts=["SourceHanSansTC-Regular"], timeout=180)
+        assert "result" in r, r  # a longer line: past where the old one ended, and the check knows
+        out = tmp_path / "longer.png"
+        assert "result" in c.call("session.save_as", doc_id=doc, path=str(out))
+        v = c.call("session.verify", doc_id=doc, path=str(out), timeout=60)["result"]
+        assert v["ok"], v
         missing = c.call("session.verify", doc_id=doc, path=str(tmp_path / "nope.png"))
         assert "error" in missing
     finally:

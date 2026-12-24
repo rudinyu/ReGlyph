@@ -7,7 +7,9 @@ disk, never from ReGlyph's memory):
   scale and compared. A difference is *expected* inside the area an edit
   changed (its old and new glyphs, or the line of a raster edit), give or
   take a little for anti-aliasing; every other difference, on an edited
-  page or not, is reported as a change outside the edits.
+  page or not, is reported as a change outside the edits. A scan stored as
+  JPEG is encoded again when it is edited, which moves single pixels all
+  over it: there the mean of a few pixels is compared instead.
 - **Text.** For each edit of a PDF's own text, the old text must be
   extractable on that page fewer times than in the original (once fewer per
   edit), and the new text must be extractable at least as often as it was
@@ -30,7 +32,8 @@ import numpy as np
 import pymupdf
 
 THRESHOLD = 12  # colour difference (0-255, any channel) that counts as a change
-LOSSY_THRESHOLD = 40  # for a copy saved as JPEG: re-encoding stays below it
+LOSSY_THRESHOLD = 20  # ... of the mean of 3 x 3 pixels, where the copy was encoded as JPEG again: that
+# moves single pixels by up to 50 beside coloured strokes, now up and now down, and the mean by less than 10
 LOSSY = {".jpg", ".jpeg"}
 MIN_PIXELS = 3  # smaller differences are rendering noise
 JOIN_PT = (12.0, 2.0)  # changes this near each other, across and down, are one place (``changed_areas``)
@@ -45,6 +48,7 @@ class Band:
     y0: float
     x1: float
     y1: float
+    text: bool = False  # the page's own text: what it draws may reach past its box
 
     def padded(self) -> pymupdf.Rect:
         """The area with room for anti-aliasing and glyphs drawn a little past
@@ -83,14 +87,61 @@ def _render(page: pymupdf.Page, zoom: float) -> np.ndarray:
     return np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w, 3)
 
 
-def _difference(a: pymupdf.Page, b: pymupdf.Page, threshold: int) -> tuple[np.ndarray, float]:
-    """Where two renderings differ (bool, pixels), and the pixels per point of ``a``."""
+def _encoded_again(a: pymupdf.Page, b: pymupdf.Page) -> list[pymupdf.Rect]:
+    """Where ``b`` shows JPEG images that are not in ``a`` as they are stored (page as displayed)."""
+    if not (a.parent.is_pdf and b.parent.is_pdf):
+        return []
+
+    def stored(page):
+        return {i[0]: page.parent.xref_stream_raw(i[0]) for i in page.get_images(full=True) if i[8] == "DCTDecode"}
+
+    had = set(stored(a).values())
+    return [pymupdf.Rect(r) * b.rotation_matrix for xref, data in stored(b).items() if data not in had
+            for r in b.get_image_rects(xref)]
+
+
+def _difference(a: pymupdf.Page, b: pymupdf.Page, lossy: bool = False) -> tuple[np.ndarray, float]:
+    """Where two renderings differ (bool, pixels), and the pixels per point of ``a``.
+    ``lossy``: all of ``b`` was encoded as JPEG."""
     import cv2
 
     zoom = min(2.0, MAX_SIDE_PX / max(a.rect.width, a.rect.height, 1))
     ga, gb = _render(a, zoom), _render(b, zoom * a.rect.width / b.rect.width)
     h, w = min(ga.shape[0], gb.shape[0]), min(ga.shape[1], gb.shape[1])
-    return cv2.absdiff(ga[:h, :w], gb[:h, :w]).max(axis=2) > threshold, zoom
+    ga, gb = ga[:h, :w], gb[:h, :w]
+    diff = cv2.absdiff(ga, gb).max(axis=2) > THRESHOLD
+    if not diff.any():
+        return diff, zoom
+    where = [(0, 0, w, h)] if lossy else [
+        (max(0, int(r.x0 * zoom)), max(0, int(r.y0 * zoom)), min(w, int(np.ceil(r.x1 * zoom))),
+         min(h, int(np.ceil(r.y1 * zoom)))) for r in _encoded_again(a, b)]
+    if where:
+        mean = np.abs(cv2.blur(gb.astype(np.float32) - ga.astype(np.float32), (3, 3))).max(axis=2) > LOSSY_THRESHOLD
+        for x0, y0, x1, y1 in where:
+            diff[y0:y1, x0:x1] = mean[y0:y1, x0:x1]
+    return diff, zoom
+
+
+def _drawn(page: pymupdf.Page, bands: list[Band]) -> list[Band]:
+    """``bands`` with those of the page's own text as large as what it draws there. A
+    glyph can be larger than its font says: scanning software makes fonts of the
+    traced strokes, where one "character" is part of a signature."""
+    if not any(b.text for b in bands):
+        return bands
+    drawn = [pymupdf.Rect(r) for kind, r in page.get_bboxlog() if kind in ("fill-text", "stroke-text")]
+    out = []
+    for b in bands:
+        box = pymupdf.Rect(b.x0, b.y0, b.x1, b.y1)
+        most = 3 * min(box.width, box.height)  # a side longer than this is that of a whole line
+        for r in drawn if b.text else ():
+            if r.is_empty or not r.intersects(pymupdf.Rect(b.x0, b.y0, b.x1, b.y1)):
+                continue
+            if r.height < most:
+                box.y0, box.y1 = min(box.y0, r.y0), max(box.y1, r.y1)
+            if r.width < most:
+                box.x0, box.x1 = min(box.x0, r.x0), max(box.x1, r.x1)
+        out.append(Band(b.page, *box, b.text))
+    return out
 
 
 def _text_lines(page: pymupdf.Page) -> list[tuple[pymupdf.Rect, bool]]:
@@ -139,7 +190,7 @@ def changed_areas(a: pymupdf.Page, b: pymupdf.Page, lines: list = ()) -> list[tu
     the page's images (same space), beside the page's own text."""
     import cv2
 
-    diff, zoom = _difference(a, b, THRESHOLD)
+    diff, zoom = _difference(a, b)
     if not diff.any():
         return []
     kw, kh = (2 * max(1, round(v * zoom / 2)) + 1 for v in JOIN_PT)
@@ -160,14 +211,14 @@ def changed_areas(a: pymupdf.Page, b: pymupdf.Page, lines: list = ()) -> list[tu
 
 
 def changed_boxes(a: pymupdf.Page, b: pymupdf.Page, expected: list[pymupdf.Rect] = (),
-                  threshold: int = THRESHOLD) -> tuple[bool, list[tuple[float, float, float, float]]]:
+                  lossy: bool = False) -> tuple[bool, list[tuple[float, float, float, float]]]:
     """Whether two renderings differ at all, and the boxes (unrotated MuPDF page
     space of ``a``) where they differ outside ``expected`` (same space).
     ``b`` is rendered to the same pixel size (an image saved with another dpi
     has another page size in points, but the same pixels)."""
     import cv2
 
-    diff, zoom = _difference(a, b, threshold)
+    diff, zoom = _difference(a, b, lossy)
     h, w = diff.shape
     if not diff.any():
         return False, []
@@ -195,19 +246,30 @@ def changed_boxes(a: pymupdf.Page, b: pymupdf.Page, expected: list[pymupdf.Rect]
 def _open(path: Path) -> pymupdf.Document:
     """A document for ``path``: MuPDF's own reading, or for an image format it
     does not read (WebP) the pixels decoded by OpenCV, as a one-page image
-    document."""
-    try:
-        return pymupdf.open(str(path))
-    except Exception:
-        import cv2
+    document. JPEG files too are read by OpenCV, as they are for editing: the two
+    differ beside coloured strokes, which looked like changes all over the picture."""
+    import cv2
 
-        im = cv2.imdecode(np.fromfile(str(path), np.uint8), cv2.IMREAD_COLOR)
-        if im is None:
-            raise
-        ok, png = cv2.imencode(".png", im)
-        if not ok:
-            raise
-        return pymupdf.open("png", png.tobytes())
+    path = Path(path)
+    try:
+        doc = pymupdf.open(str(path))
+    except Exception:
+        doc = None
+    if doc is not None and (doc.is_pdf or path.suffix.lower() not in LOSSY):
+        return doc
+    im = cv2.imdecode(np.fromfile(str(path), np.uint8), cv2.IMREAD_COLOR)
+    if im is None:
+        if doc is not None:
+            return doc
+        raise ValueError(f"{path.name} cannot be read")
+    pix = pymupdf.Pixmap(pymupdf.csRGB, im.shape[1], im.shape[0], cv2.cvtColor(im, cv2.COLOR_BGR2RGB).tobytes(), False)
+    if doc is not None:
+        r = doc[0].rect
+        if abs(r.width * im.shape[0] - r.height * im.shape[1]) > 0.01 * r.width * im.shape[0]:
+            return doc  # turned by one of the two only
+        pix.set_dpi(round(im.shape[1] * 72 / r.width), round(im.shape[0] * 72 / r.height))
+        doc.close()
+    return pymupdf.open("png", pix.tobytes("png"))
 
 
 def _squash(s: str) -> str:
@@ -236,7 +298,7 @@ def compare(original: Path, saved: Path, bands: list[Band] = (), texts: list[Tex
         a.close()
         rep.unchecked = f"the saved copy cannot be read for checking ({e})"
         return rep
-    threshold = LOSSY_THRESHOLD if Path(saved).suffix.lower() in LOSSY else THRESHOLD
+    lossy = Path(saved).suffix.lower() in LOSSY
     with a, b:
         rep.pages = a.page_count
         if a.page_count != b.page_count:
@@ -251,7 +313,7 @@ def compare(original: Path, saved: Path, bands: list[Band] = (), texts: list[Tex
             if abs(ra.width / ra.height - rb.width / rb.height) > 0.005 * ra.width / ra.height:
                 rep.mismatch = f"page {pno + 1} has another shape in the saved copy"
                 return rep
-            differs, boxes = changed_boxes(pa, pb, [bd.padded() for bd in bands if bd.page == pno], threshold)
+            differs, boxes = changed_boxes(pa, pb, [bd.padded() for bd in _drawn(pa, [bd for bd in bands if bd.page == pno])], lossy)
             if differs:
                 rep.changed_pages.append(pno)
             rep.outside += [{"page": pno, "rect": r} for r in boxes]

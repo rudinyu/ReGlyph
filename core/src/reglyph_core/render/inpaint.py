@@ -41,11 +41,14 @@ class Background:
     std: np.ndarray  # (3,) residual spread per channel
 
 
-def rules(ink: np.ndarray, line_h: float) -> np.ndarray:
-    """Long horizontal/vertical strokes (table rules, underlines) inside ``ink``."""
+def rules(ink: np.ndarray, line_h: float, around: bool = False) -> np.ndarray:
+    """Long horizontal/vertical strokes (table rules, underlines) inside ``ink``. ``around``:
+    ``ink`` is a line with some paper around it, where what runs from edge to edge is a rule
+    however short it is: the sides of a small cell."""
     n = max(15, int(line_h * 3))
-    horiz = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (n, 1)))
-    vert = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, n)))
+    wide, high = (min(n, max(15, int(0.9 * v))) if around else n for v in (ink.shape[1], ink.shape[0]))
+    horiz = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (wide, 1)))
+    vert = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, high)))
     return cv2.dilate(horiz | vert, np.ones((3, 3), np.uint8))
 
 

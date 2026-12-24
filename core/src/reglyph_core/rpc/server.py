@@ -1168,7 +1168,7 @@ class Server:
         from ..document.raster import NO_PICTURE
         from ..fonts.match import CharBox, _binarize, _snap_to_gaps, trim_to_text
         from ..fonts.substitute import monospaced, typewriter_faces, usual_faces
-        from ..render.inverse import light_text, rerank
+        from ..render.inverse import NoInk, light_text, rerank
         from ..render.raster_edit import digit_aspect_error, params_to_dict
 
         _d, s = self._session(d.doc_id, write=False)
@@ -1227,6 +1227,10 @@ class Server:
         try:
             ranked = rerank(crop, line.text, chars, faces, self.fonts, top=len(faces), cancelled=ctx.cancelled,
                             weights=not chosen)[:3]
+        except NoInk as e:  # a picture with the line's underline only, say, under text of the page's own
+            if need:
+                raise RpcFailure(ErrorCode.UNSUPPORTED, f"{PICTURE_REFUSED}: {PAGE_TEXT}" if xref else str(e)) from None
+            return None
         except InterruptedError:
             raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
         best = ranked[0].result
@@ -1238,6 +1242,8 @@ class Server:
             # whole-line ranking when the digit shapes are close.
             digit_scores = []
             for candidate in ranked:
+                if candidate.alike != ranked[0].alike:
+                    continue  # the Chinese characters are plainly another face's
                 error, count = digit_aspect_error(crop, line.text, chars, candidate.result.params)
                 if count >= 3:
                     digit_scores.append((error, candidate))
@@ -1765,7 +1771,7 @@ class Server:
         """The line and those after it in its paragraph (``reflow`` in an edit record), or
         None when the lines around it do not make one."""
         from ..render.reflow import frame_of, row_of
-        from ..text.paragraph import even, find, pieces
+        from ..text.paragraph import even, find, joined, pieces
 
         xref, column = base.get("xref", 0), bool(base.get("column"))
         im = s.page_image(p.page, xref=xref)
@@ -1798,8 +1804,7 @@ class Server:
                     k = part.index(at)
                     around = "".join(text(geos[i]) for i in part[:k]), "".join(text(geos[i]) for i in part[k + 1:])
                     here = len(whole)
-                qs = [geos[i]["quad"] for i in part]
-                whole.append({"quad": [qs[0][0], qs[-1][1], qs[-1][2], qs[0][3]],
+                whole.append({"quad": joined([geos[i]["quad"] for i in part]),
                               "chars": [c for i in part for c in geos[i]["chars"]]})
             geos, at = whole, here
             rows = [row_of(f, turned, g["quad"], text(g)) for g in geos]
@@ -3522,6 +3527,7 @@ VERTICAL_SHAPES = "vertical text"  # (after ``SHAPES_REFUSED``)
 NO_COPY_COLUMN = "letters cannot be copied into a column of vertical text yet"
 NO_MOVE_COLUMN = "a column of vertical text cannot be moved or resized yet"
 PICTURE_REFUSED = "this picture cannot be edited in place"
+PAGE_TEXT = "the text there is the page's own text, drawn over the picture"  # as ``EditSession.picture_at`` says it
 NO_LIKE_FACE = "no installed font looks like this line"
 UNLIKE_ANY_FACE = 0.9  # appearance error of a line's best fit: print is under 0.3, a word spread wide 0.5
 UNLIKE_ANY_SHAPE = 0.4  # likeness of single characters to the best face: print has 0.45 and more ...

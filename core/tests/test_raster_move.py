@@ -185,3 +185,58 @@ def test_a_file_saved_again_under_its_name_is_read_anew(tmp_path):
         for d in worker._docs.values():
             d.close()
         worker._docs.clear()
+
+
+def test_edits_and_undo_after_the_first_images_were_dropped(tmp_path):
+    """The cache of page images holds only the last ones: more edits than that, and undoing
+    them, must go on working (every edit after the first dropped image failed)."""
+    from reglyph_core.render.raster_edit import params_to_dict
+    from reglyph_core.session.edit_session import EditSession
+
+    img, geo, p = scene()
+    cv2.imwrite(str(tmp_path / "a.png"), img)
+    s = EditSession(tmp_path / "a.png", tmp_path / "w")
+    try:
+        s.raster_cache.budget = 2 * img.nbytes
+        rec = {"quad": [list(c) for c in geo.quad], "chars": [[c, list(b), v] for c, b, v in geo.chars],
+               "params": params_to_dict(p), "origin": [120.0, 100.0], "span": True}
+        old, seen = "99009.90", []
+        for new in ("99009.91", "99009.92", "99009.93", "99009.94", "99009.95"):
+            res, _ = s.raster_commit(0, dict(rec), old, new, "align_left", False)
+            assert res["status"] == "ok", res
+            seen.append(s.page_image(0).pixels.copy())
+        assert len(s.raster_cache.items) <= 2
+        for want in seen[-2::-1]:
+            s.undo()
+            assert np.array_equal(s.page_image(0).pixels, want)
+        s.undo()
+        assert np.array_equal(s.page_image(0).pixels, img)
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("gray", [False, True])
+@pytest.mark.parametrize("mark", [1, 3, 6, 8])
+def test_a_photo_marked_as_turned_is_edited_as_it_is_shown(tmp_path, mark, gray):
+    import struct
+
+    import pymupdf
+
+    from reglyph_core.document.raster import load
+
+    a = np.full((400, 600), 255, np.uint8)
+    cv2.rectangle(a, (20, 30), (220, 90), 0, -1)
+    jpeg = cv2.imencode(".jpg", a if gray else cv2.cvtColor(a, cv2.COLOR_GRAY2BGR), [cv2.IMWRITE_JPEG_QUALITY, 95])[1]
+    exif = (b"Exif\0\0II*\0" + struct.pack("<IH", 8, 1)  # one entry: 274, the orientation
+            + struct.pack("<HHIHHI", 274, 3, 1, mark, 0, 0))
+    path = tmp_path / "photo.jpg"
+    path.write_bytes(jpeg[:2].tobytes() + b"\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif + jpeg[2:].tobytes())
+    with pymupdf.open(path) as doc:
+        page = load(doc, 0, str(path))
+        shown = doc[0].get_pixmap(matrix=pymupdf.Matrix(page.pixels.shape[1] / doc[0].rect.width,
+                                                        page.pixels.shape[0] / doc[0].rect.height), alpha=False)
+        want = np.frombuffer(shown.samples, np.uint8).reshape(shown.h, shown.w, -1)[:, :, 0]
+    assert (shown.width > shown.height) == (mark in (1, 3))
+    assert page.gray == gray and abs(page.to_page.a - page.to_page.d) < 1e-3
+    assert want.shape == page.pixels.shape[:2]
+    assert (np.abs(want.astype(int) - page.pixels[:, :, 0]) > 60).mean() < 0.005
