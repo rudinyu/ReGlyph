@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.62
 
 - Fixed: in scans and images, new Chinese characters could be in another kind of font than the line, most often Song or Hei in a form set in Kai. Each character of the line is now compared with the font, not only the line as a whole.
 - Fixed: after about 20 edits of the text on one scanned page (300 dpi A4), every later edit and every undo on it failed.
