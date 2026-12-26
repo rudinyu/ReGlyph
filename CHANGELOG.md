@@ -4,10 +4,10 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## Unreleased
 
-- PDF numbers: a number that gets longer than its original could show, such as 980 becoming 1250, now follows the figures in its column, and an amount (with a currency sign or decimals) those of its page: 1,250 where they have thousands separators, 1250 where they do not. Where they do not tell, it stays as typed. Nothing goes by country.
-- PDF numbers written as 1.234,56, 1 234,56, 1'234.50 or 12,34,567 are now recognised, selected whole and kept in that form, also where thousands are separated from five digits on only, as in Spanish or Polish. ₩, ₹, €, CHF and more currency signs are kept too, and the decimal comma can be aligned.
-- Fixed: a number starting with zero, such as a telephone number, lost the zero when it was edited in a PDF. Such numbers are no longer reformatted, and the dash of a code (AB-12345678) or a date is no longer taken for a minus sign.
-- Fixed: 1.234 changed to 2345 became 2345.000.
+- PDF numbers are now written exactly as you type them. ReGlyph used to rewrite them in the format of the original (1250 as 1,250.00). When the document writes its numbers in another way than you typed, the edit box says so, and one click takes that form.
+- That form goes by the document, not by country: thousands separators, decimals and currency signs as in the original, and where that does not tell (980 becoming 1250), as in the other numbers of its column, or for amounts those of the page. In a column where each number has the decimals it needs, such as quantities and unit prices (3, 10, 2.5), no zeros are suggested.
+- PDF numbers written as 1.234,56, 1 234,56, 1'234.50 or 12,34,567 are now recognised and selected whole, also where thousands are separated from five digits on only, as in Spanish or Polish. ₩, ₹, €, CHF and more currency signs are recognised too, and the decimal comma can be aligned.
+- Fixed: a number starting with zero, such as a telephone number, lost the zero when it was edited in a PDF, and the dash of a code (AB-12345678) or a date was taken for a minus sign.
 
 ## 0.1.62
 

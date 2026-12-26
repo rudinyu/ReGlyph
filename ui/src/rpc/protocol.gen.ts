@@ -173,8 +173,10 @@ export interface CommitResult {
   /** the layout used, also when it was chosen automatically */
   layout: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   detail: string;
-  /** text that will be written (number mode reformats it) */
+  /** text that will be written */
   text: string;
+  /** a number as the document writes them, if it was typed otherwise; only a hint */
+  suggested: string;
   width_delta_pt: number;
   overflow_pt: number;
   missing: string[];
@@ -1031,8 +1033,10 @@ export interface PreviewResult {
   /** the layout used, also when it was chosen automatically */
   layout: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   detail: string;
-  /** text that will be written (number mode reformats it) */
+  /** text that will be written */
   text: string;
+  /** a number as the document writes them, if it was typed otherwise; only a hint */
+  suggested: string;
   width_delta_pt: number;
   overflow_pt: number;
   missing: string[];

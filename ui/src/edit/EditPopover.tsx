@@ -231,8 +231,12 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
               onChange={(e) => setColor(rgbColour(e.target.value))} /></label>
           {color && <button onClick={() => setColor(null)}>{t("textColorBack")}</button>}
         </div>
-        {check && check.text !== text && check.status === "ok" && (
-          <div className="row small">{t("willWrite", { text: check.text })}</div>
+        {check?.suggested && check.text === text && (
+          <div className="row small">
+            <span>{t("numberHint", { text: check.suggested })}</span>
+            <button className="nowrap" onClick={() => { setText(check.suggested ?? ""); input.current?.focus(); }}>
+              {t("numberHintUse")}</button>
+          </div>
         )}
         {check?.status === "ok" && check.fallback_font && (
           <div className="row small muted">

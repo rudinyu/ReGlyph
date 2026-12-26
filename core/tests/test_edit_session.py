@@ -68,9 +68,12 @@ def test_han_word_selection(sess):
 def test_number_edit_keeps_format_and_following_text_in_place(sess, tmp_path):
     before = page_words(sess.source)
     sel = select(sess, TOTAL, "3")
-    res, rep = sess.commit(sel, "2345.6")  # typed without separators
+    res, rep = sess.commit(sel, "2345.6")  # typed without separators: written so, and told how the document does
+    assert res["status"] == "ok" and (res["text"], res["suggested"]) == ("2345.6", "NT$ 2,345.60 元")
+    sess.undo()
+    res, rep = sess.commit(sel, res["suggested"])
     assert res["status"] == "ok" and res["text"] == "NT$ 2,345.60 元"
-    assert rep.page_revs == {0: 1}
+    assert rep.page_revs == {0: 3}
     out = tmp_path / "out.pdf"
     sess.save_as(out)
     with pymupdf.open(str(out)) as d:
@@ -117,7 +120,7 @@ def test_preview_does_not_change_the_document(sess, tmp_path):
 
 
 def test_undo_redo_and_toggle(sess):
-    a, _ = sess.commit(select(sess, TOTAL, "3"), "1,000.00")
+    a, _ = sess.commit(select(sess, TOTAL, "3"), "NT$ 1,000.00 元")
     b, _ = sess.commit(select(sess, "稅額 Tax: 617.28", "6"), "50.00")
     text = lambda: sess.doc[0].get_text()  # noqa: E731
     assert "NT$ 1,000.00 元" in text() and "Tax: 50.00" in text()
@@ -134,10 +137,10 @@ def test_undo_redo_and_toggle(sess):
 
 
 def test_editing_an_edit_amends_it(sess):
-    sess.commit(select(sess, TOTAL, "3"), "1,000.00")
+    sess.commit(select(sess, TOTAL, "3"), "NT$ 1,000.00 元")
     sel = select(sess, TOTAL, "N")  # same place on the page, now showing the edited number
     assert sel.text == "NT$ 1,000.00 元"
-    sess.commit(sel, "2,000.00")
+    sess.commit(sel, "NT$ 2,000.00 元")
     assert len(sess.records) == 1 and sess.records[0].old_text == "NT$ 12,345.67 元"
     assert "NT$ 2,000.00 元" in sess.doc[0].get_text()
     sess.undo()
@@ -169,7 +172,7 @@ def test_save_as_refuses_the_original(sess):
 
 
 def test_save_as_writes_xmp_record_without_content(sess, tmp_path):
-    sess.commit(select(sess, TOTAL, "3"), "1,000.00")
+    sess.commit(select(sess, TOTAL, "3"), "NT$ 1,000.00 元")
     out = tmp_path / "x.pdf"
     r = sess.save_as(out)
     assert r["edits"] == 1 and r["xmp"] and not r["incremental"]
@@ -193,7 +196,7 @@ def test_signed_document_is_saved_incrementally(testset, tmp_path):
     s = EditSession(signed, tmp_path / "work")
     s.ann = ann
     assert s.is_signed
-    s.commit(select(s, TOTAL, "3"), "1,000.00")
+    s.commit(select(s, TOTAL, "3"), "NT$ 1,000.00 元")
     out = tmp_path / "signed-edited.pdf"
     r = s.save_as(out)
     assert r["incremental"] and r["edits"] == 1
@@ -205,7 +208,7 @@ def test_signed_document_is_saved_incrementally(testset, tmp_path):
 
 
 def test_project_round_trip(sess, tmp_path):
-    a, _ = sess.commit(select(sess, TOTAL, "3"), "1,000.00")
+    a, _ = sess.commit(select(sess, TOTAL, "3"), "NT$ 1,000.00 元")
     sess.commit(select(sess, "稅額 Tax: 617.28", "6"), "50.00")
     sess.set_enabled(a["edit_id"], False)
     p = sess.save_project(tmp_path / "work1")
@@ -226,7 +229,7 @@ def test_project_round_trip(sess, tmp_path):
 
 def test_working_copy_reflects_edits(sess):
     assert sess.work_path == sess.source
-    sess.commit(select(sess, TOTAL, "3"), "1,000.00")
+    sess.commit(select(sess, TOTAL, "3"), "NT$ 1,000.00 元")
     assert sess.work_path != sess.source and sess.work_path.exists()
     with pymupdf.open(str(sess.work_path)) as d:
         assert "NT$ 1,000.00 元" in d[0].get_text()
@@ -236,7 +239,7 @@ def test_working_copy_reflects_edits(sess):
 def test_save_as_leaves_the_live_document_editable(sess, tmp_path):
     # Save As used to garbage-collect the live document, renumbering objects
     # that undo/redo rely on. Edit, save, then keep editing and undoing.
-    a, _ = sess.commit(select(sess, TOTAL, "3"), "1,000.00")
+    a, _ = sess.commit(select(sess, TOTAL, "3"), "NT$ 1,000.00 元")
     sess.save_as(tmp_path / "one.pdf")
     sess.commit(select(sess, "稅額 Tax: 617.28", "6"), "50.00")
     sess.save_as(tmp_path / "two.pdf")
@@ -294,7 +297,7 @@ def test_project_reading_is_bounded_and_malformed_records_are_named(sess, tmp_pa
 
     from reglyph_core.session import edit_session
 
-    a, _ = sess.commit(select(sess, TOTAL, "3"), "1,000.00")
+    a, _ = sess.commit(select(sess, TOTAL, "3"), "NT$ 1,000.00 元")
     good = Path(sess.save_project(tmp_path / "good"))
     with zipfile.ZipFile(good) as z:
         manifest, edits = z.read("manifest.json"), z.read("edits.jsonl")
