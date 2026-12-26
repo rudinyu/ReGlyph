@@ -429,6 +429,7 @@ class EditSession:
         # page -> raster.PageImage of a scan (loaded on first raster use);
         # (page, xref) -> one picture of a native page
         self._images: dict = {}
+        self._picture_cells: dict = {}  # as ``_images``: the table cells of a picture (``in_cell.Look``)
         self._picture_pages: dict[int, list[int]] = {}  # image object -> the pages that draw it
         self.fits: dict[tuple, tuple] = {}  # line key -> (RenderParams, origin px, residual)
         self.raster_cache = RasterCache()
@@ -524,6 +525,18 @@ class EditSession:
             except raster.RasterError as e:
                 raise SessionError("unsupported", str(e)) from e
         return cache[key]
+
+    def _cells_in(self, pno: int, im, xref: int = 0):
+        """The table cells of a picture, those with certain sides. Found once: edits move no rules."""
+        from ..document.image_cells import image_cells, true_unit
+        from ..render.in_cell import Look
+
+        key = (pno, xref) if xref else pno
+        if key not in self._picture_cells:
+            unit = 1 / math.sqrt(abs(im.to_page.a * im.to_page.d - im.to_page.b * im.to_page.c))
+            unit = true_unit(max(im.original.shape[:2]) / unit, unit)
+            self._picture_cells[key] = Look([c.quad for c in image_cells(im.original, 72 * unit) if c.sure], unit)
+        return self._picture_cells[key]
 
     def picture_at(self, pno: int, quad_user) -> int:
         """The image object of the picture under a line of a native page (user
@@ -751,6 +764,22 @@ class EditSession:
                 return RasterOutcome("security_pattern", ground.PATTERN), None
             return self._raster_edit(im, rec_raster, old_text, new_text, layout, allow_overflow, dry_run)
 
+    def _raster_try(self, pno: int, im, rec_raster: dict, old_text: str, new_text: str, layout: str,
+                    allow_overflow: bool, dry_run: bool = False):
+        """``_raster_apply`` for an edit not made yet: it stays in its table cell (ADR 0023),
+        unless the user lets it go over. A paragraph and a column have their own sides."""
+        from ..render import in_cell
+
+        if allow_overflow or rec_raster.get("reflow") or rec_raster.get("column") or not rec_raster.get("quad"):
+            return self._raster_apply(im, rec_raster, old_text, new_text, layout, allow_overflow, dry_run)
+        with in_cell.scope(self._cells_in(pno, im, rec_raster.get("xref", 0))) as look:
+            look.hit = False, False
+            o, pix = self._raster_apply(im, rec_raster, old_text, new_text, layout, False, dry_run)
+        left, right = look.hit
+        if o.status == "overflow" and {"align_left": right, "align_right": left}.get(layout, left or right):
+            o = replace(o, in_cell=True, detail=f"the new text goes {o.overflow_px:.0f} px over the side of its table cell")
+        return o, pix
+
     def _raster_edit(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str,
                      allow_overflow: bool, dry_run: bool = False):
         if rec_raster.get("reflow"):  # and the lines after it in the paragraph (ADR 0022)
@@ -902,15 +931,15 @@ class EditSession:
             im = self.page_image(pno, xref=xref)
             ways = self._raster_ways(rec_raster, old_text, new_text, layout)
             layout = ways[0]
-            o, pix = self._raster_apply(im, rec_raster, old_text, new_text, layout, allow_overflow)
+            o, pix = self._raster_try(pno, im, rec_raster, old_text, new_text, layout, allow_overflow)
             for lay in ways[1:]:
                 if o.status != "overflow":
                     break
-                other, shown = self._raster_apply(im, rec_raster, old_text, new_text, lay, False)
+                other, shown = self._raster_try(pno, im, rec_raster, old_text, new_text, lay, False)
                 if other.status == "ok":
                     o, pix, layout = other, shown, lay
             res = {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1),
-                   "banked": o.banked, "layout": layout}
+                   "banked": o.banked, "layout": layout, "in_cell": o.in_cell}
             if o.lines is not None:
                 self._reflowed = (self._next_key(pno, rec_raster, old_text, new_text, layout), o)
             if paragraph is not None:
@@ -1131,7 +1160,7 @@ class EditSession:
                     layout, o = lay, None
                     break
                 # not previewed as it is now: check it first (nothing is kept on failure)
-                tried, _ = self._raster_apply(im, rec_raster, old_text, new_text, lay, allow_overflow, dry_run=True)
+                tried, _ = self._raster_try(pno, im, rec_raster, old_text, new_text, lay, allow_overflow, dry_run=True)
                 if o is None or tried.status == "ok":
                     o, layout = tried, lay
             if o is not None:
@@ -1185,7 +1214,7 @@ class EditSession:
                 for lay in ways:
                     if o is not None and o.status != "overflow":
                         break
-                    tried, _ = self._raster_apply(im, rec_raster, old_text, new_text, lay, False, dry_run=True)
+                    tried, _ = self._raster_try(pno, im, rec_raster, old_text, new_text, lay, False, dry_run=True)
                     if o is None or tried.status == "ok":
                         o, layout = tried, lay
                 if o.status != "ok":

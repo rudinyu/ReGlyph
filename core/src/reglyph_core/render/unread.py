@@ -26,7 +26,7 @@ import cv2
 import numpy as np
 
 from ..ocr.seals import seal_content
-from . import inpaint, interrupt
+from . import in_cell, inpaint, interrupt
 from .raster_edit import (
     LINE_DONOR_MIN_CONF,
     WEIGHT_MIN_LINE_PX,
@@ -818,6 +818,7 @@ def edit(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p:
     lx, rx = float(q[:, 0].min()), float(q[:, 0].max())
     room_r = min((c - rx - 0.15 * line_h for c in cols if c > rx), default=float(W - rx))
     room_l = min((lx - c - 0.15 * line_h for c in cols if c < lx), default=float(lx))
+    room_l, room_r = in_cell.room(room_l, room_r, (*q.min(axis=0), *q.max(axis=0)))
     over = max(items[-1].shift + grown[-1][1] - max(0.0, room_r), -(items[0].shift + grown[0][0]) - max(0.0, room_l))
     if over > 0.5 and not allow_overflow:
         return RasterOutcome("overflow", f"the new text needs {over:.0f} px more than the free space", float(over)), None
