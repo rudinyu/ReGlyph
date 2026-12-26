@@ -44,7 +44,7 @@ from ..document.pdf.editor import (
     TextStyle,
 )
 from ..plugins import Plugins
-from ..text.numbers import find_number, parse_format, reformat
+from ..text.numbers import Seen, Style, decimal_at, find_number, formats, page_style, parse_format, reformat
 from .placing import Place
 from .xmp import add_edit_record
 
@@ -1525,7 +1525,7 @@ class EditSession:
             g = m.glyphs[gi]
             run = self.editor.run_of(pno, g.op)
             text = run.text
-            start, end, kind = self._expand(text, run.starts[g.op] + g.index, mode)
+            start, end, kind = self._expand(text, run.starts[g.op] + g.index, mode, self._number_style(pno))
             if start == end:
                 return None
             glyphs = run.glyphs[start:end]
@@ -1539,7 +1539,7 @@ class EditSession:
             if kind == "number" and is_amount_sign(text[:start], text[end:]):
                 # an amount on its own, with or without a sign: digits are added on the
                 # left, as in a column of figures, and the sign makes room
-                layout = Layout.ALIGN_DECIMAL if "." in sel_text else Layout.ALIGN_RIGHT
+                layout = Layout.ALIGN_RIGHT if decimal_at(sel_text) is None else Layout.ALIGN_DECIMAL
             hidden = self._hidden_reason(pno, glyphs)
             if hidden == HIDDEN_ON_SCAN:
                 return None  # a searchable scan: the line is edited as an image (ocr.at)
@@ -1680,16 +1680,16 @@ class EditSession:
         return None
 
     @staticmethod
-    def _expand(text: str, i: int, mode: str) -> tuple[int, int, str]:
+    def _expand(text: str, i: int, mode: str, style: Style | None = None) -> tuple[int, int, str]:
         if mode == "line":
             s, e = 0, len(text)
             while s < e and text[s].isspace():
                 s += 1
             while e > s and text[e - 1].isspace():
                 e -= 1
-            kind = "number" if parse_format(text[s:e]) else "text"
+            kind = "number" if parse_format(text[s:e], style) else "text"
             return s, e, kind
-        num = find_number(text, i)
+        num = find_number(text, i, style)
         if mode == "word" and num:
             return num[0], num[1], "number"
         if mode == "char" or text[i].isspace():
@@ -1716,10 +1716,59 @@ class EditSession:
     def _prepare(self, sel: Selection, new_text: str) -> tuple[str, str]:
         kind = sel.kind
         if kind == "number":
-            formatted = reformat(sel.text, new_text)
+            formatted = reformat(sel.text, new_text, self._numbers_around(sel))
             if formatted is not None:
                 return formatted, "number"
         return new_text, "text"
+
+    def _number_style(self, pno: int) -> Style | None:
+        """The marks this page writes its numbers with, if they tell."""
+        return page_style(r.text for r in self.editor.runs(pno))
+
+    def _numbers_around(self, sel: Selection) -> Seen:
+        """How the other numbers of the page are written: those above and below
+        this one, if it stands by itself as in a table, and the amounts of the page."""
+        run = self.editor.run_of(sel.page, sel.op)
+        style = self._number_style(sel.page)
+        seen = Seen(style)
+        if run is None:
+            return seen
+        k = run.starts[sel.op] + sel.start
+        if find_number(run.text, k, style) != (k, k + len(sel.text)):
+            return seen  # a digit of a number, or a line with one in it
+
+        def reach(glyphs) -> tuple[Frame, tuple[float, float]] | None:
+            inked = [g for g in glyphs if not g.char.isspace()]
+            frame = Frame.of(inked[0]) if inked else None
+            if frame is None:
+                return None
+            boxes = [frame.rect(g.bbox) for g in inked]
+            return frame, (min(b[0] for b in boxes), max(b[2] for b in boxes))
+
+        def alone(text: str, a: int, b: int) -> bool:
+            return is_amount_sign(text[:a], text[b:])
+
+        mine = reach(run.glyphs[k:k + len(sel.text)]) if alone(run.text, k, k + len(sel.text)) else None
+        for r in self.editor.runs(sel.page):
+            text = r.text
+            if not any(c.isdigit() for c in text):
+                continue
+            for a, b, fmt in formats(text, style):
+                if r is run and a < k + len(sel.text) and b > k:
+                    continue
+                if fmt.amount:
+                    seen.page.add(fmt)
+                if mine is None or not alone(text, a, b):
+                    continue
+                frame, (s0, s1) = mine
+                other = r.glyphs[a:b]
+                if not frame.same(other[0]):
+                    continue
+                boxes = [frame.rect(g.bbox) for g in other]
+                o0, o1 = min(v[0] for v in boxes), max(v[2] for v in boxes)
+                if min(s1, o1) - max(s0, o0) > 0.5 * min(s1 - s0, o1 - o0):
+                    seen.column.add(fmt)
+        return seen
 
     def _place(self, sel: Selection, text: str, layout: Place | str | None, allow_overflow: bool,
                preferred_font: str | None, style: dict | None) -> tuple[EditOutcome, Layout]:
@@ -1758,7 +1807,8 @@ class EditSession:
             return first, Layout.ALIGN_LEFT
         k = run.starts[sel.op] + sel.start
         before, after = run.text[:k], run.text[k + len(sel.text):]
-        keep_end = Layout.ALIGN_DECIMAL if sel.kind == "number" and "." in sel.text and "." in text else Layout.ALIGN_RIGHT
+        keep_end = Layout.ALIGN_RIGHT if sel.kind != "number" or None in (decimal_at(sel.text), decimal_at(text)) \
+            else Layout.ALIGN_DECIMAL
         other = check(keep_end)
 
         def fits(out: EditOutcome) -> bool:
@@ -1835,8 +1885,8 @@ class EditSession:
                 allow_overflow: bool = False, preferred_font: str | None = None,
                 style: dict | None = None) -> dict:
         """Render the selection's line area with the edit applied, without keeping it."""
-        text, _ = self._prepare(sel, new_text)
         with self._open():
+            text, _ = self._prepare(sel, new_text)
             refused = self._refuse_hidden(sel)
             if refused is not None:
                 return dict(refused, text=text)
@@ -1884,8 +1934,8 @@ class EditSession:
     def commit(self, sel: Selection, new_text: str, layout: Place | str | None = None,
                allow_overflow: bool = False, preferred_font: str | None = None,
                style: dict | None = None) -> tuple[dict, ApplyReport]:
-        text, kind = self._prepare(sel, new_text)
         with self._open():
+            text, kind = self._prepare(sel, new_text)
             refused = self._refuse_hidden(sel)
             if refused is not None:
                 return dict(refused, text=text), ApplyReport()
