@@ -122,6 +122,22 @@ def test_what_stands_before_the_change_keeps_its_pixels():
     assert (out[:, :end] == img[:, :end]).all()
 
 
+def test_the_line_above_keeps_its_feet():
+    """The box of a line, as it is found, often takes in the feet of the line above."""
+    p, high = fit(46, 0.6, 40), 6
+    above = composite(np.full((170, 1150, 3), 255, np.uint8), render("書畫章東單第" * 2, p), p, (AT[0], AT[1] - 47))
+    img = np.minimum(scan(LINE), above)
+    old, geo = reading(LINE, at(LINE, "後"))
+    geo = LineGeometry(tuple((x, y - high * (k < 2)) for k, (x, y) in enumerate(geo.quad)),
+                       tuple((c, (q[0], q[1] - high, *q[2:]), conf) for c, q, conf in geo.chars))
+    feet = above[:, :, 0] < 200
+    assert feet[int(geo.quad[0][1]) + 1:].sum() > 50  # they do reach in
+    o, out = apply(img, geo, old, old.replace("期限", "期之限"), fit(46), AT, "align_left", True, span=True, fine=True)
+    assert o.status == "ok"
+    changed = np.abs(out[:58].astype(int) - img[:58]).max(axis=2) > 40
+    assert not changed.any()  # neither taken away nor copied along
+
+
 def test_the_room_beside_the_line_is_that_of_the_whole_line():
     """One character more does not fit before what is printed 20 px after the line."""
     img = scan(LINE)

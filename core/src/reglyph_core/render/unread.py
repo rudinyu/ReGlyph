@@ -67,6 +67,8 @@ KNOWN = 0.7  # they are less alike than this: the font is another one, and tells
 STEP_BACK = 2  # letters a piece may be taken for its neighbour's by
 TOUCH = 0.12  # more ink than this where a line is cut goes through a character
 
+ROWS = (0.88, 0.25)  # print whose middle is farther above or below the baseline is another line's
+
 UNPLACED = "a character here was not read; correct the reading first"
 TOUCHING = "a character that was not read touches the one beside it; correct the reading first"
 LETTERS = string.ascii_letters + string.digits
@@ -714,11 +716,16 @@ def edit(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p:
     region = np.zeros(ink.shape, np.uint8)
     cv2.fillPoly(region, [np.round(q - off).astype(np.int32)], 255)
     # whole strokes, with the tail that hangs out of the line's box
-    n, labels = cv2.connectedComponents(marks, connectivity=8)
+    n, labels, _stats, mids = cv2.connectedComponentsWithStats(marks, connectivity=8)
     inside = np.bincount(labels[region > 0], minlength=n)
-    mine = 2 * inside >= np.maximum(np.bincount(labels.ravel(), minlength=n), 1)
+    whole = np.maximum(np.bincount(labels.ravel(), minlength=n), 1)
+    mine, theirs = 2 * inside >= whole, 3 * inside < whole  # (theirs: a line close above or below reaches in)
+    # (nor is a stroke of theirs that is all in the box of this one: it is off this one's rows)
+    row = mids[:, 1] + y0 - (origin[1] - math.tan(math.radians(p.rotation_deg)) * (mids[:, 0] + x0 - origin[0]))
+    theirs |= (row < -ROWS[0] * em) | (row > ROWS[1] * em)
+    mine &= ~theirs
     mine[0] = False
-    text = np.where(mine[labels] | ((marks > 0) & (region > 0)), 255, 0).astype(np.uint8)
+    text = np.where(mine[labels] | ((marks > 0) & (region > 0) & ~theirs[labels]), 255, 0).astype(np.uint8)
     mass = (text > 0).sum(axis=0)
 
     # what follows a change stands apart from it
