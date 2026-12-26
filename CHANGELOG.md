@@ -4,6 +4,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## Unreleased
 
+- PDF tables: text that gets longer, is wrapped or made larger no longer goes over the lines of its table cell while the edit is reported as fine. ReGlyph says that it does not fit in the cell; you can still let it go over. Centred text and text at the right of its cell stay set that way when there is no room to the right.
 - Fixed: in scans and images, a character that text recognition missed vanished, or was drawn over by its neighbours, when text before it on the line was added or removed. It is now kept and moves along with them, and typing it back does not put it in twice. When it stands among characters that are replaced or deleted, ReGlyph says that a character was not read and asks you to correct the reading first.
 - Fixed: a line with a missed character was matched too wide, so new text stood too far apart.
 - PDF numbers: a number that gets longer than its original could show, such as 980 becoming 1250, now follows the figures in its column, and an amount (with a currency sign or decimals) those of its page: 1,250 where they have thousands separators, 1250 where they do not. Where they do not tell, it stays as typed. Nothing goes by country.
