@@ -45,7 +45,7 @@ In the edit box:
 
 Also:
 
-- **Numbers** keep their format: thousands separators, decimals and currency symbols.
+- **Numbers** keep their format: thousands separators, decimals and currency symbols, written as `1,234.56`, `1.234,56`, `1 234,56`, `1'234.50` or `12,34,567`. Where the original does not show whether thousands are separated (980 becoming 1250), the other numbers in its column decide; for amounts with a currency sign or decimals, then those on the page. If they do not tell, it stays as typed. Numbers that start with 0 (telephone numbers, codes) are never reformatted. Numbers in pictures and scans are written as typed.
 - **Characters the embedded font lacks** come from an installed font; choose which under Fallback font.
 - **Hidden text** (a white box over an amount, say): a click says what hides it; preview it, then press Send behind text to show it.
 - **Text that cannot be edited** comes with the reason, such as text drawn as shapes or a damaged content stream.
