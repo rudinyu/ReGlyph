@@ -2,6 +2,11 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Fixed: in scans and images, a character that text recognition missed vanished, or was drawn over by its neighbours, when text before it on the line was added or removed. It is now kept and moves along with them, and typing it back does not put it in twice. When it stands among characters that are replaced or deleted, ReGlyph says that a character was not read and asks you to correct the reading first.
+- Fixed: a line with a missed character was matched too wide, so new text stood too far apart.
+
 ## 0.1.62
 
 - Fixed: in scans and images, new Chinese characters could be in another kind of font than the line, most often Song or Hei in a form set in Kai. Each character of the line is now compared with the font, not only the line as a whole.

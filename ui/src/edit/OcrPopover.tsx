@@ -570,6 +570,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             <div className="row small status overflow">{t("rasterComplex")}</div>}
           {typeof edit === "object" && edit && edit.status === "vertical" &&
             <div className="row small status overflow">{t("rasterVertical")}</div>}
+          {typeof edit === "object" && edit && edit.status === "unread" &&
+            <div className="row small status overflow">{t("rasterUnread")}</div>}
           {typeof edit === "object" && edit && edit.status === "seal_text" &&
             <div className="row small status overflow">{t("ocrSeal")}</div>}
           {typeof edit === "object" && edit && edit.status === "stamp" && (<>

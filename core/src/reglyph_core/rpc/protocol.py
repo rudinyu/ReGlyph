@@ -1176,8 +1176,9 @@ class RasterCommitParams(RasterEditParams):
 
 
 # stamp: the text lies under a seal; seal_text: it is the seal's own content; vertical: half of a cell of
-# a column would change; paragraph: the lines after it cannot be moved (detail says why)
-RasterStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_text", "vertical", "paragraph"]
+# a column would change; paragraph: the lines after it cannot be moved (detail says why); unread: a character
+# the reading left out is printed where the text changes, and cannot be placed in the new text
+RasterStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_text", "vertical", "paragraph", "unread"]
 
 
 class ImageReplaceMatch(Model):
@@ -1202,7 +1203,7 @@ class ImageReplaceParams(Model):
 # the line could not be fitted (unsupported: there is no image to edit); unreadable:
 # read back after the edit, the line does not show the new text (detail: what was read)
 ImageReplaceStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_text", "uncertain", "overlap",
-                             "shapes", "vertical", "unsupported", "failed", "unreadable"]
+                             "shapes", "vertical", "unread", "unsupported", "failed", "unreadable"]
 
 
 class ImageReplaceOutcome(Model):
