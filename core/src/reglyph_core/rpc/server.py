@@ -1261,7 +1261,7 @@ class Server:
         geo["chars"] = [[c, [b[0] + x0, b[1] + y0, b[2] + x0, b[3] + y0], conf]
                         for (c, b), (_, _, conf) in zip(chars, geo["chars"])]
         base = dict(geo, params=params_to_dict(best.params), origin=[best.origin[0] + x0, best.origin[1] + y0],
-                    bank=True, span=True, fine=True)  # span: only the changed characters are redrawn
+                    bank=True, span=True, fine=True, ground=1)  # span: only the changed characters are redrawn
         # print the reading left out: the font is fitted to the longest stretch without any,
         # since a fit of the whole line would be spread over one cell too many
         fixed = [i for i, c in enumerate(line.chars) if "corrected" in c.flags]
@@ -1357,7 +1357,7 @@ class Server:
             raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
         best = ranked[0].result
         base = dict(geo, params=params_to_dict(best.params), origin=[best.origin[0] + side, best.origin[1] + side],
-                    column=col.plain())
+                    column=col.plain(), ground=1)
         if inverted:
             base["inverted"] = True
         xs, ys = [q[0] for q in geo["quad"]], [q[1] for q in geo["quad"]]
@@ -1592,7 +1592,7 @@ class Server:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e) if library else e.library_hint()) from None
         except ValueError as e:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from None
-        return {"glyphs": ops, "quad": geo["quad"], "chars": geo["chars"], **({"xref": xref} if xref else {})}
+        return {"glyphs": ops, "quad": geo["quad"], "chars": geo["chars"], "ground": 1, **({"xref": xref} if xref else {})}
 
     @staticmethod
     def _with_colors(p, base: dict) -> dict:

@@ -571,7 +571,7 @@ ReGlyph/
 
 - Vertical Chinese in images and scans and paragraph reflow in scans (reading, editing and reflow within one paragraph are implemented; see [ADR 0022](adr/0022-vertical-text-and-reflow-in-scans.md))
 - Table cell mode (design in [ADR 0023](adr/0023-table-cells.md): cells are found by their rules, without a model. In PDFs, text that is edited does not go over the lines of its cell; filling in tables, editing whole cells and scans are still to do)
-- Complex (photo) background repair, LaMa (after license confirmation); paper texture was handled in phase 10 with repair by copying and PatchMatch (ADR 0002, 0003)
+- Complex (photo) background repair (design in [ADR 0024](adr/0024-photo-backgrounds.md): classic methods, no AI model. Refusing what cannot be repaired and leaving security printing alone is implemented; making text on photos editable is still to do); paper texture was handled in phase 10 with repair by copying and PatchMatch (ADR 0002, 0003)
 - Stage 2 inverse rendering, feature-embedding font recognition
 - Editing outlined vector text and Type 3 fonts
 - GPU acceleration (Core ML, DirectML, CUDA)

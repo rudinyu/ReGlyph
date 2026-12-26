@@ -11,6 +11,9 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - PDF numbers written as 1.234,56, 1 234,56, 1'234.50 or 12,34,567 are now recognised, selected whole and kept in that form, also where thousands are separated from five digits on only, as in Spanish or Polish. ₩, ₹, €, CHF and more currency signs are kept too, and the decimal comma can be aligned.
 - Fixed: a number starting with zero, such as a telephone number, lost the zero when it was edited in a PDF. Such numbers are no longer reformatted, and the dash of a code (AB-12345678) or a date is no longer taken for a minus sign.
 - Fixed: 1.234 changed to 2345 became 2345.000.
+- Images and scans: ReGlyph now checks that the old text is really gone and that the repair does not show. Where a flat patch would show, or an outline or a shadow of the old text would stay, it refuses and says why. More text on photos is refused than before; it used to be edited with visible marks. Edits in projects saved earlier stay as they are.
+- Images and scans: text on a fine, regular pattern that may be security printing, as on certificates and cheques, is not edited. Before, most of it was, leaving a blank patch in the pattern.
+- Fixed: text on colourful photos was often taken for text under a stamp.
 
 ## 0.1.62
 
