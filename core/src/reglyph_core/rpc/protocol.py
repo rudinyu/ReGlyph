@@ -346,6 +346,7 @@ class EditCheck(Model):
     overflow_axis: Literal["x", "y"] = Field("x", description="y: it reaches into the lines above or below")
     room_pt: float = Field(0, description="free width beside the old text, where the new text grows to")
     lines: int = Field(1, description="lines the new text takes")
+    in_cell: bool = Field(False, description="with an overflow: it would go over the side of its table cell")
     pushed_pt: float = Field(0, description="how far the text after it on the line moves to make room; negative: the text before it moves back")
 
 
@@ -1177,8 +1178,11 @@ class RasterCommitParams(RasterEditParams):
 
 
 # stamp: the text lies under a seal; seal_text: it is the seal's own content; vertical: half of a cell of
-# a column would change; paragraph: the lines after it cannot be moved (detail says why)
-RasterStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_text", "vertical", "paragraph"]
+# a column would change; paragraph: the lines after it cannot be moved (detail says why); unread: a character
+# the reading left out is printed where the text changes, and cannot be placed in the new text;
+# security_pattern: the ground is a fine regular pattern, as on certificates and cheques (no way round it)
+RasterStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_text", "vertical", "paragraph", "unread",
+                       "security_pattern"]
 
 
 class ImageReplaceMatch(Model):
@@ -1203,7 +1207,7 @@ class ImageReplaceParams(Model):
 # the line could not be fitted (unsupported: there is no image to edit); unreadable:
 # read back after the edit, the line does not show the new text (detail: what was read)
 ImageReplaceStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_text", "uncertain", "overlap",
-                             "shapes", "vertical", "unsupported", "failed", "unreadable"]
+                             "shapes", "vertical", "unread", "security_pattern", "unsupported", "failed", "unreadable"]
 
 
 class ImageReplaceOutcome(Model):
@@ -1226,6 +1230,7 @@ class RasterPreviewResult(Model):
     layout: LayoutName | None = Field(None, description="the layout used, also when it was chosen automatically")
     detail: str
     overflow_px: float
+    in_cell: bool = Field(False, description="with an overflow: it would go over the side of its table cell")
     banked: int = Field(0, description="characters copied from the image itself (glyph bank)")
     can_push: bool = Field(False, description="the text runs past the edge of its paragraph, or into something: "
                                               "reflow=push may put the rest on the next line")

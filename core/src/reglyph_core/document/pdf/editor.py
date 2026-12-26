@@ -67,6 +67,7 @@ SUBSET_TAG = re.compile(r"^[A-Z]{6}\+")
 MAX_REFERENCE_GLYPHS = 80  # of the original font, for matching a substitute to it
 FIT_MAX_TIGHTEN = 0.15  # FIT_BOX may tighten each gap by at most 15 % of an em
 OVERFLOW_TOLERANCE_PT = 0.5
+CELL_GAP_PT = 1.0  # text that grows stops this far from the middle of its cell's side
 PAGE_MODEL_CACHE = 32  # parsed pages kept; searching a long document must not keep them all
 
 
@@ -282,6 +283,7 @@ class EditOutcome:
     lines: int = 1
     # how far the text after it on the line was moved to make room; negative: the text before it, back
     pushed_pt: float = 0.0
+    in_cell: bool = False  # with an overflow: it is the side of its table cell the text would go over
 
 
 NOT_PAGE_TEXT = "this text belongs to a comment, a form field or an embedded object, not to the page's own text"
@@ -382,6 +384,20 @@ def _room(layout: Layout, left: float, right: float) -> float:
     return 2 * min(left, right) if layout == Layout.ALIGN_CENTER else right
 
 
+def _past(cell, old, new) -> tuple[float, float]:
+    """How far text goes over the sides of its cell, along and across the line, if it did not
+    before. All boxes are in the frame of the line."""
+    if cell is None:
+        return 0.0, 0.0
+    along = max(min(new[2] - old[2], new[2] - cell[2] + CELL_GAP_PT), min(old[0] - new[0], cell[0] + CELL_GAP_PT - new[0]))
+    across = max(min(new[3] - old[3], new[3] - cell[3]), min(old[1] - new[1], cell[1] - new[1]))
+    return max(0.0, along), max(0.0, across)
+
+
+def _cell_room(cell, old, left: float, right: float) -> tuple[float, float]:
+    return max(0.0, min(left, old[0] - cell[0] - CELL_GAP_PT)), max(0.0, min(right, cell[2] - CELL_GAP_PT - old[2]))
+
+
 class PdfEditor:
     """Edits one open PyMuPDF document in place. Not thread-safe: callers hold ``lock``.
 
@@ -401,6 +417,7 @@ class PdfEditor:
         self._fonts: dict[int, dict[str, int]] = {}  # page -> its font resources, until it changes
         self._prepared: set[int] = set()  # pages whose forms were made part of them
         self._keys: dict[int, dict] = {}  # page -> {(xref, key): value before any edit}
+        self._cells: dict[int, list] = {}  # page -> its table cells, when first asked for (``cell_around``)
         self.joined_runs = 0  # one-glyph runs joined when the document was opened
         for pno in range(doc.page_count):
             page = doc[pno]
@@ -788,6 +805,25 @@ class PdfEditor:
                 pass  # a drawing with too many shapes, or a damaged stream: only text counts
             m.drawn = out
         return m.drawn
+
+    def cell_around(self, pno: int, box, frame: Frame) -> tuple[float, float, float, float] | None:
+        """The table cell that text stands in, both boxes in ``frame``; None when there is none
+        or its sides are not certain. Edits move no rules, so a page is looked at once."""
+        if pno not in self._cells:
+            from ..cells import page_cells
+
+            try:
+                cells = page_cells(self.doc[pno])
+            except (ValueError, RuntimeError):  # a damaged page: only text counts
+                cells = []
+            # (rows without rules between them: the sides of their column are certain)
+            self._cells[pno] = [c.box for c in cells if c.sure or c.why == "rows"]
+        mid = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        for cell in self._cells[pno]:
+            c = frame.rect(cell)
+            if c[0] < mid[0] < c[2] and c[1] < mid[1] < c[3]:
+                return c if box[0] > c[0] - 1 and box[2] < c[2] + 1 else None
+        return None
 
     def run_of(self, pno: int, op: int) -> Run | None:
         self.runs(pno)
@@ -1210,16 +1246,24 @@ class PdfEditor:
             grow_right = (delta - pre - gap * max(0, n_new - 1)) * unit_pt
             free_left, free_right = self._free_space(m, a, sx0, sx1, frame)
             over = max(0.0, grow_right - free_right, grow_left - free_left)
+            line = (sx0, min(b[1] for b in boxes), sx1, max(b[3] for b in boxes))
+            cell = self.cell_around(pno, line, frame) if dry_run or not allow_overflow else None
+            # (what goes over a side of the cell is not helped by pushing the text beside it)
+            past = max(_past(cell, line, (sx0 - grow_left, line[1], sx1 + grow_right, line[3])))
+            if cell is not None:
+                free_left, free_right = _cell_room(cell, line, free_left, free_right)
             room = _room(layout, free_left, free_right)
             if style.push and over > OVERFLOW_TOLERANCE_PT and turned is not None \
                     and op.operator in ("Tj", "TJ"):
                 pushed = write_styled()
                 if pushed.pushed_pt:
                     return pushed
+            in_cell, over = past > max(over, OVERFLOW_TOLERANCE_PT), max(over, past)
             if over > OVERFLOW_TOLERANCE_PT and not allow_overflow:
                 return EditOutcome(EditStatus.OVERFLOW,
+                                   f"the new text goes {over:.1f} pt over the side of its table cell" if in_cell else
                                    f"the new text needs {over:.1f} pt more than the free space on the line",
-                                   width_delta_pt=delta * unit_pt, overflow_pt=over, room_pt=room)
+                                   width_delta_pt=delta * unit_pt, overflow_pt=over, room_pt=room, in_cell=in_cell)
 
             needs_kerns = abs(pre) > 1e-6 or abs(post) > 1e-6 or gap > 1e-6
             fb_name = fb_face.postscript_name if fb_face else ""
@@ -1233,7 +1277,7 @@ class PdfEditor:
             if dry_run:
                 return EditOutcome(EditStatus.OK, width_delta_pt=delta * unit_pt, overflow_pt=over,
                                    anchor=new_anchor, rect_mu=changed, fallback_font=fb_name,
-                                   substituted=substituted, room_pt=room)
+                                   substituted=substituted, room_pt=room, in_cell=in_cell)
             if fb_face is not None:
                 done = self._replace_with_fallback(pno, m, op, a, codec, items, first, last, new_text, fb_face,
                                                    fb_widths,
@@ -1336,6 +1380,19 @@ class PdfEditor:
                      self._overlap_y(m, sel, rects, (sx0, base + near * em_pt, sx1, base + far * em_pt), frame,
                                      style.moved))
         over, axis = (over_y, "y") if over_y > over_x else (over_x, "x")
+        in_cell = False
+        if dry_run or not allow_overflow:
+            old = (sx0, base + near * em_pt, sx1, base + far * em_pt)
+            # (moved text is held by the cell it was put in)
+            put = (old[0] + ds, old[1] + dt, old[2] + ds, old[3] + dt)
+            cell = self.cell_around(pno, put, frame)
+            new = (min(*(r[0] for r in rects), before.end if before else rects[0][0]), rects[0][1],
+                   max(*(r[2] for r in rects), after.end if after else rects[0][2]), rects[-1][3])
+            past_x, past_y = _past(cell, put, new)
+            if max(past_x, past_y) > max(over, OVERFLOW_TOLERANCE_PT):
+                over, axis, in_cell = max(past_x, past_y), "y" if past_y > past_x else "x", True
+            if cell is not None:
+                free_left, free_right = _cell_room(cell, old, free_left, free_right)
         delta_pt = (max(sizes) - old_w) * unit_pt
         # with descenders, and a fallback font's lower and higher glyphs
         high, low = ((0.6, 0.6) if frame.wmode else (1.2, 0.35))
@@ -1351,11 +1408,12 @@ class PdfEditor:
                           anchor=Anchor(pno, a.op + split, 0, j0 - i0, text[i0:j0]), rect_mu=changed,
                           fallback_font=face.postscript_name if face else "", substituted=substituted,
                           room_pt=_room(layout, free_left, free_right), lines=len(lines),
-                          pushed_pt=pushes[0].by if pushes else 0.0)
+                          pushed_pt=pushes[0].by if pushes else 0.0, in_cell=in_cell)
         if over > OVERFLOW_TOLERANCE_PT and not allow_overflow:
             out.status = EditStatus.OVERFLOW
             out.anchor = out.rect_mu = None
-            out.detail = (f"the new text needs {over:.1f} pt more than the free space on the line" if axis == "x"
+            out.detail = (f"the new text goes {over:.1f} pt over the side of its table cell" if in_cell
+                          else f"the new text needs {over:.1f} pt more than the free space on the line" if axis == "x"
                           else f"the new text reaches {over:.1f} pt into the text beside it")
             return out
         if dry_run:

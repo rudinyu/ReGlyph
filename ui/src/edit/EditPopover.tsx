@@ -259,7 +259,7 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
         {check?.status === "overflow" && (
           <label className="row small">
             <input type="checkbox" checked={allowOverflow} onChange={(e) => setAllowOverflow(e.target.checked)} />
-            {t("allowOverflow")}
+            {t(check.in_cell ? "allowOverCell" : "allowOverflow")}
           </label>
         )}
         {covers.length > 0 && (
@@ -277,7 +277,7 @@ function statusText(c: PreviewResult | null, column: boolean): string {
   switch (c.status) {
     case "ok": return "";
     case "missing_glyph": return t("statusMissing", { chars: c.missing.join(" "), detail: coreText(c.detail) });
-    case "overflow": return t(c.overflow_axis === "y" ? (column ? "statusOverflowColumns" : "statusOverflowY")
+    case "overflow": return c.in_cell ? t("statusOverCell", { pt: c.overflow_pt.toFixed(1) }) : t(c.overflow_axis === "y" ? (column ? "statusOverflowColumns" : "statusOverflowY")
                                                           : column ? "statusOverflowLength" : "statusOverflow",
                                 { pt: c.overflow_pt.toFixed(1) });
     case "conflict": return t("statusConflict");

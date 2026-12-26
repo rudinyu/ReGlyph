@@ -164,6 +164,23 @@ def char_spans(pixels: np.ndarray, quad, chars, old_text: str, new_text: str, bb
     return out
 
 
+def part_spans(pixels: np.ndarray, quad, parts, inverted: bool = False) -> dict[int, tuple[float, float]]:
+    """``char_spans`` for a line with print its reading left out, stretch by stretch
+    (``RasterOutcome.parts``): the ink between them belongs to none of its characters."""
+    q = np.array(quad, np.float32)
+    out: dict[int, tuple[float, float]] = {}
+    for at, old, new, chars, (left, right) in parts:
+        def y(a, b, x):
+            return a[1] + (x - a[0]) / ((b[0] - a[0]) or 1.0) * (b[1] - a[1])
+
+        own = [[left, y(q[0], q[1], left)], [right, y(q[0], q[1], right)],
+               [right, y(q[3], q[2], right)], [left, y(q[3], q[2], left)]]
+        whole = (left, float(q[:, 1].min()), right, float(q[:, 1].max()))
+        out.update({at + i: s for i, s in char_spans(pixels, own, chars, old, new, whole if old != new else None,
+                                                     inverted).items()})
+    return out
+
+
 def recolor(pixels: np.ndarray, quad, spans: dict[int, tuple[float, float]], runs, bbox=None,
             inverted: bool = False) -> tuple[np.ndarray, tuple[int, int, int, int] | None]:
     """``pixels`` (BGR) with the characters of ``runs`` ([start, end, [r, g, b]

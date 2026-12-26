@@ -365,6 +365,7 @@ class OutlineOutcome:
     face: Face | None = None
     fit_error: float = 0.0
     width_delta_pt: float = 0.0  # how much longer the new text is
+    in_cell: bool = False  # with an overflow: it is the side of its table cell the text would go over
 
 
 @dataclass
@@ -573,10 +574,19 @@ def edit_line(line: Line, new_text: str, layout: str, faces: list[Face], obstacl
     out = OutlineOutcome("ok", copied=copied, face=fit.face, fit_error=fit.error, width_delta_pt=delta)
     page = pymupdf.Rect(obstacles.page) * line.frame
     over = max(over, new[2] - page.x1, page.x0 - new[0], new[3] - page.y1, page.y0 - new[1])
+    if obstacles.cell is not None:
+        c, old_box = pymupdf.Rect(obstacles.cell) * line.frame, line.box
+        past = max(min(new[2] - old_box[2], new[2] - c.x1), min(old_box[0] - new[0], c.x0 - new[0]),
+                   min(new[3] - old_box[3], new[3] - c.y1), min(old_box[1] - new[1], c.y0 - new[1]))
+        # (the rule itself is a shape in the way, a little nearer than the middle of it)
+        out.in_cell = past > max(over - 1.5, 0.5)
+        over = max(over, past)
     if over > 0.5:
         out.overflow_pt = over
         if not allow_overflow:
-            out.status, out.detail = "overflow", f"the new text needs {over:.1f} pt more than the free space"
+            out.status, out.detail = "overflow", (f"the new text goes {over:.1f} pt over the side of its table cell"
+                                                  if out.in_cell else
+                                                  f"the new text needs {over:.1f} pt more than the free space")
             return out, []
 
     # ------------------------------------------------ write it
@@ -641,11 +651,13 @@ def _diag(scale: tuple[float, float]) -> tuple[float, ...]:
 
 
 class Obstacles(list):
-    """Boxes of the page's other content (user space), with the page's own box."""
+    """Boxes of the page's other content (user space), with the page's own box and that of the
+    table cell the text stands in."""
 
-    def __init__(self, boxes, page):
+    def __init__(self, boxes, page, cell=None):
         super().__init__(boxes)
         self.page = page
+        self.cell = cell
 
 
 def write(streams: list[bytes], patches) -> dict[int, bytes]:

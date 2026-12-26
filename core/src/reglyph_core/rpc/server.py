@@ -1170,6 +1170,7 @@ class Server:
         from ..fonts.substitute import monospaced, typewriter_faces, usual_faces
         from ..render.inverse import NoInk, light_text, rerank
         from ..render.raster_edit import digit_aspect_error, params_to_dict
+        from ..render.unread import around, find
 
         _d, s = self._session(d.doc_id, write=False)
         xref = 0
@@ -1260,7 +1261,21 @@ class Server:
         geo["chars"] = [[c, [b[0] + x0, b[1] + y0, b[2] + x0, b[3] + y0], conf]
                         for (c, b), (_, _, conf) in zip(chars, geo["chars"])]
         base = dict(geo, params=params_to_dict(best.params), origin=[best.origin[0] + x0, best.origin[1] + y0],
-                    bank=True, span=True, fine=True)  # span: only the changed characters are redrawn
+                    bank=True, span=True, fine=True, ground=1)  # span: only the changed characters are redrawn
+        # print the reading left out: the font is fitted to the longest stretch without any,
+        # since a fit of the whole line would be spread over one cell too many
+        fixed = [i for i, c in enumerate(line.chars) if "corrected" in c.flags]
+        if len(geo["chars"]) == len(line.text) and (left_out := find(pixels, whole, geo["chars"], best.params, fixed)):
+            fit = self._stretch_fit(pixels, geo["chars"], left_out, faces, chosen, ctx)
+            if fit is not None:
+                again, start = fit
+                left_out = find(pixels, whole, geo["chars"], again[0].result.params, fixed)
+            if fit is not None and left_out:  # (with the better font there may be nothing left out)
+                ranked = again
+                best = ranked[0].result
+                base.update(params=params_to_dict(best.params), origin=start)
+            if left_out:
+                base.update(quad=around(geo["quad"], left_out), unread=[u.plain() for u in left_out])
         if inverted:
             base["inverted"] = True
         if not chosen:  # the line is fitted as a whole; its digits may be nearer to another candidate
@@ -1268,6 +1283,39 @@ class Server:
         out = (s, base, ranked, (x0, y0, x1, y1), self._px_per_pt(im))
         s.fits[key] = out
         return out
+
+    def _stretch_fit(self, pixels, chars, left_out, faces: list, chosen: str, ctx: RequestContext):
+        """The fit of the longest stretch of ``chars`` with no unread print in it: the ranked
+        fonts, and where its baseline starts in ``pixels``. None when it is too short to tell."""
+        from ..render.inverse import NoInk, rerank
+        from ..render.unread import longest
+
+        a, b = longest(chars, left_out)
+        while a < b and chars[a][0].isspace():
+            a += 1
+        while a < b and chars[b - 1][0].isspace():
+            b -= 1
+        some = chars[a:b]
+        if sum(not c.isspace() for c, *_ in some) < 2:
+            return None
+        lh = max(q[3] - q[1] for _, q, _ in some)
+        ends = [u.x1 for u in left_out if u.at <= a] + ([chars[a - 1][1][2]] if a else [])
+        starts = [u.x0 for u in left_out if u.at >= b] + ([chars[b][1][0]] if b < len(chars) else [])
+        x0, x1 = some[0][1][0], some[-1][1][2]
+        x0 = int(max(0, x0 - 0.3 * lh, *((x0 + e) / 2 for e in ends)))  # not its neighbours' ink
+        x1 = int(min(pixels.shape[1], x1 + 0.3 * lh, *((x1 + s) / 2 for s in starts)))
+        y0 = int(max(0, min(q[1] for _, q, _ in some) - 0.3 * lh))
+        y1 = int(min(pixels.shape[0], max(q[3] for _, q, _ in some) + 0.3 * lh))
+        try:
+            ranked = rerank(pixels[y0:y1, x0:x1], "".join(c for c, *_ in some),
+                            [(c, (q[0] - x0, q[1] - y0, q[2] - x0, q[3] - y0)) for c, q, _ in some], faces, self.fonts,
+                            top=len(faces), cancelled=ctx.cancelled, weights=not chosen)[:3]
+        except NoInk:
+            return None
+        except InterruptedError:
+            raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
+        best = ranked[0].result
+        return ranked, [best.origin[0] + x0, best.origin[1] + y0]
 
     @staticmethod
     def _px_per_pt(im) -> float:
@@ -1309,7 +1357,7 @@ class Server:
             raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
         best = ranked[0].result
         base = dict(geo, params=params_to_dict(best.params), origin=[best.origin[0] + side, best.origin[1] + side],
-                    column=col.plain())
+                    column=col.plain(), ground=1)
         if inverted:
             base["inverted"] = True
         xs, ys = [q[0] for q in geo["quad"]], [q[1] for q in geo["quad"]]
@@ -1350,6 +1398,10 @@ class Server:
                 from ..render.column_edit import reproduced
 
                 rep = reproduced(base, p.line.text, bp, (x0, y0, x1, y1), best.measured.bg_color)
+            elif base.get("unread"):
+                from ..render.unread import reproduced
+
+                rep = reproduced(base, bp, (x0, y0, x1, y1), best.measured.bg_color)
             else:
                 rep = composite(np.full_like(img, best.measured.bg_color), render(p.line.text, bp), bp, org)
             if base.get("inverted"):  # fitted on the negative: shown as the page has it
@@ -1540,7 +1592,7 @@ class Server:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e) if library else e.library_hint()) from None
         except ValueError as e:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from None
-        return {"glyphs": ops, "quad": geo["quad"], "chars": geo["chars"], **({"xref": xref} if xref else {})}
+        return {"glyphs": ops, "quad": geo["quad"], "chars": geo["chars"], "ground": 1, **({"xref": xref} if xref else {})}
 
     @staticmethod
     def _with_colors(p, base: dict) -> dict:

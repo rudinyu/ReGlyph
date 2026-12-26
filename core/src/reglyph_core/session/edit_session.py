@@ -574,9 +574,15 @@ class EditSession:
         inv = ~pymupdf.Matrix(page.transformation_matrix)
         boxes = [g.bbox for g in (*m.glyphs, *(v[0] for v in m.locked)) if g.painted and not g.char.isspace()]
         boxes += [i["bbox"] for i in page.get_image_info()]
-        around = ot.Obstacles([tuple(pymupdf.Rect(b) * inv) for b in boxes],
-                              tuple(page.rect * page.derotation_matrix * inv))
         s = TextStyle.of(style)
+        cell = None
+        if not allow_overflow:  # (an edit that was made is made again as it was)
+            old = pymupdf.Rect(line.box) * ~line.frame * ~inv
+            dx, dy = editor._along(pno, Frame(), s)
+            cell = editor.cell_around(pno, (old.x0 + dx, old.y0 + dy, old.x1 + dx, old.y1 + dy), Frame())
+        around = ot.Obstacles([tuple(pymupdf.Rect(b) * inv) for b in boxes],
+                              tuple(page.rect * page.derotation_matrix * inv),
+                              None if cell is None else tuple(pymupdf.Rect(cell) * inv))
         # right and down on the screen -> user space -> along and across the line, directions only
         t = pymupdf.Matrix(page.derotation_matrix) * inv * line.frame
         upright = abs(t.a) >= abs(t.b)
@@ -647,7 +653,7 @@ class EditSession:
                                                                   allow_overflow, style)
             # the popup counts in pixels; here a pixel is 1/96 inch
             res = {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_pt * 4 / 3, 1),
-                   "banked": o.copied, "layout": layout}
+                   "banked": o.copied, "layout": layout, "in_cell": o.in_cell}
             if not patches:
                 return res
             area = pymupdf.Rect(self._user_box_to_mu(pno, o.rect))
@@ -734,6 +740,19 @@ class EditSession:
 
     def _raster_apply(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str,
                       allow_overflow: bool, dry_run: bool = False):
+        from ..render import ground
+
+        # (edits recorded before the ground was looked at replay as they were: ADR 0024)
+        with ground.scope(bool(rec_raster.get("ground"))):
+            if ground.checked() and rec_raster.get("quad") and (old_text != new_text or rec_raster.get("transform")) \
+                    and ground.patterned(im.pixels, rec_raster["quad"]):
+                from ..render.raster_edit import RasterOutcome
+
+                return RasterOutcome("security_pattern", ground.PATTERN), None
+            return self._raster_edit(im, rec_raster, old_text, new_text, layout, allow_overflow, dry_run)
+
+    def _raster_edit(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str,
+                     allow_overflow: bool, dry_run: bool = False):
         if rec_raster.get("reflow"):  # and the lines after it in the paragraph (ADR 0022)
             from types import SimpleNamespace
 
@@ -753,12 +772,15 @@ class EditSession:
         if not colors or o.status != "ok" or dry_run:  # (a dry run asks only whether the edit can be made)
             return o, pix
         # the selected characters in another colour (text colour of image edits)
-        from ..render.recolor import char_spans, recolor
+        from ..render.recolor import char_spans, part_spans, recolor
 
         base = im.pixels if pix is None else pix
         bbox = o.bbox if old_text != new_text else None
         inverted = rec_raster.get("inverted", False)
-        spans = char_spans(base, colors["quad"], colors["chars"], old_text, new_text, bbox, inverted)
+        if o.parts:  # a line with unread print: that ink is none of the characters'
+            spans = part_spans(base, colors["quad"], o.parts, inverted)
+        else:
+            spans = char_spans(base, colors["quad"], colors["chars"], old_text, new_text, bbox, inverted)
         out, area = recolor(base, colors["quad"], spans, colors["runs"], bbox, inverted)
         if area is None:
             return o, pix
@@ -813,14 +835,15 @@ class EditSession:
                 rec_raster.get("ignore_stamp", False), rec_raster.get("inverted", False),
                 use_bank=rec_raster.get("bank", True), span=rec_raster.get("span", False),
                 fine=rec_raster.get("fine", False),
-                donors=rec_raster.get("donors"),
+                donors=rec_raster.get("donors"), unread=rec_raster.get("unread", ()),
                 digit_faces=[FaceRef(f, i) for f, i in rec_raster.get("digit_faces", ()) if os.path.exists(f)])
         return apply(im.pixels, geo, old_text, new_text, params_from_dict(rec_raster["params"]),
                      tuple(rec_raster["origin"]), layout, allow_overflow, rec_raster.get("bank", True), dry_run,
                      rec_raster.get("span", False),  # edits recorded before span editing replay as before
                      donors=rec_raster.get("donors"), ignore_stamp=rec_raster.get("ignore_stamp", False),
                      digit_faces=[FaceRef(f, i) for f, i in rec_raster.get("digit_faces", ()) if os.path.exists(f)],
-                     inverted=rec_raster.get("inverted", False), fine=rec_raster.get("fine", False))
+                     inverted=rec_raster.get("inverted", False), fine=rec_raster.get("fine", False),
+                     unread=rec_raster.get("unread", ()))  # (nor did edits recorded before it look for any)
 
     def raster_transform(self, pno: int, style: dict | None, xref: int = 0) -> dict | None:
         """The size and move of ``style`` (as seen on the screen, pt) in the pixels
@@ -985,6 +1008,7 @@ class EditSession:
         picture's pixels, ``texts``: added-text boxes and texts) is taken off the picture and
         added as text; a line that cannot be erased (a seal, a complex ground) stays as it is,
         and gets no text. One edit, undone at once."""
+        from ..render import ground
         from ..render.raster_edit import LineGeometry, erase_line
 
         if self.is_image:
@@ -993,13 +1017,16 @@ class EditSession:
             im = self.page_image(pno, xref=xref)
             pix, done = im.pixels, []
             for k, line in enumerate(plan):
-                o, out = erase_line(pix, LineGeometry(tuple(tuple(v) for v in line["quad"]), ()), f"rebuild{k}")
+                with ground.scope(True):
+                    if ground.patterned(pix, line["quad"]):
+                        continue
+                    o, out = erase_line(pix, LineGeometry(tuple(tuple(v) for v in line["quad"]), ()), f"rebuild{k}")
                 if o.status == "ok" and out is not None:
                     pix = out
                     done.append(line)
             if not done:
                 return {"status": "complex_background", "lines": 0, "skipped": len(plan)}, ApplyReport()
-            raster = _plain({"erase_lines": [line["quad"] for line in done], **({"xref": xref} if xref else {})})
+            raster = _plain({"erase_lines": [line["quad"] for line in done], "ground": 1, **({"xref": xref} if xref else {})})
             recs = [EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", "", "align_left",
                                True, True, "text", "raster", raster)]
             for line in done:
@@ -1793,13 +1820,17 @@ class EditSession:
             longer = first.width_delta_pt > OVERFLOW_TOLERANCE_PT / 10
             if longer or place.align is not None:
                 return self._first_that_fits(sel, check, place.candidates(longer))
-        if asked.moved or asked.box_width_pt is not None or not any(c.isdigit() for c in sel.text) \
-                or first.status not in (EditStatus.OK, EditStatus.OVERFLOW):
+        if first.status not in (EditStatus.OK, EditStatus.OVERFLOW):
             return first, Layout.ALIGN_LEFT
         glyphs = self.editor.glyphs_of(sel.anchor)
         frame = Frame.of(glyphs[0]) if glyphs else None
+        if frame is not None and first.status == EditStatus.OVERFLOW and first.in_cell:
+            # no room to the right in its table cell: text in the middle of it, or at its right, stays there
+            side = self._side_in_cell(sel.page, glyphs, frame)
+            if side is not None and (kept := check(side)).status == EditStatus.OK and not kept.pushed_pt:
+                return kept, side
         run = self.editor.run_of(sel.page, sel.op)
-        if frame is None or run is None:
+        if frame is None or run is None or not any(c.isdigit() for c in sel.text):
             return first, Layout.ALIGN_LEFT
         k = run.starts[sel.op] + sel.start
         before, after = run.text[:k], run.text[k + len(sel.text):]
@@ -1852,6 +1883,18 @@ class EditSession:
                 if any(s1 - 0.1 * em <= e < hi or lo < e <= s0 + 0.1 * em for e in (b[0], b[2])):
                     return True
         return False
+
+    def _side_in_cell(self, pno: int, glyphs, frame: Frame) -> Layout | None:
+        """How text that is alone in the width of its table cell is set there, if not to the left."""
+        old = [frame.rect(g.bbox) for g in glyphs]
+        box = min(b[0] for b in old), min(b[1] for b in old), max(b[2] for b in old), max(b[3] for b in old)
+        cell, em = self.editor.cell_around(pno, box, frame), frame.em(glyphs[0])
+        if cell is None:
+            return None
+        left, right = box[0] - cell[0], cell[2] - box[2]
+        if abs(left - right) < 0.3 * em:
+            return Layout.ALIGN_CENTER
+        return Layout.ALIGN_RIGHT if right < left else None
 
     def _in_column(self, pno: int, run, frame: Frame) -> bool:
         """Whether a line ends where other figures do, in a column set to the right."""
@@ -1925,7 +1968,8 @@ class EditSession:
                 "width_delta_pt": round(o.width_delta_pt, 3), "overflow_pt": round(o.overflow_pt, 3),
                 "missing": o.missing, "fallback_font": o.fallback_font,
                 "substituted": o.substituted, "overflow_axis": o.overflow_axis,
-                "room_pt": round(o.room_pt, 3), "lines": o.lines, "pushed_pt": round(o.pushed_pt, 3)}
+                "room_pt": round(o.room_pt, 3), "lines": o.lines, "pushed_pt": round(o.pushed_pt, 3),
+                "in_cell": o.in_cell}
 
     def commit(self, sel: Selection, new_text: str, layout: Place | str | None = None,
                allow_overflow: bool = False, preferred_font: str | None = None,

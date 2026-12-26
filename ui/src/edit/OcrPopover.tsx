@@ -239,6 +239,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
                                               colors: runs, reflow: flow, acknowledge_signature: acknowledge });
       if (r.status === "ok") onCommitted?.(r.changes, r.detail);
       else setEdit({ status: r.status as RasterPreviewResult["status"], detail: r.detail, overflow_px: r.overflow_px,
+                     in_cell: typeof edit === "object" && !!edit?.in_cell,
                      layout: null, banked: 0, library: "", file: null, rect: null, w: null, h: null, page_glyphs: "none",
                      can_push: false, can_pull: false });
     } catch (e) {
@@ -568,8 +569,12 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             label={t("rasterFont")} />
           {typeof edit === "object" && edit && edit.status === "complex_background" &&
             <div className="row small status overflow">{t("rasterComplex")}</div>}
+          {typeof edit === "object" && edit && edit.status === "security_pattern" &&
+            <div className="row small status overflow">{t("rasterPattern")}</div>}
           {typeof edit === "object" && edit && edit.status === "vertical" &&
             <div className="row small status overflow">{t("rasterVertical")}</div>}
+          {typeof edit === "object" && edit && edit.status === "unread" &&
+            <div className="row small status overflow">{t("rasterUnread")}</div>}
           {typeof edit === "object" && edit && edit.status === "seal_text" &&
             <div className="row small status overflow">{t("ocrSeal")}</div>}
           {typeof edit === "object" && edit && edit.status === "stamp" && (<>
@@ -582,9 +587,9 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
           {typeof edit === "object" && edit && edit.status === "ok" && flow === "off" && edit.can_push && !noParagraph &&
             <div className="row small muted">{t("pastEdge")}</div>}
           {typeof edit === "object" && edit && edit.status === "overflow" && flow === "off" && (<>
-            <div className="row small status overflow">{t("rasterOverflow", { px: Math.round(edit.overflow_px) })}</div>
+            <div className="row small status overflow">{t(edit.in_cell ? "rasterOverCell" : "rasterOverflow", { px: Math.round(edit.overflow_px) })}</div>
             <label className="row small"><input type="checkbox" checked={allowOverflow}
-              onChange={(e) => setAllowOverflow(e.target.checked)} />{t("allowOverflow")}</label>
+              onChange={(e) => setAllowOverflow(e.target.checked)} />{t(edit.in_cell ? "allowOverCell" : "allowOverflow")}</label>
           </>)}
           {!refusal && !noParagraph && (flow !== "off" || (typeof edit === "object" && edit && edit.can_push)) && flow !== "pull" &&
             <label className="row small"><input type="checkbox" checked={flow === "push"}

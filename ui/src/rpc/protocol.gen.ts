@@ -190,6 +190,8 @@ export interface CommitResult {
   room_pt: number;
   /** lines the new text takes */
   lines: number;
+  /** with an overflow: it would go over the side of its table cell */
+  in_cell: boolean;
   /** how far the text after it on the line moves to make room; negative: the text before it moves back */
   pushed_pt: number;
   edit_id: string | null;
@@ -549,7 +551,7 @@ export interface ImageReplaceMatch {
 
 export interface ImageReplaceOutcome {
   index: number;
-  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "uncertain" | "overlap" | "shapes" | "vertical" | "unsupported" | "failed" | "unreadable";
+  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "uncertain" | "overlap" | "shapes" | "vertical" | "unread" | "security_pattern" | "unsupported" | "failed" | "unreadable";
   detail: string;
   edit_id: string | null;
 }
@@ -1050,6 +1052,8 @@ export interface PreviewResult {
   room_pt: number;
   /** lines the new text takes */
   lines: number;
+  /** with an overflow: it would go over the side of its table cell */
+  in_cell: boolean;
   /** how far the text after it on the line moves to make room; negative: the text before it moves back */
   pushed_pt: number;
   file: string | null;
@@ -1187,13 +1191,15 @@ export interface RasterPreviewParams {
 }
 
 export interface RasterPreviewResult {
-  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "vertical" | "paragraph";
+  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "vertical" | "paragraph" | "unread" | "security_pattern";
   /** used: characters cut from other lines (commit with page_glyphs=read); available: the line lacks some, and reading the page might find them (preview again with page_glyphs=read); none: not needed or not found */
   page_glyphs: "used" | "available" | "none";
   /** the layout used, also when it was chosen automatically */
   layout: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   detail: string;
   overflow_px: number;
+  /** with an overflow: it would go over the side of its table cell */
+  in_cell: boolean;
   /** characters copied from the image itself (glyph bank) */
   banked: number;
   /** the text runs past the edge of its paragraph, or into something: reflow=push may put the rest on the next line */
@@ -1217,7 +1223,7 @@ export interface RebuildParams {
 }
 
 export interface RebuildResult {
-  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "vertical" | "paragraph";
+  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "vertical" | "paragraph" | "unread" | "security_pattern";
   /** lines rebuilt as text */
   lines: number;
   /** objects the rest of the picture was split into */
