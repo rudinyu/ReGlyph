@@ -759,12 +759,15 @@ class EditSession:
         if not colors or o.status != "ok" or dry_run:  # (a dry run asks only whether the edit can be made)
             return o, pix
         # the selected characters in another colour (text colour of image edits)
-        from ..render.recolor import char_spans, recolor
+        from ..render.recolor import char_spans, part_spans, recolor
 
         base = im.pixels if pix is None else pix
         bbox = o.bbox if old_text != new_text else None
         inverted = rec_raster.get("inverted", False)
-        spans = char_spans(base, colors["quad"], colors["chars"], old_text, new_text, bbox, inverted)
+        if o.parts:  # a line with unread print: that ink is none of the characters'
+            spans = part_spans(base, colors["quad"], o.parts, inverted)
+        else:
+            spans = char_spans(base, colors["quad"], colors["chars"], old_text, new_text, bbox, inverted)
         out, area = recolor(base, colors["quad"], spans, colors["runs"], bbox, inverted)
         if area is None:
             return o, pix
@@ -819,14 +822,15 @@ class EditSession:
                 rec_raster.get("ignore_stamp", False), rec_raster.get("inverted", False),
                 use_bank=rec_raster.get("bank", True), span=rec_raster.get("span", False),
                 fine=rec_raster.get("fine", False),
-                donors=rec_raster.get("donors"),
+                donors=rec_raster.get("donors"), unread=rec_raster.get("unread", ()),
                 digit_faces=[FaceRef(f, i) for f, i in rec_raster.get("digit_faces", ()) if os.path.exists(f)])
         return apply(im.pixels, geo, old_text, new_text, params_from_dict(rec_raster["params"]),
                      tuple(rec_raster["origin"]), layout, allow_overflow, rec_raster.get("bank", True), dry_run,
                      rec_raster.get("span", False),  # edits recorded before span editing replay as before
                      donors=rec_raster.get("donors"), ignore_stamp=rec_raster.get("ignore_stamp", False),
                      digit_faces=[FaceRef(f, i) for f, i in rec_raster.get("digit_faces", ()) if os.path.exists(f)],
-                     inverted=rec_raster.get("inverted", False), fine=rec_raster.get("fine", False))
+                     inverted=rec_raster.get("inverted", False), fine=rec_raster.get("fine", False),
+                     unread=rec_raster.get("unread", ()))  # (nor did edits recorded before it look for any)
 
     def raster_transform(self, pno: int, style: dict | None, xref: int = 0) -> dict | None:
         """The size and move of ``style`` (as seen on the screen, pt) in the pixels
