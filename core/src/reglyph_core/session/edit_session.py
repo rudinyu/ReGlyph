@@ -574,9 +574,15 @@ class EditSession:
         inv = ~pymupdf.Matrix(page.transformation_matrix)
         boxes = [g.bbox for g in (*m.glyphs, *(v[0] for v in m.locked)) if g.painted and not g.char.isspace()]
         boxes += [i["bbox"] for i in page.get_image_info()]
-        around = ot.Obstacles([tuple(pymupdf.Rect(b) * inv) for b in boxes],
-                              tuple(page.rect * page.derotation_matrix * inv))
         s = TextStyle.of(style)
+        cell = None
+        if not allow_overflow:  # (an edit that was made is made again as it was)
+            old = pymupdf.Rect(line.box) * ~line.frame * ~inv
+            dx, dy = editor._along(pno, Frame(), s)
+            cell = editor.cell_around(pno, (old.x0 + dx, old.y0 + dy, old.x1 + dx, old.y1 + dy), Frame())
+        around = ot.Obstacles([tuple(pymupdf.Rect(b) * inv) for b in boxes],
+                              tuple(page.rect * page.derotation_matrix * inv),
+                              None if cell is None else tuple(pymupdf.Rect(cell) * inv))
         # right and down on the screen -> user space -> along and across the line, directions only
         t = pymupdf.Matrix(page.derotation_matrix) * inv * line.frame
         upright = abs(t.a) >= abs(t.b)
@@ -647,7 +653,7 @@ class EditSession:
                                                                   allow_overflow, style)
             # the popup counts in pixels; here a pixel is 1/96 inch
             res = {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_pt * 4 / 3, 1),
-                   "banked": o.copied, "layout": layout}
+                   "banked": o.copied, "layout": layout, "in_cell": o.in_cell}
             if not patches:
                 return res
             area = pymupdf.Rect(self._user_box_to_mu(pno, o.rect))
@@ -1793,13 +1799,17 @@ class EditSession:
             longer = first.width_delta_pt > OVERFLOW_TOLERANCE_PT / 10
             if longer or place.align is not None:
                 return self._first_that_fits(sel, check, place.candidates(longer))
-        if asked.moved or asked.box_width_pt is not None or not any(c.isdigit() for c in sel.text) \
-                or first.status not in (EditStatus.OK, EditStatus.OVERFLOW):
+        if first.status not in (EditStatus.OK, EditStatus.OVERFLOW):
             return first, Layout.ALIGN_LEFT
         glyphs = self.editor.glyphs_of(sel.anchor)
         frame = Frame.of(glyphs[0]) if glyphs else None
+        if frame is not None and first.status == EditStatus.OVERFLOW and first.in_cell:
+            # no room to the right in its table cell: text in the middle of it, or at its right, stays there
+            side = self._side_in_cell(sel.page, glyphs, frame)
+            if side is not None and (kept := check(side)).status == EditStatus.OK and not kept.pushed_pt:
+                return kept, side
         run = self.editor.run_of(sel.page, sel.op)
-        if frame is None or run is None:
+        if frame is None or run is None or not any(c.isdigit() for c in sel.text):
             return first, Layout.ALIGN_LEFT
         k = run.starts[sel.op] + sel.start
         before, after = run.text[:k], run.text[k + len(sel.text):]
@@ -1852,6 +1862,18 @@ class EditSession:
                 if any(s1 - 0.1 * em <= e < hi or lo < e <= s0 + 0.1 * em for e in (b[0], b[2])):
                     return True
         return False
+
+    def _side_in_cell(self, pno: int, glyphs, frame: Frame) -> Layout | None:
+        """How text that is alone in the width of its table cell is set there, if not to the left."""
+        old = [frame.rect(g.bbox) for g in glyphs]
+        box = min(b[0] for b in old), min(b[1] for b in old), max(b[2] for b in old), max(b[3] for b in old)
+        cell, em = self.editor.cell_around(pno, box, frame), frame.em(glyphs[0])
+        if cell is None:
+            return None
+        left, right = box[0] - cell[0], cell[2] - box[2]
+        if abs(left - right) < 0.3 * em:
+            return Layout.ALIGN_CENTER
+        return Layout.ALIGN_RIGHT if right < left else None
 
     def _in_column(self, pno: int, run, frame: Frame) -> bool:
         """Whether a line ends where other figures do, in a column set to the right."""
@@ -1925,7 +1947,8 @@ class EditSession:
                 "width_delta_pt": round(o.width_delta_pt, 3), "overflow_pt": round(o.overflow_pt, 3),
                 "missing": o.missing, "fallback_font": o.fallback_font,
                 "substituted": o.substituted, "overflow_axis": o.overflow_axis,
-                "room_pt": round(o.room_pt, 3), "lines": o.lines, "pushed_pt": round(o.pushed_pt, 3)}
+                "room_pt": round(o.room_pt, 3), "lines": o.lines, "pushed_pt": round(o.pushed_pt, 3),
+                "in_cell": o.in_cell}
 
     def commit(self, sel: Selection, new_text: str, layout: Place | str | None = None,
                allow_overflow: bool = False, preferred_font: str | None = None,

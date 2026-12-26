@@ -345,6 +345,7 @@ class EditCheck(Model):
     overflow_axis: Literal["x", "y"] = Field("x", description="y: it reaches into the lines above or below")
     room_pt: float = Field(0, description="free width beside the old text, where the new text grows to")
     lines: int = Field(1, description="lines the new text takes")
+    in_cell: bool = Field(False, description="with an overflow: it would go over the side of its table cell")
     pushed_pt: float = Field(0, description="how far the text after it on the line moves to make room; negative: the text before it moves back")
 
 
@@ -1225,6 +1226,7 @@ class RasterPreviewResult(Model):
     layout: LayoutName | None = Field(None, description="the layout used, also when it was chosen automatically")
     detail: str
     overflow_px: float
+    in_cell: bool = Field(False, description="with an overflow: it would go over the side of its table cell")
     banked: int = Field(0, description="characters copied from the image itself (glyph bank)")
     can_push: bool = Field(False, description="the text runs past the edge of its paragraph, or into something: "
                                               "reflow=push may put the rest on the next line")

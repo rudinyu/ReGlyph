@@ -188,6 +188,8 @@ export interface CommitResult {
   room_pt: number;
   /** lines the new text takes */
   lines: number;
+  /** with an overflow: it would go over the side of its table cell */
+  in_cell: boolean;
   /** how far the text after it on the line moves to make room; negative: the text before it moves back */
   pushed_pt: number;
   edit_id: string | null;
@@ -1046,6 +1048,8 @@ export interface PreviewResult {
   room_pt: number;
   /** lines the new text takes */
   lines: number;
+  /** with an overflow: it would go over the side of its table cell */
+  in_cell: boolean;
   /** how far the text after it on the line moves to make room; negative: the text before it moves back */
   pushed_pt: number;
   file: string | null;
@@ -1190,6 +1194,8 @@ export interface RasterPreviewResult {
   layout: "align_left" | "align_right" | "align_center" | "align_decimal" | "fit_box" | null;
   detail: string;
   overflow_px: number;
+  /** with an overflow: it would go over the side of its table cell */
+  in_cell: boolean;
   /** characters copied from the image itself (glyph bank) */
   banked: number;
   /** the text runs past the edge of its paragraph, or into something: reflow=push may put the rest on the next line */

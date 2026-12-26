@@ -4,6 +4,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## Unreleased
 
+- PDF tables: text that gets longer, is wrapped or made larger no longer goes over the lines of its table cell while the edit is reported as fine. ReGlyph says that it does not fit in the cell; you can still let it go over. Centred text and text at the right of its cell stay set that way when there is no room to the right.
 - PDF numbers: a number that gets longer than its original could show, such as 980 becoming 1250, now follows the figures in its column, and an amount (with a currency sign or decimals) those of its page: 1,250 where they have thousands separators, 1250 where they do not. Where they do not tell, it stays as typed. Nothing goes by country.
 - PDF numbers written as 1.234,56, 1 234,56, 1'234.50 or 12,34,567 are now recognised, selected whole and kept in that form, also where thousands are separated from five digits on only, as in Spanish or Polish. ₩, ₹, €, CHF and more currency signs are kept too, and the decimal comma can be aligned.
 - Fixed: a number starting with zero, such as a telephone number, lost the zero when it was edited in a PDF. Such numbers are no longer reformatted, and the dash of a code (AB-12345678) or a date is no longer taken for a minus sign.
