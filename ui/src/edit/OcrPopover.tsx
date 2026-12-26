@@ -569,6 +569,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             label={t("rasterFont")} />
           {typeof edit === "object" && edit && edit.status === "complex_background" &&
             <div className="row small status overflow">{t("rasterComplex")}</div>}
+          {typeof edit === "object" && edit && edit.status === "security_pattern" &&
+            <div className="row small status overflow">{t("rasterPattern")}</div>}
           {typeof edit === "object" && edit && edit.status === "vertical" &&
             <div className="row small status overflow">{t("rasterVertical")}</div>}
           {typeof edit === "object" && edit && edit.status === "unread" &&

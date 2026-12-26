@@ -25,7 +25,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from . import interrupt, patchmatch
+from . import ground, interrupt, patchmatch
 
 COMPLEX_STD = 14.0  # background spread (gray levels) above which the background is "complex"
 MIN_SAMPLES = 60
@@ -104,6 +104,18 @@ def erase(img: np.ndarray, region: np.ndarray, ink: np.ndarray, line_h: float, s
     samples = cv2.bitwise_and(ring, cv2.bitwise_not(busy))
     if int((samples > 0).sum()) < MIN_SAMPLES:
         samples = _wider_samples(img, samples, ring, busy, line_h)
+    out = _repair(img, target, samples, busy, line_h, seed, ink)
+    if ground.checked():  # was the old text really removed? (edits made before this was asked replay as they were)
+        n = 2 * max(2, int(round(line_h * 0.12))) + 1
+        zone = cv2.dilate(region, np.ones((n, n), np.uint8))
+        others = cv2.dilate(cv2.bitwise_and(ink, cv2.bitwise_not(region)), np.ones((2 * halo + 1, 2 * halo + 1), np.uint8))
+        if ground.remains(out, target, zone, cv2.bitwise_or(others, protect), halo, line_h) > ground.MAX_REMAINS:
+            raise ComplexBackground(ground.REMAINS)
+    return out
+
+
+def _repair(img: np.ndarray, target: np.ndarray, samples: np.ndarray, busy: np.ndarray, line_h: float, seed: int,
+            ink: np.ndarray) -> np.ndarray:
     try:
         bg = fit_background(img, samples)
     except ComplexBackground:
@@ -113,7 +125,8 @@ def erase(img: np.ndarray, region: np.ndarray, ink: np.ndarray, line_h: float, s
         try:
             return textured_fill(img, target, busy, line_h, seed, ink)
         except ComplexBackground:
-            pass
+            if ground.checked() and ground.flat_patch_shows(img, samples, bg.coef, bg.std, line_h):
+                raise ComplexBackground(ground.FLAT_PATCH) from None
     return fill(img, target, bg, seed)
 
 

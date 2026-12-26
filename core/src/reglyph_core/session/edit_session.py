@@ -740,6 +740,19 @@ class EditSession:
 
     def _raster_apply(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str,
                       allow_overflow: bool, dry_run: bool = False):
+        from ..render import ground
+
+        # (edits recorded before the ground was looked at replay as they were: ADR 0024)
+        with ground.scope(bool(rec_raster.get("ground"))):
+            if ground.checked() and rec_raster.get("quad") and (old_text != new_text or rec_raster.get("transform")) \
+                    and ground.patterned(im.pixels, rec_raster["quad"]):
+                from ..render.raster_edit import RasterOutcome
+
+                return RasterOutcome("security_pattern", ground.PATTERN), None
+            return self._raster_edit(im, rec_raster, old_text, new_text, layout, allow_overflow, dry_run)
+
+    def _raster_edit(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str,
+                     allow_overflow: bool, dry_run: bool = False):
         if rec_raster.get("reflow"):  # and the lines after it in the paragraph (ADR 0022)
             from types import SimpleNamespace
 
@@ -995,6 +1008,7 @@ class EditSession:
         picture's pixels, ``texts``: added-text boxes and texts) is taken off the picture and
         added as text; a line that cannot be erased (a seal, a complex ground) stays as it is,
         and gets no text. One edit, undone at once."""
+        from ..render import ground
         from ..render.raster_edit import LineGeometry, erase_line
 
         if self.is_image:
@@ -1003,13 +1017,16 @@ class EditSession:
             im = self.page_image(pno, xref=xref)
             pix, done = im.pixels, []
             for k, line in enumerate(plan):
-                o, out = erase_line(pix, LineGeometry(tuple(tuple(v) for v in line["quad"]), ()), f"rebuild{k}")
+                with ground.scope(True):
+                    if ground.patterned(pix, line["quad"]):
+                        continue
+                    o, out = erase_line(pix, LineGeometry(tuple(tuple(v) for v in line["quad"]), ()), f"rebuild{k}")
                 if o.status == "ok" and out is not None:
                     pix = out
                     done.append(line)
             if not done:
                 return {"status": "complex_background", "lines": 0, "skipped": len(plan)}, ApplyReport()
-            raster = _plain({"erase_lines": [line["quad"] for line in done], **({"xref": xref} if xref else {})})
+            raster = _plain({"erase_lines": [line["quad"] for line in done], "ground": 1, **({"xref": xref} if xref else {})})
             recs = [EditRecord(uuid.uuid4().hex[:12], _now(), pno, -1, 0, 0, "", "", "align_left",
                                True, True, "text", "raster", raster)]
             for line in done:

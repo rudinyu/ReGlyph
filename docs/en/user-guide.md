@@ -62,7 +62,7 @@ Click a line of text on a scanned page or in an image. ReGlyph reads that line (
 - **Correct reading**: change what the line reads as, without changing the picture. Search, copy and searchable PDFs then use the corrected text.
 - **Characters recognition missed** stay in the picture, and move with their neighbours when you add or remove text before them; typing a missed character back does not put it in twice. If you replace the text on both sides of one, there is no telling where it belongs, and ReGlyph says so: add it with Correct reading first, then edit.
 - **Add to word list**: add the line (or the selected text) to your personal word list; later, a misreading of one or two characters is written as in the list, and the changed characters are marked.
-- Text under a stamp or seal is left alone by default; when that judgment is wrong you can confirm and edit it anyway. Text on a busy background (a photo, a security pattern) is refused, with the reason.
+- Text under a stamp or seal is left alone by default; when that judgment is wrong you can confirm and edit it anyway. Text is refused, with the reason, on a busy background (a photo), where its outline or shadow cannot be removed, and on a security pattern.
 - Traditional and Simplified Chinese are never converted into each other. A character read in the other writing system is flagged for you to confirm.
 
 Text in a picture on an ordinary PDF page (a logo in a printed web page, say) is edited the same way.
@@ -192,7 +192,7 @@ When ReGlyph cannot do something well it says so, rather than giving a result th
 
 - With fewer than 5 Chinese characters, or a scan below 200 dpi, similar Hei or Song typefaces cannot be told apart reliably.
 - When the original font is not on the computer, a substitute Chinese font may visibly differ in stroke style.
-- Text on photographs or security patterns is refused.
+- Text on photographs or security patterns is refused. Brick walls, cloth or halftone print are sometimes taken for a security pattern.
 - Vertical Chinese in images and scans can be edited within a column, but a column cannot be moved or resized, and one whose characters are not evenly spaced can only be read. Text is reflowed within one paragraph only: paragraphs below are not pushed down, and it does not go on to another column of text or page. Table structure is not supported yet (vertical and rotated PDF text can be edited).
 - Editing a digitally signed PDF always invalidates the signature.
 

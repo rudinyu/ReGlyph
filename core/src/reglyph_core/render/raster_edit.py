@@ -59,7 +59,7 @@ import cv2
 import numpy as np
 
 from ..ocr.seals import seal_content
-from . import inpaint, interrupt
+from . import ground, inpaint, interrupt
 from .layout import place
 from .text_renderer import FaceRef, RenderParams, composite, render
 
@@ -72,7 +72,7 @@ class LineGeometry:
 
 @dataclass
 class RasterOutcome:
-    status: str  # ok | overflow | complex_background | stamp | missing_glyph | unread
+    status: str  # ok | overflow | complex_background | stamp | missing_glyph | unread | security_pattern
     detail: str = ""
     overflow_px: float = 0.0
     bbox: tuple[int, int, int, int] | None = None  # changed area, image pixels
@@ -220,7 +220,10 @@ def _under_stamp(crop: np.ndarray, region: np.ndarray, text_color, paper) -> boo
     t = np.clip(((px - pa) @ d) / max(float(d @ d), 1.0), 0, 1)
     off_mix = np.linalg.norm(px - (pa + t[:, None] * d), axis=1) > 60
     n = int(((hsv[..., 1][sel] > 90) & off_mix).sum())
-    return n >= max(30, STAMP_MIN_FRACTION * int(sel.sum()))
+    if n < max(30, STAMP_MIN_FRACTION * int(sel.sum())):
+        return False
+    # a stamp is print on paper; where the ground has no one colour, that is a picture's own colours
+    return not (ground.checked() and ground.is_picture(crop, sel, pa))
 
 
 def _pen(origin: tuple[float, float], d: float, rotation_deg: float) -> tuple[float, float]:
@@ -2610,14 +2613,15 @@ def _apply_enlarged(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_te
     lent = {c: _donor_enlarged(d, k) for c, d in donors.items()} if donors else donors
     token = _enlarged.set(k)
     try:
-        o, done = apply(big, LineGeometry(tuple(up(*c) for c in geo.quad), chars), old_text, new_text,
-                        p.with_(size_px=p.size_px * k, tracking_px=p.tracking_px * k,
-                                blur_sigma=math.hypot(p.blur_sigma, PIXEL_BLUR) * k),
-                        up(*origin), mode, allow_overflow, use_bank, False, span, lent, ignore_stamp, inverted,
-                        digit_faces, unread=[replace(u, x0=u.x0 * k, x1=u.x1 * k) for u in left_out.pieces(unread)])
+        with ground.scope(zoom=k):
+            o, done = apply(big, LineGeometry(tuple(up(*c) for c in geo.quad), chars), old_text, new_text,
+                            p.with_(size_px=p.size_px * k, tracking_px=p.tracking_px * k,
+                                    blur_sigma=math.hypot(p.blur_sigma, PIXEL_BLUR) * k),
+                            up(*origin), mode, allow_overflow, use_bank, False, span, lent, ignore_stamp, inverted,
+                            digit_faces, unread=[replace(u, x0=u.x0 * k, x1=u.x1 * k) for u in left_out.pieces(unread)])
     finally:
         _enlarged.reset(token)
-    if o.status not in ("ok", "overflow", "stamp"):
+    if o.status not in ("ok", "overflow", "stamp") and o.detail != ground.REMAINS:
         # the soft edges of enlarged print can pass for a patchy ground
         return apply(pixels, geo, old_text, new_text, p, origin, mode, allow_overflow, use_bank, False, span, donors,
                      ignore_stamp, inverted, digit_faces, unread=unread)
