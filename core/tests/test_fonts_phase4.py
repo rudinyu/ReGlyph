@@ -92,9 +92,9 @@ def _sel(s, line, ch, mode="word"):
 def test_missing_digit_comes_from_the_installed_cff_font(testset, tmp_path, index):
     s = _session(testset, "cff_identity_h", tmp_path, index)
     before = {w[4]: round(w[0], 2) for w in s.doc[0].get_text("words")}
-    pv = s.preview(_sel(s, TOTAL, "3"), "99,999.99", None, 2.0, tmp_path / "pv")
+    pv = s.preview(_sel(s, TOTAL, "3"), "NT$ 99,999.99 元", None, 2.0, tmp_path / "pv")
     assert pv["status"] == "ok" and pv["fallback_font"] == "SourceHanSansTC-Regular"
-    res, _ = s.commit(_sel(s, TOTAL, "3"), "99,999.99")
+    res, _ = s.commit(_sel(s, TOTAL, "3"), "NT$ 99,999.99 元")
     assert res["status"] == "ok" and res["fallback_font"] == "SourceHanSansTC-Regular"
     out = tmp_path / "out.pdf"
     s.save_as(out)
@@ -124,7 +124,7 @@ def test_missing_han_comes_from_the_installed_truetype_font(testset, tmp_path, i
 
 def test_fallback_survives_undo_redo_and_toggling(testset, tmp_path, index):
     s = _session(testset, "cff_identity_h", tmp_path, index)
-    a, _ = s.commit(_sel(s, TOTAL, "3"), "99,999.99")
+    a, _ = s.commit(_sel(s, TOTAL, "3"), "NT$ 99,999.99 元")
     b, _ = s.commit(_sel(s, "稅額 Tax: 617.28", "6"), "50.00")
     text = lambda: s.doc[0].get_text()  # noqa: E731
     assert "99,999.99" in text() and "Tax: 50.00" in text()
@@ -148,7 +148,7 @@ def test_restricted_fonts_are_not_embedded(testset, tmp_path, font_dir):
     idx.rebuild()
     assert not idx.by_postscript_name("SourceHanSansTC-Regular").embeddable
     s = _session(testset, "cff_identity_h", tmp_path, idx)
-    res, _ = s.commit(_sel(s, TOTAL, "3"), "99,999.99")
+    res, _ = s.commit(_sel(s, TOTAL, "3"), "NT$ 99,999.99 元")
     assert res["status"] == "missing_glyph" and "licence" in res["detail"]
     s.close()
 
@@ -157,7 +157,7 @@ def test_not_installed_font_is_reported(testset, tmp_path):
     empty = FontIndex(tmp_path / "e.sqlite", [tmp_path / "nothing"])
     empty.rebuild()
     s = _session(testset, "cff_identity_h", tmp_path, empty)
-    res, _ = s.commit(_sel(s, TOTAL, "3"), "99,999.99")
+    res, _ = s.commit(_sel(s, TOTAL, "3"), "NT$ 99,999.99 元")
     assert res["status"] == "missing_glyph" and "not installed" in res["detail"]
     s.close()
 
