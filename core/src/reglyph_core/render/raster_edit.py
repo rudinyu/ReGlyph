@@ -72,7 +72,7 @@ class LineGeometry:
 
 @dataclass
 class RasterOutcome:
-    status: str  # ok | overflow | complex_background | stamp | missing_glyph
+    status: str  # ok | overflow | complex_background | stamp | missing_glyph | unread
     detail: str = ""
     overflow_px: float = 0.0
     bbox: tuple[int, int, int, int] | None = None  # changed area, image pixels
@@ -80,6 +80,10 @@ class RasterOutcome:
     anchor: tuple[float, float] | None = None  # of a moved line: what it was resized from, in the original
     lines: dict[int, str] | None = None  # a paragraph reflowed: what its changed lines read now (0: the edited one)
     areas: list[list[float]] | None = None  # ... and where they are
+    ends: tuple[float, float] | None = None  # how far the text's left and right end moved; None: not at all
+    # a line with unread print (``unread.edit``): its stretches of read text, each (index of its
+    # first character in the new text, old text, new text, characters, (left, right) of its columns)
+    parts: list[tuple] | None = None
 
 
 def params_to_dict(p: RenderParams) -> dict:
@@ -2237,8 +2241,8 @@ def _relay(pixels, crop, ink, line_region, geo: LineGeometry, old_text: str, new
     moved[off[1]:off[1] + H, off[0]:off[0] + W] = np.clip(np.round(out), 0, 255).astype(np.uint8)
     box = (off[0], off[1], off[0] + W, off[1] + H)
     if "".join(laid) == new_text:
-        return RasterOutcome("ok", overflow_px=max(0.0, float(over)), bbox=box, banked=len(middle)), \
-            None if dry_run else moved
+        return RasterOutcome("ok", overflow_px=max(0.0, float(over)), bbox=box, banked=len(middle),
+                             ends=(before, last)), None if dry_run else moved
     o, res = _apply(moved, LineGeometry(quad, tuple(chars)), "".join(laid), new_text, p,
                     (origin[0] + before, origin[1] + slope * before), "align_left", True, use_bank, dry_run, True,
                     donors, ignore_stamp, digit_faces)
@@ -2246,7 +2250,7 @@ def _relay(pixels, crop, ink, line_region, geo: LineGeometry, old_text: str, new
         return None
     if o.bbox:
         box = (min(box[0], o.bbox[0]), min(box[1], o.bbox[1]), max(box[2], o.bbox[2]), max(box[3], o.bbox[3]))
-    return replace(o, bbox=box, overflow_px=max(0.0, float(over))), res
+    return replace(o, bbox=box, overflow_px=max(0.0, float(over)), ends=(before, last)), res
 
 
 def _han_copies(crop, ink, line_region, geo: LineGeometry, old_text: str, new_text: str, redraw: set[int], off,
@@ -2533,7 +2537,8 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
           origin: tuple[float, float], mode: str, allow_overflow: bool = False, use_bank: bool = True,
           dry_run: bool = False, span: bool = False,
           donors: dict | None = None, ignore_stamp: bool = False,
-          inverted: bool = False, digit_faces=None, fine: bool = False) -> tuple[RasterOutcome, np.ndarray | None]:
+          inverted: bool = False, digit_faces=None, fine: bool = False,
+          unread=None) -> tuple[RasterOutcome, np.ndarray | None]:
     """Edit ``pixels`` (BGR, whole page image). Returns the outcome and, unless
     ``dry_run``, the new pixels (a copy; the input is not modified). ``span``:
     touch only the characters that change or move (see the module notes).
@@ -2544,12 +2549,22 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
     ``digit_faces``: other faces (``FaceRef``) new digits may be drawn in when
     one of them reproduces the line's own digits better than ``p``'s.
     ``fine``: small print is edited enlarged (``_apply_enlarged``); edits
-    recorded before that replay without it."""
+    recorded before that replay without it.
+    ``unread``: the print the reading of the line left out (``unread.find``);
+    None: look for it here. Edits recorded before that replay with ()."""
+    from . import unread as left_out  # (it edits by this module)
+
+    if unread is None:
+        unread = left_out.find(255 - pixels if inverted else pixels, geo.quad, geo.chars, p) \
+            if span and new_text.strip() and len(geo.chars) == len(old_text) else ()
     if not new_text.strip():  # the line deleted
         return erase_line(pixels, geo, old_text, ignore_stamp, inverted, dry_run)
     if fine and not dry_run and _line_height(geo) < WEIGHT_MIN_LINE_PX:
         return _apply_enlarged(pixels, geo, old_text, new_text, p, origin, mode, allow_overflow, use_bank, span,
-                               donors, ignore_stamp, inverted, digit_faces)
+                               donors, ignore_stamp, inverted, digit_faces, unread)
+    if len(unread):
+        return left_out.edit(pixels, geo, old_text, new_text, p, origin, mode, unread, allow_overflow, dry_run,
+                             donors, ignore_stamp, inverted, use_bank=use_bank, span=span, digit_faces=digit_faces)
     if not inverted:
         return _apply(pixels, geo, old_text, new_text, p, origin, mode, allow_overflow, use_bank, dry_run, span,
                       donors, ignore_stamp, digit_faces)
@@ -2571,12 +2586,14 @@ ENLARGE = 3  # odd: the middle of every pixel is then the middle of a pixel of t
 
 def _apply_enlarged(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams, origin,
                     mode: str, allow_overflow: bool, use_bank: bool, span: bool, donors, ignore_stamp: bool,
-                    inverted: bool, digit_faces) -> tuple[RasterOutcome, np.ndarray | None]:
+                    inverted: bool, digit_faces, unread=()) -> tuple[RasterOutcome, np.ndarray | None]:
     """Small print: a stroke is one or two pixels wide there, too few to tell
     characters apart, to measure their weight or to erase them cleanly. The
     rows around the line are enlarged with a filter that keeps every pixel's
     value at its middle, edited as larger print is, and read back at those
     middles; what the edit did not touch keeps its exact pixels."""
+    from . import unread as left_out
+
     q = np.array(geo.quad, np.float32)
     if seal_content(pixels, tuple(q.mean(axis=0)), q):  # judged with the whole picture around it
         return RasterOutcome("seal_text", "this text is part of a seal; seals are not edited"), None
@@ -2597,15 +2614,18 @@ def _apply_enlarged(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_te
                         p.with_(size_px=p.size_px * k, tracking_px=p.tracking_px * k,
                                 blur_sigma=math.hypot(p.blur_sigma, PIXEL_BLUR) * k),
                         up(*origin), mode, allow_overflow, use_bank, False, span, lent, ignore_stamp, inverted,
-                        digit_faces)
+                        digit_faces, unread=[replace(u, x0=u.x0 * k, x1=u.x1 * k) for u in left_out.pieces(unread)])
     finally:
         _enlarged.reset(token)
     if o.status not in ("ok", "overflow", "stamp"):
         # the soft edges of enlarged print can pass for a patchy ground
         return apply(pixels, geo, old_text, new_text, p, origin, mode, allow_overflow, use_bank, False, span, donors,
-                     ignore_stamp, inverted, digit_faces)
+                     ignore_stamp, inverted, digit_faces, unread=unread)
     box = o.bbox and (int(o.bbox[0] // k), int(o.bbox[1] // k) + top, int(-(-o.bbox[2] // k)), int(-(-o.bbox[3] // k)) + top)
-    o = replace(o, overflow_px=o.overflow_px / k, bbox=box)
+    parts = o.parts and [(at, a, b, tuple((c, (v[0] / k, v[1] / k + top, v[2] / k, v[3] / k + top), conf)
+                                          for c, v, conf in part), (ends[0] / k, ends[1] / k))
+                         for at, a, b, part, ends in o.parts]
+    o = replace(o, overflow_px=o.overflow_px / k, bbox=box, ends=o.ends and (o.ends[0] / k, o.ends[1] / k), parts=parts)
     if done is None:
         return o, None
     mid = (slice(k // 2, None, k), slice(k // 2, None, k))
@@ -2858,6 +2878,9 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
             if push > 0.5 and over > 0.5 and not allow_overflow:
                 return RasterOutcome("overflow", f"the new text needs {over:.0f} px more than the free space",
                                      float(over)), None
+    # (kept at one end, the text only grows or shrinks at the other)
+    ends = (0.0 if mode == "align_left" else pl.origin[0] - o[0] + push,
+            0.0 if mode == "align_right" else pl.origin[0] - o[0] + push + pl.width - old_w)
     seed = zlib.crc32(f"{geo.quad}|{old_text}|{new_text}".encode())
     try:
         interrupt.check()
@@ -2866,7 +2889,7 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
     except inpaint.ComplexBackground as e:
         return RasterOutcome("complex_background", str(e)), None
     if dry_run:
-        return RasterOutcome("ok", overflow_px=pl.overflow_px, bbox=(x0, y0, x1, y1)), None
+        return RasterOutcome("ok", overflow_px=pl.overflow_px, bbox=(x0, y0, x1, y1), ends=ends), None
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     bg_lum = float(np.median(gray[(ink == 0) & (line_region > 0)])) if ((ink == 0) & (line_region > 0)).any() else 255.0
     # the ink no lighter than the line's own strokes: a fit with a substitute
@@ -2994,4 +3017,4 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
         out = inkpen.draw(out, r, qd, (cx, cy))
     result = pixels.copy()
     result[y0:y1, x0:x1] = out
-    return RasterOutcome("ok", overflow_px=pl.overflow_px, bbox=(x0, y0, x1, y1), banked=banked), result
+    return RasterOutcome("ok", overflow_px=pl.overflow_px, bbox=(x0, y0, x1, y1), banked=banked, ends=ends), result

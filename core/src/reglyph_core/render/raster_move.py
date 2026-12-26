@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -29,6 +29,7 @@ from .raster_edit import (
     apply,
 )
 from .text_renderer import RenderParams
+from .unread import pieces
 
 
 @dataclass(frozen=True)
@@ -164,13 +165,13 @@ def transform_line(pixels: np.ndarray, quad, t: Transform, allow_overflow: bool 
 
 def apply_moved(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p: RenderParams, origin,
                 mode: str, t: Transform, allow_overflow: bool = False, dry_run: bool = False, ignore_stamp: bool = False,
-                inverted: bool = False, **kw) -> tuple[RasterOutcome, np.ndarray | None]:
+                inverted: bool = False, unread=(), **kw) -> tuple[RasterOutcome, np.ndarray | None]:
     """``raster_edit.apply`` and ``transform_line`` as one edit. A longer text is
     written at its new place, where there may be the room it lacks here; a
     shorter one before it is moved, so that only what is left needs room there."""
-    def write(pix, geo_, p_, origin_):
+    def write(pix, geo_, p_, origin_, unread_=unread):
         return apply(pix, geo_, old_text, new_text, p_, origin_, mode, allow_overflow, ignore_stamp=ignore_stamp,
-                     inverted=inverted, **kw)
+                     inverted=inverted, unread=unread_, **kw)
 
     def move(pix):
         return transform_line(pix, geo.quad, t, allow_overflow, ignore_stamp, inverted)
@@ -196,11 +197,11 @@ def apply_moved(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: 
         last, out = write(out, LineGeometry(tuple(there(*c) for c in geo.quad), chars),
                           p.with_(size_px=p.size_px * t.height, h_scale=p.h_scale * t.width / t.height,
                                   tracking_px=p.tracking_px * t.width, blur_sigma=p.blur_sigma * math.sqrt(t.width * t.height)),
-                          there(*origin))
+                          there(*origin), [replace(u, x0=there(u.x0, 0)[0], x1=there(u.x1, 0)[0]) for u in pieces(unread)])
     if out is None:
         return last, None
     a, b = first.bbox, last.bbox
     box = (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])) if a and b else a or b
     o = RasterOutcome("ok", overflow_px=max(first.overflow_px, last.overflow_px), bbox=box,
-                      banked=first.banked + last.banked)
+                      banked=first.banked + last.banked, parts=last.parts)
     return o, None if dry_run else out
