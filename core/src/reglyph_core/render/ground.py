@@ -33,7 +33,7 @@ MAX_PLANE_SHOWS = 1.4  # of ``plane_shows``: a flat patch that can be seen in th
 MAX_PLANE_SHOWS_SMALL = 1.75  # under small print, where the patch is a pixel or two wide
 MAX_REMAINS = 0.03  # of ``remains``
 STANDS_OUT = (20.0, 1.5)  # gray levels, and times what the ground varies by itself
-MIN_PATTERN = 0.04  # of ``fine_pattern``
+MIN_PATTERN = 0.02  # of ``fine_pattern``
 PATTERN = "the background has a fine, regular pattern that may be security printing"
 REMAINS = "the old text cannot be removed cleanly here (it may have an outline or a shadow)"
 FLAT_PATCH = "the background is textured and a flat patch would show"
@@ -123,22 +123,25 @@ def _even(g: np.ndarray) -> bool:
     return bool((parts > 0.4 * g.std()).sum() >= 13)
 
 
-def _repeats(g: np.ndarray, win: np.ndarray, own: np.ndarray, lag: np.ndarray) -> bool:
-    """Whether a tile repeats itself at a short step: a dip and then a rise again, away from the
-    middle; not just a soft blob."""
+def _repeats(g: np.ndarray, win: np.ndarray, own: np.ndarray, lag: np.ndarray) -> float:
+    """How well a tile repeats itself at a short step (0–1): a dip and then a rise again, away from
+    the middle; 0 for just a soft blob."""
     f = np.fft.rfft2((g - g.mean()) * win)
     ac = np.fft.fftshift(np.fft.irfft2(np.abs(f) ** 2, s=g.shape)) / own
     ac = (ac / max(float(ac[TILE // 2, TILE // 2]), 1e-6)).astype(np.float32)
     near = lag <= STEP[1]
     peak = (ac == cv2.dilate(ac, np.ones((5, 5), np.uint8))) & near & (lag >= STEP[0])
-    return bool(peak.any() and float(ac[peak].max()) > 0.45 and float(ac[near].min()) < -0.1)
+    if not peak.any() or float(ac[near].min()) >= -0.1:
+        return 0.0
+    return float(ac[peak].max())
 
 
 def fine_pattern(pixels: np.ndarray, quad) -> float:
     """Share of the ground around a line that is a fine, regular pattern, as security printing is
     (certificates, cheques, tickets): lines a few pixels apart, coloured or strong. A woven paper
     is regular too, but pale and of one colour. Tiles with print in them tell nothing and are left
-    out. 0 when there is too little ground to tell."""
+    out. Lines of pale or coloured text that are not told as print repeat a little too: tiles that
+    do so only fairly well count when there are many. 0 when there is too little ground to tell."""
     q = np.array(quad, np.float32)
     lh = float(max(np.linalg.norm(q[0] - q[3]), np.linalg.norm(q[1] - q[2])))
     H, W = pixels.shape[:2]
@@ -156,13 +159,20 @@ def fine_pattern(pixels: np.ndarray, quad) -> float:
     if not len(inside):
         return 0.0
     print_ = np.abs(lum - paper) > 0.6 * max(150.0, float(np.percentile(inside, 97)))
+    # ... and what has the colour of the text: red on dark blue is about as light as its ground
+    off = crop.astype(np.float32) - np.median(crop.reshape(-1, 3), axis=0).astype(np.float32)
+    mine = off[line > 0]
+    far = np.linalg.norm(mine, axis=1) / math.sqrt(3)
+    text = mine[far >= np.percentile(far, 97)].mean(axis=0)
+    text /= max(1.0, float(np.linalg.norm(text)))
+    print_ |= np.abs(off @ text) / math.sqrt(3) > 0.6 * max(150.0, float(np.percentile(far, 97)))
     detail = crop.astype(np.float32) - cv2.GaussianBlur(crop, (0, 0), 8).astype(np.float32)
     grey = detail.mean(axis=2)
     tint = detail - grey[..., None]
     win = np.outer(np.hanning(TILE), np.hanning(TILE)).astype(np.float32)
     own = np.maximum(np.fft.fftshift(np.fft.irfft2(np.abs(np.fft.rfft2(win)) ** 2, s=(TILE, TILE))), 1e-3)
     lag = np.hypot(*np.meshgrid(np.arange(-TILE // 2, TILE // 2), np.arange(-TILE // 2, TILE // 2)))
-    hits = total = 0
+    sure = fair = total = 0
     for y in range(0, lum.shape[0] - TILE + 1, TILE // 2):
         for x in range(0, lum.shape[1] - TILE + 1, TILE // 2):
             t = (slice(y, y + TILE), slice(x, x + TILE))
@@ -172,9 +182,15 @@ def fine_pattern(pixels: np.ndarray, quad) -> float:
             g = grey[t]
             strong, colour = float(g.std()), float(tint[t].std())
             printed = strong >= 14.0 or colour >= 3.0 or colour >= max(2.2, 0.25 * strong)
-            if strong >= 3.0 and printed and _even(g) and _repeats(g, win, own, lag):
-                hits += 1
-    return hits / total if total >= 4 and hits >= 2 else 0.0  # (one tile may be chance)
+            if strong >= 3.0 and printed and _even(g):
+                again = _repeats(g, win, own, lag)
+                fair += again > 0.45
+                sure += again > (0.65 if strong >= 14.0 else 0.68)
+    if total < 4:
+        return 0.0
+    if fair >= 6 and fair > 0.2 * total:
+        return fair / total
+    return sure / total if sure >= 3 else 0.0  # (one or two may be chance)
 
 
 def patterned(pixels: np.ndarray, quad) -> bool:

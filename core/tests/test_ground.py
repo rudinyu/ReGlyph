@@ -96,6 +96,28 @@ def test_paper_and_tables_are_not_taken_for_security_printing(paper):
     assert not ground.patterned(shown, geo.quad)
 
 
+@pytest.mark.parametrize("ground_, ink", [((115, 64, 38), (40, 60, 210)), ((60, 60, 170), (60, 150, 60)),
+                                          ((200, 120, 30), (40, 60, 210)), ((250, 250, 250), (60, 220, 250))])
+def test_coloured_text_on_a_coloured_band_is_not_a_pattern(ground_, ink):
+    """A logo: red on dark blue is about as light as its ground."""
+    shown, geo, _ = line_on(noisy(np.full((H, W, 3), ground_, np.float32)), colour=ink)
+    assert not ground.patterned(shown, geo.quad)
+    assert not ground.patterned(shown[80:200, 60:760], [(x - 60, y - 80) for x, y in geo.quad])
+
+
+@pytest.mark.parametrize("text", ["圖畫書籍體驗護照關於醫療器材製造廠商備註", "Total amount service quantity 12,345.67 price each"])
+@pytest.mark.parametrize("ground_, ink", [((115, 64, 38), (40, 60, 210)), ((200, 120, 30), (40, 60, 210)),
+                                          ((250, 250, 250), (170, 170, 170)), ((250, 250, 250), (60, 170, 250))])
+@pytest.mark.parametrize("size", [20, 29, 33])
+def test_pale_or_coloured_lines_beside_the_text_are_not_a_pattern(size, ground_, ink, text):
+    dark = np.mean(ground_) < 150
+    shown, geo, _ = line_on(noisy(np.full((H, W, 3), ground_, np.float32)), colour=(250,) * 3 if dark else (30,) * 3)
+    p = RenderParams(FaceRef(str(SANS)), size, color=ink)
+    for y in (150 - size * 0.4 - 34, 150 + size * 1.4, 150 + size * 2.8, 150 + size * 4.2):
+        shown = composite(shown, render(text, p), p, (90, y))
+    assert not ground.patterned(shown, geo.quad)
+
+
 def fake_apply(raster: dict, img: np.ndarray, geo, new: str):
     """``EditSession._raster_apply`` with a stand-in for the edit itself."""
     called = []

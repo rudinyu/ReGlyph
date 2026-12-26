@@ -159,7 +159,7 @@ The code is in `render/ground.py`. Edit records carry a `ground` mark; older rec
 
 | Check | What is measured | Refused when |
 |---|---|---|
-| Pattern | how many 64-pixel blocks around the line repeat at a short step; the pattern must fill the block and be coloured or strong (woven paper is pale and of one colour, so it does not count) | over 0.04 and at least two blocks; no override |
+| Pattern | how many 64-pixel blocks around the line repeat at a short step; the pattern must fill the block and be coloured or strong (woven paper is pale and of one colour, so it does not count) | at least three blocks, over 2%, that repeat clearly; or at least six, over 20%, that repeat fairly well (pale or coloured text nearby repeats a little too). No override |
 | Plane | a plane is tried on clean background that is known, and coarse tone and detail are compared | over 1.4; over 1.75 for small print |
 | Remains | how many pixels still stand out from the background beside them where the old text was | over 3% of the erased area |
 | Stamp | where over half of what is beside the text is not the paper colour, it is taken for a photo, not a stamp | — |
@@ -173,10 +173,10 @@ The prototype's pictures (14 backgrounds, 5 kinds of lettering, 2 of each: 140).
 
 | | Seeds 1, 2: before | after | Seeds 3, 4: before | after |
 |---|---|---|---|---|
-| Deleting: reported as fine | 66 | 15 | 62 | 14 |
-| of these with visible marks (over 1.5) | 52 | 1 | 48 | 0 |
-| Replacing: reported as fine | 75 | 34 | 74 | 40 |
-| of these with visible marks | 38 | 6 | 36 | 11 |
+| Deleting: reported as fine | 66 | 15 | 62 | 15 |
+| of these with visible marks (over 1.5) | 52 | 1 | 48 | 1 |
+| Replacing: reported as fine | 75 | 35 | 74 | 42 |
+| of these with visible marks | 38 | 6 | 36 | 12 |
 
 Real scans and pictures (two scans and an image, 72 lines, each with an insertion, a character deleted and the line deleted): no line is refused that was not before, and the results are the same pixel for pixel.
 
@@ -184,6 +184,7 @@ Known limits:
 
 - Some replaced text with visible marks is still reported as fine, mostly with an outline or a shadow: when only a few characters change, the new ones have no outline.
 - Brick walls and halftone prints are taken for a pattern.
+- At very low resolution some are missed: of 15 rosettes, 9 at 0.6 times the size (none at full size or 1.5 times).
 - A pale pattern without colour (for example a light wavy tint in a gray scan) cannot be told from woven paper and is not refused.
 
 ## Figures of the prototype
