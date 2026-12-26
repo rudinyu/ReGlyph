@@ -1,6 +1,8 @@
 """Number edit mode (architecture plan section 12).
 
-When the user edits a number, ReGlyph keeps the way the original was written:
+When the user edits a number, ReGlyph tells how the document would write it (what
+is written is what was typed; the edit box offers this as a hint). That is the way
+the original was written:
 thousands separators, number of decimals, currency symbol and its position,
 percent sign, negative style (minus sign or parentheses) and full-width
 digits. ``parse_format`` reads the style from the original text and
@@ -18,7 +20,8 @@ number, a code) and is never reformatted.
 The edited value itself is never rounded silently: if the user types more
 decimals than the original had, the original's decimal count is widened. Nor are
 decimals added against what was typed: 297029.70 in place of 99009.900990099 (the
-raw result of a division, not a format) stays as it is.
+raw result of a division, not a format) stays as it is, and so does 3 in place of
+2.5 in a column of 10, 2.5 and 1, as quantities and unit prices are written.
 """
 
 from __future__ import annotations
@@ -77,14 +80,21 @@ class NumberFormat:
 
 @dataclass
 class Count:
-    """How the whole parts of some numbers are written: with separators, without."""
+    """How some numbers are written: their whole parts with separators or without, and with how many decimals."""
 
     four: list[int] = field(default_factory=lambda: [0, 0])  # of four digits
     more: list[int] = field(default_factory=lambda: [0, 0])
+    places: Counter[int] = field(default_factory=Counter)  # numbers by their decimals
 
     def add(self, fmt: NumberFormat) -> None:
+        if not fmt.code and not fmt.unsure:
+            self.places[fmt.decimals] += 1
         if fmt.digits >= 4 and not fmt.code and not fmt.unsure:
             (self.four if fmt.digits == 4 else self.more)[0 if fmt.grouping else 1] += 1
+
+    def as_needed(self, decimals: int) -> bool:
+        """Whether each has the decimals it needs, not all as many as this one."""
+        return self.places.total() > 1 and 2 * self.places[decimals] < self.places.total()
 
     def says(self, digits: int, group: str) -> bool | None:
         """Whether a number of so many digits gets separators; None: they do not agree or do not tell."""
@@ -385,18 +395,22 @@ def reformat(original: str, typed: str, seen: Seen | None = None) -> str | None:
     value, used = got
     if fmt.unsure and not re.search(r"[.,．，]", typed):
         return apply_format(value, replace(fmt, decimals=0, grouping=False))
+    amount = fmt.amount
+    if fmt.decimals and not (fmt.prefix + fmt.suffix).strip() and parsed[0].as_tuple().digits[-1] \
+            and seen.column.as_needed(fmt.decimals):  # (a zero at its end, or a currency, tells of a fixed number)
+        fmt = replace(fmt, decimals=0)
     digits = len(str(int(abs(value))))
     group = fmt.grouping
     if digits < 4:
         group = False
     elif group is None:
-        group = bool(used) or bool(seen.groups(digits, fmt.style.group, fmt.amount))
+        group = bool(used) or bool(seen.groups(digits, fmt.style.group, amount))
         if used and not fmt.style.group:
             fmt = replace(fmt, style=replace(fmt.style, group=used))
     elif group and digits == 4 and fmt.digits > 4:  # 12.500 becoming 1250, not 1.250, where those have none
         group = seen.groups(4, fmt.style.group, True) is not False
     elif not group and fmt.digits == 4 and digits > 4:
-        for c in (seen.column, seen.page) if fmt.amount else (seen.column,):
+        for c in (seen.column, seen.page) if amount else (seen.column,):
             if c.more[0] and not c.more[1] and not c.four[0] and (c.four[1] or fmt.style.group != ","):
                 group = True
     return apply_format(value, replace(fmt, grouping=bool(group and fmt.style.group)))

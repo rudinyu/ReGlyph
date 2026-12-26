@@ -39,12 +39,12 @@ def test_edit_flow(client, testset, tmp_path):
     assert sel["text"] == "NT$ 12,345.67 元" and sel["kind"] == "number"
 
     pv = ok(client.call("edit.preview", doc_id=doc, selection=sel, text="2,000"))
-    assert pv["status"] == "ok" and pv["text"] == "NT$ 2,000.00 元" and Path(pv["file"]).exists()
+    assert pv["status"] == "ok" and (pv["text"], pv["suggested"]) == ("2,000", "NT$ 2,000.00 元") and Path(pv["file"]).exists()
 
     bad = ok(client.call("edit.commit", doc_id=doc, selection=sel, text="NT$ 99 元"))
     assert bad["status"] == "missing_glyph" and bad["changes"]["page_revs"] == {}
 
-    res = ok(client.call("edit.commit", doc_id=doc, selection=sel, text="2,000"))
+    res = ok(client.call("edit.commit", doc_id=doc, selection=sel, text="NT$ 2,000.00 元"))
     assert res["status"] == "ok" and res["changes"]["page_revs"] == {"0": 1}
     assert res["changes"]["history"]["edits"][0]["new_text"] == "NT$ 2,000.00 元"
 
@@ -96,9 +96,9 @@ def test_signed_document_needs_acknowledgement(client, testset, tmp_path):
     assert info["is_signed"]
     x, y = char_point(ann, 0, TOTAL, "3")
     sel = ok(client.call("edit.select", doc_id=info["doc_id"], page=0, x=x, y=y))["selection"]
-    m = client.call("edit.commit", doc_id=info["doc_id"], selection=sel, text="1,000")
+    m = client.call("edit.commit", doc_id=info["doc_id"], selection=sel, text="NT$ 1,000.00 元")
     assert m["error"]["code"] == ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED
-    res = ok(client.call("edit.commit", doc_id=info["doc_id"], selection=sel, text="1,000",
+    res = ok(client.call("edit.commit", doc_id=info["doc_id"], selection=sel, text="NT$ 1,000.00 元",
                          acknowledge_signature=True))
     assert res["status"] == "ok"
 
@@ -110,7 +110,7 @@ def test_project_with_modified_source_is_refused(client, testset, tmp_path):
     doc = ok(client.call("session.open", path=str(src)))["doc_id"]
     x, y = char_point(ann, 0, TOTAL, "3")
     sel = ok(client.call("edit.select", doc_id=doc, page=0, x=x, y=y))["selection"]
-    ok(client.call("edit.commit", doc_id=doc, selection=sel, text="1,000"))
+    ok(client.call("edit.commit", doc_id=doc, selection=sel, text="NT$ 1,000.00 元"))
     proj = ok(client.call("project.save", doc_id=doc, path=str(tmp_path / "p.reglyph")))["path"]
     src.write_bytes(src.read_bytes() + b"\n% changed\n")
     m = client.call("project.open", path=proj)
@@ -126,7 +126,7 @@ def test_project_moved_with_its_source_opens(client, testset, tmp_path):
     doc = ok(client.call("session.open", path=str(src)))["doc_id"]
     x, y = char_point(ann, 0, TOTAL, "3")
     sel = ok(client.call("edit.select", doc_id=doc, page=0, x=x, y=y))["selection"]
-    ok(client.call("edit.commit", doc_id=doc, selection=sel, text="1,000"))
+    ok(client.call("edit.commit", doc_id=doc, selection=sel, text="NT$ 1,000.00 元"))
     proj = Path(ok(client.call("project.save", doc_id=doc, path=str(before / "p.reglyph")))["path"])
     ok(client.call("session.close", doc_id=doc))
     with zipfile.ZipFile(proj) as z:
@@ -150,7 +150,7 @@ def test_project_without_a_valid_source_hash_is_refused(client, testset, tmp_pat
     doc = ok(client.call("session.open", path=str(src)))["doc_id"]
     x, y = char_point(ann, 0, TOTAL, "3")
     sel = ok(client.call("edit.select", doc_id=doc, page=0, x=x, y=y))["selection"]
-    ok(client.call("edit.commit", doc_id=doc, selection=sel, text="1,000"))
+    ok(client.call("edit.commit", doc_id=doc, selection=sel, text="NT$ 1,000.00 元"))
     proj = ok(client.call("project.save", doc_id=doc, path=str(tmp_path / "p.reglyph")))["path"]
     with zipfile.ZipFile(proj) as z:
         manifest, edits = json.loads(z.read("manifest.json")), z.read("edits.jsonl")
@@ -236,7 +236,7 @@ def test_save_as_never_overwrites_another_open_document(client, testset, tmp_pat
     ok(client.call("session.open", path=str(b)))
     x, y = char_point(ann, 0, TOTAL, "3")
     sel = ok(client.call("edit.select", doc_id=doc_a, page=0, x=x, y=y))["selection"]
-    ok(client.call("edit.commit", doc_id=doc_a, selection=sel, text="1,000"))
+    ok(client.call("edit.commit", doc_id=doc_a, selection=sel, text="NT$ 1,000.00 元"))
     before = b.read_bytes()
     link = tmp_path / "link.pdf"
     link.symlink_to(b)
@@ -312,7 +312,7 @@ def test_unsaved_edits_survive_a_core_that_was_killed(testset, tmp_path):
     doc = ok(c.call("session.open", path=str(path)))["doc_id"]
     x, y = char_point(ann, 0, TOTAL, "3")
     sel = ok(c.call("edit.select", doc_id=doc, page=0, x=x, y=y))["selection"]
-    ok(c.call("edit.commit", doc_id=doc, selection=sel, text="1,000"))
+    ok(c.call("edit.commit", doc_id=doc, selection=sel, text="NT$ 1,000.00 元"))
     c.p.send_signal(signal.SIGKILL)  # no chance to save anything
     c.p.wait(5)
 
@@ -341,7 +341,7 @@ def test_discarding_recovery(testset, tmp_path):
     doc = ok(c.call("session.open", path=str(path)))["doc_id"]
     x, y = char_point(ann, 0, TOTAL, "3")
     sel = ok(c.call("edit.select", doc_id=doc, page=0, x=x, y=y))["selection"]
-    ok(c.call("edit.commit", doc_id=doc, selection=sel, text="1,000"))
+    ok(c.call("edit.commit", doc_id=doc, selection=sel, text="NT$ 1,000.00 元"))
     c.close()
     c2 = Client(cache)
     try:

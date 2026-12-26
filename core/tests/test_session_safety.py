@@ -43,10 +43,10 @@ def test_a_copy_of_the_same_file_is_a_document_of_its_own(client, testset, tmp_p
     assert doc_b != doc_a
     # a's edit is still there and still a's alone
     hist_a = ok(client.call("edit.history", doc_id=doc_a))["edits"]
-    assert [e["new_text"] for e in hist_a] == ["NT$ 2,000.00 元"]
+    assert [e["new_text"] for e in hist_a] == ["2,000"]
     assert ok(client.call("edit.history", doc_id=doc_b))["edits"] == []
     _edit(client, doc_b, ann, "3,000")
-    assert [e["new_text"] for e in ok(client.call("edit.history", doc_id=doc_a))["edits"]] == ["NT$ 2,000.00 元"]
+    assert [e["new_text"] for e in ok(client.call("edit.history", doc_id=doc_a))["edits"]] == ["2,000"]
     # opening a again finds the same document, with its edit
     assert ok(client.call("session.open", path=str(a)))["doc_id"] == doc_a
     out = tmp_path / "out_a.pdf"

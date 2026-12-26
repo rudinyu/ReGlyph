@@ -1736,13 +1736,13 @@ class EditSession:
 
     # ------------------------------------------------------------ preview / commit
 
-    def _prepare(self, sel: Selection, new_text: str) -> tuple[str, str]:
-        kind = sel.kind
-        if kind == "number":
-            formatted = reformat(sel.text, new_text, self._numbers_around(sel))
-            if formatted is not None:
-                return formatted, "number"
-        return new_text, "text"
+    def _suggest(self, sel: Selection, new_text: str) -> tuple[str, str]:
+        """The kind of an edit, and for a number how the document would write it, if that is
+        not as typed. It is only told: what is written is what was typed."""
+        written = reformat(sel.text, new_text, self._numbers_around(sel)) if sel.kind == "number" else None
+        if written is None:
+            return "text", ""
+        return "number", written if written != new_text else ""
 
     def _number_style(self, pno: int) -> Style | None:
         """The marks this page writes its numbers with, if they tell."""
@@ -1925,7 +1925,7 @@ class EditSession:
                 style: dict | None = None) -> dict:
         """Render the selection's line area with the edit applied, without keeping it."""
         with self._open():
-            text, _ = self._prepare(sel, new_text)
+            text, (_, suggested) = new_text, self._suggest(sel, new_text)
             refused = self._refuse_hidden(sel)
             if refused is not None:
                 return dict(refused, text=text)
@@ -1934,7 +1934,7 @@ class EditSession:
             saved = {x: self.doc.xref_stream(x) for x in xrefs}
             anchor = sel.anchor
             dry, lay = self._place(sel, text, layout, allow_overflow, preferred_font, style)
-            result = dict(self._outcome_dict(dry, text), layout=lay.value)
+            result = dict(self._outcome_dict(dry, text), layout=lay.value, suggested=suggested)
             if dry.status != EditStatus.OK and not (dry.status == EditStatus.OVERFLOW and allow_overflow):
                 return result
             sel_mu = pymupdf.Rect(self._user_rect_to_mu(pno, sel.rect))
@@ -1975,7 +1975,7 @@ class EditSession:
                allow_overflow: bool = False, preferred_font: str | None = None,
                style: dict | None = None) -> tuple[dict, ApplyReport]:
         with self._open():
-            text, kind = self._prepare(sel, new_text)
+            text, (kind, suggested) = new_text, self._suggest(sel, new_text)
             refused = self._refuse_hidden(sel)
             if refused is not None:
                 return dict(refused, text=text), ApplyReport()
@@ -1997,7 +1997,7 @@ class EditSession:
                 if same.status == EditStatus.OK and same.overflow_pt <= OVERFLOW_TOLERANCE_PT:
                     dry, lay = same, Layout(prev.layout)
             if dry.status != EditStatus.OK:
-                return dict(self._outcome_dict(dry, text), layout=lay.value), ApplyReport()
+                return dict(self._outcome_dict(dry, text), layout=lay.value, suggested=suggested), ApplyReport()
             if asked.plain:
                 style = {"push": True} if dry.pushed_pt else None
             # (another layout keeps another side of the text as it is now, not of the original)
@@ -2016,7 +2016,7 @@ class EditSession:
             self._undo.append(cmd)
             self._redo.clear()
             report = self._replay({sel.page})
-            out = dict(self._outcome_dict(dry, text), layout=lay.value)
+            out = dict(self._outcome_dict(dry, text), layout=lay.value, suggested=suggested)
             out["edit_id"] = new.id
             out["status"] = report.statuses.get(new.id, out["status"])
             return out, report

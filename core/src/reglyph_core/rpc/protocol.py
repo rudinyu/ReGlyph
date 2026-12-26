@@ -336,7 +336,8 @@ class EditCheck(Model):
     status: EditStatusName
     layout: LayoutName | None = Field(None, description="the layout used, also when it was chosen automatically")
     detail: str
-    text: str = Field(description="text that will be written (number mode reformats it)")
+    text: str = Field(description="text that will be written")
+    suggested: str = Field("", description="a number as the document writes them, if it was typed otherwise; only a hint")
     width_delta_pt: float
     overflow_pt: float
     missing: list[str]

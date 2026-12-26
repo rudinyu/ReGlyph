@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 import pytest
 
+from reglyph_core.ocr.models import find_models
 from reglyph_core.render import ground
 from reglyph_core.render.raster_edit import LineGeometry, apply
 from reglyph_core.render.text_renderer import RenderParams, composite, render
@@ -177,6 +178,7 @@ def test_the_scope_ends_with_the_edit():
     assert not ground.checked()
 
 
+@pytest.mark.skipif(find_models() is None, reason="models missing")
 def test_security_printing_end_to_end(client, tmp_path):  # noqa: F811
     img, _, _ = line_on(security_print("tint"), colour=(20, 18, 16))
     doc = ok(client.call("session.open", path=str(write_png(tmp_path / "bond.png", img))))["doc_id"]

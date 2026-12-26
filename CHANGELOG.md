@@ -4,13 +4,13 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## Unreleased
 
+- PDF numbers are now written exactly as you type them. ReGlyph used to rewrite them in the format of the original (1250 as 1,250.00). When the document writes its numbers in another way than you typed, the edit box says so, and one click takes that form.
+- That form goes by the document, not by country: thousands separators, decimals and currency signs as in the original, and where that does not tell (980 becoming 1250), as in the other numbers of its column, or for amounts those of the page. In a column where each number has the decimals it needs, such as quantities and unit prices (3, 10, 2.5), no zeros are suggested.
+- PDF numbers written as 1.234,56, 1 234,56, 1'234.50 or 12,34,567 are now recognised and selected whole, also where thousands are separated from five digits on only, as in Spanish or Polish. ₩, ₹, €, CHF and more currency signs are recognised too, and the decimal comma can be aligned.
+- Fixed: a number starting with zero, such as a telephone number, lost the zero when it was edited in a PDF, and the dash of a code (AB-12345678) or a date was taken for a minus sign.
 - PDF tables: text that gets longer, is wrapped or made larger no longer goes over the lines of its table cell while the edit is reported as fine. ReGlyph says that it does not fit in the cell; you can still let it go over. Centred text and text at the right of its cell stay set that way when there is no room to the right.
 - Fixed: in scans and images, a character that text recognition missed vanished, or was drawn over by its neighbours, when text before it on the line was added or removed. It is now kept and moves along with them, and typing it back does not put it in twice. When it stands among characters that are replaced or deleted, ReGlyph says that a character was not read and asks you to correct the reading first.
 - Fixed: a line with a missed character was matched too wide, so new text stood too far apart.
-- PDF numbers: a number that gets longer than its original could show, such as 980 becoming 1250, now follows the figures in its column, and an amount (with a currency sign or decimals) those of its page: 1,250 where they have thousands separators, 1250 where they do not. Where they do not tell, it stays as typed. Nothing goes by country.
-- PDF numbers written as 1.234,56, 1 234,56, 1'234.50 or 12,34,567 are now recognised, selected whole and kept in that form, also where thousands are separated from five digits on only, as in Spanish or Polish. ₩, ₹, €, CHF and more currency signs are kept too, and the decimal comma can be aligned.
-- Fixed: a number starting with zero, such as a telephone number, lost the zero when it was edited in a PDF. Such numbers are no longer reformatted, and the dash of a code (AB-12345678) or a date is no longer taken for a minus sign.
-- Fixed: 1.234 changed to 2345 became 2345.000.
 - Images and scans: ReGlyph now checks that the old text is really gone and that the repair does not show. Where a flat patch would show, or an outline or a shadow of the old text would stay, it refuses and says why. More text on photos is refused than before; it used to be edited with visible marks. Edits in projects saved earlier stay as they are.
 - Images and scans: text on a fine, regular pattern that may be security printing, as on certificates and cheques, is not edited. Before, most of it was, leaving a blank patch in the pattern.
 - Fixed: text on colourful photos was often taken for text under a stamp.
