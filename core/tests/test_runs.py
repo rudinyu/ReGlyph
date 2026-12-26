@@ -398,7 +398,9 @@ def test_an_amount_grows_to_the_side_with_room(sess, extra, want):
 
 def test_figures_in_a_column_keep_their_right_end(sess):
     column = amounts(("@999.10", 200, 200), ("@12.50", 200, 180), ("1,250.00", 200, 220))
-    assert grow(sess(column))[:3] == LEFT_DOT
+    layout, right, first, r = grow(sess(column))
+    assert r["text"] == "2,222.10"  # as the 1,250.00 of its column
+    assert (layout, right, first) == ("align_decimal", 0.0, -round(HELV.text_length("2,", 12), 1))
     s = sess("BT /helv 12 Tf 150 200 Td (@999.10) Tj ET BT /helv 12 Tf 150 180 Td (12.50) Tj ET")
     assert grow(s)[:3] == RIGHT  # set to the left: they start together
 

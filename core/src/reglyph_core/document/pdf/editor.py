@@ -56,6 +56,7 @@ from pathlib import Path
 import pymupdf
 
 from ...fonts.shape import SizeMatch, class_from_strokes, is_full_width, match_size, reference_kind
+from ...text.numbers import decimal_at
 from ...text.wrap import wrap
 from .added_text import Layer
 from .content_stream import TextOp, encode_string_token, text_ops, tokenize
@@ -1186,7 +1187,7 @@ class PdfEditor:
                 pre = post = delta / 2
             elif layout == Layout.ALIGN_DECIMAL:
                 def upto_dot(advs, text):
-                    return sum(advs[:text.find(".")] if "." in text else advs)
+                    return sum(advs[:decimal_at(text)])
                 new_dot = upto_dot([fb_adv(ch) for ch in new_text] if fb_face else [adv(c) for c in new_codes],
                                    new_text)
                 pre = new_dot - upto_dot(old_advs, a.text)
@@ -1295,7 +1296,7 @@ class PdfEditor:
             starts = [(old_w - w) / 2 for w in sizes]
         elif layout == Layout.ALIGN_DECIMAL:
             def upto(s: str, ws: list[float]) -> float:
-                return sum(ws[:s.find(".")] if "." in s else ws)
+                return sum(ws[:decimal_at(s)])
             starts = [upto(a.text, old_advs) - upto(text, widths)]
         else:
             starts = [0.0] * len(lines)
