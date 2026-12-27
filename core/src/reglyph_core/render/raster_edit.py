@@ -443,7 +443,8 @@ PRINT_HAN_MIN = 5  # fewer different Han on a line do not tell its weight (dot-m
 PRINT_FEW_HAN_TOL = 0.4  # ... strokes up to this far apart may still be the same
 PRINT_LINE_TOL = 0.4  # no kind in common: line heights within 40% (OCR's box is lower around digits alone) ...
 PRINT_ANY_STROKE_TOL = 0.2  # ... and the strokes of all their glyphs within 20%
-PRINT_TINT_TOL = 40  # two lines' inks differ this much in colour (channel levels, their darkness aside): not one print
+PRINT_TINT_TOL = 40  # two lines' inks differ this much in colour (channel levels, their darkness aside): not one print ...
+PRINT_TINT_SHARE = 0.4  # ... nor this share of the paler one's contrast: a pale stamp has little colour to differ by
 
 
 def _sure_marks(text: str, confs) -> set[int]:
@@ -804,11 +805,36 @@ def _drop_stray_rows(alpha: np.ndarray, ch: str, lh: float) -> None:
             alpha[max(0, a - gap):min(len(mass), b + gap + 1)] = 0
 
 
+RINGED = "0689０６８９"
+
+
+def _closes_ring(digit: np.ndarray, piece: np.ndarray) -> bool:
+    """Whether ``piece`` is the side broken off a worn ``digit`` (masks): the digit has no
+    ring of its own, the two make one when a narrow break between them is bridged, and the
+    piece is no taller. A whole 0 has its ring, and a bracket reaches past the digit."""
+    ys, xs = np.nonzero(digit)
+    top, bottom, w = int(ys.min()), int(ys.max()), int(np.ptp(xs)) + 1
+    h = bottom - top + 1
+    rows = np.nonzero(piece.any(axis=1))[0]
+    slack = max(1, int(round(0.04 * h)))
+    if rows[0] < top - slack or rows[-1] > bottom + slack:
+        return False
+    bridge = np.ones((1, 3 + int(round(0.1 * h))), np.uint8)
+
+    def enclosed(inked: np.ndarray) -> float:
+        _n, lab = cv2.connectedComponents(1 - inked, connectivity=4)
+        return float(((lab != 0) & (lab != lab[0, 0])).sum()) / (h * w)
+
+    alone, both = (np.pad(m.astype(np.uint8), bridge.shape[1]) for m in (digit, digit | piece))
+    return enclosed(alone) < 0.02 and enclosed(cv2.morphologyEx(both, cv2.MORPH_CLOSE, bridge)) >= 0.05
+
+
 def _drop_beside_digit(alpha: np.ndarray, ch: str) -> None:
     """Clear from a digit's window what stands wholly beside it: in "(02)" the bracket is
     closer than a print head's dots, and OCR boxes half a character off put it in the 2's.
-    No digit has a part beside another. Left as it is when no piece is surely the digit:
-    dots, half of a broken 0, or a 1 (as narrow as a bracket)."""
+    No digit has a part beside another, but a worn one may have broken in two: a piece that
+    closes a ring with the digit stays (``_closes_ring``). Left as it is when no piece is
+    surely the digit: dots, half of a broken 0, or a 1 (as narrow as a bracket)."""
     if not ch.isdigit() or ch in "1１":
         return
     n, labels, stats, _ = cv2.connectedComponentsWithStats((alpha > 0.3).astype(np.uint8), connectivity=8)
@@ -819,22 +845,30 @@ def _drop_beside_digit(alpha: np.ndarray, ch: str) -> None:
     if area < 0.55 * stats[1:, cv2.CC_STAT_AREA].sum() or w < 0.35 * h:
         return
     beside = [m for m in range(1, n) if stats[m][0] >= x + w or stats[m][0] + stats[m][2] <= x]
+    if ch in RINGED:
+        beside = [m for m in beside if not _closes_ring(labels == main, labels == m)]
     if beside:
         near = cv2.dilate(np.isin(labels, beside).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0  # with soft edges
         own = cv2.dilate((labels == main).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
         alpha[near & ~own] = 0
 
 
-def line_print(pixels: np.ndarray, quad, chars) -> dict | None:
+def line_print(pixels: np.ndarray, quad, chars, unsure: bool = False) -> dict | None:
     """How a line is printed, to tell which other lines of its page lend it glyphs
     (``donor_glyphs``' ``like``): its height, the stroke width of its glyphs, and
     by kind (digits, Han) their ink height, stroke width and how many there are; and
-    the colour of its ink, apart from how dark it is ("tint").
-    ``quad`` and ``chars`` as in ``donor_glyphs``. None when no glyph of it can be cut."""
+    the colour of its ink, apart from how dark it is ("tint"), and how far that is from the
+    paper ("contrast").
+    ``quad`` and ``chars`` as in ``donor_glyphs``. None when no glyph of it can be cut. With
+    ``unsure`` a line none of whose characters was read surely (a fax) is measured all the
+    same, but without "kinds": what its characters are is not known."""
     q = np.array(quad, np.float32)
     lh = float(max(np.linalg.norm(q[0] - q[3]), np.linalg.norm(q[1] - q[2])))
-    own = donor_glyphs(pixels, [(quad, chars)], {c for c, _, _ in chars if not c.isspace()}, LINE_DONOR_MIN_CONF,
-                       ink_box=True)
+    chosen = {c for c, _, _ in chars if not c.isspace()}
+    own = donor_glyphs(pixels, [(quad, chars)], chosen, LINE_DONOR_MIN_CONF, ink_box=True)
+    sure = bool(own)
+    if not own and unsure:
+        own = donor_glyphs(pixels, [(quad, chars)], chosen, 0.0, ink_box=True)
     if not own:
         return None
     inks = []
@@ -844,12 +878,16 @@ def line_print(pixels: np.ndarray, quad, chars) -> dict | None:
         gray = cell.mean(axis=1)
         inks.append(np.median(cell[gray <= np.percentile(gray, 15)], axis=0))
     ink = np.median(inks, axis=0)
+    # the paper of the whole line: the box of a bold 1 holds hardly any
+    (x0, y0), (x1, y1) = np.maximum(q.min(axis=0), 0).astype(int), np.ceil(q.max(axis=0)).astype(int)
+    paper = float(np.percentile(pixels[y0:y1, x0:x1].mean(axis=2), 90))
     kinds: dict[str, list[tuple[int, float]]] = {}
     for ch, g in own.items():
-        if _kind(ch):
+        if sure and _kind(ch):
             kinds.setdefault(_kind(ch), []).append((g["ink_h"], g["stroke"]))
     return {"line_h": lh, "stroke": float(np.median([g["stroke"] for g in own.values()])),
             "tint": tuple(float(v) for v in ink - ink.mean()),
+            "contrast": max(0.0, paper - float(ink.mean())),
             # the upper quartile: some Han are low by nature (口, 四, 二)
             "kinds": {k: (float(np.percentile([h for h, _ in v], 75)), float(np.median([w for _, w in v])), len(v))
                       for k, v in kinds.items()}}
@@ -881,7 +919,7 @@ def same_ink(a: dict, b: dict) -> bool:
     """Whether two lines (``line_print``) are in one colour of ink. A rubber stamp can have
     the size and weight of the form's print, but not its face, and its ink is uneven."""
     off = np.subtract(a["tint"], b["tint"])
-    return float(off.max() - off.min()) <= PRINT_TINT_TOL
+    return float(off.max() - off.min()) <= min(PRINT_TINT_TOL, PRINT_TINT_SHARE * min(a["contrast"], b["contrast"]))
 
 
 def printed_alike(a: dict | None, b: dict | None) -> bool:

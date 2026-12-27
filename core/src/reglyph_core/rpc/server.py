@@ -1494,8 +1494,8 @@ class Server:
         # only lines printed like this one lend it glyphs: not a heading's bold
         # digits, nor a footnote's small ones (the line as opened: its own print)
         geo = s.raster_geometry(page, line.quad, [(c.char, c.quad, c.confidence) for c in line.chars], xref)
-        like = line_print(source, geo["quad"], geo["chars"])
-        donors = donor_glyphs(source, cand, wanted, like=like) if cand else {}
+        like = line_print(source, geo["quad"], geo["chars"], unsure=True)
+        donors = donor_glyphs(source, cand, wanted, like=like) if cand and like is not None else {}
         return (dict(base, donors=donors), "used") if donors else (base, "none")
 
     @staticmethod
@@ -1510,7 +1510,7 @@ class Server:
         source = 255 - im.original if base.get("inverted") else im.original
         col = Column.of(base["column"])
         own = strip(source, col, base["chars"])  # (as opened: an edit before may have changed some of it)
-        like = line_print(own.pixels, own.quad, own.chars)
+        like = line_print(own.pixels, own.quad, own.chars, unsure=True)
         donors, marks, rows = {}, {}, []
         for ln in lines:
             lack = {c["char"] for c in ln.get("chars", [])} & (wanted - set(donors) - set(marks))
@@ -1530,12 +1530,14 @@ class Server:
                 st = strip(source, other, geo["chars"])
             except NotCells:
                 continue
-            donors.update(donor_glyphs(st.pixels, [(st.quad, st.chars)], {c for c in lack if fills_cell(c)}, like=like))
+            if like is not None:  # (without it any line would lend, whatever its ink)
+                donors.update(donor_glyphs(st.pixels, [(st.quad, st.chars)], {c for c in lack if fills_cell(c)},
+                                           like=like))
             for c in lack:
                 if not fills_cell(c) and (m := lend_mark(source, other, geo["chars"], c)):
                     marks[c] = m
         lack = {c for c in wanted if fills_cell(c)} - set(donors)
-        if rows and lack:
+        if rows and lack and like is not None:
             donors.update(donor_glyphs(source, rows, lack, like=like))
         if not donors and not marks:
             return base, "none"

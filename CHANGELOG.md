@@ -2,6 +2,11 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Fixed: in scans and images, a changed character could still be taken from a coloured stamp when the line being changed was hard to read, or when the stamp was pale.
+- Fixed: a worn 0 broken in two could be copied without its smaller side, looking like a C.
+
 ## 0.1.66
 
 - Fixed: in scans and images, a changed digit could be taken from a coloured stamp on the page: pale, in another face, and with a piece of the bracket beside it. Characters are now taken only from print in the same colour; where there is none, a font draws them. "Copy the page's own letters" follows the same rule and asks you to frame the character yourself.
