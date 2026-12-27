@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.63
 
 - PDF numbers are now written exactly as you type them. ReGlyph used to rewrite them in the format of the original (1250 as 1,250.00). When the document writes its numbers in another way than you typed, the edit box says so, and one click takes that form.
 - That form goes by the document, not by country: thousands separators, decimals and currency signs as in the original, and where that does not tell (980 becoming 1250), as in the other numbers of its column, or for amounts those of the page. In a column where each number has the decimals it needs, such as quantities and unit prices (3, 10, 2.5), no zeros are suggested.
