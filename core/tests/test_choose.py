@@ -65,6 +65,16 @@ def test_a_traditional_character_read_as_the_simplified_one():
     assert res["lines"][1]["text"] == "金额" and "flags" not in res["lines"][1]["chars"][1]  # the cache keeps the reading
 
 
+def test_a_character_traditional_text_hardly_has():
+    """价 and 适 are Traditional characters too, but of a kind such a page does not have."""
+    assert _read(HANT, "售价适合", {1: [["價", 0.29]], 2: [["適", 0.31], ["通", 0.04]]}) == "售價適合"
+    assert _read(HANT, "售价", {1: [["價", 0.01]]}) == "售价"  # printed so, it stays (and is marked)
+    assert foreign("售价", "zh-Hant") == [1]
+    assert _read(HANT, "手頭拮据", {3: [["據", 0.3]]}) == "手頭拮据"
+    assert _read("本公司营业登记证书及发票请妥为保管", "售价", {1: [["價", 0.3]]}) == "售价"
+    assert _read("price list", "售价", {1: [["價", 0.3]]}) == "售价"  # the script is not known
+
+
 def test_what_is_printed_in_the_other_script_stays():
     assert _read(HANT, "金额", {1: [["額", 0.01]]}) == "金额"  # the picture does not show 額
     assert _read(HANT, "金额", {1: [["領", 0.3]]}) == "金额"  # nor is another character its counterpart

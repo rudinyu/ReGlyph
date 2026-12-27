@@ -1,6 +1,6 @@
 """Script detection and cross-script flagging (plan section 5)."""
 
-from reglyph_core.text.script import char_script, counterparts, detect, other_script_chars, suspect_chars
+from reglyph_core.text.script import SELDOM_HANT, char_script, counterparts, detect, other_script_chars, suspect_chars
 
 
 def test_script_specific_and_neutral_characters():
@@ -34,3 +34,23 @@ def test_mixed_line_is_flagged_even_without_a_document_script():
     assert suspect_chars("统一收據報告", "und") == [0]             # minority (Simplified) only
     assert suspect_chars("统一收据", "und") == []                  # consistent line: nothing to flag
     assert suspect_chars("營业收入", "zh-Hant") == other_script_chars("營业收入", "zh-Hant")
+
+
+def test_what_traditional_text_hardly_has_is_flagged_there_only():
+    assert other_script_chars("適合售价", "zh-Hant") == [3] and counterparts("价") == ["價"]
+    assert other_script_chars("手頭拮据，數据", "zh-Hant") == [6]  # 拮据 is Traditional
+    assert other_script_chars("售价适合", "zh-Hans") == []
+    assert suspect_chars("請款3万元", "und") == []  # Japanese or not known: as before
+    assert char_script("价") == "und" and detect(["价适确种据"]) == "und"  # never evidence
+
+
+def test_what_traditional_text_hardly_has_is_rare_in_big5():
+    def common(c):
+        try:
+            return 0xA440 <= int.from_bytes(c.encode("big5"), "big") <= 0xC67E
+        except UnicodeEncodeError:
+            return False
+
+    for c, other in SELDOM_HANT.items():
+        assert not common(c) and common(other) and char_script(c) == "und", c
+    assert not set("筱璇涂淀厘膻后里台面余范") & set(SELDOM_HANT)

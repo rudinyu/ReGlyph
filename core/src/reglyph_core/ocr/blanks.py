@@ -32,9 +32,10 @@ def _overlap(a0: float, a1: float, b0: float, b1: float) -> float:
     return min(a1, b1) - max(a0, b0)
 
 
-def find(gray: np.ndarray, texts: list[Box], scale: float = 1.0, avoid: list[Box] = ()) -> list[Blank]:
-    """Blanks of a page image. ``texts`` (ink boxes) and ``avoid`` (seals) and the
-    result are in the caller's unit, of which ``scale`` pixels make one."""
+def find(gray: np.ndarray, texts: list[Box], scale: float = 1.0, avoid: list[Box] = (),
+         pictures: list[Box] = ()) -> list[Blank]:
+    """Blanks of a page image. ``texts`` (ink boxes), ``avoid`` (seals) and ``pictures`` (those
+    placed on a native page) and the result are in the caller's unit, of which ``scale`` pixels make one."""
     texts = [tuple(float(v) for v in t) for t in texts if t[2] > t[0] and t[3] > t[1]]
     if not texts:
         return []
@@ -50,7 +51,15 @@ def find(gray: np.ndarray, texts: list[Box], scale: float = 1.0, avoid: list[Box
     def allowed(b: Box) -> bool:
         return not any(_overlap(b[0], b[2], a[0], a[2]) > 0 and _overlap(b[1], b[3], a[1], a[3]) > 0 for a in avoid)
 
-    out = [Blank("rule", b) for b in _rules(ink, texts, high, scale, empty) if allowed(b)]
+    # a photo: no text of the page stands on it, as it does on the picture of a form; nor is it a ruled line itself
+    photos = [p for p in pictures if p[3] - p[1] > high and not any(
+        p[0] < (t[0] + t[2]) / 2 < p[2] and p[1] < (t[1] + t[3]) / 2 < p[3] for t in texts)]
+
+    def on_photo(b: Box) -> bool:  # the line is the photo's edge, or something seen in it
+        return any(p[1] - 0.1 * high <= b[3] <= p[3] + 0.1 * high and _overlap(b[0], b[2], p[0], p[2]) > 0.5 * (b[2] - b[0])
+                   for p in photos)
+
+    out = [Blank("rule", b) for b in _rules(ink, texts, high, scale, empty) if allowed(b) and not on_photo(b)]
     for i, left in enumerate(texts):
         row = [t for j, t in enumerate(texts) if j != i and t[0] >= left[2] - 0.2 * high
                and _overlap(left[1], left[3], t[1], t[3]) > 0.6 * min(left[3] - left[1], t[3] - t[1])]

@@ -7,7 +7,9 @@ other script are flagged as low confidence with their counterparts as
 candidates. Nothing is converted here.
 
 Characters written the same way in both scripts (and characters valid in
-both, like 后 or 乾) are neutral and never flagged.
+both, like 后 or 乾) are neutral and never flagged. A few of the latter are
+hardly ever met in Traditional text (``SELDOM_HANT``): in a document known to
+be Traditional they are flagged as well.
 """
 
 from __future__ import annotations
@@ -23,6 +25,13 @@ FLAG = "cross_script"
 CROSS_SCRIPT_MAX_CONF = 0.5
 MIN_EVIDENCE = 3  # script-specific characters needed before deciding
 DOMINANCE = 0.8
+# Valid in both by OpenCC's tables, but in Traditional a rare character of its own (价 in 小价, 种 the
+# surname), while its Simplified use is everyday: those outside the common level of Big5 whose
+# counterpart is inside it, less the ones Traditional text does have today (names and places: 筱 璇 涂 淀 厘,
+# 膻中). They say nothing about which script a text is in. (tests/test_script.py checks them.)
+SELDOM_HANT = {"万": "萬", "价": "價", "党": "黨", "厂": "廠", "叶": "葉", "广": "廣", "据": "據", "极": "極", "柜": "櫃",
+               "硷": "鹼", "确": "確", "种": "種", "胜": "勝", "腊": "臘", "苹": "蘋", "蜡": "蠟", "适": "適"}
+_REAL = ("拮据",)  # words of modern Traditional that have one of them
 
 
 @lru_cache(maxsize=1)
@@ -42,7 +51,13 @@ def char_script(c: str) -> Script:
 
 def counterparts(c: str) -> list[str]:
     hant, hans = _tables()
-    return list(hant.get(c) or hans.get(c) or [])
+    return list(hant.get(c) or hans.get(c) or SELDOM_HANT.get(c, ""))
+
+
+def seldom_hant(text: str) -> list[int]:
+    """Indexes of characters that a Traditional text hardly has, though it could."""
+    real = {m + i for w in _REAL for m in range(len(text)) if text.startswith(w, m) for i in range(len(w))}
+    return [i for i, c in enumerate(text) if c in SELDOM_HANT and i not in real]
 
 
 @dataclass
@@ -84,7 +99,8 @@ def other_script_chars(text: str, script: Script) -> list[int]:
     if script == "und":
         return []
     other = "zh-Hans" if script == "zh-Hant" else "zh-Hant"
-    return [i for i, c in enumerate(text) if char_script(c) == other]
+    seldom = set(seldom_hant(text)) if script == "zh-Hant" else ()
+    return [i for i, c in enumerate(text) if char_script(c) == other or i in seldom]
 
 
 def suspect_chars(text: str, script: Script) -> list[int]:

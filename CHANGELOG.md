@@ -5,6 +5,9 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## Unreleased
 
 - Fixed: in scans and images, a changed digit could be taken from a coloured stamp on the page: pale, in another face, and with a piece of the bracket beside it. Characters are now taken only from print in the same colour; where there is none, a font draws them. "Copy the page's own letters" follows the same rule and asks you to frame the character yourself.
+- Fixed: in scans of Traditional Chinese, characters such as 價, 適 and 種 read as 价, 适 and 种 were neither corrected nor marked. They are now treated like other Simplified characters: corrected when the picture shows the Traditional one, and marked for you to check. Words such as 拮据 stay as they are.
+- Fixed: after saving a scan, the check could report a change outside the edits when the new text was wider than the old with as many characters (WMWM for till, 件 for a bracket).
+- Fixed: on PDF pages, the edge of a photo beside a text was offered as a blank to fill in.
 
 ## 0.1.65
 
