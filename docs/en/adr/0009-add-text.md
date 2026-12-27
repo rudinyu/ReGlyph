@@ -25,7 +25,7 @@ ReGlyph could only change text that is already there. A click on blank paper sai
 - The text stands upright as the page is seen, whatever its /Rotate.
 - The OCR reads the page without the layer, so what was read stays valid.
 - Edit records have `engine: "insert"`; project format 7, which older versions refuse.
-- **Blanks** (`ocr/blanks.py`) are found from the page's image and the boxes of its text, without reading it: above a ruled line with a label beside it (shown), and between two texts of a row (used for lining up only). A wrong guess costs little: text can be added anywhere.
+- **Blanks** (`ocr/blanks.py`) are found from the page's image and the boxes of its text, without reading it: above a ruled line with a label beside it (shown), and between two texts of a row (used for lining up only). The edge of a photo on a PDF page, and lines within one, are not taken for ruled lines (2026-12-27); a photo in a scan cannot be told this way. A wrong guess costs little: text can be added anywhere.
 
 ## Not done
 

@@ -409,6 +409,31 @@ def _wide(text: str) -> float:
     return sum(1.0 if unicodedata.east_asian_width(c) in "WF" else 0.5 for c in text)
 
 
+def _past_ends(rec_raster: dict, old_text: str, new_text: str, layout: str) -> tuple[float, float]:
+    """How far the ink of a line's new text reaches past the old one's, left and right, in image
+    pixels: both as the font of the edit draws them. (0, 0) when that font is not there."""
+    import numpy as np
+
+    from ..render.raster_edit import params_from_dict
+    from ..render.text_renderer import render
+
+    d = rec_raster.get("params")
+    if not d or not old_text.strip() or not new_text.strip() or not os.path.exists(d["path"]):
+        return 0.0, 0.0
+    p = params_from_dict(d).with_(rotation_deg=0.0, blur_sigma=0.0)  # along the line
+
+    def reach(text: str) -> tuple[float, float, float]:
+        out = render(text, p)
+        cols = np.nonzero((out.coverage > 0.3).any(axis=0))[0]
+        if not len(cols):
+            return 0.0, out.advance, out.advance
+        return float(cols[0] - out.origin[0]), float(cols[-1] + 1 - out.origin[0]), out.advance
+
+    (a0, a1, a), (b0, b1, b) = reach(old_text), reach(new_text)
+    moves = {"align_left": (0.0,), "align_right": (a - b,), "align_decimal": (0.0, a - b)}.get(layout, ((a - b) / 2,))
+    return max(0.0, *(a0 - b0 - m for m in moves)), max(0.0, *(b1 + m - a1 for m in moves))
+
+
 class RasterCache:
     """Page images after a chain of raster edits (see ``EditSession._chain``),
     least recently used first out, within a memory budget. Stored arrays are
@@ -3368,6 +3393,9 @@ class EditSession:
                     left, right = {"align_left": (0.0, more), "align_right": (more, 0.0),
                                    "align_decimal": (more, more)}.get(r.layout, (more / 2, more / 2))
                     q = r.raster["quad"]
+                    # ... counted by characters, or as the font draws them when that is more: W for i, 件 for 」
+                    past, long = _past_ends(r.raster, r.old_text, r.new_text, r.layout), max(1.0, math.dist(q[0], q[1]))
+                    left, right = max(left, past[0] / long), max(right, past[1] / long)
                     pts += [pymupdf.Point(a[0] + (a[0] - b[0]) * k, a[1] + (a[1] - b[1]) * k) * to_page
                             for a, b, k in ((q[0], q[1], left), (q[3], q[2], left), (q[1], q[0], right),
                                             (q[2], q[3], right)) if k]
@@ -3378,6 +3406,10 @@ class EditSession:
                     ax, ay = min(x for x, _ in q), max(y for _, y in q)
                     pts = [pymupdf.Point(ax + (x - ax) * t["width"] + t["dx"], ay + (y - ay) * t["height"] + t["dy"])
                            * to_page for x, y in q]
+                    past = [] if r.raster.get("column") else _past_ends(r.raster, r.old_text, r.new_text, r.layout)
+                    for x, more in zip((ax, max(x for x, _ in q)), past):
+                        x += -more if x == ax else more
+                        pts.append(pymupdf.Point(ax + (x - ax) * t["width"] + t["dx"], ay + t["dy"]) * to_page)
                     grown = max(1.0, len(r.new_text) / max(1, len(r.old_text)))
                     x0, x1 = min(p.x for p in pts), max(p.x for p in pts)
                     bands.append(Band(r.page, x0, min(p.y for p in pts), x0 + (x1 - x0) * grown,

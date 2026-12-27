@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass
 from typing import Iterable, Literal
 
-from ..text.script import ScriptTally, char_script, counterparts, suspect_chars
+from ..text.script import ScriptTally, char_script, counterparts, seldom_hant, suspect_chars
 
 Language = Literal["ja", "zh-Hant", "zh-Hans", "und"]
 FLAG = "other_reading"
@@ -107,15 +107,15 @@ def _everyday(c: str) -> bool:
     return len(b) == 2 and 0x889F <= int.from_bytes(b, "big") <= 0x9872
 
 
-def _form(c: str, rivals: list, ja: bool, kana: bool) -> str | None:
-    """The character of the page's own script for one of the other's."""
+def _form(c: str, rivals: list, ja: bool, kana: bool, seldom: bool = False) -> str | None:
+    """The character of the page's own script for one of the other's, or one it hardly has (``seldom``)."""
     if ja:
         if not _not_japanese(c, kana):
             return None
         fits = [r for r, p in rivals if p >= FORM_MIN_P and _HAN.match(r) and in_japanese(r)]
         fits.sort(key=lambda r: not _everyday(r))
     else:
-        if char_script(c) != "zh-Hans":
+        if char_script(c) != "zh-Hans" and not seldom:
             return None
         fits = [r for r, p in rivals if p >= FORM_MIN_P and r in counterparts(c)]
     return fits[0] if fits else None
@@ -161,10 +161,11 @@ def better(text: str, rivals: list[list], page: Language) -> dict[int, str]:
         for i in range(m.start(), m.end()):
             if text[i] == "." and any(r == "," for r, _ in rivals[i]):
                 out[i] = ","
+    seldom = set(seldom_hant(text)) if page == "zh-Hant" and not ja else ()
     for k, c in enumerate(text):
         if k in out or not rivals[k]:
             continue
-        new = _form(c, rivals[k], ja, bool(_KANA.search(text))) if ja or page != "zh-Hans" else None
+        new = _form(c, rivals[k], ja, bool(_KANA.search(text)), k in seldom) if ja or page != "zh-Hans" else None
         if new is None and ja:
             new = _kana("".join(out.get(i, x) for i, x in enumerate(text)), k, dict(map(tuple, rivals[k])))
         if new:

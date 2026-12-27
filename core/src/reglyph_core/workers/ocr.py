@@ -257,6 +257,7 @@ def blanks(job: OcrJob, texts: list | None = None) -> dict:
     scale = _scale(doc, page, job)
     user = _to_user(page, scale, page.rect)
     img = _image(page, scale, page.rect)
+    pictures = []
     if texts is None:
         seen = _prepared(job, page, scale, page.rect)
         lines = _pipe().line_boxes(seen, _detected(seen, job, page, scale, page.rect))
@@ -265,8 +266,10 @@ def blanks(job: OcrJob, texts: list | None = None) -> dict:
         m = (pymupdf.Matrix(page.transformation_matrix) * pymupdf.Matrix(page.rotation_matrix)
              * pymupdf.Matrix(scale, scale))
         around = [tuple((pymupdf.Rect(t) * m).normalize()) for t in texts]
+        placed = pymupdf.Matrix(page.rotation_matrix) * pymupdf.Matrix(scale, scale)
+        pictures = [tuple((pymupdf.Rect(i["bbox"]) * placed).normalize()) for i in page.get_image_info()]
     stamps = [s.box for s, _ in seals.find(img)]
-    found = finder.find(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), around, 1.0, stamps)
+    found = finder.find(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), around, 1.0, stamps, pictures)
 
     def quad(b):
         return user([(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])])

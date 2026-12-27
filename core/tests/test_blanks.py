@@ -69,6 +69,43 @@ def test_what_is_filled_in_or_no_field_is_not_offered():
     assert find(img, []) == []
 
 
+def test_the_edge_of_a_photo_is_no_line_to_write_on():
+    img, boxes = page((250, 100, 100), rules=[(50, 102, 200)])
+    cv2.rectangle(img, (50, 112), (200, 260), 120, -1)
+    photo = (50, 100, 200, 260)
+    assert [k for k, _ in kinds(img, boxes)] == ["rule"]
+    assert kinds(img, boxes, pictures=[photo]) == []
+    assert [k for k, _ in kinds(img, [*boxes, (80, 180, 160, 200)], pictures=[photo])] == ["rule"]  # a form's own picture
+    assert [k for k, _ in kinds(img, boxes, pictures=[(50, 101, 200, 104)])] == ["rule"]  # the line is a picture
+    assert [k for k, _ in kinds(img, boxes, pictures=[(400, 100, 550, 260)])] == ["rule"]
+
+
+@pytest.mark.parametrize("rotation", [0, 180])
+def test_a_photo_on_a_native_page(tmp_path, rotation):
+    from reglyph_core.session.edit_session import EditSession
+    from reglyph_core.workers.ocr import OcrJob, blanks
+
+    photo = np.full((300, 300, 3), 255, np.uint8)
+    cv2.rectangle(photo, (4, 4), (295, 295), (60, 60, 60), 8)
+    d = pymupdf.open()
+    p = d.new_page(width=400, height=300)
+    p.insert_image((40, 90, 140, 190), stream=cv2.imencode(".png", photo)[1].tobytes())
+    for y in (92, 108) if not rotation else (188, 203):  # beside the edge that is seen as the upper one
+        p.insert_text((155, y), "Name of the product", fontsize=14)
+    p.insert_text((40, 250), "Signature", fontsize=14)
+    p.draw_line((110, 252), (300, 252))
+    p.set_rotation(rotation)
+    d.save(tmp_path / "f.pdf")
+    s = EditSession(tmp_path / "f.pdf", tmp_path / "work")
+    try:
+        found = blanks(OcrJob(str(tmp_path / "f.pdf"), 0, None, None), [list(t["rect"]) for t in s.text_looks(0)])["fields"]
+    finally:
+        s.close()
+    rects = [(min(x for x, _ in f["quad"]), min(y for _, y in f["quad"])) for f in found if f["kind"] == "rule"]
+    assert not [r for r in rects if r[0] < 60], rects
+    assert rotation or [r for r in rects if abs(r[1] - 48) < 3]  # the line to sign on still is one
+
+
 def test_the_gap_between_two_texts_of_a_row():
     img, boxes = page((50, 100, 100), (400, 100, 100), (50, 200, 100), (165, 200, 100))
     assert kinds(img, boxes) == [("gap", [150, 80, 400, 100])]

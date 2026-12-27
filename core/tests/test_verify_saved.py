@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
 
 import pymupdf
 import pytest
@@ -240,3 +241,63 @@ def test_verify_an_edited_image_over_rpc(tmp_path):
         assert "error" in missing
     finally:
         c.close()
+
+
+# ---------------------------------------------------------------- a line of a scan
+
+
+BUNDLED = Path(__file__).resolve().parents[2] / "fonts" / "bundled"
+
+
+def _scan_edit(tmp_path, old, new, layout, font, transform=None):
+    """A scanned page (300 dpi) with one line, and that line changed; the session and the saved copy."""
+    import cv2
+    import numpy as np
+
+    from reglyph_core.render.text_renderer import FaceRef, RenderParams, composite, render
+
+    img = np.full((600, 1500, 3), 250, np.uint8)
+    p = RenderParams(FaceRef(str(BUNDLED / font)), 60.0, color=(20, 20, 20))
+    r = render(old, p)
+    img = composite(img, r, p, (600.0, 300.0))
+    ys, xs = np.nonzero(img.min(axis=2) < 200)
+    x0, y0, x1, y1 = (float(v) for v in (xs.min(), ys.min(), xs.max() + 1, ys.max() + 1))  # as OCR's: the ink's box
+    ends = [*r.char_x, r.advance]
+    chars = [(c, (max(x0, 600 + a), y0, min(x1, 600 + b), y1), 0.99) for c, a, b in zip(old, ends, ends[1:])]
+    d = pymupdf.open()
+    page = d.new_page(width=360, height=144)
+    page.insert_image(page.rect, stream=cv2.imencode(".png", img)[1].tobytes())
+    src, out = tmp_path / "scan.pdf", tmp_path / "scan-out.pdf"
+    d.save(str(src))
+    rec = {"quad": [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], "chars": chars, "origin": (600.0, 300.0), "span": True,
+           "params": {"path": p.face.path, "index": 0, "size_px": 60.0, "h_scale": 1.0, "tracking_px": 0.0,
+                      "rotation_deg": 0.0, "skew_deg": 0.0, "color": (20, 20, 20), "opacity": 1.0, "blur_sigma": 0.0}}
+    if transform:
+        rec["transform"] = transform
+    s = EditSession(src, tmp_path / "work-scan")
+    res, _ = s.raster_commit(0, rec, old, new, layout, True)
+    assert res["status"] == "ok", res
+    s.save_as(out)
+    return s, out
+
+
+@pytest.mark.parametrize("old, new, layout, font", [
+    ("件數（１）", "件數（１件", "align_left", "NotoSansCJKtc-Regular.otf"),  # a bracket's ink fills a third of its cell
+    ("（１）件", "件１）件", "align_right", "NotoSansCJKtc-Regular.otf"),
+    ("till", "WMWM", "align_left", "LiberationSans-Regular.ttf"),  # as many letters, three times as wide
+    ("till", "WMWM", "align_right", "LiberationSans-Regular.ttf"),
+    ("till", "WMWM", "align_center", "LiberationSans-Regular.ttf"),
+    ("till", "WMWM", "moved", "LiberationSans-Regular.ttf"),
+])
+def test_wider_characters_in_a_scan_are_no_change_elsewhere(tmp_path, old, new, layout, font):
+    moved = {"width": 1.2, "height": 1.2, "dx": -40.0, "dy": 90.0} if layout == "moved" else None
+    s, out = _scan_edit(tmp_path, old, new, "align_left" if moved else layout, font, moved)
+    try:
+        v = s.verify_saved(out)
+        assert v["ok"] and v["edits"] == 1, v
+        d = pymupdf.open(str(out))  # and a mark a little farther on the line is still one
+        d[0].draw_rect(pymupdf.Rect(300, 60, 306, 72), color=(0, 0, 0), fill=(0, 0, 0))
+        d.save(str(tmp_path / "bad.pdf"))
+        assert not s.verify_saved(tmp_path / "bad.pdf")["ok"]
+    finally:
+        s.close()
