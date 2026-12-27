@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.67
 
 - Fixed: in scans and images, a changed character could still be taken from a coloured stamp when the line being changed was hard to read, or when the stamp was pale.
 - Fixed: a worn 0 broken in two could be copied without its smaller side, looking like a C.
