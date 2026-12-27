@@ -318,12 +318,15 @@ def seal_check(job: OcrJob, quad_user: list | None) -> bool:
     return seal_content(_image(page, scale, page.rect), px(pymupdf.Point(*job.point_mu)), quad)
 
 
-def _char(char: str, quad: list, confidence: float, flags, alternatives) -> dict:
+def _char(char: str, quad: list, confidence: float, flags, alternatives, rivals=()) -> dict:
     """One character of a result; the pipeline's own flags (a lexicon fix, restored
-    punctuation) and their alternatives go along only when there are any."""
+    punctuation) and their alternatives, and what else the model saw there (``ocr.choose``),
+    go along only when there are any."""
     out = {"char": char, "quad": quad, "confidence": confidence}
     if flags:
         out["flags"], out["alternatives"] = list(flags), list(alternatives)
+    if rivals:
+        out["rivals"] = [[c, round(p, 3)] for c, p in rivals]
     return out
 
 
@@ -353,7 +356,7 @@ def run(job: OcrJob) -> dict:
     for ln in lines:
         out.append({"text": ln.text, "quad": quad(ln.quad), "confidence": ln.confidence,
                     "orientation": ln.orientation, "reading_order": ln.reading_order,
-                    "chars": [_char(c.char, quad(c.quad), c.confidence, c.flags, c.alternatives)
+                    "chars": [_char(c.char, quad(c.quad), c.confidence, c.flags, c.alternatives, c.rivals)
                               for c in ln.chars]})
     return {"lines": out, "scale": scale, "render_ms": round((t1 - t0) * 1000),
             "ocr_ms": round((t2 - t1) * 1000), "models": _pipe().models.id}

@@ -49,6 +49,7 @@ from top to bottom; what is no vertical writing has no text.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -58,7 +59,7 @@ import numpy as np
 from . import columns, seals
 from .ppocr_onnx import CTC_STRIDE, PUNCT_CLASSES, PpOcrDetector, PpOcrRecognizer, RecChar, RecResult
 
-PIPELINE_VERSION = 14  # bump when the same image can give different text (OCR caches are keyed by it)
+PIPELINE_VERSION = 15  # bump when the same image can give different text (OCR caches are keyed by it)
 COLUMN_GAP = 0.7  # blank run / ink height at which one detected line is two cells
 # ... unless a full-width mark beside it explains the blank: up to this (marks
 # at the left of their cell left 0.70-0.95 in the phase 10 dataset; a cell gap
@@ -139,8 +140,7 @@ def restore_punct(r: RecResult, others: list[RecResult] = ()) -> list[tuple[RecC
         f0, f1 = r.frames[i][1], r.frames[i + 1][0]
         mark, p = _gap_punct(results, f0, f1)
         if p >= PUNCT_MIN_P:
-            x0 = f0 * CTC_STRIDE * r.scale
-            x1 = f1 * CTC_STRIDE * r.scale
+            x0, x1 = r.at(f0), r.at(f1)
             restored.append((i + 1, (RecChar(mark, min(p, FLAGGED_MAX_CONF), x0, x1), ())))
     for k, item in reversed(restored):
         out.insert(k, item)
@@ -244,7 +244,7 @@ def restore_commas(pairs: list[tuple[RecChar, tuple[str, ...] | None]], r: RecRe
                 p = _comma_p(results, r.frames[k][1], r.frames[k + 1][0])
                 wide = starts[k + 1] - starts[k] >= COMMA_GAP * pitch
                 if (wide and p >= COMMA_MIN_P) or p >= COMMA_SURE_P:
-                    x0, x1 = r.frames[k][1] * CTC_STRIDE * r.scale, r.frames[k + 1][0] * CTC_STRIDE * r.scale
+                    x0, x1 = r.at(r.frames[k][1]), r.at(r.frames[k + 1][0])
                     inserts.append((idx[k] + 1, (RecChar(",", min(p, FLAGGED_MAX_CONF), x0, x1), ())))
         i = j + 1
     for k, item in sorted(inserts, key=lambda t: -t[0]):
@@ -277,6 +277,36 @@ def better_reading(full: RecResult, half: RecResult) -> bool:
     return half.confidence > full.confidence and not _swaps_script(full.text, half.text)
 
 
+MARGIN = 0.35  # of the line's height
+UNSURE = 0.9  # a line of CJK read with less confidence is read again
+_KANA = re.compile(r"[\u3041-\u3096\u30a1-\u30fa]")
+
+
+def wants_margin(r: RecResult) -> bool:
+    """Whether to read a line once more with a margin of plain paper around it. Cut right at
+    the ink, small kana and the first or last character are left out of the reading, and the
+    CJK of poor print is read wrongly. Not for Latin letters and figures: they get narrower
+    with it, and one of two alike goes missing (Annual)."""
+    wide = sum(_wide(c.char) for c in r.chars)
+    return wide >= 2 and wide >= 0.5 * len(r.chars) and (r.confidence < UNSURE or bool(_KANA.search(r.text)))
+
+
+def better_with_margin(plain: RecResult, framed: RecResult) -> bool:
+    if _KANA.search(plain.text):
+        return framed.confidence > plain.confidence - 0.05
+    return framed.confidence > plain.confidence and not _swaps_script(plain.text, framed.text)
+
+
+def _with_widths_of(framed: RecResult, plain: RecResult) -> RecResult:
+    """``framed`` with brackets and colons as wide as ``plain`` has them: in the margin they
+    look narrower than they are ((必填) for （必填）)."""
+    if len(framed.chars) != len(plain.chars):
+        return framed
+    chars = tuple(replace(a, char=b.char) if a.char != b.char and unicodedata.normalize("NFKC", b.char) == a.char else a
+                  for a, b in zip(framed.chars, plain.chars))
+    return replace(framed, chars=chars, text="".join(c.char for c in chars))
+
+
 def apply_lexicon(chars: list[OcrChar]) -> list[OcrChar]:
     text = "".join(c.char for c in chars)
     out = list(chars)
@@ -301,6 +331,7 @@ class OcrChar:
     confidence: float
     flags: tuple[str, ...] = ()  # e.g. ("cross_script",)
     alternatives: tuple[str, ...] = ()
+    rivals: tuple[tuple[str, float], ...] = ()  # what else the model saw there (``choose``)
 
 
 @dataclass(frozen=True)
@@ -729,24 +760,36 @@ class OcrPipeline:
         for i, c in enumerate(crops):
             if i not in horiz:
                 lines[i] = self._read_column(c, np.asarray(quads[i], np.float32), i)
+        japanese = False
         for k in range(0, len(horiz), batch):
             ids = horiz[k:k + batch]
-            for i, (r, others, width) in zip(ids, self._recognise([crops[i] for i in ids])):
+            read = self._recognise([crops[i] for i in ids], japanese)
+            japanese = 2 * sum(bool(_KANA.search(r.text)) for r, *_ in read) > len(read)
+            for i, (r, others, width) in zip(ids, read):
                 q = quads[i]
                 lf, rt, tp, bt = ink_extent(crops[i])
                 chars = []
                 for c, alts in restore_commas(restore_punct(r, others), r, others):
                     cq = sub_quad(q, max(lf, c.x0 / width), min(rt, c.x1 / width), tp, bt)
                     flags = () if alts is None else (FLAG_PUNCT,)
-                    chars.append(OcrChar(c.char, cq, round(c.confidence, 4), flags, alts or ()))
+                    chars.append(OcrChar(c.char, cq, round(c.confidence, 4), flags, alts or (), c.rivals))
                 chars = apply_lexicon(chars)
                 text = "".join(c.char for c in chars)
                 lines[i] = OcrLine(text, sub_quad(q, lf, rt, tp, bt), round(r.confidence, 4), tuple(chars), 0, i)
         return lines
 
-    def _recognise(self, crops: list[np.ndarray]) -> list[tuple[RecResult, list[RecResult], int]]:
+    def _recognise(self, crops: list[np.ndarray], japanese: bool = False) -> list[tuple[RecResult, list[RecResult], int]]:
         """Each crop's reading, its other readings, and the width of the picture read:
-        large crops are read at half size too (see the module notes)."""
+        large crops are read at half size too (see the module notes), some lines with a
+        margin (``wants_margin``). ``japanese``: the lines before were, so begin with that
+        one, which is then the only one for most."""
+        if japanese:
+            framed = self.rec.recognize_batch(crops, MARGIN)
+            left = [n for n, r in enumerate(framed) if not (wants_margin(r) and r.confidence >= UNSURE)]
+            out = [(r, [], c.shape[1]) for r, c in zip(framed, crops)]
+            for n, plain in zip(left, self._recognise([crops[n] for n in left]) if left else ()):
+                out[n] = plain
+            return out
         results = self.rec.recognize_batch(crops)
         widths = [c.shape[1] for c in crops]
         others: list[list[RecResult]] = [[] for _ in crops]
@@ -760,6 +803,11 @@ class OcrPipeline:
                     widths[n] = h_img.shape[1]
                 else:
                     others[n].append(h)
+        again = [n for n, r in enumerate(results) if wants_margin(r)]
+        if again:
+            for n, m in zip(again, self.rec.recognize_batch([crops[n] for n in again], MARGIN)):
+                if better_with_margin(results[n], m):
+                    results[n], others[n], widths[n] = _with_widths_of(m, results[n]), [], crops[n].shape[1]  # (its frames are its own)
         return list(zip(results, others, widths))
 
     def _read_column(self, crop: np.ndarray, q: np.ndarray, order: int) -> OcrLine:
@@ -779,7 +827,8 @@ class OcrPipeline:
             it reads with only the characters beside it."""
             y0, y1 = grid.cell(k)
             per = CTC_STRIDE * r.scale / w * h  # pixels down the column in one of the model's frames
-            mark, p = _gap_punct([r, *others], int(y0 / per), int(np.ceil(y1 / per)))
+            lead = r.lead / w * h
+            mark, p = _gap_punct([r, *others], int((y0 + lead) / per), int(np.ceil((y1 + lead) / per)))
             if p >= PUNCT_MIN_P:
                 return mark, p
             a, b = max(0, int(y0 - 1.5 * grid.pitch)), min(h, int(np.ceil(y1 + 1.5 * grid.pitch)))
@@ -794,8 +843,13 @@ class OcrPipeline:
         if not got:
             return nothing
         lf, rt, tp, bt = columns.ink_box(crop)
+        seen = [(c.char, (c.x0 + c.x1) / 2 / w * h, c.rivals) for c in r.chars]
+
+        def rivals(char: str, y0: float, y1: float) -> tuple:
+            return next((also for c, y, also in seen if c == char and y0 <= y <= y1), ())
+
         chars = [OcrChar(c, sub_quad(q, lf, rt, min(max(y0 / h, 0.0), 1.0), min(max(y1 / h, 0.0), 1.0)), round(conf, 4),
-                         (FLAG_PUNCT,) if flagged and c in PUNCT else (), alts)
+                         (FLAG_PUNCT,) if flagged and c in PUNCT else (), alts, rivals(c, y0, y1))
                  for c, y0, y1, conf, flagged, alts in got]
         chars = apply_lexicon(chars)
         return OcrLine("".join(c.char for c in chars), sub_quad(q, lf, rt, tp, bt),

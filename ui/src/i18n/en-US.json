@@ -164,6 +164,7 @@
  "scriptHans": "Simplified Chinese",
  "ocrAlternatives": "Possibly: {alts}",
  "ocrCrossScript": "Written in the other script than the document, check: {chars}",
+ "ocrOtherReading": "Chosen to fit the text around it, check: {chars}",
  "ocrLowConfidence": "Underlined characters were hard to read.",
  "ocrEditLater": "Editing text in images arrives in a later version.",
  "copy": "Copy",

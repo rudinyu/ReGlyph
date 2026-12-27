@@ -164,6 +164,7 @@
  "scriptHans": "简体中文",
  "ocrAlternatives": "可能是：{alts}",
  "ocrCrossScript": "与文档不同书写系统的字，请确认：{chars}",
+ "ocrOtherReading": "依上下文选了较合适的字，请核对：{chars}",
  "ocrLowConfidence": "加下划线的字不易识别。",
  "ocrEditLater": "图片中的文字将在之后的版本提供编辑。",
  "copy": "复制",

@@ -7,10 +7,12 @@ import concurrent.futures as cf
 import os
 import threading
 import time
+from types import SimpleNamespace
 
 import pymupdf
 import pytest
 
+from reglyph_core.ocr.choose import LanguageTally
 from reglyph_core.rpc import protocol as P
 from reglyph_core.rpc.protocol import RpcFailure
 from reglyph_core.rpc.server import RequestContext, Server, _Doc, prune_ocr_cache
@@ -76,7 +78,7 @@ def test_a_cancelled_page_is_still_kept_when_it_arrives(server, tmp_path):
         server._ocr_page_to(d, d.path, 0, cache, _cancelled_ctx(server))
     assert not cache.exists()
     pool.future.set_result({"lines": [{"text": "hello"}]})
-    assert server._read_ocr_cache(cache) == {"lines": [{"text": "hello"}]}
+    assert server._read_ocr_cache(SimpleNamespace(script=LanguageTally()), cache) == {"lines": [{"text": "hello"}]}
 
 
 def test_a_page_being_read_is_not_queued_again(server, tmp_path):

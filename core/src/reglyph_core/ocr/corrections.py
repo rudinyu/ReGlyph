@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
 
+from .choose import first_reading
+
 FLAG = "corrected"
 LIMIT_BYTES = 500 << 20
 SUGGEST_AFTER = 2  # corrections of the same misreading before it is offered for the word list
@@ -74,7 +76,8 @@ def _best_span(line: dict, fix: dict) -> tuple[int, int] | None:
     text, chars = line["text"], line["chars"]
     box = _bbox(fix["quad"])
     best = None
-    for needle in (fix["read"], fix["text"]):
+    # what the model read first counts too: the line was corrected when the app showed that
+    for text, needle in ((text, fix["read"]), (first_reading(line), fix["read"]), (text, fix["text"])):
         start = text.find(needle)
         while start >= 0:
             end = start + len(needle)

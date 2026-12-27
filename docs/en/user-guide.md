@@ -63,7 +63,7 @@ Click a line of text on a scanned page or in an image. ReGlyph reads that line (
 - **Characters recognition missed** stay in the picture, and move with their neighbours when you add or remove text before them; typing a missed character back does not put it in twice. If you replace the text on both sides of one, there is no telling where it belongs, and ReGlyph says so: add it with Correct reading first, then edit.
 - **Add to word list**: add the line (or the selected text) to your personal word list; later, a misreading of one or two characters is written as in the list, and the changed characters are marked.
 - Text under a stamp or seal is left alone by default; when that judgment is wrong you can confirm and edit it anyway. Text is refused, with the reason, on a busy background (a photo), where its outline or shadow cannot be removed, and on a security pattern.
-- Traditional and Simplified Chinese are never converted into each other. A character read in the other writing system is flagged for you to confirm.
+- Traditional and Simplified Chinese are never converted into each other. A character read in the other writing system is flagged for you to confirm. Where poor print made a character look like the other form and the picture gives enough evidence, the fitting one is taken and listed (请→請) for you to check.
 
 Text in a picture on an ordinary PDF page (a logo in a printed web page, say) is edited the same way.
 

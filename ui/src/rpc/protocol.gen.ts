@@ -749,7 +749,7 @@ export interface OcrCharInput {
   char: string;
   quad: number[][];
   confidence: number;
-  flags?: ("low_confidence" | "cross_script" | "lexicon" | "restored_punctuation" | "corrected")[];
+  flags?: ("low_confidence" | "cross_script" | "lexicon" | "restored_punctuation" | "other_reading" | "corrected")[];
   /** candidates, e.g. the other script's form */
   alternatives?: string[];
 }
@@ -758,7 +758,7 @@ export interface OcrCharOutput {
   char: string;
   quad: number[][];
   confidence: number;
-  flags: ("low_confidence" | "cross_script" | "lexicon" | "restored_punctuation" | "corrected")[];
+  flags: ("low_confidence" | "cross_script" | "lexicon" | "restored_punctuation" | "other_reading" | "corrected")[];
   /** candidates, e.g. the other script's form */
   alternatives: string[];
 }

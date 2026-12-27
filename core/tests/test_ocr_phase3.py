@@ -448,3 +448,38 @@ def test_image_documents_are_read_at_their_own_resolution(tmp_path):
     doc = pymupdf.open(str(path))
     assert res["scale"] == pytest.approx(img.shape[1] / doc[0].rect.width, rel=1e-3)
     assert [ln["text"].replace(" ", "") for ln in res["lines"]] == ["合計金額1,200"]
+
+
+def test_a_margin_only_where_it_helps():
+    from reglyph_core.ocr.pipeline import _with_widths_of, better_with_margin, wants_margin
+    from reglyph_core.ocr.ppocr_onnx import RecChar, RecResult
+
+    def read(text, conf):
+        return RecResult(text, conf, tuple(RecChar(c, conf, i, i + 1) for i, c in enumerate(text)))
+
+    assert wants_margin(read("ウブサイトの対策", 0.97))  # small kana go missing however sure the rest is
+    assert wants_margin(read("貨物税額計算", 0.85)) and not wants_margin(read("貨物稅額計算", 0.97))
+    assert not wants_margin(read("Annual Shipping", 0.6)) and not wants_margin(read("NT$ 21,950.00 元", 0.6))
+    assert better_with_margin(read("負貴人", 0.85), read("負責人", 0.9))
+    assert not better_with_margin(read("負責人", 0.85), read("负责人", 0.9))  # never into the other script
+    assert not better_with_margin(read("負責人", 0.85), read("負貴人", 0.8))
+    kept = _with_widths_of(read("(必埴):", 0.9), read("（必填）：", 0.85))
+    assert kept.text == "（必埴）：" and "".join(c.char for c in kept.chars) == kept.text
+
+
+def test_the_frame_of_a_line_leaves_its_characters_where_they_are(client):
+    import numpy as np
+
+    from reglyph_core.ocr.models import find_models
+    from reglyph_core.ocr.ppocr_onnx import CTC_STRIDE, PpOcrRecognizer
+
+    from .test_ocr import line_image
+
+    m = find_models()
+    rec = PpOcrRecognizer(m.rec, m.dictionary, m.rec_providers)
+    img = line_image("稅額計算及發票資料", "SourceHanSansTC-Regular.otf")
+    plain, framed = rec.recognize_batch([img])[0], rec.recognize_batch([img], 0.35)[0]
+    assert plain.text == framed.text == "稅額計算及發票資料"
+    a, b = (np.array([(c.x0 + c.x1) / 2 for c in r.chars]) for r in (plain, framed))
+    assert abs(a - b).max() <= CTC_STRIDE * framed.scale  # within one of the model's frames
+    assert all(0 <= c.x0 <= c.x1 <= img.shape[1] for c in framed.chars)
