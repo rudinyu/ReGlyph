@@ -130,6 +130,9 @@ export function App() {
   const askedScan = useRef(new Set<string>());
   const [recognizing, setRecognizing] = useState<{ page: number; abort: AbortController } | null>(null);
   const readAbort = useRef<AbortController | null>(null);
+  const revsRef = useRef(revs);
+  revsRef.current = revs;
+  const boxesOf = useRef<Record<number, number>>({});  // the revision of a page its boxes were found in
   const autoRead = useRef(new Set<number>());  // scanned pages read without being asked: once each
   const [searching, setSearching] = useState(false);
   const [showFonts, setShowFonts] = useState(false);
@@ -499,7 +502,7 @@ export function App() {
   const recognizePage = useCallback(async (auto = false) => {
     const d = current.current.info;
     if (!d) return;
-    const pg = page;
+    const pg = page, at = revsRef.current[pg] ?? 0;
     const abort = readAbort.current = new AbortController();
     autoRead.current.add(pg);
     if (!auto) setOcr(null);
@@ -508,6 +511,7 @@ export function App() {
       // finding the text is quick, reading it is not (a minute a page on a slow computer): show the boxes first
       const found = await call("ocr.boxes", { doc_id: d.doc_id, page: pg }, { signal: abort.signal });
       if (abort.signal.aborted || current.current.info?.doc_id !== d.doc_id) return;
+      boxesOf.current[pg] = at;
       setOcrPages((m) => ({ ...m, [pg]: found.quads.map((quad) => ({ quad, text: "" })) }));
       if (!auto) setShowBoxes(true);
       const r = await call("ocr.page", { doc_id: d.doc_id, page: pg }, { signal: abort.signal });
@@ -534,8 +538,26 @@ export function App() {
     return () => clearTimeout(timer);
   }, [unread, showBoxes, readAhead, recognizing, page, recognizePage]);
 
-  // The blanks of the page on screen, once it has stayed there for a moment. Those filled in are left out.
   const rev = revs[page] ?? 0;
+  // An edit, or undoing one, changed how long the text is: the boxes of the page are found again,
+  // without reading it. Not on a slow computer, where a click would have to wait for it.
+  const read = !!ocrPages[page];
+  useEffect(() => {
+    if (!info || !read || !showBoxes || !readAhead || recognizing || boxesOf.current[page] === rev) return;
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+      call("ocr.boxes", { doc_id: info.doc_id, page }, { signal: abort.signal })
+        .then((r) => {
+          if (abort.signal.aborted) return;
+          boxesOf.current[page] = rev;
+          setOcrPages((m) => (m[page] ? { ...m, [page]: r.quads.map((quad) => ({ quad, text: "" })) } : m));
+        })
+        .catch(() => undefined);  // the old boxes stay
+    }, 400);
+    return () => { clearTimeout(timer); abort.abort(); };
+  }, [info, page, rev, read, showBoxes, readAhead, recognizing]);
+
+  // The blanks of the page on screen, once it has stayed there for a moment. Those filled in are left out.
   // on a scanned page the blanks are found by OCR: not unasked on a slow computer
   const fieldsKey = info?.kind === "pdf" && (readAhead || !isScan) ? `${info.doc_id}:${page}:${rev}` : "";
   useEffect(() => {

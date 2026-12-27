@@ -16,6 +16,7 @@ import numpy as np
 Box = tuple[float, float, float, float]  # x0, y0, x1, y1, y down
 
 MIN_RULE = 1.4  # shortest line to write on, in text heights (＿月＿日)
+MIN_STROKES = 1.2  # within a text, in heights of that text: a stroke is no longer than its character
 MAX_THICK = 0.35  # a thicker bar is not a line to write on
 LABEL_NEAR = 3.0  # the label stands no farther from the line's end than this
 MIN_GAP = 2.5
@@ -80,6 +81,8 @@ def _rules(ink: np.ndarray, texts: list[Box], high: float, scale: float, empty) 
                 and _overlap(t[0], t[2], x0, x1) > 0.3 * high]
         # 年＿月＿日 is found as one piece of text: its lines have their labels within it
         within = [t for t in near if t[0] < x0 - 0.5 * high and t[2] > x1 + 0.5 * high]
+        if any(x1 - x0 < MIN_STROKES * min(t[3] - t[1], t[2] - t[0]) for t in within):
+            continue  # a stroke of a character, in a title larger than the other text
         on = sorted((t[0], t[2]) for t in near if t not in within)
         if any(a > x0 + high and b < x1 - high for a, b in on):
             continue  # something is written in the middle of it: filled in already

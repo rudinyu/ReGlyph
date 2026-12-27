@@ -49,6 +49,17 @@ def test_short_lines_within_one_piece_of_text():
     assert [k for k, _ in got] == ["rule", "rule"]
 
 
+def test_a_stroke_in_a_large_title_is_no_field():
+    """The upper stroke of 訂, in a title 1.5 times the size of the other text: as long as a line
+    to write on would be in that text, with nothing above it."""
+    img, boxes = page((50, 200, 100), (50, 260, 100), (50, 320, 100))
+    title = (50, 60, 230, 90)
+    for k in range(50, 230, 30):
+        cv2.rectangle(img, (k + 2, 72), (k + 26, 90), 30, 3)
+    cv2.line(img, (110, 66), (139, 66), 30, 3)
+    assert not [k for k, _ in kinds(img, [title, *boxes]) if k == "rule"]
+
+
 def test_what_is_filled_in_or_no_field_is_not_offered():
     assert not [k for k, _ in kinds(*page((50, 100, 100), (250, 98, 100), rules=[(155, 102, 495)])) if k == "rule"]
     assert kinds(*page((50, 100, 100), rules=[(50, 300, 850)])) == []  # a rule with no label
