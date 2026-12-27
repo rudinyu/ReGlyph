@@ -30,12 +30,16 @@ CTC_STRIDE = 8  # input pixels per output frame (48x320 -> 40 frames)
 PUNCT_CLASSES = ("、", "。", "，", ",")  # CJK marks first (pipeline.CJK_PUNCT), then the ASCII comma
 
 
+RIVALS, RIVAL_MIN_P = 5, 0.001  # other characters kept for each one read (``choose``)
+
+
 @dataclass(frozen=True)
 class RecChar:
     char: str
     confidence: float
     x0: float  # approximate horizontal extent in input-image pixels (from CTC frames)
     x1: float
+    rivals: tuple[tuple[str, float], ...] = ()  # what else the model saw there: (character, probability), best first
 
 
 @dataclass(frozen=True)
@@ -48,6 +52,11 @@ class RecResult:
     frames: tuple[tuple[int, int], ...] = ()
     punct: np.ndarray | None = field(default=None, compare=False, repr=False)
     scale: float = 1.0  # input pixels per resized pixel
+    lead: float = 0.0  # input pixels of margin before the picture itself
+
+    def at(self, frame: float) -> float:
+        """Where a frame starts in the picture (pixels from its left)."""
+        return max(0.0, frame * CTC_STRIDE * self.scale - self.lead)
 
 
 def _cache_key(model: Path) -> str:
@@ -153,6 +162,15 @@ class PpOcrRecognizer:
     # ------------------------------------------------------------ preprocessing
 
     @staticmethod
+    def _framed(img: np.ndarray, margin: float) -> tuple[np.ndarray, int]:
+        """The picture of a line in a frame of its paper, and how wide that is."""
+        m = round(margin * img.shape[0])
+        if not m:
+            return img, 0
+        paper = np.median(img.reshape(img.shape[0] * img.shape[1], -1), axis=0).tolist()  # ink is the lesser part
+        return cv2.copyMakeBorder(img, m, m, m, m, cv2.BORDER_CONSTANT, value=paper), m
+
+    @staticmethod
     def _prepare(img: np.ndarray, target_w: int) -> tuple[np.ndarray, float]:
         if img.ndim == 2:
             img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
@@ -171,7 +189,7 @@ class PpOcrRecognizer:
 
     # ------------------------------------------------------------ decoding
 
-    def _decode(self, probs: np.ndarray, back_scale: float) -> RecResult:
+    def _decode(self, probs: np.ndarray, back_scale: float, lead: float = 0.0, width: float = math.inf) -> RecResult:
         idx = probs.argmax(-1)
         conf = probs.max(-1)
         out: list[RecChar] = []
@@ -182,13 +200,23 @@ class PpOcrRecognizer:
             if k != prev:
                 if prev != 0:
                     out.append(RecChar(self.classes[prev], float(conf[start:t].mean()),
-                                       start * CTC_STRIDE * back_scale, t * CTC_STRIDE * back_scale))
+                                       min(width, max(0.0, start * CTC_STRIDE * back_scale - lead)),
+                                       min(width, max(0.0, t * CTC_STRIDE * back_scale - lead)),
+                                       self._rivals(probs[start:t], prev)))
                     frames.append((start, t))
                 start = t
             prev = k
         text = "".join(c.char for c in out)
         mean = float(np.mean([c.confidence for c in out])) if out else 0.0
-        return RecResult(text, mean, tuple(out), tuple(frames), probs[:, self._punct_ids].copy(), back_scale)
+        return RecResult(text, mean, tuple(out), tuple(frames), probs[:, self._punct_ids].copy(), back_scale, lead)
+
+    def _rivals(self, probs: np.ndarray, chosen: int) -> tuple[tuple[str, float], ...]:
+        """The other characters the frames of one character could be."""
+        p = probs.max(0)
+        p[[0, chosen]] = 0.0  # (``max`` made a copy)
+        ids = np.flatnonzero(p >= RIVAL_MIN_P)
+        ids = ids[np.argsort(-p[ids])][:RIVALS]
+        return tuple((self.classes[i], round(float(p[i]), 4)) for i in ids)
 
     # ------------------------------------------------------------ public API
 
@@ -196,15 +224,17 @@ class PpOcrRecognizer:
         """Recognise one text-line crop (BGR or grayscale uint8)."""
         return self.recognize_batch([img])[0]
 
-    def recognize_batch(self, imgs: list[np.ndarray]) -> list[RecResult]:
+    def recognize_batch(self, imgs: list[np.ndarray], margin: float = 0.0) -> list[RecResult]:
         """Recognise several crops, one at a time and each at its own width. Eight
         lines in one tensor, padded to the widest, took 2 to 3 times as long on
         the CPU (the only provider on Windows), as long on Core ML, and needed
-        0.5 to 1.5 GB more memory; the text read is the same."""
+        0.5 to 1.5 GB more memory; the text read is the same. ``margin``: of the line's
+        height, of plain paper put around each."""
         out = []
         for im in imgs:
-            x, scale = self._prepare(im, self._target_w([im]))
-            out.append(self._decode(self.sess.run(None, {self.input_name: x[None]})[0][0], scale))
+            framed, lead = self._framed(im, margin)
+            x, scale = self._prepare(framed, self._target_w([framed]))
+            out.append(self._decode(self.sess.run(None, {self.input_name: x[None]})[0][0], scale, lead, im.shape[1]))
         return out
 
 

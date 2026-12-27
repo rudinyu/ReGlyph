@@ -35,9 +35,10 @@ from ..run_dirs import RunDirs
 from .. import __version__
 from ..document.opener import content_key, probe, unlock
 from ..session.edit_session import EditSession, SessionError
-from ..text.script import CROSS_SCRIPT_MAX_CONF, FLAG, ScriptTally, counterparts, detect, suspect_chars
+from ..text.script import CROSS_SCRIPT_MAX_CONF, FLAG, ScriptTally, counterparts
 from ..ocr.corrections import LIMIT_BYTES as CORRECTIONS_LIMIT
 from ..ocr.corrections import Corrections
+from ..ocr.choose import LanguageTally, choose, foreign, language
 from ..ocr.corrections import apply as apply_corrections
 from ..ocr.corrections import apply_line as correct_line
 from ..ocr.user_lexicon import UserLexicon
@@ -71,7 +72,7 @@ PDF_PERM_MODIFY = 8  # pymupdf.PDF_PERM_MODIFY: may change the document
 
 WAITS_FOR_OCR = frozenset({"page.rebuild", "session.save_as", "ocr.at", "ocr.boxes", "ocr.page", "ocr.find", "insert.fields", "insert.suggest",
                            "raster.preview", "raster.commit", "raster.replace_all", "glyphs.scan"})
-_OCR_CACHE_FORMAT = 3  # 3: places on pages with /Rotate
+_OCR_CACHE_FORMAT = 4  # 3: places on pages with /Rotate; 4: the model's other readings
 _SURROGATE = re.compile("[\ud800-\udfff]")
 
 
@@ -168,7 +169,7 @@ class _Doc:
     font_matches: dict[tuple, P.FontMatchResult] = field(default_factory=dict)
     fields: dict[tuple, dict] = field(default_factory=dict)  # (page, its state) -> workers.ocr.blanks
     ocr_search: dict[int, str] = field(default_factory=dict)  # page -> "scan" | "pictures" | "" (``_searched_by_ocr``)
-    script: ScriptTally = field(default_factory=ScriptTally)  # from OCR results (plan section 5)
+    script: LanguageTally = field(default_factory=LanguageTally)  # from OCR results (plan section 5)
     # a PDF that needs a password: ``path`` is an unlocked copy of ``shown`` (the user's
     # file), removed when the document is closed; the password stays in memory only
     shown: str = ""
@@ -986,7 +987,7 @@ class Server:
                 raise RpcFailure(ErrorCode.UNSUPPORTED, "OCR models are not installed")
             return None
         cache = self._ocr_cache_path(d, 0, models.id)
-        res = self._read_ocr_cache(cache)
+        res = self._read_ocr_cache(d, cache)
         if res is None:
             if not read:
                 return None
@@ -1467,7 +1468,7 @@ class Server:
             return base, "none"
         f = self._ocr_cache_path(d, page, models.id, original=True)
         try:
-            res = self._read_ocr_cache(f)
+            res = self._read_ocr_cache(d, f)
             if res is None:
                 if how != "read":
                     return base, "available"
@@ -1574,7 +1575,7 @@ class Server:
             return out
 
         cache = self._ocr_cache_path(d, p.page, models.id, original=True) if models else None
-        hit = self._read_ocr_cache(cache) if cache else None
+        hit = self._read_ocr_cache(d, cache) if cache else None
         anchor = None if p.cells == "auto" else p.cells
         # the glyph library comes after every line of this page: asked only once they were all looked at
         library = self.glyphs.lookup if self.glyphs.enabled else None
@@ -1817,7 +1818,7 @@ class Server:
         from ..ocr.models import find_models
 
         models = find_models()
-        res = self._read_ocr_cache(self._ocr_cache_path(d, page, models.id)) if models else None
+        res = self._read_ocr_cache(d, self._ocr_cache_path(d, page, models.id)) if models else None
         return res and self._flag(d, res["lines"])[0]
 
     @staticmethod
@@ -2356,7 +2357,7 @@ class Server:
         if models is None:
             raise RpcFailure(ErrorCode.UNSUPPORTED, "the OCR models are missing")
         cache = self._ocr_cache_path(d, p.page, models.id, original=True)
-        res = self._read_ocr_cache(cache) or self._ocr_page_to(
+        res = self._read_ocr_cache(d, cache) or self._ocr_page_to(
             d, d.path if d.rev(p.page) else d.render_path, p.page, cache, ctx)
         # (a column of vertical text stays as it is, part of the picture)
         lines = [ln for ln in res["lines"] if ln["text"].strip() and ln.get("chars") and not ln.get("orientation")
@@ -2648,7 +2649,7 @@ class Server:
         tags = (edit_tag,) if edit_tag == "0" else (edit_tag, "0")
         return tuple(hashlib.sha1(f"{d.key}|{page}|{t}".encode()).hexdigest()[:20] for t in tags)
 
-    def _read_ocr_cache(self, cache: Path) -> dict | None:
+    def _read_ocr_cache(self, d: _Doc, cache: Path) -> dict | None:
         """A cached page result, marked as just used (the cache drops the least
         recently used), with the user's word list applied."""
         import json as _json
@@ -2661,12 +2662,13 @@ class Server:
             os.utime(cache)
         except OSError:
             pass
-        return self._served(res, cache)
+        return self._served(d, res, cache)
 
-    def _served(self, res: dict | None, cache: Path | None) -> dict | None:
-        """``res`` as the user sees it: with the word list, then the user's corrected
-        readings of the page ``cache`` holds (never the cached copy itself)."""
-        res = apply_lexicon(res, self.lexicon.current())
+    def _served(self, d: _Doc, res: dict | None, cache: Path | None) -> dict | None:
+        """``res`` as the user sees it: with the readings that fit the page's language, the
+        word list, then the user's corrected readings of the page ``cache`` holds (never
+        the cached copy itself)."""
+        res = apply_lexicon(choose(res, d.script.language), self.lexicon.current())
         keys = self._cache_keys.get(cache, ()) if cache is not None else ()
         return apply_corrections(res, [f for k in keys for f in self.corrections.fixes(k)])
 
@@ -2961,13 +2963,13 @@ class Server:
 
     def _flag(self, d: _Doc, lines: list[dict]) -> tuple[list[P.OcrLine], str]:
         # Low-confidence and cross-script flags. Nothing is ever converted.
-        script = d.script.script
-        if script == "und":
-            script = detect(ln["text"] for ln in lines)
+        page, own = d.script.language, language(ln["text"] for ln in lines)
+        if page == "und" or own == "ja" or (page == "ja" and own != "und"):
+            page = own  # a Japanese page in a Chinese document, or the reverse
         out = []
         for ln in lines:
             aligned = len(ln["chars"]) == len(ln["text"])
-            cross = set(suspect_chars(ln["text"], script)) if aligned else set()
+            cross = set(foreign(ln["text"], page)) if aligned else set()
             chars = []
             for i, c in enumerate(ln["chars"]):
                 flags, alts, conf = list(c.get("flags") or []), list(c.get("alternatives") or []), c["confidence"]
@@ -2981,7 +2983,7 @@ class Server:
                                        flags=flags, alternatives=alts))
             out.append(P.OcrLine(text=ln["text"], quad=ln["quad"], confidence=ln["confidence"], chars=chars,
                                  orientation=ln["orientation"], reading_order=ln["reading_order"]))
-        return out, script
+        return out, "und" if page == "ja" else page
 
     def rpc_ocr_status(self, mid, p: P.Empty):
         from ..ocr.models import find_models
@@ -3054,9 +3056,10 @@ class Server:
             self._write_ocr_cache(cache, res)
             if path == d.path or not rev:
                 self._collect_glyphs(d, page, res)
+        res = self._served(d, res, cache)
         for ln in res["lines"]:
             d.script.add(ln["text"])
-        return self._served(res, cache)
+        return res
 
     def rpc_ocr_boxes(self, p: P.OcrPageParams, ctx: RequestContext):
         from ..ocr.models import find_models
@@ -3067,7 +3070,7 @@ class Server:
         models = find_models()
         if models is None:
             raise RpcFailure(ErrorCode.UNSUPPORTED, "OCR models are not installed")
-        hit = self._read_ocr_cache(self._ocr_cache_path(d, p.page, models.id))
+        hit = self._read_ocr_cache(d, self._ocr_cache_path(d, p.page, models.id))
         if hit is not None:
             return P.OcrBoxesResult(quads=[ln["quad"] for ln in hit["lines"]])
         return P.OcrBoxesResult(quads=self._ocr_click(
@@ -3084,7 +3087,7 @@ class Server:
             raise RpcFailure(ErrorCode.UNSUPPORTED, "OCR models are not installed")
         t = time.perf_counter()
         cache = self._ocr_cache_path(d, p.page, models.id)
-        res = self._read_ocr_cache(cache)
+        res = self._read_ocr_cache(d, cache)
         cached = res is not None
         if res is None:
             ctx.progress(0, 1, "ocr")
@@ -3140,14 +3143,14 @@ class Server:
             return done(line, reason, cached)
 
         cache = self._ocr_cache_path(d, p.page, models.id)  # a whole-page result may exist
-        hit = self._read_ocr_cache(cache)
+        hit = self._read_ocr_cache(d, cache)
         if hit is not None:
             line = _piece_at(hit["lines"], (p.x, p.y))
             if line is not None:
                 return answer(line, "ok", cached=True)
         band = 72.0  # detect in a band one inch above and below; recognise only the clicked line
         job = ocr_worker.OcrJob(d.render_path, p.page, (0.0, my - band, w, my + band), None, (mx, my))
-        res = self._served(self._ocr_click(ctx, ocr_worker.run, job), cache)
+        res = self._served(d, self._ocr_click(ctx, ocr_worker.run, job), cache)
         line = _piece_at(res["lines"], (p.x, p.y), row_slack=0.0)
         if line is None or _tilt(line["quad"]) > AT_MAX_TILT_DEG:
             # a slanted line leaves the band and comes back cut short, or not at
@@ -3158,7 +3161,7 @@ class Server:
             # page read before, its lines were already searched above.
             if hit is None:
                 job = ocr_worker.OcrJob(d.render_path, p.page, None, None, (mx, my), row=True)
-                row = self._served(self._ocr_click(ctx, ocr_worker.run, job), cache)["lines"]
+                row = self._served(d, self._ocr_click(ctx, ocr_worker.run, job), cache)["lines"]
                 line = _piece_at(row, (p.x, p.y)) or line
         if line is None or not line["text"].strip():  # a mark read as nothing is not a line to edit
             return answer(None, "no_text")
@@ -3218,7 +3221,7 @@ class Server:
         for k, (q, kind) in enumerate(kinds.items()):
             ctx.check()
             cache = self._ocr_cache_path(d, q, models.id)
-            res = self._read_ocr_cache(cache)
+            res = self._read_ocr_cache(d, cache)
             if res is None:
                 if not p.recognise:
                     pending.append(q)

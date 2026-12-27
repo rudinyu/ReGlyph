@@ -733,8 +733,10 @@ class OcrChar(Model):
     confidence: float
     # cross_script: read in the other script; lexicon: a look-alike fixed by the
     # lexicon; restored_punctuation: a mark the model nearly dropped or misread;
-    # corrected: the reading the user corrected (``ocr.correct``)
-    flags: list[Literal["low_confidence", "cross_script", "lexicon", "restored_punctuation", "corrected"]] = Field(
+    # other_reading: not the model's first reading but the next, which fits the page's
+    # language (alternatives: the first); corrected: the reading the user corrected (``ocr.correct``)
+    flags: list[Literal["low_confidence", "cross_script", "lexicon", "restored_punctuation", "other_reading",
+                        "corrected"]] = Field(
         default_factory=list)
     alternatives: list[str] = Field(default_factory=list, description="candidates, e.g. the other script's form")
 

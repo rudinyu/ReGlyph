@@ -4,6 +4,9 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## Unreleased
 
+- Text recognition: Japanese, Traditional and Simplified Chinese are read with far fewer errors in scans and faxes. In our test pictures of scan quality, wrong characters went from 2.8% to 0.4% in Japanese, from 2.8% to 0.7% in Traditional and from 0.4% to 0.2% in Simplified Chinese. Fewer small kana and characters at the end of a line are left out. Pages read before are read once more.
+- Text recognition: a Traditional or Japanese character that the print makes look like the Simplified one (額 and 额) is now read in the form that fits the page, when the picture supports it. Each one is marked and listed for checking. Simplified text in a Traditional document stays as printed; nothing is converted.
+- Fixed: in Japanese pages, characters such as 会 and 国 were marked as belonging to another script.
 - Fixed: after editing the picture of a searchable PDF, such as one saved by ReGlyph, search and copy could still give the old text. The invisible text now follows the edit, also when it has the words apart, was read without the spaces, or has a character of the line read another way. No real font is added to the file for it any more, so the file stays small.
 - Fixed: after an edit in a scan or image, or undoing one, the green box of the line kept its old length. The boxes of the page are now found again. Not on slow computers (without AVX2 or with two CPUs), where the next click would have to wait for it; clicking the text reads the whole line there, as before.
 - Fixed: in a scan with a large title, a long stroke of a character could be taken for a line to write on, and a small blue dashed box appeared over the title.

@@ -303,6 +303,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   };
   const cross = line.chars.filter((c) => c.flags.includes("cross_script"));
   const listed = line.chars.filter((c) => c.flags.includes("lexicon") && !c.flags.includes("cross_script"));
+  const chosen = line.chars.filter((c) => c.flags.includes("other_reading") && !c.flags.includes("lexicon"));
   const startWord = () => {
     const sel = window.getSelection()?.toString().trim() ?? "";
     setLexWord(sel.length >= 2 && line.text.includes(sel) ? sel : line.text.trim());
@@ -399,7 +400,12 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             {t("ocrLexicon", { chars: listed.map((c) => `${c.alternatives[0] ?? ""}→${c.char}`).join("、") })}
           </div>
         )}
-        {flagged.length > cross.length + listed.length && <div className="row small muted">{t("ocrLowConfidence")}</div>}
+        {chosen.length > 0 && (
+          <div className="row small muted">
+            {t("ocrOtherReading", { chars: chosen.map((c) => `${c.alternatives[0] ?? ""}→${c.char}`).join("、") })}
+          </div>
+        )}
+        {flagged.length > cross.length + listed.length + chosen.length && <div className="row small muted">{t("ocrLowConfidence")}</div>}
         {isCorrected && <div className="row small muted">{t("ocrCorrected")}{corrected?.recorded && <> · {t("ocrRecorded")}</>}</div>}
         {askRecord && (
           <div className="row small status">
