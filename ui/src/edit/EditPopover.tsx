@@ -8,6 +8,7 @@ import { coreText, errorText, t } from "../i18n";
 import { useInView, userRectToCss } from "./geometry";
 import { clampPercent, isVertical, MAX_PERCENT, MIN_PERCENT, objectOnScreen, runsTo, scaledPercent, textStyle, type Move } from "./textStyle";
 import { AlignControl, boxAlign, boxLength, GrowControl, type Align, type Grow } from "./GrowControl";
+import { AllowOver, useAllowOver } from "./AllowOver";
 import { MoveRow } from "./MoveRow";
 import { TextObject, useOtherText } from "./TextObject";
 import { FallbackFontSelect } from "./FallbackFontSelect";
@@ -43,8 +44,9 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
   const [grow, setGrow] = useState<Grow>(null); // which way the box gets longer; null: the side with room
   const [align, setAlign] = useState<Align>(null); // where the text stands in a box wider than it
   const [dragging, setDragging] = useState(false);
-  const [allowOverflow, setAllowOverflow] = useState(false);
   const [check, setCheck] = useState<PreviewResult | null>(null);
+  const over = useAllowOver(check);
+  const allowOverflow = over.allowed;
   const [busy, setBusy] = useState(false);
   const [coverPreview, setCoverPreview] = useState<Parameters<typeof CoverRows>[0]["preview"]>(null);
   const preferredFont = usePreferredFallbackFont();
@@ -256,12 +258,7 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
           <MoveRow move={move} onMove={setMove} />
         )}
         {status && <div className={`row small status ${check?.status}`}>{status}</div>}
-        {check?.status === "overflow" && (
-          <label className="row small">
-            <input type="checkbox" checked={allowOverflow} onChange={(e) => setAllowOverflow(e.target.checked)} />
-            {t(check.in_cell ? "allowOverCell" : "allowOverflow")}
-          </label>
-        )}
+        <AllowOver {...over} />
         {covers.length > 0 && (
           <CoverRows info={info} page={selection.page} covers={covers} scale={scale} preview={coverPreview}
             onPreview={setCoverPreview} onCommitted={onCommitted} onError={onError} />

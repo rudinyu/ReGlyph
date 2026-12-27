@@ -8,6 +8,7 @@ import { coreText, errorText, t } from "../i18n";
 import { useInView, userRectToCss } from "./geometry";
 import { FallbackFontSelect } from "./FallbackFontSelect";
 import { AlignControl, boxLength, GrowControl, type Align, type Grow } from "./GrowControl";
+import { AllowOver, useAllowOver } from "./AllowOver";
 import { BoxPicker } from "./BoxPicker";
 import { MoveRow } from "./MoveRow";
 import { TextObject, useOtherText } from "./TextObject";
@@ -128,7 +129,6 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   const [grow, setGrow] = useState<Grow>(null); // which way the line gets longer; null: the side with room
   const [align, setAlign] = useState<Align>(null); // where a shorter text stands
   const [dragging, setDragging] = useState(false);
-  const [allowOverflow, setAllowOverflow] = useState(false);
   // the paragraph the line is in: what no longer fits goes on to its next lines, or room left is filled
   // from them. Only when the user asks for it (ADR 0022)
   const [reflow, setReflow] = useState<"off" | "push" | "pull">("off");
@@ -142,6 +142,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   const [copyGlyphs, setCopyGlyphs] = useState(false);
   const [cells, setCells] = useState<"auto" | "left" | "right">("auto");
   const [edit, setEdit] = useState<RasterPreviewResult | "busy" | "error" | null>(null);
+  const over = useAllowOver(typeof edit === "object" ? edit : null);
+  const allowOverflow = over.allowed;
   const [editError, setEditError] = useState<Reason | null>(null);  // why the last preview failed
   // Why this line can never be edited (the image it is in is refused, say a
   // picture used on other pages too): the box is then read-only, Copy still works.
@@ -497,6 +499,39 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
               onCompositionEnd={(e) => { composing.current = false; changeText(e.currentTarget.value); }} />
             <button className="primary" disabled={!canApply} onClick={() => void apply()}>{t("apply")}</button>
           </div>
+          {/* what the check says, right under the text: at the end it would be below the window */}
+          {refusal && <div className="row small status overflow" role="status">{say(refusal)}</div>}
+          {typeof edit === "object" && edit && edit.status === "complex_background" &&
+            <div className="row small status overflow">{t("rasterComplex")}</div>}
+          {typeof edit === "object" && edit && edit.status === "security_pattern" &&
+            <div className="row small status overflow">{t("rasterPattern")}</div>}
+          {typeof edit === "object" && edit && edit.status === "vertical" &&
+            <div className="row small status overflow">{t("rasterVertical")}</div>}
+          {typeof edit === "object" && edit && edit.status === "unread" &&
+            <div className="row small status overflow">{t("rasterUnread")}</div>}
+          {typeof edit === "object" && edit && edit.status === "seal_text" &&
+            <div className="row small status overflow">{t("ocrSeal")}</div>}
+          {typeof edit === "object" && edit && edit.status === "stamp" && (<>
+            <div className="row small status overflow">{t("rasterStamp")}</div>
+            {!ignoreStamp && <div className="row small"><button onClick={() => setIgnoreStamp(true)}>{t("notAStamp")}</button></div>}
+          </>)}
+          {ignoreStamp && <div className="row small muted">{t("stampIgnored")}</div>}
+          {typeof edit === "object" && edit && flow !== "off" && (edit.status === "overflow" || edit.status === "paragraph") &&
+            <div className="row small status overflow" role="status">{say(describeReflow(edit.detail))}</div>}
+          {typeof edit === "object" && edit && edit.status === "ok" && flow === "off" && edit.can_push && !noParagraph &&
+            <div className="row small muted">{t("pastEdge")}</div>}
+          {typeof edit === "object" && edit && edit.status === "overflow" && flow === "off" &&
+            <div className="row small status overflow" role="status">{t(edit.in_cell ? "rasterOverCell" : "rasterOverflow", { px: Math.round(edit.overflow_px) })}</div>}
+          {!refusal && flow === "off" && <AllowOver {...over} />}
+          {!refusal && !noParagraph && (flow !== "off" || (typeof edit === "object" && edit && edit.can_push)) && flow !== "pull" &&
+            <label className="row small"><input type="checkbox" checked={flow === "push"}
+              onChange={(e) => setFlow(e.target.checked ? "push" : "off")} />{t("pushToNext")}</label>}
+          {!refusal && !noParagraph && (flow === "pull" || (flow === "off" && typeof edit === "object" && edit && edit.can_pull)) &&
+            <label className="row small"><input type="checkbox" checked={flow === "pull"}
+              onChange={(e) => setFlow(e.target.checked ? "pull" : "off")} />{t("pullFromNext")}</label>}
+          {noParagraph && <div className="row small muted" role="status">{t("rasterNoParagraph")}</div>}
+          {edit === "error" && !refusal && (
+            <div className="row small muted">{editError ? say(editError) : t("reproduceFailed")}</div>)}
           {!refusal && onCommitted && !vertical && (
             <div className="row small">
               <label title={t("copyGlyphsHint")}>
@@ -564,42 +599,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             </div>
           )}
           {(move.x !== 0 || move.y !== 0) && <MoveRow move={move} onMove={setMove} />}
-          {refusal && <div className="row small status overflow" role="status">{say(refusal)}</div>}
           <FallbackFontSelect text={text} preferredFont={font} onChange={setFont} disabled={busy || refusal !== null}
             label={t("rasterFont")} />
-          {typeof edit === "object" && edit && edit.status === "complex_background" &&
-            <div className="row small status overflow">{t("rasterComplex")}</div>}
-          {typeof edit === "object" && edit && edit.status === "security_pattern" &&
-            <div className="row small status overflow">{t("rasterPattern")}</div>}
-          {typeof edit === "object" && edit && edit.status === "vertical" &&
-            <div className="row small status overflow">{t("rasterVertical")}</div>}
-          {typeof edit === "object" && edit && edit.status === "unread" &&
-            <div className="row small status overflow">{t("rasterUnread")}</div>}
-          {typeof edit === "object" && edit && edit.status === "seal_text" &&
-            <div className="row small status overflow">{t("ocrSeal")}</div>}
-          {typeof edit === "object" && edit && edit.status === "stamp" && (<>
-            <div className="row small status overflow">{t("rasterStamp")}</div>
-            {!ignoreStamp && <div className="row small"><button onClick={() => setIgnoreStamp(true)}>{t("notAStamp")}</button></div>}
-          </>)}
-          {ignoreStamp && <div className="row small muted">{t("stampIgnored")}</div>}
-          {typeof edit === "object" && edit && flow !== "off" && (edit.status === "overflow" || edit.status === "paragraph") &&
-            <div className="row small status overflow" role="status">{say(describeReflow(edit.detail))}</div>}
-          {typeof edit === "object" && edit && edit.status === "ok" && flow === "off" && edit.can_push && !noParagraph &&
-            <div className="row small muted">{t("pastEdge")}</div>}
-          {typeof edit === "object" && edit && edit.status === "overflow" && flow === "off" && (<>
-            <div className="row small status overflow">{t(edit.in_cell ? "rasterOverCell" : "rasterOverflow", { px: Math.round(edit.overflow_px) })}</div>
-            <label className="row small"><input type="checkbox" checked={allowOverflow}
-              onChange={(e) => setAllowOverflow(e.target.checked)} />{t(edit.in_cell ? "allowOverCell" : "allowOverflow")}</label>
-          </>)}
-          {!refusal && !noParagraph && (flow !== "off" || (typeof edit === "object" && edit && edit.can_push)) && flow !== "pull" &&
-            <label className="row small"><input type="checkbox" checked={flow === "push"}
-              onChange={(e) => setFlow(e.target.checked ? "push" : "off")} />{t("pushToNext")}</label>}
-          {!refusal && !noParagraph && (flow === "pull" || (flow === "off" && typeof edit === "object" && edit && edit.can_pull)) &&
-            <label className="row small"><input type="checkbox" checked={flow === "pull"}
-              onChange={(e) => setFlow(e.target.checked ? "pull" : "off")} />{t("pullFromNext")}</label>}
-          {noParagraph && <div className="row small muted" role="status">{t("rasterNoParagraph")}</div>}
-          {edit === "error" && !refusal && (
-            <div className="row small muted">{editError ? say(editError) : t("reproduceFailed")}</div>)}
         </div>
         <div className="row small">
           <span className="spacer" />
