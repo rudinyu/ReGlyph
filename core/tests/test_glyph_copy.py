@@ -13,13 +13,13 @@ from reglyph_core.render.glyph_copy import MissingGlyphs, apply_ops, plan
 PITCH, H = 24, 40
 
 
-def _typed(page, text, x0, base):
+def _typed(page, text, x0, base, color=(30, 30, 30)):
     """A typewriter line: one character per cell, and its OCR-like boxes."""
     chars = []
     for i, c in enumerate(text):
         x = x0 + i * PITCH
         if c != " ":
-            cv2.putText(page, c, (x + 3, base), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (30, 30, 30), 2)
+            cv2.putText(page, c, (x + 3, base), cv2.FONT_HERSHEY_SIMPLEX, 0.9, color, 2)
         chars.append((c, (x + 6, base - 22, x + 18, base), 0.99))  # narrow, as OCR's are
     quad = [(x0, base - 26), (x0 + len(text) * PITCH, base - 26), (x0 + len(text) * PITCH, base + 6), (x0, base + 6)]
     return quad, chars
@@ -45,6 +45,18 @@ def test_changed_digits_are_the_lines_own_and_the_rest_stays_put():
     # the same pixels again on replay
     o2, again = apply_ops(page, ops)
     assert np.array_equal(out, again)
+
+
+def test_a_letter_is_not_copied_from_a_coloured_stamp():
+    page = np.full((320, 520, 3), 236, np.uint8)
+    quad, chars = _typed(page, "1,358,440.-", 20, 60)
+    stamp = _typed(page, "TEL 2706-1629", 20, 160, (190, 70, 50))
+    with pytest.raises(MissingGlyphs) as e:
+        plan(page, quad, chars, "1,358,440.-", "1,358,460.-", page_lines=[stamp])
+    assert e.value.chars == "6"
+    black = _typed(page, "JUNE 6, 2026", 20, 260)
+    (paste,) = plan(page, quad, chars, "1,358,440.-", "1,358,460.-", page_lines=[stamp, black])["paste"]
+    assert paste["src"][1] > 200  # the black line's, though the stamp comes first
 
 
 def test_a_character_found_nowhere_is_named():

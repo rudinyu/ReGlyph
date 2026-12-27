@@ -9,7 +9,8 @@ import cv2
 import numpy as np
 import pytest
 
-from reglyph_core.render.raster_edit import Ink, LineGeometry, _donor_alpha, _ink_gray, _same_print, apply, donor_glyphs, line_print
+from reglyph_core.render.raster_edit import (Ink, LineGeometry, _donor_alpha, _drop_beside_digit, _ink_gray, _same_print,
+                                             apply, donor_glyphs, line_print)
 from reglyph_core.render.text_renderer import FaceRef, RenderParams, composite, render
 
 from .test_raster_phase6 import SANS, ok, write_png
@@ -405,9 +406,9 @@ def test_the_page_is_read_for_its_glyphs_only_when_asked(tmp_path):
 TIMES_BOLD = TIMES.with_name("Times New Roman Bold.ttf")
 
 
-def _line(img, text, face, size, y):
+def _line(img, text, face, size, y, color=(30, 30, 30)):
     """``text`` printed at baseline ``y``: the page and the line as OCR gives it (quad, chars)."""
-    p = RenderParams(FaceRef(str(face)), size, color=(30, 30, 30))
+    p = RenderParams(FaceRef(str(face)), size, color=color)
     r = render(text, p)
     img = composite(img, r, p, (60.3, y))
     xs = [60.3 + x for x in (*r.char_x, r.advance)]
@@ -433,6 +434,55 @@ def test_only_a_line_printed_alike_lends_its_glyphs(own, face, ratio, lends):
     got = donor_glyphs(img, [other], {"4", "9"}, like=like)
     assert (set(got) == {"4", "9"}) if lends else not got
     assert set(donor_glyphs(img, [other], {"4", "9"})) == {"4", "9"}  # without ``like``: any line lends
+
+
+@pytest.mark.parametrize("own,other,lends", [
+    ((30, 30, 30), (60, 70, 190), False), ((60, 70, 190), (70, 75, 175), True),  # a blue stamp below black print
+    ((60, 70, 190), (190, 50, 50), False), ((30, 30, 30), (80, 78, 76), True)])  # (paler black is black)
+def test_a_line_in_another_ink_lends_nothing(own, other, lends):
+    """The phone number of a company's stamp has the size and weight of the form's print,
+    but another face and uneven ink: its digit stood out pale in the date."""
+    img = np.full((260, 700, 3), 245, np.uint8)
+    img, target = _line(img, "8372.16", TIMES, 40, 80.5, own)
+    img, donor = _line(img, "Paid 2468 49", TIMES, 40, 190.5, other)
+    img = cv2.GaussianBlur(img, (0, 0), 0.6)
+    got = donor_glyphs(img, [donor], {"4", "9"}, like=line_print(img, *target))
+    assert set(got) == ({"4", "9"} if lends else set())
+
+
+@pytest.mark.parametrize("off", [4, 6, 8])
+def test_a_digit_beside_a_bracket_is_lent_without_it(off):
+    """"TEL:)(02)2734": the reading begins at the 0, with boxes half a character to the right,
+    and the bracket is nearer to the 2 than the dots of a print head are to each other."""
+    img = np.full((160, 700, 3), 245, np.uint8)
+    p = RenderParams(FaceRef(str(TIMES)), 40, color=(30, 30, 30))
+    x, at = 60, {}
+    for i, c in enumerate(")(02)2734"):  # each two pixels after the one before
+        cover = render(c, p).coverage > 0.5
+        ys, xs = np.nonzero(cover)
+        glyph = cover[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+        h, w = glyph.shape
+        foot = 98 if c in "()" else 90
+        img[foot - h:foot, x:x + w][glyph] = 30
+        at[i] = (x, x + w, h)
+        x += w + 2
+    mid = lambda i: (at[i][0] + at[i][1]) / 2 + off  # noqa: E731
+    chars = [(c, (mid(i) - 3, 58, mid(i) + 3, 100), 0.99) for i, c in enumerate(")(02)2734") if i > 1]
+    quad = [[chars[0][1][0], 58], [chars[-1][1][2], 58], [chars[-1][1][2], 100], [chars[0][1][0], 100]]
+    got = donor_glyphs(img, [(quad, chars)], {"2"})["2"]
+    _a, left, _t, right, _b = _donor_alpha(got, got["ink_h"])
+    assert abs((right - left) - (at[3][1] - at[3][0])) <= 1 and abs(got["ink_h"] - at[3][2]) <= 1
+
+
+@pytest.mark.parametrize("width", [20, 30])
+def test_a_digit_broken_in_two_is_left_whole(width):
+    """A worn 0 falls into a left and a right half: neither is something beside it."""
+    alpha = np.zeros((50, width + 10), np.float32)
+    cv2.ellipse(alpha, (5 + width // 2, 25), (width // 2 - 1, 18), 0, 0, 360, 1.0, 3)
+    alpha[:, 5 + width // 2 - 1:5 + width // 2 + 2] = 0
+    before = alpha.copy()
+    _drop_beside_digit(alpha, "0")
+    assert np.array_equal(alpha, before)
 
 
 @pytest.mark.parametrize("words,lent", [("office of 1987", False), ("in office 1987", True)])
