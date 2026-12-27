@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.65
 
 - Text recognition: Japanese, Traditional and Simplified Chinese are read with far fewer errors in scans and faxes. In our test pictures of scan quality, wrong characters went from 2.8% to 0.4% in Japanese, from 2.8% to 0.7% in Traditional and from 0.4% to 0.2% in Simplified Chinese. Fewer small kana and characters at the end of a line are left out. Pages read before are read once more.
 - Text recognition: a Traditional or Japanese character that the print makes look like the Simplified one (額 and 额) is now read in the form that fits the page, when the picture supports it. Each one is marked and listed for checking. Simplified text in a Traditional document stays as printed; nothing is converted.
