@@ -34,7 +34,7 @@ import unicodedata
 import cv2
 import numpy as np
 
-from .raster_edit import RasterOutcome, _erase_box, _ink_box, _ink_gray, inpaint
+from .raster_edit import RasterOutcome, _erase_box, _ink_box, _ink_gray, inpaint, line_print, same_ink
 
 DIGITISH = set("0123456789,.-+$¥￥€£%")
 DESCENDERS = set("gjpqyQ")
@@ -368,6 +368,15 @@ def plan(pixels: np.ndarray, quad, chars, old_text: str, new_text: str, anchor: 
                     return whole[i][0], _clip(*whole[i]), bases
         return None
 
+    mine: list = []  # how this line is printed, measured when first needed
+
+    def other_ink(lq, lchars) -> bool:
+        """A letter copied from a coloured stamp keeps its colour."""
+        if not mine:
+            mine.append(line_print(pixels, q, chars))
+        theirs = line_print(pixels, lq, lchars)
+        return mine[0] is not None and theirs is not None and not same_ink(mine[0], theirs)
+
     def elsewhere(c: str):
         h = bottom - top
         for lq, lchars in page_lines:
@@ -375,7 +384,7 @@ def plan(pixels: np.ndarray, quad, chars, old_text: str, new_text: str, anchor: 
             lt, lb = float(lq[:, 1].min()), float(lq[:, 1].max())
             if abs((lb - lt) - h) > 0.3 * h:
                 continue
-            if not any(oc == c and f >= 0.8 for oc, _b, f in lchars):
+            if not any(oc == c and f >= 0.8 for oc, _b, f in lchars) or other_ink(lq, lchars):
                 continue
             if gridded:
                 lc = [_centre(b) for _c, b, _f in lchars]

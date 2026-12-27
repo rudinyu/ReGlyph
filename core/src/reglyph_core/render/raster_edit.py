@@ -443,6 +443,7 @@ PRINT_HAN_MIN = 5  # fewer different Han on a line do not tell its weight (dot-m
 PRINT_FEW_HAN_TOL = 0.4  # ... strokes up to this far apart may still be the same
 PRINT_LINE_TOL = 0.4  # no kind in common: line heights within 40% (OCR's box is lower around digits alone) ...
 PRINT_ANY_STROKE_TOL = 0.2  # ... and the strokes of all their glyphs within 20%
+PRINT_TINT_TOL = 40  # two lines' inks differ this much in colour (channel levels, their darkness aside): not one print
 
 
 def _sure_marks(text: str, confs) -> set[int]:
@@ -803,21 +804,52 @@ def _drop_stray_rows(alpha: np.ndarray, ch: str, lh: float) -> None:
             alpha[max(0, a - gap):min(len(mass), b + gap + 1)] = 0
 
 
+def _drop_beside_digit(alpha: np.ndarray, ch: str) -> None:
+    """Clear from a digit's window what stands wholly beside it: in "(02)" the bracket is
+    closer than a print head's dots, and OCR boxes half a character off put it in the 2's.
+    No digit has a part beside another. Left as it is when no piece is surely the digit:
+    dots, half of a broken 0, or a 1 (as narrow as a bracket)."""
+    if not ch.isdigit() or ch in "1１":
+        return
+    n, labels, stats, _ = cv2.connectedComponentsWithStats((alpha > 0.3).astype(np.uint8), connectivity=8)
+    if n < 3:
+        return
+    main = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    x, _y, w, h, area = stats[main]
+    if area < 0.55 * stats[1:, cv2.CC_STAT_AREA].sum() or w < 0.35 * h:
+        return
+    beside = [m for m in range(1, n) if stats[m][0] >= x + w or stats[m][0] + stats[m][2] <= x]
+    if beside:
+        near = cv2.dilate(np.isin(labels, beside).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0  # with soft edges
+        own = cv2.dilate((labels == main).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        alpha[near & ~own] = 0
+
+
 def line_print(pixels: np.ndarray, quad, chars) -> dict | None:
     """How a line is printed, to tell which other lines of its page lend it glyphs
     (``donor_glyphs``' ``like``): its height, the stroke width of its glyphs, and
-    by kind (digits, Han) their ink height, stroke width and how many there are.
+    by kind (digits, Han) their ink height, stroke width and how many there are; and
+    the colour of its ink, apart from how dark it is ("tint").
     ``quad`` and ``chars`` as in ``donor_glyphs``. None when no glyph of it can be cut."""
     q = np.array(quad, np.float32)
     lh = float(max(np.linalg.norm(q[0] - q[3]), np.linalg.norm(q[1] - q[2])))
-    own = donor_glyphs(pixels, [(quad, chars)], {c for c, _, _ in chars if not c.isspace()}, LINE_DONOR_MIN_CONF)
+    own = donor_glyphs(pixels, [(quad, chars)], {c for c, _, _ in chars if not c.isspace()}, LINE_DONOR_MIN_CONF,
+                       ink_box=True)
     if not own:
         return None
+    inks = []
+    for g in own.values():
+        x0, y0, x1, y1 = g["ink_box"]
+        cell = pixels[y0:y1, x0:x1].reshape(-1, 3).astype(np.float32)
+        gray = cell.mean(axis=1)
+        inks.append(np.median(cell[gray <= np.percentile(gray, 15)], axis=0))
+    ink = np.median(inks, axis=0)
     kinds: dict[str, list[tuple[int, float]]] = {}
     for ch, g in own.items():
         if _kind(ch):
             kinds.setdefault(_kind(ch), []).append((g["ink_h"], g["stroke"]))
     return {"line_h": lh, "stroke": float(np.median([g["stroke"] for g in own.values()])),
+            "tint": tuple(float(v) for v in ink - ink.mean()),
             # the upper quartile: some Han are low by nature (口, 四, 二)
             "kinds": {k: (float(np.percentile([h for h, _ in v], 75)), float(np.median([w for _, w in v])), len(v))
                       for k, v in kinds.items()}}
@@ -845,6 +877,13 @@ def _same_print(a: dict, b: dict, ch: str) -> int | None:
     return 1 if kind == "han" and min(na, nb) < PRINT_HAN_MIN and off <= PRINT_FEW_HAN_TOL * wa else None
 
 
+def same_ink(a: dict, b: dict) -> bool:
+    """Whether two lines (``line_print``) are in one colour of ink. A rubber stamp can have
+    the size and weight of the form's print, but not its face, and its ink is uneven."""
+    off = np.subtract(a["tint"], b["tint"])
+    return float(off.max() - off.min()) <= PRINT_TINT_TOL
+
+
 def printed_alike(a: dict | None, b: dict | None) -> bool:
     """Whether two Chinese lines (``line_print``) are surely printed at one size and weight."""
     return a is not None and b is not None and _same_print(a, b, "字") == 0
@@ -861,7 +900,7 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
     edit record can carry it and replay it exactly. Returns char -> {"png",
     "line_h", "ink_h", "stroke"}; the most confident reading of each char wins. With
     ``like`` (``line_print`` of the line to lend to) only lines printed like it lend
-    theirs, the surely alike first (``_same_print``). With ``ink_box``
+    theirs, in the same colour (``same_ink``), the surely alike first (``_same_print``). With ``ink_box``
     each also gives "ink_box": where its ink is in ``pixels`` (x0, y0, x1, y1), and
     "conf", for the glyph library (``render.glyph_library``)."""
     import base64
@@ -875,7 +914,9 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
             continue
         if like is not None:
             own = line_print(pixels, quad, chars)
-            lends = {c: r for c in wanted if own is not None and (r := _same_print(like, own, c)) is not None}
+            if own is None or not same_ink(like, own):
+                continue
+            lends = {c: r for c in wanted if (r := _same_print(like, own, c)) is not None}
             if not lends:
                 continue
         else:
@@ -930,6 +971,7 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
                 lo, hi = idx[0], idx[-1]
             alpha[:, :lo] = 0
             alpha[:, hi + 1:] = 0
+            _drop_beside_digit(alpha, ch)
             _drop_stray_rows(alpha, ch, lh)
             on = alpha > 0.3
             rows, cols = np.nonzero(on.any(axis=1))[0], np.nonzero(on.any(axis=0))[0]
