@@ -41,21 +41,28 @@ export function popoverPlace(anchor: Box, size: { w: number; h: number }, page: 
   return { left, top };
 }
 
+const MIN_WIDTH = 320, MAX_WIDTH = 520; // of a popover, as in styles.css
+
 /** Position of a popover under (or, without room, above) an anchor box, kept
  *  inside the visible part of the scrolling view: shifted left when it would
  *  run past the right edge, so nothing is cut off. Re-measured when its
  *  content changes size. */
 export function useInView(anchor: { left: number; top: number; width: number; height: number }, beside = false) {
   const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState({ left: Math.max(0, anchor.left), top: anchor.top + anchor.height + 6 });
+  const [pos, setPos] = useState<{ left: number; top: number; maxWidth?: number }>(
+    { left: Math.max(0, anchor.left), top: anchor.top + anchor.height + 6 });
   const place = useCallback(() => {
     const el = ref.current;
     const parent = el?.offsetParent as HTMLElement | null;
     const view = el?.closest(".scroller") as HTMLElement | null;
     if (!el || !parent || !view) return;
+    const all = view.getBoundingClientRect();
+    const shown = { left: all.left, top: all.top,  // without the scroll bars
+                    right: all.left + view.clientWidth, bottom: all.top + view.clientHeight };
     const { left, top } = popoverPlace(anchor, { w: el.offsetWidth, h: el.offsetHeight },
-                                       parent.getBoundingClientRect(), view.getBoundingClientRect(), 8, beside);
-    setPos((old) => (old.left === left && old.top === top ? old : { left, top }));
+                                       parent.getBoundingClientRect(), shown, 8, beside);
+    const maxWidth = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, view.clientWidth - 16));
+    setPos((old) => (old.left === left && old.top === top && old.maxWidth === maxWidth ? old : { left, top, maxWidth }));
   }, [anchor.left, anchor.top, anchor.width, anchor.height, beside]);
   useLayoutEffect(() => {
     place();

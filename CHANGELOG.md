@@ -2,6 +2,12 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Fixed: after an edit in a scan or image, or undoing one, the green box of the line kept its old length. The boxes of the page are now found again. Not on slow computers (without AVX2 or with two CPUs), where the next click would have to wait for it; clicking the text reads the whole line there, as before.
+- Fixed: in a scan with a large title, a long stroke of a character could be taken for a line to write on, and a small blue dashed box appeared over the title.
+- Fixed: near the right edge of the page the edit box became narrow and cut off the name of the font. It now keeps its width and stays clear of the scroll bars.
+
 ## 0.1.64
 
 - Fixed: the box "Allow going over the line" (or "Allow overlapping the next text") disappeared once it was ticked, so it could not be taken back and later text in the same edit box went over without a word. It now stays, ticked, until you untick it.
