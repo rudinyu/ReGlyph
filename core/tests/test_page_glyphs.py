@@ -485,6 +485,68 @@ def test_a_digit_broken_in_two_is_left_whole(width):
     assert np.array_equal(alpha, before)
 
 
+@pytest.mark.parametrize("cut", [0.25, 0.35, 0.65])
+@pytest.mark.parametrize("width", [20, 30])
+def test_a_0_broken_off_its_middle_keeps_both_sides(width, cut):
+    """The larger side alone would be a C."""
+    alpha = np.zeros((50, width + 10), np.float32)
+    cv2.ellipse(alpha, (5 + width // 2, 25), (width // 2 - 1, 18), 0, 0, 360, 1.0, 3)
+    x = 5 + int(width * cut)
+    alpha[:, x:x + 2] = 0
+    before = alpha.copy()
+    _drop_beside_digit(alpha, "0")
+    assert np.array_equal(alpha, before)
+
+
+@pytest.mark.parametrize("digit", "0689")
+@pytest.mark.parametrize("other,left", [("(", True), (")", False), ("]", False), ("1", True), ("3", False)])
+@pytest.mark.parametrize("face", [TIMES, TIMES_BOLD])
+def test_what_stands_beside_a_whole_0_goes(face, other, left, digit):
+    if not face.exists():
+        pytest.skip(f"{face.name} not installed")
+    p = RenderParams(FaceRef(str(face)), 40, color=(30, 30, 30))
+
+    def ink(c):
+        cover = render(c, p).coverage
+        xs = np.nonzero((cover > 0.3).any(axis=0))[0]
+        return cover[:, xs[0]:xs[-1] + 1]
+
+    own, side = ink(digit), ink(other)
+    alpha = np.zeros((max(len(own), len(side)) + 4, own.shape[1] + side.shape[1] + 10), np.float32)
+    x = 4 + (side.shape[1] + 2 if left else 0)
+    x_side = 4 if left else 4 + own.shape[1] + 2
+    alpha[2:2 + len(own), x:x + own.shape[1]] = own
+    alpha[2:2 + len(side), x_side:x_side + side.shape[1]] = side
+    _drop_beside_digit(alpha, digit)
+    assert not (alpha[:, x_side:x_side + side.shape[1]] > 0.3).any()
+    assert np.array_equal(alpha[2:2 + len(own), x:x + own.shape[1]] > 0.3, own > 0.3)
+
+
+@pytest.mark.parametrize("ink,lends", [((190, 50, 50), False), ((30, 30, 30), True)])
+def test_a_line_not_read_surely_takes_from_its_own_ink_only(ink, lends):
+    img = np.full((260, 700, 3), 245, np.uint8)
+    img, (quad, chars) = _line(img, "8372.16", TIMES, 40, 80.5)
+    img, donor = _line(img, "Paid 2468 49", TIMES, 40, 190.5, ink)
+    chars = [(c, b, 0.4) for c, b, _ in chars]
+    assert line_print(img, quad, chars) is None
+    like = line_print(img, quad, chars, unsure=True)
+    assert like is not None and not like["kinds"]
+    assert set(donor_glyphs(img, [donor], {"4", "9"}, like=like)) == ({"4", "9"} if lends else set())
+
+
+@pytest.mark.parametrize("face", [TIMES_BOLD, SANS.with_name("SourceHanSansTC-Bold.otf")])
+def test_a_line_of_solid_characters_is_black_print_too(face):
+    """The box of a bold 1 or a dash holds hardly any paper to measure the ink against."""
+    if not face.exists():
+        pytest.skip(f"{face.name} not installed")
+    img = np.full((260, 700, 3), 245, np.uint8)
+    img, target = _line(img, "11-11", face, 40, 80.5, (52, 40, 30))
+    img, donor = _line(img, "1468 49", face, 40, 190.5)
+    img = cv2.GaussianBlur(img, (0, 0), 0.6)
+    assert line_print(img, *target)["contrast"] > 150
+    assert set(donor_glyphs(img, [donor], {"4", "9"}, like=line_print(img, *target))) == {"4", "9"}
+
+
 @pytest.mark.parametrize("words,lent", [("office of 1987", False), ("in office 1987", True)])
 def test_a_letter_of_a_ligature_is_not_lent(words, lent):
     """Fonts draw ffi as one glyph: its i cut out alone keeps the bar of the f, and

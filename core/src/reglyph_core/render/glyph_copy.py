@@ -371,11 +371,12 @@ def plan(pixels: np.ndarray, quad, chars, old_text: str, new_text: str, anchor: 
     mine: list = []  # how this line is printed, measured when first needed
 
     def other_ink(lq, lchars) -> bool:
-        """A letter copied from a coloured stamp keeps its colour."""
+        """A letter copied from a coloured stamp keeps its colour. An ink that cannot be
+        measured counts as another."""
         if not mine:
-            mine.append(line_print(pixels, q, chars))
+            mine.append(line_print(pixels, q, chars, unsure=True))
         theirs = line_print(pixels, lq, lchars)
-        return mine[0] is not None and theirs is not None and not same_ink(mine[0], theirs)
+        return mine[0] is None or theirs is None or not same_ink(mine[0], theirs)
 
     def elsewhere(c: str):
         h = bottom - top

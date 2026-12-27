@@ -59,6 +59,45 @@ def test_a_letter_is_not_copied_from_a_coloured_stamp():
     assert paste["src"][1] > 200  # the black line's, though the stamp comes first
 
 
+def _unsure(line):
+    """The line as read from a bad fax: none of its characters surely."""
+    return line[0], [(c, b, 0.4) for c, b, _ in line[1]]
+
+
+@pytest.mark.parametrize("ink,lent", [((190, 70, 50), False), ((30, 30, 30), True), ((90, 90, 90), True)])
+def test_a_line_not_read_surely_still_tells_its_ink(ink, lent):
+    """A fax's black lines go on lending to each other; a stamp does not."""
+    page = np.full((220, 520, 3), 236, np.uint8)
+    quad, chars = _unsure(_typed(page, "1,358,440.-", 20, 60))
+    other = _typed(page, "TEL 2706-1629", 20, 160, ink)
+    if lent:
+        assert plan(page, quad, chars, "1,358,440.-", "1,358,460.-", page_lines=[other])["paste"]
+    else:
+        with pytest.raises(MissingGlyphs):
+            plan(page, quad, chars, "1,358,440.-", "1,358,460.-", page_lines=[other])
+
+
+@pytest.mark.parametrize("ink,lent", [((231, 201, 196), False), ((200, 200, 200), True)])
+def test_a_pale_stamp_is_another_ink_too(ink, lent):
+    """The paler the stamp, the less colour it has to differ by. Pale black print is black."""
+    page = np.full((220, 520, 3), 245, np.uint8)
+    quad, chars = _typed(page, "1,358,440.-", 20, 60)
+    other = _typed(page, "TEL 2706-1629", 20, 160, ink)
+    if lent:
+        assert plan(page, quad, chars, "1,358,440.-", "1,358,460.-", page_lines=[other])["paste"]
+    else:
+        with pytest.raises(MissingGlyphs):
+            plan(page, quad, chars, "1,358,440.-", "1,358,460.-", page_lines=[other])
+
+
+def test_an_ink_that_cannot_be_measured_takes_nothing():
+    page = np.full((220, 520, 3), 245, np.uint8)
+    quad, chars = _typed(page, "1,358,440.-", 20, 60, (225, 225, 225))  # hardly to be seen
+    stamp = _typed(page, "TEL 2706-1629", 20, 160, (190, 70, 50))
+    with pytest.raises(MissingGlyphs):
+        plan(page, quad, chars, "1,358,440.-", "1,358,460.-", page_lines=[stamp])
+
+
 def test_a_character_found_nowhere_is_named():
     page = np.full((120, 400, 3), 236, np.uint8)
     quad, chars = _typed(page, "1,358", 20, 60)
