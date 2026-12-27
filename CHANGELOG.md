@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.64
 
 - Fixed: the box "Allow going over the line" (or "Allow overlapping the next text") disappeared once it was ticked, so it could not be taken back and later text in the same edit box went over without a word. It now stays, ticked, until you untick it.
 - Scans and images: what ReGlyph says about an edit, such as that it does not fit or why it is refused, is now right under the text. It was at the end of the edit box, often below the window.
