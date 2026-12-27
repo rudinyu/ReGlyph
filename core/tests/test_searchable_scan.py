@@ -192,7 +192,7 @@ def test_only_spaces_changed_leaves_the_layer_alone(tmp_path):
         s.close()
 
 
-def test_a_layer_that_splits_the_words_is_reported(tmp_path):
+def test_words_the_layer_splits_are_followed(tmp_path):
     d = pymupdf.open()
     p = d.new_page(width=595, height=300)
     p.insert_image(p.rect, stream=_scan_png(tmp_path))
@@ -205,7 +205,12 @@ def test_a_layer_that_splits_the_words_is_reported(tmp_path):
     try:
         im, rec = _line_quad(s, 104, 124)
         layer, note = s._text_layer_edit(0, im, rec, LINE, LINE.replace("21,950", "22,950"))
-        assert layer is None and "21,950" in note
+        assert note == "" and s.editor.op_text(0, layer["op"])[layer["start"]:layer["end"]] == "1"
+        assert layer["new"] == "2" and "also" not in layer
+        # a change across both pieces: written in the first, taken out of the second
+        layer, note = s._text_layer_edit(0, im, rec, LINE, LINE.replace("21,950", "38,640"))
+        assert note == "" and (layer["old"], layer["new"]) == ("21,", "38,640"), layer
+        assert [(d["old"], d["new"]) for d in layer["also"]] == [("950", "")], layer
     finally:
         s.close()
 

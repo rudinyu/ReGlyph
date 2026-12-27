@@ -4,6 +4,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## Unreleased
 
+- Fixed: after editing the picture of a searchable PDF, such as one saved by ReGlyph, search and copy could still give the old text. The invisible text now follows the edit, also when it has the words apart, was read without the spaces, or has a character of the line read another way. No real font is added to the file for it any more, so the file stays small.
 - Fixed: after an edit in a scan or image, or undoing one, the green box of the line kept its old length. The boxes of the page are now found again. Not on slow computers (without AVX2 or with two CPUs), where the next click would have to wait for it; clicking the text reads the whole line there, as before.
 - Fixed: in a scan with a large title, a long stroke of a character could be taken for a line to write on, and a small blue dashed box appeared over the title.
 - Fixed: near the right edge of the page the edit box became narrow and cut off the name of the font. It now keeps its width and stays clear of the scroll bars.

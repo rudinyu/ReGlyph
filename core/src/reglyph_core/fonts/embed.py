@@ -206,7 +206,7 @@ class FallbackFonts:
         if page.xref not in self._plain:
             xref = self.doc.get_new_xref()
             self.doc.update_object(xref, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-            self._plain[page.xref] = self._add_resource(page, xref)
+            self._plain[page.xref] = add_font_resource(self.doc, page, xref)
         return self._plain[page.xref]
 
     def prepare(self, page: pymupdf.Page, face: FontFace, text: str, vertical: bool = False) -> EmbeddedFallback:
@@ -224,7 +224,7 @@ class FallbackFonts:
             known = {c for c in self.ahead if not c.isspace() and measure(face, c) is not None}
             self._write(fb, fb.chars | need | known)
         if page.xref not in fb.resources:
-            fb.resources[page.xref] = self._add_resource(page, fb.xrefs["type0"])
+            fb.resources[page.xref] = add_font_resource(self.doc, page, fb.xrefs["type0"])
         return fb
 
     def _write(self, fb: EmbeddedFallback, chars: set[str]) -> None:
@@ -268,43 +268,45 @@ class FallbackFonts:
             # drawn as others, or not at all, in every preview after the first
             pymupdf.TOOLS.store_shrink(100)
 
-    def _inherited_resources(self, page: pymupdf.Page) -> tuple[str, str]:
-        """Give the page the resources it inherits as its own, to add a font to."""
-        doc, node, seen = self.doc, page.xref, set()
-        while node not in seen:
-            seen.add(node)
-            kind, parent = doc.xref_get_key(node, "Parent")
-            if kind != "xref":
-                break
-            node = int(parent.split()[0])
-            t, v = doc.xref_get_key(node, "Resources")
-            if t in ("xref", "dict"):
-                # a copy: the dictionary above is that of other pages too
-                doc.xref_set_key(page.xref, "Resources", doc.xref_object(int(v.split()[0])) if t == "xref" else v)
-                return doc.xref_get_key(page.xref, "Resources")
-        doc.xref_set_key(page.xref, "Resources", "<<>>")
-        return doc.xref_get_key(page.xref, "Resources")
 
-    def _add_resource(self, page: pymupdf.Page, font_xref: int) -> str:
-        doc = self.doc
-        existing = {f[4] for f in page.get_fonts(full=True)}
-        i = 1
-        while f"RGF{i}" in existing:
-            i += 1
-        name = f"RGF{i}"
-        t, v = doc.xref_get_key(page.xref, "Resources")
-        if t == "null":
-            t, v = self._inherited_resources(page)
-        res_xref = int(v.split()[0]) if t == "xref" else page.xref
-        prefix = "" if t == "xref" else "Resources/"
-        ft, fv = doc.xref_get_key(res_xref, prefix + "Font")
-        if ft == "xref":
-            doc.xref_set_key(int(fv.split()[0]), name, f"{font_xref} 0 R")
-        elif ft == "dict":
-            doc.xref_set_key(res_xref, f"{prefix}Font/{name}", f"{font_xref} 0 R")
-        else:
-            doc.xref_set_key(res_xref, prefix + "Font", f"<< /{name} {font_xref} 0 R >>")
-        return name
+def _inherited_resources(doc: pymupdf.Document, page: pymupdf.Page) -> tuple[str, str]:
+    """Give the page the resources it inherits as its own, to add a font to."""
+    node, seen = page.xref, set()
+    while node not in seen:
+        seen.add(node)
+        kind, parent = doc.xref_get_key(node, "Parent")
+        if kind != "xref":
+            break
+        node = int(parent.split()[0])
+        t, v = doc.xref_get_key(node, "Resources")
+        if t in ("xref", "dict"):
+            # a copy: the dictionary above is that of other pages too
+            doc.xref_set_key(page.xref, "Resources", doc.xref_object(int(v.split()[0])) if t == "xref" else v)
+            return doc.xref_get_key(page.xref, "Resources")
+    doc.xref_set_key(page.xref, "Resources", "<<>>")
+    return doc.xref_get_key(page.xref, "Resources")
+
+
+def add_font_resource(doc: pymupdf.Document, page: pymupdf.Page, font_xref: int) -> str:
+    """Make a font of the document a resource of ``page``; its name there."""
+    existing = {f[4] for f in page.get_fonts(full=True)}
+    i = 1
+    while f"RGF{i}" in existing:
+        i += 1
+    name = f"RGF{i}"
+    t, v = doc.xref_get_key(page.xref, "Resources")
+    if t == "null":
+        t, v = _inherited_resources(doc, page)
+    res_xref = int(v.split()[0]) if t == "xref" else page.xref
+    prefix = "" if t == "xref" else "Resources/"
+    ft, fv = doc.xref_get_key(res_xref, prefix + "Font")
+    if ft == "xref":
+        doc.xref_set_key(int(fv.split()[0]), name, f"{font_xref} 0 R")
+    elif ft == "dict":
+        doc.xref_set_key(res_xref, f"{prefix}Font/{name}", f"{font_xref} 0 R")
+    else:
+        doc.xref_set_key(res_xref, prefix + "Font", f"<< /{name} {font_xref} 0 R >>")
+    return name
 
 
 _measure_cache: dict[tuple[int, str, int], tuple[dict[int, str], dict[str, int], int]] = {}
