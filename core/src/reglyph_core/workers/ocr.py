@@ -12,7 +12,7 @@ from functools import lru_cache
 
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import file_state
@@ -179,13 +179,45 @@ def _prepared(job: OcrJob, page, scale: float, clip):
     return _page_image[1]
 
 
-def _detected(img) -> list:
-    """The text lines of ``img``; those of the page kept by ``_prepared`` are found once."""
+_cells: tuple | None = None  # (key, the table cells of the page looked at last, in its points)
+
+
+def _page_cells(job: OcrJob, page, scale: float) -> list:
+    """The table cells of a whole page. A click reads only a band of it, which may not show the
+    upper and lower side of a cell; they are found once for all clicks on the page."""
+    global _cells
+    key = (file_state(job.path), job.page)
+    if _cells is None or _cells[0] != key:
+        from ..document.image_cells import DPI, image_cells, true_unit
+
+        long = max(page.rect.width, page.rect.height)
+        k = min(scale, DPI / 72 / true_unit(long, 1.0))
+        found = image_cells(_image(page, k, page.rect), 72 * true_unit(long, k))
+        _cells = (key, [replace(c, quad=[[x / k, y / k] for x, y in c.quad]) for c in found])
+    return _cells[1]
+
+
+def _lines_of(img, job: OcrJob, page, scale: float, clip) -> list:
+    """The text lines of ``img`` (what ``clip`` shows of the page), those over two cells of a table
+    cut at the rule between them (ADR 0023)."""
+    from ..document.image_cells import cut_lines, true_unit
+
+    lines = _pipe().detect(img)
+    if not lines:
+        return lines
+    dx, dy = clip.x0 - page.rect.x0, clip.y0 - page.rect.y0
+    cells = [replace(c, quad=[[(x - dx) * scale, (y - dy) * scale] for x, y in c.quad])
+             for c in _page_cells(job, page, scale)]
+    return cut_lines(lines, cells, true_unit(max(page.rect.width, page.rect.height), scale))
+
+
+def _detected(img, job: OcrJob, page, scale: float, clip) -> list:
+    """``_lines_of``; those of the page kept by ``_prepared`` are found once."""
     global _page_image
     if _page_image is None or _page_image[1] is not img:
-        return _pipe().detect(img)
+        return _lines_of(img, job, page, scale, clip)
     if _page_image[2] is None:
-        _page_image = (*_page_image[:2], _pipe().detect(img))
+        _page_image = (*_page_image[:2], _lines_of(img, job, page, scale, clip))
     return list(_page_image[2])
 
 
@@ -200,9 +232,10 @@ def find_lines(job: OcrJob) -> list[tuple]:
     from ..ocr.columns import is_tall
 
     doc, page = _page(job)
-    img = _prepared(job, page, _scale(doc, page, job), page.rect)
+    scale = _scale(doc, page, job)
+    img = _prepared(job, page, scale, page.rect)
     parts, part, bottom = [], [], 0.0
-    for q in _detected(img):
+    for q in _detected(img, job, page, scale, page.rect):
         if len(part) >= PART_LINES and (float(q[:, 1].min()) > bottom or all(is_tall(x) for x in (*part, q))):
             parts.append(tuple(part))
             part, bottom = [], 0.0
@@ -225,7 +258,8 @@ def blanks(job: OcrJob, texts: list | None = None) -> dict:
     user = _to_user(page, scale, page.rect)
     img = _image(page, scale, page.rect)
     if texts is None:
-        lines = _pipe().line_boxes(_prepared(job, page, scale, page.rect), _detected(_prepared(job, page, scale, page.rect)))
+        seen = _prepared(job, page, scale, page.rect)
+        lines = _pipe().line_boxes(seen, _detected(seen, job, page, scale, page.rect))
         around = [(min(p[0] for p in q), min(p[1] for p in q), max(p[0] for p in q), max(p[1] for p in q)) for q in lines]
     else:
         m = (pymupdf.Matrix(page.transformation_matrix) * pymupdf.Matrix(page.rotation_matrix)
@@ -260,7 +294,7 @@ def boxes(job: OcrJob) -> list[list]:
     doc, page = _page(job)
     scale = _scale(doc, page, job)
     img = _prepared(job, page, scale, page.rect)
-    return [_to_user(page, scale, page.rect)(q) for q in _pipe().line_boxes(img, _detected(img))]
+    return [_to_user(page, scale, page.rect)(q) for q in _pipe().line_boxes(img, _detected(img, job, page, scale, page.rect))]
 
 
 def seal_check(job: OcrJob, quad_user: list | None) -> bool:
@@ -306,7 +340,7 @@ def run(job: OcrJob) -> dict:
     img = _prepared(job, page, scale, clip)
     t1 = time.perf_counter()
     pipe = _pipe()
-    quads = _detected(img) if job.quads is None else list(job.quads)
+    quads = _detected(img, job, page, scale, clip) if job.quads is None else list(job.quads)
     if job.point_mu is not None:
         px = ((job.point_mu[0] - clip.x0) * scale, (job.point_mu[1] - clip.y0) * scale)
         quads = _row_at(quads, *px) if job.row else _line_at(quads, px)

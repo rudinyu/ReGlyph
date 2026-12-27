@@ -59,7 +59,7 @@ import cv2
 import numpy as np
 
 from ..ocr.seals import seal_content
-from . import ground, inpaint, interrupt
+from . import ground, in_cell, inpaint, interrupt
 from .layout import place
 from .text_renderer import FaceRef, RenderParams, composite, render
 
@@ -75,6 +75,7 @@ class RasterOutcome:
     status: str  # ok | overflow | complex_background | stamp | missing_glyph | unread | security_pattern
     detail: str = ""
     overflow_px: float = 0.0
+    in_cell: bool = False  # with an overflow: it is the side of its table cell the text would go over
     bbox: tuple[int, int, int, int] | None = None  # changed area, image pixels
     banked: int = 0  # characters copied from the image
     anchor: tuple[float, float] | None = None  # of a moved line: what it was resized from, in the original
@@ -2613,7 +2614,7 @@ def _apply_enlarged(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_te
     lent = {c: _donor_enlarged(d, k) for c, d in donors.items()} if donors else donors
     token = _enlarged.set(k)
     try:
-        with ground.scope(zoom=k):
+        with ground.scope(zoom=k), in_cell.enlarged(k, top):
             o, done = apply(big, LineGeometry(tuple(up(*c) for c in geo.quad), chars), old_text, new_text,
                             p.with_(size_px=p.size_px * k, tracking_px=p.tracking_px * k,
                                     blur_sigma=math.hypot(p.blur_sigma, PIXEL_BLUR) * k),
@@ -2756,6 +2757,7 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
     right_cols, left_cols = cols[cols > rx], cols[cols < lx]
     free_right = float(right_cols.min() - rx - 0.15 * line_h) if len(right_cols) else float(W - x0 - rx)
     free_left = float(lx - left_cols.max() - 0.15 * line_h) if len(left_cols) else float(lx + x0)
+    free_left, free_right = in_cell.room(free_left, free_right, (*q.min(axis=0), *q.max(axis=0)))
     o = (origin[0] - x0, origin[1] - y0)
     slots = _slots(old_text, new_text, geo) if span else None
     # a number changed into digits the line shows: those pixels are better than

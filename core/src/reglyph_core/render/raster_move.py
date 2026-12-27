@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 import cv2
 import numpy as np
 
-from . import inpaint, interrupt
+from . import in_cell, inpaint, interrupt
 from .raster_edit import (
     LineGeometry,
     RasterOutcome,
@@ -149,9 +149,15 @@ def transform_line(pixels: np.ndarray, quad, t: Transform, allow_overflow: bool 
         hc, hr = np.nonzero(hit.any(axis=0))[0], np.nonzero(hit.any(axis=1))[0]
         if int((hit > 0).sum()) > 2:
             covered = float(min(hc[-1] - hc[0], hr[-1] - hr[0]) + 1)
-    over = max(float(beyond), covered)
+    # and is it still in its table cell?
+    tr, tc = np.nonzero(text.any(axis=1))[0], np.nonzero(text.any(axis=0))[0]
+    sr, sc = np.nonzero(solid.any(axis=1))[0], np.nonzero(solid.any(axis=0))[0]
+    past = in_cell.past((x0 + tc[0], y0 + tr[0], x0 + tc[-1] + 1, y0 + tr[-1] + 1),
+                        (nx + sc[0], ny + sr[0], nx + sc[-1] + 1, ny + sr[-1] + 1)) if len(sr) else 0.0
+    over = max(float(beyond), covered, past)
     if over > 0.5 and not allow_overflow:
-        why = "leaves the picture" if beyond >= covered else "lies on something else there"
+        why = "goes over the side of its table cell" if past >= max(beyond, covered) else \
+            "leaves the picture" if beyond >= covered else "lies on something else there"
         return RasterOutcome("overflow", f"the text {why}", over), None
     box = (min(x0, cx0), min(y0, cy0), max(x1, cx1), max(y1, cy1))
     if cx1 <= cx0 or cy1 <= cy0:

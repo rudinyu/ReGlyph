@@ -36,7 +36,7 @@ In the edit box:
 
 - **Select all of it**: select the whole text in the dashed box instead of one word.
 - **Delete this line**: remove the whole line (it happens on Apply and can be undone).
-- **Longer box**: which way the box grows when the text does not fit. Automatic looks for the side with room; numbers in a table keep their right end. In a PDF table with lines, text does not go over the lines of its cell. If it does not fit, ReGlyph says so; shorten the text, make it smaller, or tick “Allow going over the line”.
+- **Longer box**: which way the box grows when the text does not fit. Automatic looks for the side with room; numbers in a table keep their right end. In a table with lines, text does not go over the lines of its cell. If it does not fit, ReGlyph says so; shorten the text, make it smaller, or tick “Allow going over the line”. This works in scans too, but dotted, dashed, faint or broken lines cannot be told surely there: look at the preview.
 - **Alignment**: the side a shorter text stands at; numbers can be aligned on the decimal point.
 - **Width, Height**: the new text's width and height, in percent.
 - **Wrap**: wrap inside a box of a given width; Shift+Enter starts a new line.

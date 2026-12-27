@@ -38,7 +38,7 @@ class Rules:
 class Cell:
     box: tuple[float, float, float, float]
     sure: bool
-    why: str = ""  # broken | shape | rows | text | chart | guess
+    why: str = ""  # broken | shape | rows | text | chart | dotted | guess
     quad: list = field(default_factory=list)
 
 
@@ -134,17 +134,22 @@ def _strays(lines: list[Line], across: list[Line], unit: float) -> list[Line]:
     return out
 
 
-def cells_of(r: Rules, unit: float, blanks, crossed) -> list[Cell]:
+def cells_of(r: Rules, unit: float, blanks, crossed, dotted=None) -> list[Cell]:
     """``unit``: pixels in a point. ``blanks(box, along)``: the runs of ink of a box along x (0) or
     y (1), as (start, end), to tell the columns of a table without rules between them, and rows.
-    ``crossed(box)``: whether a text goes on over one of the sides."""
+    ``crossed(box)``: whether a text goes on over one of the sides. ``dotted(rules)``: whether
+    those of a table are dotted, which a picture does not show surely."""
     near, out = NEAR * unit, []
     groups, alone = _tables(r, near)
     for g in groups:
         cells = _grid(g, unit, near, blanks)
-        if any((b[1], b[0], b[2]) in g.across for b in r.solids):
+        if any(abs(y - b[1]) < near and min(x1, b[2]) - max(x0, b[0]) > 0.8 * (b[2] - b[0])
+               for b in r.solids for y, x0, x1 in g.across):
             for c in cells:
                 c.sure, c.why = False, "chart"
+        elif dotted and any(c.sure for c in cells) and dotted(g):
+            for c in cells:
+                c.sure, c.why = False, c.why or "dotted"
         out += cells
     for c in out:
         if c.sure and crossed(c.box):

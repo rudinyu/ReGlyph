@@ -2,7 +2,7 @@
 
 [繁體中文](../../adr/0023-table-cells.md)
 
-Date: 2026-12-26 · Status: accepted (2026-12-27, all three choices as recommended); step 1 is implemented for PDFs
+Date: 2026-12-26 · Status: accepted (2026-12-27, all three choices as recommended); step 1 is implemented (PDFs and scans)
 
 ## Background
 
@@ -35,7 +35,7 @@ What is missing is not a way to edit, but knowing **where the cell is**.
 
 ## Finding cells: measurements
 
-The PDF part is product code (`document/cells.py`); the picture part is still a prototype in `core/bench/eval_table_cells.py`. `gen_table.py` makes 12 pages of each kind, each as PDF, 300 dpi scan, blurred 150 dpi scan (JPEG, up to 1 degree askew) and 204 dpi black-and-white fax (up to 1.8 degrees, specks, broken lines). These pages (seed 99) were not used for tuning. "Found" overlaps the true cell by 80% or more; "wrong" is marked certain and is no cell.
+These are the trials made for the design, when the picture part was a prototype; the figures of the product are under "How step 1 works (scans)". `gen_table.py` makes 12 pages of each kind, each as PDF, 300 dpi scan, blurred 150 dpi scan (JPEG, up to 1 degree askew) and 204 dpi black-and-white fax (up to 1.8 degrees, specks, broken lines). These pages (seed 99) were not used for tuning. "Found" overlaps the true cell by 80% or more; "wrong" is marked certain and is no cell.
 
 **Ruled tables** (all lines, merged cells, one character per box, open at the sides), 5,949 cells:
 
@@ -98,7 +98,7 @@ The edit box shows the whole text of the cell. **Enter** applies, **Tab** / **Sh
 
 Each step is a pull request of its own and can be released alone.
 
-1. **Text does not go over the lines** (PDFs done, scans to do): present edits are held by the sides of a certain cell and report `overflow`.
+1. **Text does not go over the lines** (done): present edits are held by the sides of a certain cell and report `overflow`.
 2. **Filling in tables**: the "Table" switch, framing a cell, filling in and clearing cells, alignment by column, Tab.
 3. **Whole cells in PDFs**: several lines at once, line breaks, "Shrink text".
 4. **Whole cells in scans**: the same by moving pixels. The hardest, so last.
@@ -113,7 +113,35 @@ Goals; when one is not met it is reported, not relaxed: 99% of ruled PDF cells f
 - Text that is pushed along must not go over the line either. Wrapped and enlarged text is also held by the upper and lower side, and moved text by the cell it was put in.
 - In tables without lines between the rows, the lines between the columns still count.
 - Measured (seed 99, 288 cells with all their lines, text doubled): none went over a line; before, 79 of 240 did. With line breaks, none either.
-- A smaller second sample of scans (seed 4242, 3 pages of each kind) gave only 94.3% (300 dpi), 91.8% (150 dpi) and 91.0% (fax) with solid rules, less than above and below the goal of 95%. This has to improve before scans are done.
+- A smaller second sample of scans with the prototype (seed 4242, 3 pages of each kind) gave only 94.3% (300 dpi), 91.8% (150 dpi) and 91.0% (fax) with solid rules, less than above and below the goal of 95%. This has to improve before scans are done.
+
+## How step 1 works (scans, 2026-12-27)
+
+- Cells of pictures are found in `document/image_cells.py`, with the geometry of `document/cells.py` that PDFs use, once for each picture. `render/in_cell.py` holds the text in them; as in PDFs it is checked for previews and new edits only, not when a project is opened.
+- Rules the prototype did not have:
+  - The level strokes of a row of characters (the middle of 91,618.00) are no rule.
+  - Rules with ink on less than 80% of their length are dotted or dashed, and the whole table is uncertain.
+  - Three or more filled boxes that stand on one line and differ in length are a chart, not a table.
+  - A faint line all through a cell may be a rule that was missed; that cell is uncertain.
+  - An image file that does not tell its resolution is taken for an A4 page.
+- **A line over two cells is cut at the rule before it is read**, for whole pages and for a click. Digits with a box each stay together. Pages read before are read once more (`PIPELINE_VERSION` 14).
+- Text that is moved or enlarged is held by the cell it is put in. Paragraph reflow and vertical text are not held by cells.
+- Finding cells (pages not used for tuning, seeds 5150-5152, 12 of each kind):
+
+| Source | Rules | Cells | Certain | Found, uncertain | Missed | Wrong |
+|---|---|---|---|---|---|---|
+| 300 dpi | solid | 3,201 | 3,169 (99.0%) | 17 | 15 | 1 |
+| 300 dpi | hairline | 756 | 751 (99.3%) | 1 | 4 | 0 |
+| 150 dpi | solid | 3,201 | 3,111 (97.2%) | 47 | 43 | 0 |
+| 150 dpi | hairline | 756 | 686 (90.7%) | 18 | 52 | 0 |
+| Fax | solid | 3,201 | 3,164 (98.8%) | 14 | 23 | 3 |
+| Fax | hairline | 756 | 0 | 0 | 756 | 0 |
+| all | dotted, dashed | 5,910 | 0 | 4,850 | 1,060 | 0 |
+
+- The 12 pages of charts gave no wrong cells. Tables with shaded rows still give 16-50 wrong ones in 12 pages, those ruled only between columns 9-11. A wrong cell means that "Allow going over the line" is asked for once too often.
+- Editing (the same pages, 180 cells, text doubled): edits reported as fine that went over a line fell from 46 to 8. All 8 are in dotted tables or in cells that are uncertain or missed because their rules are incomplete.
+- Extra time for a page (median, development Mac): about 0.17 s at 300 dpi, 0.10 s at 150 dpi, 0.15 s for a fax. Old Windows PCs are **not measured yet**.
+- Only 5 copies of real documents were tried: their lines were read as before. A 96 dpi bank slip was first taken for a chart as a whole; after a fix 24 of its cells are found.
 
 ## Risks
 

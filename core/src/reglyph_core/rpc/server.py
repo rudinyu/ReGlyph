@@ -1804,7 +1804,9 @@ class Server:
             raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
         self._prune_previews()
         rect, past = r.pop("rect", None), r.pop("past_edge", False)
-        unread = lines is None and p.reflow == "off" and not p.style and r["status"] == "overflow"
+        # (over the side of its cell, where nothing more is known: a table is no paragraph)
+        unread = lines is None and p.reflow == "off" and not p.style and r["status"] == "overflow" \
+            and not r["in_cell"]
         return P.RasterPreviewResult(
             **r, rect=list(rect) if rect else None, page_glyphs=glyphs,
             can_push=unread or past and (len(p.text) >= len(p.line.text) or r["status"] == "overflow"),
