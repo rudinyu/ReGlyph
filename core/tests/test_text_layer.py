@@ -195,3 +195,47 @@ def test_one_font_for_every_line_of_a_rebuilt_page(tmp_path):
         assert at(225, 315 - 103)["box"]["font"] == chinese["box"]["font"]
     finally:
         c.close()
+
+
+@pytest.mark.skipif(find_models() is None, reason="run tools/convert_models/convert.py first")
+def test_the_text_of_a_searchable_copy_follows_an_edit(tmp_path):
+    src = _scan_png(tmp_path)
+    c = Client(tmp_path / "cache" / "tiles", {"REGLYPH_FONT_DIRS": str(BUNDLED)})
+
+    def ok(m):
+        assert "result" in m, m
+        return m["result"]
+
+    try:
+        c.wait(lambda m: m.get("method") == "core.ready")
+        c.call("fonts.rebuild", timeout=120)
+        doc = ok(c.call("session.open", path=str(src)))["doc_id"]
+        c.call("ocr.page", doc_id=doc, page=0, timeout=120)
+        copy = ok(c.call("session.to_pdf", doc_id=doc, searchable=True))["path"]
+        doc = ok(c.call("session.open", path=copy))["doc_id"]
+
+        def found(text):
+            return len(ok(c.call("edit.find", doc_id=doc, query=text))["matches"])
+
+        (hit,) = ok(c.call("edit.find", doc_id=doc, query="營業收入"))["matches"]
+        x0, y0, x1, y1 = hit["selection"]["rect"]
+        line = ok(c.call("ocr.at", doc_id=doc, page=0, x=(x0 + x1) / 2, y=(y0 + y1) / 2, timeout=180))["line"]
+        new = line["text"].replace("營業收入", "年度支出")  # not one of these is in the layer yet
+        assert new != line["text"]
+        r = ok(c.call("raster.commit", doc_id=doc, page=0, line=line, text=new, allow_overflow=True, timeout=180))
+        assert r["status"] == "ok" and r["detail"] == "", r  # nothing left to warn about
+        assert (found("年度支出"), found("營業收入")) == (1, 0)
+        out = tmp_path / "out.pdf"
+        assert ok(c.call("session.save_as", doc_id=doc, path=str(out), timeout=120))["conflicts"] == []
+        report = ok(c.call("session.verify", doc_id=doc, path=str(out), timeout=180))
+        assert report["ok"], report
+        page = pymupdf.open(str(out))[0]
+        assert {f[3] for f in page.get_fonts()} == {"ReGlyphInvisible"}  # no real font for text nobody sees
+        text = page.get_text()
+        assert "年度支出" in text and "營業收入" not in text
+        ok(c.call("edit.undo", doc_id=doc, timeout=120))
+        assert (found("年度支出"), found("營業收入")) == (0, 1)
+        ok(c.call("edit.redo", doc_id=doc, timeout=120))
+        assert (found("年度支出"), found("營業收入")) == (1, 0)
+    finally:
+        c.close()

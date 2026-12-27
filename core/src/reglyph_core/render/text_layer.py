@@ -134,16 +134,14 @@ def content(lines: list[Line]) -> tuple[bytes, dict[str, int]]:
     return ("\n".join(ops) + "\n").encode("ascii"), cids
 
 
-def _to_unicode(cids: dict[str, int]) -> bytes:
-    def utf16(ch: str) -> str:
-        return ch.encode("utf-16-be").hex().upper()
-
-    entries = sorted((cid, ch) for ch, cid in cids.items())
+def _to_unicode(chars: dict[int, str]) -> bytes:
+    """The ToUnicode table for ``chars`` (code -> character)."""
+    entries = sorted((cid, ch.encode("utf-16-be").hex().upper()) for cid, ch in chars.items())
     body = []
     for k in range(0, len(entries), 100):  # at most 100 entries per block
         chunk = entries[k:k + 100]
         body.append(f"{len(chunk)} beginbfchar")
-        body += [f"<{cid:04X}> <{utf16(ch)}>" for cid, ch in chunk]
+        body += [f"<{cid:04X}> <{u}>" for cid, u in chunk]
         body.append("endbfchar")
     return ("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
             "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
@@ -159,6 +157,60 @@ def _stream(doc: pymupdf.Document, data: bytes, dictionary: str = "<<>>") -> int
     return xref
 
 
+def _write_font(doc: pymupdf.Document, chars: dict[int, str], widths: dict[int, int] | None = None,
+                xrefs: dict[str, int] | None = None) -> dict[str, int]:
+    """The empty font as a font of ``doc`` whose codes stand for ``chars``, as wide as ``widths``
+    says (else ``ADVANCE``). Returns its objects; given as ``xrefs`` they are written anew."""
+    if xrefs is None:
+        xrefs = {"file": _stream(doc, glyphless_font()),
+                 **{k: _stream(doc, b" ") for k in ("gids", "unicode")},
+                 **{k: doc.get_new_xref() for k in ("descriptor", "cid", "font")}}
+    x = xrefs
+    doc.update_stream(x["gids"], b"\x00\x01" * (max(chars) + 1), compress=True)
+    doc.update_stream(x["unicode"], _to_unicode(chars), compress=True)
+    doc.update_object(x["descriptor"], f"<< /Type /FontDescriptor /FontName /ReGlyphInvisible /Flags 4 "
+                                       f"/FontBBox [0 {DESCENT} {ADVANCE} {ASCENT}] /ItalicAngle 0 /Ascent {ASCENT} "
+                                       f"/Descent {DESCENT} /CapHeight {ASCENT} /StemV 80 /FontFile2 {x['file']} 0 R >>")
+    wide = f"/W [{' '.join(f'{c} [{w}]' for c, w in sorted(widths.items()))}] " if widths else ""
+    doc.update_object(x["cid"], f"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ReGlyphInvisible "
+                                f"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
+                                f"/FontDescriptor {x['descriptor']} 0 R /DW {ADVANCE} {wide}"
+                                f"/CIDToGIDMap {x['gids']} 0 R >>")
+    doc.update_object(x["font"], f"<< /Type /Font /Subtype /Type0 /BaseFont /ReGlyphInvisible /Encoding /Identity-H "
+                                 f"/DescendantFonts [{x['cid']} 0 R] /ToUnicode {x['unicode']} 0 R >>")
+    return x
+
+
+class LayerFont:
+    """The empty font for new text in the invisible layer of an open document, whoever wrote
+    that layer: a character has a code for each width it is needed in, so that the text takes
+    the room it is given. Grows as edits need more."""
+
+    def __init__(self, doc: pymupdf.Document):
+        self.doc = doc
+        self.codes: dict[tuple[str, int], int] = {}
+        self.xrefs: dict[str, int] | None = None
+        self.resources: dict[int, str] = {}  # page xref -> resource name
+
+    def prepare(self, page: pymupdf.Page, widths: dict[str, int]) -> tuple[str, dict[str, int]]:
+        """(resource name on ``page``, the code of each character) for characters of these
+        widths (1/1000 of the font size)."""
+        from ..fonts.embed import add_font_resource
+
+        need = [k for k in widths.items() if k not in self.codes]
+        if need:
+            for k in need:
+                self.codes[k] = len(self.codes) + 1
+            known = self.xrefs is not None
+            self.xrefs = _write_font(self.doc, {c: ch for (ch, _w), c in self.codes.items()},
+                                     {c: w for (_ch, w), c in self.codes.items()}, self.xrefs)
+            if known:
+                pymupdf.TOOLS.store_shrink(100)  # MuPDF keeps the font as it first read it
+        if page.xref not in self.resources:
+            self.resources[page.xref] = add_font_resource(self.doc, page, self.xrefs["font"])
+        return self.resources[page.xref], {ch: self.codes[ch, w] for ch, w in widths.items()}
+
+
 def add_text_layer(doc: pymupdf.Document, page: pymupdf.Page, lines: list[Line]) -> int:
     """Add ``lines`` to ``page`` (unrotated, its box starting at 0, 0) as invisible text.
     Returns the number of lines written."""
@@ -168,20 +220,7 @@ def add_text_layer(doc: pymupdf.Document, page: pymupdf.Page, lines: list[Line])
     data, cids = content(lines)
     if not cids:
         return 0
-    font_file = _stream(doc, glyphless_font())
-    cid_to_gid = _stream(doc, b"\x00\x01" * (max(cids.values()) + 1))
-    to_unicode = _stream(doc, _to_unicode(cids))
-    descriptor = doc.get_new_xref()
-    doc.update_object(descriptor, f"<< /Type /FontDescriptor /FontName /ReGlyphInvisible /Flags 4 "
-                                  f"/FontBBox [0 {DESCENT} {ADVANCE} {ASCENT}] /ItalicAngle 0 /Ascent {ASCENT} "
-                                  f"/Descent {DESCENT} /CapHeight {ASCENT} /StemV 80 /FontFile2 {font_file} 0 R >>")
-    cid_font = doc.get_new_xref()
-    doc.update_object(cid_font, f"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ReGlyphInvisible "
-                                f"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
-                                f"/FontDescriptor {descriptor} 0 R /DW {ADVANCE} /CIDToGIDMap {cid_to_gid} 0 R >>")
-    font = doc.get_new_xref()
-    doc.update_object(font, f"<< /Type /Font /Subtype /Type0 /BaseFont /ReGlyphInvisible /Encoding /Identity-H "
-                            f"/DescendantFonts [{cid_font} 0 R] /ToUnicode {to_unicode} 0 R >>")
+    font = _write_font(doc, {cid: ch for ch, cid in cids.items()})["font"]
     page.wrap_contents()  # the picture's drawing keeps its own graphics state
     layer = _stream(doc, data)
     kind, value = doc.xref_get_key(page.xref, "Contents")

@@ -27,3 +27,5 @@ An image (PNG, JPG and so on) could be saved as a PDF, but the PDF held only a p
 - The text layer is what OCR read: a letter read wrong is wrong in search and copy too; the message asks the user to check.
 - The layer is added only when an image is saved as a PDF; a scanned PDF saved again gets none.
 - A copy turned into a PDF lives only in the cache folder until the user saves it.
+
+**Addendum (2026-12-27)**: when the text of the picture is edited, the invisible layer follows (`EditSession._text_layer_edit`, `_loose_layer_edit`). Where the layer has the words in several operators, without the spaces, or with a character read another way, aligning the whole line tells the place, and each word stays in its own. New text is written with the same kind of font without letter shapes (`render/text_layer.LayerFont`), so no real font is embedded, and it does not run over the text after it. When the two readings have too little in common (under six characters in ten), the layer is left alone and the user is told.

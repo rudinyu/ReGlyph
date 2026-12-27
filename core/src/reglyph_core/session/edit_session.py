@@ -26,6 +26,7 @@ import zipfile
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import pymupdf
@@ -362,6 +363,45 @@ def _changed_words(old: str, new: str) -> tuple[int, int, int] | None:
     while tail > 0 and not old[len(old) - tail].isspace():
         tail -= 1
     return a, len(old) - tail, len(new) - tail
+
+
+def _differing(old: str, new: str) -> tuple[int, int, int, int]:
+    """The characters that differ: (start, end in ``old``, start, end in ``new``). Where some
+    were only added or only removed, the one before them (or after) goes along, so that
+    neither side is empty."""
+    n = min(len(old), len(new))
+    p = 0
+    while p < n and old[p] == new[p]:
+        p += 1
+    q = 0
+    while q < n - p and old[-1 - q] == new[-1 - q]:
+        q += 1
+    if new and (p == len(old) - q or p == len(new) - q):
+        if p > 0:
+            p -= 1
+        else:
+            q -= 1
+    return p, len(old) - q, p, len(new) - q
+
+
+def _changed_in_reading(text: str, old: str, new: str) -> tuple[int, int, int, int] | None:
+    """Where the change from ``old`` to ``new`` belongs in ``text``, another reading of ``old``
+    ("NT 12,345" for "NT$12,345"): (start, end in ``text``, start, end in ``new``), or None when
+    the two readings have too little in common to tell. All without spaces."""
+    a, b, _p, end = _differing(old, new)
+    tail = len(old) - b  # after the change, both are the same
+    ops = SequenceMatcher(None, text, old, autojunk=False).get_opcodes()
+    if sum(j2 - j1 for kind, _i1, _i2, j1, j2 in ops if kind == "equal") < 0.6 * len(old):
+        return None
+    start = stop = None
+    for kind, i1, i2, j1, j2 in ops:  # a side of the change within a stretch read another way: all of that
+        if start is None and j1 <= a < j2:
+            start = (i1 + a - j1, a) if kind == "equal" else (i1, j1)
+        if j1 < b <= j2:
+            stop = (i1 + b - j1, b) if kind == "equal" else (i2, j2)
+    if start is None or stop is None or not start[0] < stop[0] <= start[0] + 2 * (stop[1] - start[1]) + 2:
+        return None
+    return start[0], stop[0], start[1], end + tail - (len(old) - stop[1])
 
 
 def _wide(text: str) -> float:
@@ -1324,6 +1364,15 @@ class EditSession:
         if span is None:
             return None, ""
         a, b_old, b_new = span
+        if not old_text[a:b_old].strip():
+            # only new words: the word before them goes along, or the one after them
+            head = old_text[:a].rstrip()
+            if head:
+                a = len(head) - len(head.split()[-1])
+            else:
+                rest = old_text[b_old:]
+                more = len(rest) - len(rest.lstrip()) + len((rest.split() or [""])[0])
+                b_old, b_new = b_old + more, b_new + more
         old_seg, new_seg = old_text[a:b_old], new_text[a:b_new]
         if not old_seg.strip():
             return None, ""
@@ -1336,7 +1385,8 @@ class EditSession:
         # where the changed words sit along the line
         want_x = line.x0 + line.width * (a + b_old) / 2 / max(1, len(old_text))
         if rec_raster.get("column"):
-            return self._column_layer_edit(pno, m, line, (a + b_old) / 2 / max(1, len(old_text)), old_seg, new_seg)
+            return self._column_layer_edit(pno, m, line, (a + b_old) / 2 / max(1, len(old_text)), old_seg, new_seg,
+                                           (old_text, new_text))
         best = None
         layer_here = False  # invisible text over the line, whatever it reads
         for op in m.ops:
@@ -1359,17 +1409,11 @@ class EditSession:
                 k = text.find(old_seg, k + 1)
         if best is None and layer_here:
             # the recogniser often leaves out the spaces the layer has (it reads
-            # "NT$21,950元" where the layer has "NT$ 21,950 元"): look again
-            # ignoring spaces, and change only the characters that differ
-            found = self._spaceless_layer_edit(m, line, want_x, old_seg, new_seg)
+            # "NT$21,950元" where the layer has "NT$ 21,950 元"), or the layer draws
+            # each word by itself: look again ignoring both
+            found = self._loose_layer_edit(pno, m, line, want_x, old_seg, new_seg, (old_text, new_text))
             if found is not None:
-                op, k, end, new_core = found
-                old_core = self.editor.op_text(pno, op)[k:end]
-                anchor = Anchor(pno, op, k, end, old_core)
-                o = self.editor.replace(anchor, new_core, Layout.ALIGN_LEFT, allow_overflow=True, dry_run=True)
-                if o.status != EditStatus.OK:
-                    return None, f"it still reads {old_core!r} ({o.detail})"
-                return {"op": op, "start": k, "end": end, "old": old_core, "new": new_core}, ""
+                return found
         if best is None:
             # no text layer there: nothing to keep in step; or one that does not
             # read these words as one piece (another reading, or split up)
@@ -1404,7 +1448,8 @@ class EditSession:
         layer, note = self._text_layer_edit(pno, im, rec_raster, old_text, new_text)
         return ([layer] if layer is not None else []), note
 
-    def _column_layer_edit(self, pno: int, m, line, at: float, old_seg: str, new_seg: str) -> tuple[dict | None, str]:
+    def _column_layer_edit(self, pno: int, m, line, at: float, old_seg: str, new_seg: str,
+                           whole: tuple[str, str]) -> tuple[dict | None, str]:
         """``_text_layer_edit`` for a column: its invisible text runs down the page."""
         want, best, here = line.y0 + line.height * at, None, False
         for op in m.ops:
@@ -1422,7 +1467,9 @@ class EditSession:
                         best = (d, op.ordinal, k)
                 k = text.find(old_seg, k + 1)
         if best is None:
-            return None, (f"it does not read {old_seg!r} as one piece of text there" if here else "")
+            found = self._loose_layer_edit(pno, m, line, want, old_seg, new_seg, whole,
+                                           down=True) if here else None
+            return found or (None, f"it does not read {old_seg!r} as one piece of text there" if here else "")
         _, op, k = best
         o = self.editor.replace(Anchor(pno, op, k, k + len(old_seg), old_seg), new_seg, Layout.ALIGN_LEFT,
                                 allow_overflow=True, dry_run=True)
@@ -1430,57 +1477,75 @@ class EditSession:
             return None, f"it still reads {old_seg!r} ({o.detail})"
         return {"op": op, "start": k, "end": k + len(old_seg), "old": old_seg, "new": new_seg}, ""
 
-    @staticmethod
-    def _spaceless_layer_edit(m, line, want_x: float, old_seg: str,
-                              new_seg: str) -> tuple[int, int, int, str] | None:
-        """``old_seg`` found in one operator of the invisible text over ``line``
-        with spaces ignored on both sides: (operator, start, end, new text) for
-        just the characters that differ, so the layer keeps its own spacing
-        ("NT$ 21,950 元" becomes "NT$ 22,950 元", not "NT$22,950元"). The
-        occurrence nearest to ``want_x`` wins. None when it is not there, or
-        when only spaces changed."""
-        old_ns = "".join(c for c in old_seg if not c.isspace())
-        new_ns = "".join(c for c in new_seg if not c.isspace())
-        if not old_ns or not new_ns or old_ns == new_ns:
-            return None
-        # the differing characters, as positions in ``old_ns`` and ``new_ns``
-        n = min(len(old_ns), len(new_ns))
-        p = 0
-        while p < n and old_ns[p] == new_ns[p]:
-            p += 1
-        q = 0
-        while q < n - p and old_ns[-1 - q] == new_ns[-1 - q]:
-            q += 1
-        if p == len(old_ns) - q or p == len(new_ns) - q:
-            # characters only added or only removed: take the one before (or
-            # after) along, so neither side of the change is empty
-            if p > 0:
-                p -= 1
-            else:
-                q -= 1
-        a, b = p, len(old_ns) - q
-        new_core = new_ns[p:len(new_ns) - q]
-        best = None
+    def _loose_layer_edit(self, pno: int, m, line, want: float, old_seg: str, new_seg: str, whole: tuple[str, str],
+                          down: bool = False) -> tuple[dict | None, str] | None:
+        """``_text_layer_edit`` for ``old_seg`` found in the invisible text over ``line`` with
+        spaces ignored on both sides, and in however many operators it stands (``down``: a column).
+        Just the characters that differ are changed, so the layer keeps its own spacing
+        ("NT$ 21,950 元" becomes "NT$ 22,950 元", not "NT$22,950元"). Where they stand in
+        several operators each takes its own word (``also``: those after the first). The
+        occurrence nearest to ``want`` wins; where there is none, as the layer reads a character
+        of it another way, the ``whole`` line (old, new) tells the place. None when neither does."""
+        if "".join(old_seg.split()) == "".join(new_seg.split()):
+            return None, ""  # only spaces changed: the layer keeps its own
+        lo, hi, across, over = (1, 3, 0, 2) if down else (0, 2, 1, 3)  # along the line, and across it
+        slack = min(line.width, line.height)
+        here = []  # (operator, index in it, character, middle along the line)
         for op in m.ops:
-            glyphs = m.by_op.get(op.ordinal, [])
-            pos = [i for i, g in enumerate(glyphs) if not g.char.isspace()]  # spaceless index -> glyph index
-            text = "".join(glyphs[i].char for i in pos)
-            k = text.find(old_ns)
-            while k >= 0:
-                gs = glyphs[pos[k]:pos[k + len(old_ns) - 1] + 1]
-                box = pymupdf.Rect(min(g.bbox[0] for g in gs), min(g.bbox[1] for g in gs),
-                                   max(g.bbox[2] for g in gs), max(g.bbox[3] for g in gs))
-                mid_y = (box.y0 + box.y1) / 2
-                if not any(g.painted for g in gs) and line.y0 <= mid_y <= line.y1 \
-                        and box.x1 >= line.x0 and box.x0 <= line.x1:
-                    d = abs((box.x0 + box.x1) / 2 - want_x)
-                    if best is None or d < best[0]:
-                        best = (d, op.ordinal, pos[k + a], pos[k + b - 1] + 1)
-                k = text.find(old_ns, k + 1)
-        if best is None:
-            return None
-        _, op, start, end = best
-        return op, start, end, new_core
+            for i, g in enumerate(m.by_op.get(op.ordinal, [])):
+                box = g.bbox
+                if (not g.painted and not g.char.isspace()
+                        and line[across] <= (box[across] + box[over]) / 2 <= line[over]
+                        and box[hi] >= line[lo] - slack and box[lo] <= line[hi] + slack):
+                    here += [(op.ordinal, i, c, (box[lo] + box[hi]) / 2) for c in g.char]  # (ﬁ is two)
+        text = "".join(g[2] for g in here)
+        old_ns, best = "".join(old_seg.split()), None
+        k = text.find(old_ns)
+        while k >= 0:
+            d = abs((here[k][3] + here[k + len(old_ns) - 1][3]) / 2 - want)
+            if best is None or d < best[0]:
+                best = (d, k)
+            k = text.find(old_ns, k + 1)
+        if best is not None:
+            a, b, p, end = _differing(old_ns, "".join(new_seg.split()))
+            a, b = best[1] + a, best[1] + b
+        else:
+            new_seg = whole[1]
+            span = _changed_in_reading(text, *("".join(t.split()) for t in whole))
+            if span is None:
+                return None
+            a, b, p, end = span
+        at = [i for i, c in enumerate(new_seg) if not c.isspace()]  # spaceless index -> index in ``new_seg``
+        core = "".join(new_seg[i] for i in at[p:end])
+        parts: dict[int, tuple[int, int]] = {}  # operator -> from, to
+        for op, i, _c, _mid in here[a:b]:
+            parts[op] = (parts.get(op, (i, 0))[0], i + 1)
+        ops, texts = list(parts), [core]
+        if len(ops) > 1 and core:
+            # each word where the layer has one, the last of them with the rest of its own word;
+            # more words than that go into the last, and one that is left over goes out
+            until = parts[ops[-1]][1]
+            rest = (self.editor.op_text(pno, ops[-1])[until:].split(" ") or [""])[0]
+            words = (new_seg[at[p]:at[end - 1] + 1] + rest).split()
+            texts = [*words[:len(ops) - 1], " ".join(words[len(ops) - 1:])]
+            for n, op in enumerate(ops):
+                own = self.editor.op_text(pno, op)
+                # (the blank after a word stays, but for one that nothing follows any more)
+                parts[op] = (parts[op][0], until + len(rest) if n == len(ops) - 1 else
+                             len(own.rstrip() if n < len(words) - 1 else own))
+        edits = []
+        for n, (op, (start, stop)) in enumerate(parts.items()):
+            was, new = self.editor.op_text(pno, op)[start:stop], texts[n] if n < len(texts) else ""
+            if was == new:
+                continue
+            o = self.editor.replace(Anchor(pno, op, start, stop, was), new, Layout.ALIGN_LEFT, allow_overflow=True,
+                                    dry_run=True)
+            if o.status != EditStatus.OK:
+                return None, f"it still reads {was!r} ({o.detail})"
+            edits.append({"op": op, "start": start, "end": stop, "old": was, "new": new})
+        if not edits:
+            return None, ""
+        return dict(edits[0], **({"also": edits[1:]} if edits[1:] else {})), ""
 
     def _next_key(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: str) -> str:
         """Cache key of the page after one more raster edit on top of the
@@ -2978,6 +3043,9 @@ class EditSession:
                     # the pixels are done above; keep the page's invisible text layer in step
                     one = (r.raster or {}).get("text_layer")
                     for tl in [*([one] if one else []), *(r.raster or {}).get("text_layers", ())]:
+                        for d in reversed(tl.get("also", ())):  # the words after it, drawn by themselves
+                            editor.replace(Anchor(pno, d["op"], d["start"], d["end"], d["old"]), d["new"],
+                                           Layout.ALIGN_LEFT, allow_overflow=True)
                         o = editor.replace(Anchor(pno, tl["op"], tl["start"], tl["end"], tl["old"]), tl["new"],
                                            Layout.ALIGN_LEFT, allow_overflow=True)
                         if editor is self.editor:
@@ -3243,7 +3311,7 @@ class EditSession:
                                       max(p.x for p in pts), max(p.y for p in pts)))
                 tl = r.raster.get("text_layer")
                 if tl and self.layer_statuses.get(r.id) == "ok":
-                    texts.append(TextCheck(r.page, tl["old"], tl["new"]))
+                    texts += [TextCheck(r.page, d["old"], d["new"]) for d in (tl, *tl.get("also", ()))]
             elif r.engine == "raster" and r.raster and r.raster.get("reflow"):
                 # (its invisible text is not checked: what left one line is on the next, not gone)
                 to_page = self.page_image(r.page, xref=_xref(r)).to_page
@@ -3316,7 +3384,7 @@ class EditSession:
                                       max(p.y for p in pts)))
                 tl = r.raster.get("text_layer")
                 if tl and self.layer_statuses.get(r.id) == "ok":
-                    texts.append(TextCheck(r.page, tl["old"], tl["new"]))
+                    texts += [TextCheck(r.page, d["old"], d["new"]) for d in (tl, *tl.get("also", ()))]
             elif not self.is_image:
                 area = self.areas.get(r.id)
                 if area:

@@ -55,6 +55,7 @@ from pathlib import Path
 
 import pymupdf
 
+from ...render.text_layer import LayerFont
 from ...fonts.shape import SizeMatch, class_from_strokes, is_full_width, match_size, reference_kind
 from ...text.numbers import decimal_at
 from ...text.wrap import wrap
@@ -398,6 +399,22 @@ def _cell_room(cell, old, left: float, right: float) -> tuple[float, float]:
     return max(0.0, min(left, old[0] - cell[0] - CELL_GAP_PT)), max(0.0, min(right, cell[2] - CELL_GAP_PT - old[2]))
 
 
+def _unseen_widths(text: str, drawn: list[tuple[str, float]], room: float, extra: float) -> dict[str, int]:
+    """Widths (1/1000 of the font size, without the ``extra`` spacing after each character) for
+    ``text`` in an invisible layer: those of the text there (``drawn``: characters and advances),
+    less where the ``room`` does not allow them."""
+    def mean(full: bool) -> float | None:
+        own = [w for ch, w in drawn if not ch.isspace() and is_full_width(ch) == full and w > 0]
+        return sum(own) / len(own) if own else None
+
+    wide, narrow = mean(True), mean(False)
+    wide = wide or 2 * (narrow or 500.0)
+    narrow = narrow or wide / 2
+    like = {ch: wide if is_full_width(ch) else narrow for ch in text}
+    fit = min(1.0, room / max(1e-6, sum(like[ch] for ch in text)))
+    return {ch: max(1, int(w * fit - extra)) for ch, w in like.items()}
+
+
 class PdfEditor:
     """Edits one open PyMuPDF document in place. Not thread-safe: callers hold ``lock``.
 
@@ -409,6 +426,7 @@ class PdfEditor:
         self.doc = doc
         self.fallback = fallback
         self.lock = threading.RLock()
+        self.layer_font = LayerFont(doc)  # for new text in an invisible layer
         self.added = Layer(doc)  # text added to the pages, drawn after their own content
         self._codecs: dict[tuple[int, str], FontCodec] = {}
         self._pages: OrderedDict[int, PageModel] = OrderedDict()  # least recently used first
@@ -1136,7 +1154,11 @@ class PdfEditor:
             fb_face = fb_widths = None
             substituted = False
             match = SizeMatch()
-            if missing:
+            # invisible text needs no letter shapes: it has them written by a font without any,
+            # as the layers of ReGlyph and of OCR programs often are all through
+            unseen = (bool(sel) and not any(g.painted for g in sel) and not vertical and not styled
+                      and op.operator in ("Tj", "TJ"))
+            if missing and not unseen:
                 ps = SUBSET_TAG.sub("", codec.base_font)
                 uniq = list(dict.fromkeys(missing))
                 kind = "embedded font" if codec.program_kind else "font"
@@ -1192,14 +1214,24 @@ class PdfEditor:
                     n += kd == "g"
                     old_advs[n] -= sign * v if kd == "k" else 0.0
             new_w = sum(fb_adv(ch) for ch in new_text) if fb_face else sum(adv(c) for c in new_codes)
-            delta = new_w - old_w
-
             # pt per TJ unit, measured from the drawn glyphs (includes Tz and the CTM)
             boxes = [frame.rect(g.bbox) for g in sel]
             sx0, sx1 = min(b[0] for b in boxes), max(b[2] for b in boxes)
             unit_pt = (sx1 - sx0) / old_w if old_w > 1e-6 else st.size * st.h_scale / 1000
             if vertical:
                 unit_pt = (boxes[0][2] - boxes[0][0]) / codec.vertical(old_codes[0])[0]
+            if unseen:
+                # it may not run into what follows: that would be found and copied in a wrong order
+                after = m.by_op[a.op][a.end:a.end + 1]
+                room = frame.rect(after[0].bbox)[0] - sx1 if after else self._free_space(m, a, sx0, sx1, frame)[1]
+                room = old_w + max(0.0, room) / max(unit_pt, 1e-6)
+                unseen = bool(missing) or new_w > max(old_w, room) + 1
+            if unseen:
+                extra = st.char_spacing * 1000 / st.size
+                fb_widths = _unseen_widths(new_text, [(g.char, adv(items[i][1])) for g, i in
+                                                      zip(m.by_op[a.op], g_pos)], room, extra)
+                new_w = sum(fb_adv(ch) for ch in new_text)
+            delta = new_w - old_w
 
             def write_styled() -> EditOutcome:
                 if turned is None:
@@ -1214,7 +1246,7 @@ class PdfEditor:
                 return write_styled()
             pre = post = 0.0
             gap = 0.0
-            n_new = len(new_text) if fb_face else len(new_codes)
+            n_new = len(new_text) if fb_widths else len(new_codes)
             if layout == Layout.ALIGN_LEFT:
                 post = delta
             elif layout == Layout.ALIGN_RIGHT:
@@ -1224,7 +1256,7 @@ class PdfEditor:
             elif layout == Layout.ALIGN_DECIMAL:
                 def upto_dot(advs, text):
                     return sum(advs[:decimal_at(text)])
-                new_dot = upto_dot([fb_adv(ch) for ch in new_text] if fb_face else [adv(c) for c in new_codes],
+                new_dot = upto_dot([fb_adv(ch) for ch in new_text] if fb_widths else [adv(c) for c in new_codes],
                                    new_text)
                 pre = new_dot - upto_dot(old_advs, a.text)
                 post = delta - pre
@@ -1278,7 +1310,7 @@ class PdfEditor:
                 return EditOutcome(EditStatus.OK, width_delta_pt=delta * unit_pt, overflow_pt=over,
                                    anchor=new_anchor, rect_mu=changed, fallback_font=fb_name,
                                    substituted=substituted, room_pt=room, in_cell=in_cell)
-            if fb_face is not None:
+            if fb_widths is not None:
                 done = self._replace_with_fallback(pno, m, op, a, codec, items, first, last, new_text, fb_face,
                                                    fb_widths,
                                                    pre, post, gap, delta * unit_pt, over, changed, match)
@@ -1845,11 +1877,16 @@ class PdfEditor:
         from ...fonts.embed import FallbackError
 
         page = self.doc[pno]
-        try:
-            fb = self.fallback.prepare(page, face, new_text)
-        except FallbackError as e:
-            return EditOutcome(EditStatus.MISSING_GLYPH, str(e), missing=list(dict.fromkeys(new_text)))
-        res = fb.resources[page.xref]
+        if face is None:  # invisible text
+            res, fb_codes = self.layer_font.prepare(page, widths)
+            for key in [k for k in self._codecs if k[0] == self.layer_font.xrefs["font"]]:
+                del self._codecs[key]  # read before the font had these characters
+        else:
+            try:
+                fb = self.fallback.prepare(page, face, new_text)
+            except FallbackError as e:
+                return EditOutcome(EditStatus.MISSING_GLYPH, str(e), missing=list(dict.fromkeys(new_text)))
+            res, fb_codes = fb.resources[page.xref], fb.codes
         xref = m.stream_xrefs[op.stream_index]
         self._save_original(xref)
         data = self.doc.xref_stream(xref) or b""
@@ -1859,7 +1896,7 @@ class PdfEditor:
         # TJ numbers are thousandths of the current size: rescale them to the substitute's
         pre, post, gap = pre / match.scale, post / match.scale, gap / match.scale
         new_items: list[bytes] = []
-        codes = [fb.codes[ch] for ch in new_text]
+        codes = [fb_codes[ch] for ch in new_text]
         run = b""  # hex digits of codes with no adjustment between them
         pending = pre
         for i, (ch, c) in enumerate(zip(new_text, codes)):
@@ -1897,7 +1934,7 @@ class PdfEditor:
         new_op = a.op + (1 if before_items else 0)
         return EditOutcome(EditStatus.OK, width_delta_pt=delta_pt, overflow_pt=over,
                            anchor=Anchor(pno, new_op, 0, len(new_text), new_text), rect_mu=changed,
-                           fallback_font=fb.face.postscript_name)
+                           fallback_font=face.postscript_name if face else "")
 
     def _write(self, pno: int, op: TextOp, operand: bytes, operator: str) -> None:
         m = self.page_model(pno)
