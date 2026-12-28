@@ -110,12 +110,51 @@ def erase(img: np.ndarray, region: np.ndarray, ink: np.ndarray, line_h: float, s
         zone = cv2.dilate(region, np.ones((n, n), np.uint8))
         others = cv2.dilate(cv2.bitwise_and(ink, cv2.bitwise_not(region)), np.ones((2 * halo + 1, 2 * halo + 1), np.uint8))
         if ground.remains(out, target, zone, cv2.bitwise_or(others, protect), halo, line_h) > ground.MAX_REMAINS:
-            raise ComplexBackground(ground.REMAINS)
+            if not ground.forced():
+                raise ComplexBackground(ground.REMAINS)
+            # an outline or a shadow: all that stood there goes, not only the strokes
+            whole = cv2.bitwise_and(zone, cv2.bitwise_not(cv2.bitwise_or(others, protect)))
+            near = cv2.dilate(target, np.ones((2 * n + 1, 2 * n + 1), np.uint8))
+            whole = cv2.bitwise_and(whole, near)
+            out = _repair(img, whole, cv2.bitwise_and(samples, cv2.bitwise_not(whole)), cv2.bitwise_or(busy, whole),
+                          line_h, seed, ink)
+    return out
+
+
+def _smooth_fill(img: np.ndarray, target: np.ndarray, busy: np.ndarray, line_h: float, seed: int) -> np.ndarray:
+    """What an edit the user wants anyway gets where nothing better can be made: the colours
+    around carried into ``target``, with their grain."""
+    hole = cv2.bitwise_or(target, cv2.bitwise_and(busy, cv2.dilate(target, np.ones((5, 5), np.uint8))))
+    fine = cv2.inpaint(img, (hole > 0).astype(np.uint8), max(3, line_h * 0.15), cv2.INPAINT_TELEA)
+    ring = (cv2.dilate(target, np.ones((int(line_h) | 1, int(line_h) | 1), np.uint8)) > 0) & (busy == 0) & (target == 0)
+    grain = (img.astype(np.float32) - cv2.GaussianBlur(img, (0, 0), 2).astype(np.float32))[ring]
+    std = grain.std(axis=0) if len(grain) >= MIN_SAMPLES else np.zeros(3, np.float32)
+    out, at = img.copy(), target > 0
+    noise = np.random.default_rng(seed).normal(0, 1, (int(at.sum()), 3)) * np.minimum(std, COMPLEX_STD)
+    out[at] = np.clip(fine[at] + noise, 0, 255).astype(np.uint8)
     return out
 
 
 def _repair(img: np.ndarray, target: np.ndarray, samples: np.ndarray, busy: np.ndarray, line_h: float, seed: int,
             ink: np.ndarray) -> np.ndarray:
+    try:
+        return _repaired(img, target, samples, busy, line_h, seed, ink)
+    except ComplexBackground:
+        if not ground.forced():
+            raise
+    # "edit anyway": pieces of the ground where it has a structure, its colours where it is smooth
+    around = (cv2.dilate(target, np.ones((2 * int(line_h) | 1,) * 2, np.uint8)) > 0) & (busy == 0)
+    detail = img.astype(np.float32) - cv2.GaussianBlur(img, (0, 0), max(1.5, line_h / 10)).astype(np.float32)
+    if around.sum() >= MIN_SAMPLES and float(detail[around].std()) > PATTERN_MIN:
+        try:
+            return patch_fill(img, target, busy, line_h, seed, anyway=True)
+        except ComplexBackground:
+            pass
+    return _smooth_fill(img, target, busy, line_h, seed)
+
+
+def _repaired(img: np.ndarray, target: np.ndarray, samples: np.ndarray, busy: np.ndarray, line_h: float, seed: int,
+              ink: np.ndarray) -> np.ndarray:
     try:
         bg = fit_background(img, samples)
     except ComplexBackground:
@@ -202,19 +241,21 @@ PATCH_SEARCH_RADII = (2, 4)  # retry a missing-source search once, farther from 
 CLONE_MAX_OFFSET_LINES = 6
 
 
-def patch_fill(img: np.ndarray, target: np.ndarray, busy: np.ndarray, line_h: float, seed: int) -> np.ndarray:
+def patch_fill(img: np.ndarray, target: np.ndarray, busy: np.ndarray, line_h: float, seed: int,
+               anyway: bool = False) -> np.ndarray:
     """Content-aware fill (PatchMatch) of ``target`` from the clean background
     within a few line heights. Raises ComplexBackground when the result does
     not continue the texture: patches inside the hole differ from their
     sources more than clean background patches differ from each other, or the
-    filled area is flatter or busier than its surroundings."""
+    filled area is flatter or busier than its surroundings; ``anyway``: only when there is
+    nothing to take."""
     ys, xs = np.nonzero(target)
     if not len(xs):
         return img.copy()
     H, W = img.shape[:2]
     depth_full = cv2.distanceTransform((target > 0).astype(np.uint8), cv2.DIST_L2, 3)
     thick = float((depth_full > PM_THICK * line_h).sum()) / (line_h * line_h)
-    if thick > PM_MAX_THICK_AREA:
+    if thick > PM_MAX_THICK_AREA and not anyway:
         # pen strokes (plus the halo) are thin; a thick "ink" blob is the
         # background's own dark structure, which a fill would wipe out
         raise ComplexBackground(DARK_GROUND)
@@ -237,9 +278,9 @@ def patch_fill(img: np.ndarray, target: np.ndarray, busy: np.ndarray, line_h: fl
             if radius == PATCH_SEARCH_RADII[-1]:
                 raise ComplexBackground(str(e)) from None
     ref = _patch_spread(win, ~(hole | avoid), seed)
-    if rms > PM_MAX_COST * ref:
+    if rms > PM_MAX_COST * ref and not anyway:
         raise ComplexBackground("the background is textured and cannot be continued across the text")
-    if not _same_structure(filled, hole, avoid, line_h):
+    if not _same_structure(filled, hole, avoid, line_h) and not anyway:
         raise ComplexBackground("the background is textured and cannot be continued across the text")
     out = img.copy()
     out[y0:y1, x0:x1] = filled

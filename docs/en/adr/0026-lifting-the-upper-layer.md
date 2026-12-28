@@ -1,0 +1,61 @@
+# ADR 0026: Taking off what lies over the text, putting it back, and letting the user waive a refusal
+
+[繁體中文](../../adr/0026-lifting-the-upper-layer.md)
+
+Date: 2026-12-28 · Status: accepted, implemented (amends ADR 0002 point 4 and ADR 0004)
+
+## Background
+
+Stamps, watermarks and pictures often lie over text. Until now they could only be erased together with the text, or the stamp check be skipped. The user asked for:
+
+- a way to take a stamp or the upper layer off, and to put it back;
+- their own judgement on whether something is a seal or a watermark;
+- a way past refusals, at their own risk.
+
+The user agreed that two things stay closed, changing the text of a seal and changing text on a security pattern, and asked for the reasons to be written in the source.
+
+## Decision
+
+### 1. Taking the upper layer off (Copy part, `upper`)
+
+- **Scans** (`render/lift.py`): how much darker a pixel is than the paper is the sum of what each ink takes away. Black print darkens all three channels alike and a coloured ink does not, so the two can be told apart. The coloured part goes and the black print stays.
+- **Pages of PDF text**: comments, form objects, pictures, shapes that are coloured or cover text, and text that is coloured, pale or written over other text are taken off. Black text and black table rules stay.
+- The invisible text layer is not touched.
+
+### 2. Putting it back
+
+- Turning that edit off in the history restores what was there.
+- Where print under it changed on a scan, the ink goes back as ink over the new content.
+- What was taken off is never kept as a picture that could be pasted elsewhere.
+
+### 3. The user decides what is a seal
+
+The program guesses by colour. "This is a seal" in the history changes the answer, which is kept in the project.
+
+- Not a seal: it goes back over changed text too.
+- A seal: it does not go back over changed text until those changes are undone. Putting it back would make its owner approve what they never saw.
+
+### 4. Edit anyway (`force`)
+
+Where the background cannot be repaired well, an outline or shadow would stay, or a character was not read, the user can choose "Edit anyway". It holds for that edit only and is recorded in it.
+
+### 5. What is locked
+
+No option, setting or RPC parameter goes past these. The reasons and the places they are checked are in `render/locked.py`, and `tests/test_locked.py` fails when a way round is made:
+
+- `seal_text`: the text of a seal itself.
+- `security_pattern`: text on a security pattern; the pattern itself cannot be taken off either.
+- `SEAL_BACK`: a seal put back over changed text.
+
+These three harm other people, not the one who presses the button, so "at my own risk" does not answer them.
+
+### 6. Text drawn more than once is changed together
+
+PDF pages sometimes draw the same text twice or more (false bold, a shadow, an outline, an invisible copy). Copies within 0.15 of the font size are changed with it, and Find counts them once. Text covered by a picture of the whole page counts as not visible, and the picture is what gets edited.
+
+## Limits
+
+- A black stamp on black print cannot be told apart; the reason is given.
+- Two stamps of different colours over the same text leave smudges.
+- On a page of PDF text, text under a seal drawn as its own object can be edited without taking the seal off, as before.
+- Projects that use any of this cannot be opened in earlier versions.

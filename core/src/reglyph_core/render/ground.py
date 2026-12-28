@@ -18,15 +18,19 @@ _local = threading.local()
 
 
 @contextmanager
-def scope(checked: bool | None = None, zoom: int = 1):
+def scope(checked: bool | None = None, zoom: int = 1, forced: bool | None = None):
     """Edits made in it are checked (None: as they were); per thread, as ``interrupt.scope``.
-    ``zoom``: small print is edited enlarged that many times."""
-    prev = (getattr(_local, "checked", False), getattr(_local, "zoom", 1), getattr(_local, "careful", False))
+    ``zoom``: small print is edited enlarged that many times. ``forced``: the user wants the edit
+    however it looks ("edit anyway"): the ground is repaired as well as it can be, not refused.
+    It never lets text on a security pattern through (LOCKED: see ``render.locked``)."""
+    prev = (getattr(_local, "checked", False), getattr(_local, "zoom", 1), getattr(_local, "careful", False),
+            getattr(_local, "forced", False))
     _local.checked, _local.zoom = prev[0] if checked is None else checked, zoom
+    _local.forced = prev[3] if forced is None else forced
     try:
         yield
     finally:
-        _local.checked, _local.zoom, _local.careful = prev
+        _local.checked, _local.zoom, _local.careful, _local.forced = prev
 
 
 MAX_PLANE_SHOWS = 1.4  # of ``plane_shows``: a flat patch that can be seen in the ground
@@ -41,6 +45,10 @@ FLAT_PATCH = "the background is textured and a flat patch would show"
 
 def checked() -> bool:
     return getattr(_local, "checked", False)
+
+
+def forced() -> bool:
+    return getattr(_local, "forced", False)
 
 
 def is_picture(crop: np.ndarray, text: np.ndarray, paper: np.ndarray) -> bool:
@@ -194,4 +202,6 @@ def fine_pattern(pixels: np.ndarray, quad) -> float:
 
 
 def patterned(pixels: np.ndarray, quad) -> bool:
+    """Whether the ground there is security printing. LOCKED: text on it is refused with no way
+    round, also not ``force``; why: ``render.locked``."""
     return fine_pattern(pixels, quad) > MIN_PATTERN

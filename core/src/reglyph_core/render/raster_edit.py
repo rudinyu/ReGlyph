@@ -2781,6 +2781,7 @@ def erase_line(pixels: np.ndarray, geo: LineGeometry, old_text: str, ignore_stam
     rebuilt."""
     q = np.array(geo.quad, np.float32)
     if seal_content(pixels, tuple(q.mean(axis=0)), q):  # judged on the colours as they are
+        # LOCKED: a seal\'s own text, no way round it (also not ``force``); why: render/locked.py
         return RasterOutcome("seal_text", "this text is part of a seal; seals are not edited"), None
     work = 255 - pixels if inverted else pixels
     line_h = float(max(np.linalg.norm(q[0] - q[3]), np.linalg.norm(q[1] - q[2])))
@@ -2880,7 +2881,8 @@ def _erase_box(out: np.ndarray, box, seed: int, ink_only: bool, keep=()) -> None
 
 def paste_clip(pixels: np.ndarray, src, dst, cut: bool = False, replace: bool = False,
                dry_run: bool = False, align: str = "center",
-               shift=(0.0, 0.0), erase: bool = False) -> tuple[RasterOutcome, np.ndarray | None]:
+               shift=(0.0, 0.0), erase: bool = False, upper: bool = False,
+               force: bool = False) -> tuple[RasterOutcome, np.ndarray | None]:
     """Copy a part of a picture (``src``: x0, y0, x1, y1 in pixels) to another place,
     the way copy and paste would: what was there shows through the copy's paper
     (darker wins: ink over paper), so no box edge is seen on a page of dark print
@@ -2893,8 +2895,19 @@ def paste_clip(pixels: np.ndarray, src, dst, cut: bool = False, replace: bool = 
     then moved by ``shift`` (pixels) as the user nudged it. ``cut``: the part's own
     place is repaired too. ``erase``: only that, nothing is pasted (a part cut and
     not pasted, or taken off the page: several lines, a cell, a stamp); ``dst`` is
-    not used."""
+    not used. ``upper``: only the coloured ink in the part is taken off (a stamp, a
+    coloured mark), the black print under it stays (``render.lift``)."""
     H, W = pixels.shape[:2]
+    if upper:
+        from . import lift
+
+        try:
+            out, bbox = lift.lift(pixels, src, zlib.crc32(f"upper|{[int(v) for v in src]}".encode()), force)
+        except lift.MostlyColour as e:
+            return RasterOutcome("complex_background", str(e)), None
+        except lift.NoColour as e:
+            return RasterOutcome("no_colour", str(e)), None
+        return RasterOutcome("ok", bbox=bbox), (None if dry_run else out)
     if erase:
         x0, y0 = int(max(0, round(min(src[0], src[2])))), int(max(0, round(min(src[1], src[3]))))
         x1, y1 = int(min(W, round(max(src[0], src[2])))), int(min(H, round(max(src[1], src[3]))))
@@ -3036,6 +3049,7 @@ def apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p
                       donors, ignore_stamp, digit_faces)
     q = np.array(geo.quad, np.float32)
     if seal_content(pixels, tuple(q.mean(axis=0)), q):  # judged on the colours as they are
+        # LOCKED: a seal\'s own text, no way round it (also not ``force``); why: render/locked.py
         return RasterOutcome("seal_text", "this text is part of a seal; seals are not edited"), None
     o, pix = _apply(255 - pixels, geo, old_text, new_text, p, origin, mode, allow_overflow, use_bank, dry_run,
                     span, donors, ignore_stamp, digit_faces)
@@ -3062,6 +3076,7 @@ def _apply_enlarged(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_te
 
     q = np.array(geo.quad, np.float32)
     if seal_content(pixels, tuple(q.mean(axis=0)), q):  # judged with the whole picture around it
+        # LOCKED: a seal\'s own text, no way round it (also not ``force``); why: render/locked.py
         return RasterOutcome("seal_text", "this text is part of a seal; seals are not edited"), None
     k, h = ENLARGE, _line_height(geo)
     top = max(0, int(q[:, 1].min() - 8 * h))
@@ -3181,6 +3196,7 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
     line_h = float(max(np.linalg.norm(q[0] - q[3]), np.linalg.norm(q[1] - q[2])))
     # a seal's own text is never edited (``ignore_stamp`` is about text under one)
     if seal_content(pixels, tuple(q.mean(axis=0)), q):
+        # LOCKED: a seal\'s own text, no way round it (also not ``force``); why: render/locked.py
         return RasterOutcome("seal_text", "this text is part of a seal; seals are not edited"), None
     # characters this line already has, cut from it by ink: used where the
     # fitted glyph bank cannot place them (a substitute font, a character

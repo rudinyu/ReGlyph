@@ -36,7 +36,9 @@ type Params = Omit<ClipCommitParams, "doc_id" | "acknowledge_signature">;
  * or Cut (⌘X), point where it goes, on this page or another, and Paste (⌘V, or a click),
  * check the preview, Apply (Enter). Delete erases the part; a cut never pasted is erased on
  * Done. On a scan the pixels change; on a page of PDF text its characters are deleted and the
- * part is pasted as a picture. Nothing on the page changes before Apply (or Delete). */
+ * part is pasted as a picture. Nothing on the page changes before Apply (or Delete). What lies
+ * over the text in the part (a stamp, a watermark) can be taken off alone; it goes back from the
+ * history. */
 export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted, onClose }: Props) {
   const [src, setSrc] = useState<number[] | null>(null);  // the part framed on this page
   const [picking, setPicking] = useState(!clipboard);  // framing a part (with one held: framing another)
@@ -53,6 +55,8 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
   // a picture of the part held, shown in the copy that follows the pointer until the preview is there
   const [snap, setSnap] = useState<{ key: string; file: string } | null>(null);
   const [error, setError] = useState("");
+  const [mayForce, setMayForce] = useState(false);  // taking the upper layer off was refused, and need not be
+  const [lifted, setLifted] = useState(false);  // the upper layer was just taken off: where it goes back
   const [busy, setBusy] = useState(false);
   const drag = useRef<{ x: number; y: number; from: [number, number] } | null>(null);
   const layer = useRef<HTMLDivElement>(null);
@@ -140,6 +144,7 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
         return true;
       }
       setError(coreText(r.detail || r.status));
+      setMayForce(!!params.upper && r.status === "complex_background");
     } catch (e) {
       if (e instanceof RpcError && e.code === ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED) {
         if (await ask(t("signedConfirm"), { title: t("signedConfirmTitle"), kind: "warning" })) {
@@ -181,6 +186,17 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
       setSrc(null);
       if (heldHere) onClipboard(null);  // what it held is gone
       setPicking(!held || heldHere);
+    }
+  }
+
+  /** What lies over the text in the part framed is taken off, and the text stays. */
+  async function lift(force = false) {
+    if (!src || busy || replacing) return;
+    setMayForce(false);
+    setLifted(false);
+    if (await commit({ page, src, dst: src, upper: true, force })) {
+      setLifted(true);
+      if (heldHere) onClipboard(null);  // it held the part as it was
     }
   }
 
@@ -234,7 +250,7 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
     return <>
       {heldHere && heldBox && <div className={`clip-source ${held!.kind === "cut" ? "cut" : ""}`} style={heldBox} />}
       <BoxPicker info={info} page={page} zoom={zoom} hint={t("clipPickHint")}
-        onPick={(r) => { setSrc(r); setPicking(false); setPlace(null); }}
+        onPick={(r) => { setSrc(r); setPicking(false); setPlace(null); setError(""); setMayForce(false); setLifted(false); }}
         onCancel={() => { if (held) setPicking(false); else onClose(); }} />
     </>;
   }
@@ -282,6 +298,7 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
       { label: t("clipCutShort"), keys: `${MOD}X`, disabled: !src || replacing, onSelect: () => hold("cut") },
       { label: t("clipPaste"), keys: `${MOD}V`, disabled: !held || replacing, onSelect: () => paste(here) },
       { label: t("clipErase"), keys: "Delete", disabled: busy || !src || replacing, onSelect: () => void erase() },
+      { label: t("clipLift"), disabled: busy || !src || replacing, onSelect: () => void lift() },
       { label: t("clipLines"), checked: lines, disabled: busy || replacing, onSelect: () => setLines((v) => !v) },
       "-",
       replacing
@@ -291,7 +308,7 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
       { label: t("clipAgain"), onSelect: () => { setSrc(null); setPlace(null); setPicking(true); } },
       "-",
       { label: t("apply"), keys: "Enter", disabled: busy || still, onSelect: () => void apply() },
-      { label: t(pasted > 0 || held ? "clipDone" : "cancel"), disabled: busy, onSelect: () => void finish() },
+      { label: t(pasted > 0 || held || lifted ? "clipDone" : "cancel"), disabled: busy, onSelect: () => void finish() },
     ]));
   };
   // off the page (on the panel, say) the pointer is nowhere to paste: not where it last left the page
@@ -354,6 +371,11 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
           </div>
         )}
         {!replacing && (
+          <div className="row small">
+            <button disabled={busy || !src} onClick={() => void lift()} title={t("clipLiftHint")}>{t("clipLift")}</button>
+          </div>
+        )}
+        {!replacing && (
           <label className="row small" title={t("clipLinesHint")}>
             <input type="checkbox" checked={lines} disabled={busy} onChange={(e) => setLines(e.target.checked)} />
             {" "}{t("clipLines")}</label>
@@ -366,12 +388,15 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
                 {t("clipReplace")}</button>}
         </div>
         {error && <div className="row small status">{error}</div>}
+        {error && mayForce && <div className="row small">
+          <button disabled={busy} onClick={() => void lift(true)} title={t("editAnywayHint")}>{t("clipLiftAnyway")}</button></div>}
+        {lifted && !error && <div className="row small muted" role="status">{t("clipLifted")}</div>}
         <div className="row">
           <button className="primary" disabled={busy || still} onClick={() => void apply()} title="Enter">{t("apply")}</button>
           <button onClick={() => { setSrc(null); setPlace(null); setPicking(true); }}>{t("clipAgain")}</button>
           <button disabled={busy} onClick={() => void finish()}
             title={held?.kind === "cut" ? t("clipCutDoneHint") : undefined}>
-            {t(pasted > 0 || held ? "clipDone" : "cancel")}</button>
+            {t(pasted > 0 || held || lifted ? "clipDone" : "cancel")}</button>
         </div>
       </div>
       <ContextMenu menu={menu} onClose={() => setMenu(null)} />

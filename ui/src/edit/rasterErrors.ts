@@ -67,6 +67,13 @@ export function describeReflow(detail: string): Reason {
   return describeRasterReason(detail);
 }
 
+/**
+ * A refusal about how the edit would look, which the user may take on themselves ("Edit anyway").
+ * Not seal_text and security_pattern: LOCKED, no way round them is offered or accepted (the reasons are in
+ * core/src/reglyph_core/render/locked.py). A stamp over the text has its own button ("Not a stamp").
+ */
+export const canForce = (status: string) => status === "complex_background" || status === "unread";
+
 /** Pushing text on was refused because the lines around do not make a paragraph. */
 export const isNoParagraph = (e: unknown) => e instanceof Error && e.message === NO_PARAGRAPH;
 

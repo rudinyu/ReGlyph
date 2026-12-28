@@ -109,8 +109,10 @@ def page_is_scan(page) -> bool:
         return False
     if not page.get_text("text").strip():
         return True
-    from .pdf.editor import span_painted
+    from .pdf.editor import covered_until, span_painted
+
+    under = covered_until(page)  # text under a picture of the page does not show either
 
     # a glyph with no Unicode (c[0] < 0) is still ink
-    return not any(span_painted(s) and any(c[0] < 0 or not chr(c[0]).isspace() for c in s["chars"])
+    return not any(span_painted(s) and s.get("seqno", 0) >= under and any(c[0] < 0 or not chr(c[0]).isspace() for c in s["chars"])
                    for s in page.get_texttrace())

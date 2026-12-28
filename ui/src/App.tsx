@@ -585,8 +585,10 @@ export function App() {
   }, [openAdding]);
 
   const historyCall = useCallback(async (fn: () => Promise<Changes>) => {
-    try { applyChanges(await fn()); setSelection(null); setPicked(null); setCovers(null); }
-    catch (e) { setBanner({ kind: "error", text: describe(e, current.current.info?.name ?? "") }); }
+    try {
+      applyChanges(await fn()); setSelection(null); setPicked(null); setCovers(null);
+      setBanner((b) => (b?.kind === "error" ? null : b));  // why the last try failed is no longer news
+    } catch (e) { setBanner({ kind: "error", text: describe(e, current.current.info?.name ?? "") }); }
   }, [applyChanges]);
 
   const undo = useCallback(() => {
@@ -1061,6 +1063,7 @@ export function App() {
         {info && showHistory && !searching && !showFonts && !showPlugins && (
           <HistoryPanel history={history} onUndo={undo} onRedo={redo}
             onGoTo={(pg) => view.current?.scrollToPage(pg)}
+            onSeal={(id, seal) => void historyCall(() => call("edit.set_seal", { doc_id: info.doc_id, edit_id: id, seal }))}
             onToggle={(id, enabled) => void historyCall(() => call("edit.set_enabled", { doc_id: info.doc_id, edit_id: id, enabled }))} />
         )}
       </div>
