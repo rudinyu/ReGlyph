@@ -35,3 +35,5 @@ opencv-python-headless 的 wheel 含有 OpenCV 的所有模組：深度學習、
 
 - 發行建置時每個平台要編譯一次 OpenCV（Mac 約一分鐘，容器內幾分鐘）；結果保存在 `packaging/build/opencv` 與容器的快取磁碟區。
 - 升級 `core/uv.lock` 裡的 OpenCV 時，要一併更新 `tools/build_opencv.py` 的 `OPENCV_VERSION` 與雜湊。
+
+補充（2026-12-28）：開發和測試用的是完整的 OpenCV，所以核心若用到精簡版沒有的函式，本機測試看不出來（`cv2.inpaint` 就是這樣，發布前才被 Windows 檢查擋下）。`tools/opencv_names.py` 用打包的模組核對核心用到的每個名稱，記在 `core/tests/opencv_names.txt`；用到沒記錄的名稱時測試會失敗，打包 macOS 版時也會再核對一次。

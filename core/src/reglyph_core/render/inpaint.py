@@ -121,11 +121,44 @@ def erase(img: np.ndarray, region: np.ndarray, ink: np.ndarray, line_h: float, s
     return out
 
 
+MAX_FILL = 40  # steps of 2 px: more than half of any stroke
+
+
+def from_edges(img: np.ndarray, holes: np.ndarray) -> np.ndarray:
+    """``img`` as floats, its ``holes`` (a mask) filled from their edges inwards: each pixel the
+    mean of those next to it that are known. (The OpenCV the app ships has no inpainting, ADR 0013.)"""
+    whole = img.astype(np.float32)
+    ys, xs = np.nonzero(holes)
+    if not len(ys):
+        return whole
+    area = np.s_[max(0, ys.min() - 3):ys.max() + 4, max(0, xs.min() - 3):xs.max() + 4]
+    out, known = whole[area].copy(), (~holes[area]).astype(np.float32)
+    if not known.any():
+        return whole
+    out[known == 0] = 0
+    kernel = cv2.getGaussianKernel(5, 1.2).astype(np.float32)
+    kernel = kernel @ kernel.T
+    for _ in range(MAX_FILL):
+        weight = cv2.filter2D(known, -1, kernel, borderType=cv2.BORDER_CONSTANT)
+        total = cv2.filter2D(out, -1, kernel, borderType=cv2.BORDER_CONSTANT)
+        edge = (known == 0) & (weight > 0.2)
+        if not edge.any():
+            edge = (known == 0) & (weight > 0)
+        out[edge] = total[edge] / weight[edge][:, None]
+        known[edge] = 1
+        if known.all():
+            break
+    if not known.all():  # the middle of a large part
+        out[known == 0] = out[known > 0].mean(axis=0)
+    whole[area] = out
+    return whole
+
+
 def _smooth_fill(img: np.ndarray, target: np.ndarray, busy: np.ndarray, line_h: float, seed: int) -> np.ndarray:
     """What an edit the user wants anyway gets where nothing better can be made: the colours
     around carried into ``target``, with their grain."""
     hole = cv2.bitwise_or(target, cv2.bitwise_and(busy, cv2.dilate(target, np.ones((5, 5), np.uint8))))
-    fine = cv2.inpaint(img, (hole > 0).astype(np.uint8), max(3, line_h * 0.15), cv2.INPAINT_TELEA)
+    fine = from_edges(img, hole > 0)
     ring = (cv2.dilate(target, np.ones((int(line_h) | 1, int(line_h) | 1), np.uint8)) > 0) & (busy == 0) & (target == 0)
     grain = (img.astype(np.float32) - cv2.GaussianBlur(img, (0, 0), 2).astype(np.float32))[ring]
     std = grain.std(axis=0) if len(grain) >= MIN_SAMPLES else np.zeros(3, np.float32)
