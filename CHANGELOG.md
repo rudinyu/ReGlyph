@@ -11,6 +11,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - Fixed: PDF text that a picture of the whole page covers was edited although the page shows the picture. The picture is now edited instead, as in other scans.
 - Fixed: ordinary text in red or blue was refused as the text of a seal when a seal stood near it, or in tables, lists and boxes about as tall as wide, such as the column headings of an invoice. Only text that a seal's frame stands around is refused now. Faint and worn seals are told more often.
 - Fixed: halftone print, squared or ruled paper, hatching and brick walls were taken for security printing, and text on them was refused.
+- Fixed: a worn 0, 6, 8 or 9 broken from top to bottom could be copied to a new place with a part missing, such as the tail of a 9. It is now compared with the size of the line's other digits.
 - Projects that use any of this cannot be opened in earlier versions.
 
 ## 0.1.69

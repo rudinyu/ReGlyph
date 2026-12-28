@@ -881,21 +881,61 @@ def _closes_ring(digit: np.ndarray, piece: np.ndarray) -> bool:
     slack = max(1, int(round(0.04 * h)))
     if rows[0] < top - slack or rows[-1] > bottom + slack:
         return False
-    bridge = np.ones((1, 3 + int(round(0.1 * h))), np.uint8)
+    most = 3 + int(round(0.1 * h))
 
     def enclosed(inked: np.ndarray) -> float:
         _n, lab = cv2.connectedComponents(1 - inked, connectivity=4)
         return float(((lab != 0) & (lab != lab[0, 0])).sum()) / (h * w)
 
-    alone, both = (np.pad(m.astype(np.uint8), bridge.shape[1]) for m in (digit, digit | piece))
-    return enclosed(alone) < 0.02 and enclosed(cv2.morphologyEx(both, cv2.MORPH_CLOSE, bridge)) >= 0.05
+    alone, both = (np.pad(m.astype(np.uint8), most) for m in (digit, digit | piece))
+    if enclosed(alone) >= 0.02:
+        return False
+    if any(enclosed(cv2.morphologyEx(both, cv2.MORPH_CLOSE, np.ones((1, k), np.uint8))) >= 0.05 for k in (3, most)):
+        return True
+    # the ends of a break across a bend are a few rows apart: thicker strokes meet
+    return enclosed(cv2.dilate(both, np.ones((1 + 2 * int(round(0.1 * h)), 3), np.uint8))) >= 0.05
 
 
-def _drop_beside_digit(alpha: np.ndarray, ch: str) -> None:
+def _digit_size(pixels: np.ndarray, quad: np.ndarray, chars, k: int, lh: float) -> tuple[int, int] | None:
+    """Width and height of a line's digits as printed, the 1s and character ``k`` apart: the
+    digits of a typeface are about as wide as each other. None without whole ones to measure."""
+    others = [b for i, (c, b, _) in enumerate(chars) if i != k and len(c) == 1 and c.isdigit() and c not in "1１"]
+    if not others:
+        return None
+    H, W = pixels.shape[:2]
+    x0, x1 = int(max(0, quad[:, 0].min() - lh)), int(min(W, quad[:, 0].max() + lh))
+    y0, y1 = int(max(0, quad[:, 1].min() - 0.15 * lh)), int(min(H, quad[:, 1].max() + 0.15 * lh))
+    gray = _ink_gray(pixels[y0:y1, x0:x1]).astype(np.float32)
+    paper, dark = float(np.percentile(gray, 90)), float(np.percentile(gray, 2))
+    if paper - dark < 40:
+        return None
+    n, _labels, stats, _ = cv2.connectedComponentsWithStats(
+        ((paper - gray) / (paper - dark) > 0.3).astype(np.uint8), connectivity=8)
+    sizes = []
+    for a, _t, b, _b in others:
+        inside = [stats[m] for m in range(1, n) if a <= x0 + stats[m][0] + stats[m][2] / 2 <= b]
+        if inside:
+            _x, _y, w, h, _area = max(inside, key=lambda st: st[4])
+            if h >= 0.4 * lh and 0.35 * h <= w <= 1.1 * h:  # not a dot, a broken part, or two run together
+                sizes.append((int(w), int(h)))
+    if not sizes:
+        return None
+    return tuple(int(round(v)) for v in np.percentile(np.array(sizes), 75, axis=0))
+
+
+def _completes(box, piece, size: tuple[int, int]) -> bool:
+    """Whether a digit's part (``box``: x0, y0, x1, y1) and the ``piece`` beside it are together
+    as large as the line's digits (``_digit_size``): a bracket or the next digit makes it wider."""
+    w, h = max(box[2], piece[2]) - min(box[0], piece[0]), max(box[3], piece[3]) - min(box[1], piece[1])
+    return w <= size[0] + max(1, round(0.08 * size[0])) and h <= size[1] + max(1, round(0.06 * size[1]))
+
+
+def _drop_beside_digit(alpha: np.ndarray, ch: str, size=None) -> None:
     """Clear from a digit's window what stands wholly beside it: in "(02)" the bracket is
     closer than a print head's dots, and OCR boxes half a character off put it in the 2's.
-    No digit has a part beside another, but a worn one may have broken in two: a piece that
-    closes a ring with the digit stays (``_closes_ring``). Left as it is when no piece is
+    No digit has a part beside another, but a worn one may have broken in two: a piece stays
+    that closes a ring with the digit (``_closes_ring``), or makes it as large as the line's
+    others (``size``: gives ``_digit_size``), such as the tail of a 9. Left as it is when no piece is
     surely the digit: dots, half of a broken 0, or a 1 (as narrow as a bracket)."""
     if not ch.isdigit() or ch in "1１":
         return
@@ -907,8 +947,18 @@ def _drop_beside_digit(alpha: np.ndarray, ch: str) -> None:
     if area < 0.55 * stats[1:, cv2.CC_STAT_AREA].sum() or w < 0.35 * h:
         return
     beside = [m for m in range(1, n) if stats[m][0] >= x + w or stats[m][0] + stats[m][2] <= x]
-    if ch in RINGED:
+    if beside and ch in RINGED:
         beside = [m for m in beside if not _closes_ring(labels == main, labels == m)]
+        whole = size() if beside and size else None
+        if whole:
+            box, others = (x, _y, x + w, _y + h), []
+            for m in sorted(beside, key=lambda m: max(stats[m][0] - x - w, x - stats[m][0] - stats[m][2])):
+                a, b, c, d = (int(v) for v in stats[m][:4])
+                if _completes(box, (a, b, a + c, b + d), whole):
+                    box = (min(box[0], a), min(box[1], b), max(box[2], a + c), max(box[3], b + d))
+                else:
+                    others.append(m)
+            beside = others
     if beside:
         near = cv2.dilate(np.isin(labels, beside).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0  # with soft edges
         own = cv2.dilate((labels == main).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
@@ -1124,7 +1174,7 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
                 lo, hi = idx[0], idx[-1]
             alpha[:, :lo] = 0
             alpha[:, hi + 1:] = 0
-            _drop_beside_digit(alpha, ch)
+            _drop_beside_digit(alpha, ch, lambda: _digit_size(pixels, q, chars, k, lh))
             _drop_stray_rows(alpha, ch, lh)
             on = alpha > 0.3
             rows, cols = np.nonzero(on.any(axis=1))[0], np.nonzero(on.any(axis=0))[0]
