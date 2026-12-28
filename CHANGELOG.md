@@ -2,6 +2,16 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Fixed: in scans and images, a new Chinese character in a label with wide spacing (戶　名, 金　額) was put up to a character too far to the left. It now stands where the old one did.
+- Fixed: in scans and images, a label of two short lines in a narrow table cell (付款 above 人) was read as one line, and an edit drew the characters over each other. The two lines are now read and edited apart. Pages read before are read once more.
+- Fixed: a character taken from such a table cell brought the side of the cell or a part of the line above or below along.
+- Fixed: in scans and images, a new character taken from another line of the page was a little blurred, and often a little too large. Where the two lines are printed at one size, its pixels are now used as they are. In screenshots and pictures made by a program it can also come from text of another colour, such as black text for a blue link, and is drawn in the colour of the line.
+- Fixed: a character with a gap in the middle (银, 比) could be taken without its left part, and one above an underline could bring specks of the line along.
+- Fixed: in a line of two colours, such as a blue link between black brackets, a new character came out gray. It now has the colour of the one it replaces, and characters that move along keep theirs. Coloured text also keeps its hue when a new character is drawn darker.
+- Fixed: in small coloured or gray print, a new character came out a little darker than the ones beside it.
+
 ## 0.1.67
 
 - Fixed: in scans and images, a changed character could still be taken from a coloured stamp when the line being changed was hard to read, or when the stamp was pale.
