@@ -47,7 +47,7 @@ from ..document.pdf.editor import (
 from ..plugins import Plugins
 from ..text.numbers import Seen, Style, decimal_at, find_number, formats, page_style, parse_format, reformat
 from .placing import Place
-from .read_back import Reader, ascii_word, line_png, reaching, read_marks
+from .read_back import Reader, ascii_word, close_around, line_png, reaching, read_marks
 from .read_back import check as check_line
 from .xmp import add_edit_record
 
@@ -1022,21 +1022,25 @@ class EditSession:
         if old_text == new_text:  # only its colour or its place
             return False
         if key not in self._doubts:
-            quad = rec_raster["quad"]
+            quad, close = rec_raster["quad"], None
+            whole = bool(rec_raster.get("reflow") or rec_raster.get("transform"))
             if rec_raster.get("column"):
                 from ..render.column_edit import new_quad
 
                 quad = max(quad, new_quad(rec_raster, old_text, new_text), key=lambda q: q[2][1] - q[0][1])
             else:
+                close = None if whole else close_around(quad, before, after, bbox)
                 quad = reaching(quad, bbox)
-            whole = bool(rec_raster.get("reflow") or rec_raster.get("transform"))
             if whole and bbox is not None:  # wherever the text went
                 xs, ys = ([p[k] for p in quad] + [bbox[k], bbox[k + 2]] for k in (0, 1))
                 x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
                 quad = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
             if len(self._doubts) > 64:
                 self._doubts.clear()
-            self._doubts[key] = check_line(read_back, before, after, old_text, new_text, quad, whole)
+            # read with what stands around it, a short line can come out wrong; read close, a blurry
+            # one can: it is doubtful when neither reading is right
+            self._doubts[key] = all(check_line(read_back, before, after, old_text, new_text, q, whole)
+                                    for q in (quad, close) if q is not None)
         return self._doubts[key]
 
     def clip_preview(self, pno: int, clip: dict, out_dir: Path, xref: int = 0) -> dict:

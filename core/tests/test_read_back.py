@@ -7,7 +7,8 @@ import cv2
 import numpy as np
 import pytest
 
-from reglyph_core.session.read_back import check, doubtful, reaching
+from reglyph_core.session.edit_session import EditSession
+from reglyph_core.session.read_back import check, close_around, doubtful, reaching
 
 from .test_raster_phase6 import client, ok, write_png  # noqa: F401  (client: fixture)
 from .test_raster_phase6 import pytestmark as needs_models
@@ -46,6 +47,48 @@ def test_the_line_is_read_as_far_as_the_edit_goes():
     assert reaching(quad, (250, 50, 420, 80)) == [[100, 50], [420, 50], [420, 80], [100, 80]]
     assert reaching(quad, (60, 50, 200, 80))[0] == [60, 50]
     assert reaching(quad, (150, 50, 200, 80)) == quad
+
+
+@pytest.mark.parametrize("old, new, before, after, doubt", [
+    ("K6HT", "K0HT", "K6HT", "KOHT", False),  # a 0 drawn, read as O
+    ("KOHT", "K0HT", "KOHT", "KOHT", True),  # an O stood there: is it still the old one?
+    ("K6HT", "K0HT", "K6HT", "K8HT", True),
+    ("WEST", "EAST", "WEST", "WAST", True),
+    ("年_月", "年_中", "_年__月__", "____年___中___", False),  # the rules of a blank to fill in
+    ("HEREOF)", "HEREON)", "HEREQF)", "HEREN)", True),  # the O is gone, which was misread before
+    ("HEREOF)", "HEREON)", "HEREQF)", "HEREQN)", False),
+    ("AB 1205", "AB 120534", "A8 1205", "A8 120534", False),
+    ("AB 120534", "AB 1205", "A8 120534", "A8 1205", False),
+    ("a_b", "a_c", "a_b", "ac", True),
+])
+def test_what_a_reading_cannot_tell_is_no_doubt(old, new, before, after, doubt):
+    assert doubtful(old, new, before, after) is doubt
+
+
+def test_a_line_is_read_close_too():
+    before = np.full((120, 400, 3), 255, np.uint8)
+    after, quad = before.copy(), [[100, 50], [130, 50], [130, 70], [100, 70]]
+    after[52:68, 120:150] = 0  # it goes on past the end of the line, not as far as the area worked in
+    margin = (40, 10, 220, 110)
+    assert close_around(quad, before, after, margin) == [[97, 50], [153, 50], [153, 70], [97, 70]]
+    assert close_around(quad, before, before, margin) == [[97, 50], [133, 50], [133, 70], [97, 70]]
+    one = [[100, 50], [106, 50], [106, 76], [100, 76]]  # a narrow character is no column
+    assert close_around(one, before, before, margin) == [[93, 50], [113, 50], [113, 76], [93, 76]]
+
+
+@pytest.mark.parametrize("far, near, doubt", [("|1250|", "1480", False), ("1480", "1250", False), ("1250", "1250", True)])
+def test_an_edit_is_doubtful_when_neither_reading_says_it(far, near, doubt):
+    before = np.full((120, 400, 3), 255, np.uint8)
+    after, quad = before.copy(), [[100, 50], [150, 50], [150, 70], [100, 70]]
+    after[52:68, 110:140] = 0
+
+    def read(png, at):
+        wide = at[1][0] - at[0][0] > 100
+        img = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
+        return (far if wide else near) if img.min() < 128 else "1250"
+
+    s = type("Session", (), {"_doubts": {}})()
+    assert EditSession._doubtful(s, "k", before, after, {"quad": quad}, "1250", "1480", (40, 10, 220, 110), read) is doubt
 
 
 def test_the_original_is_read_only_when_needed_and_a_failed_reading_says_nothing():
