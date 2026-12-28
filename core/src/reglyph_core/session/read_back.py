@@ -10,8 +10,10 @@ from difflib import SequenceMatcher
 
 import numpy as np
 
-_LOOSE_MARKS = frozenset(",;:!?。、「」『』《》〈〉…")
+_LOOSE_MARKS = frozenset(",;:!?。、「」『』《》〈〉…_")  # (_: the rule of a blank to fill in, read longer or shorter each time)
 _ALIKE = str.maketrans("oOlIi|", "001111")  # which of them it is, a reading often cannot tell
+CLOSE_ENDS = 0.15  # of the line's height, the paper read with it at either end the second time
+CHANGED = 40  # difference of a pixel from which it was changed
 READ_AT_ALL = 0.8  # of a line's characters found again in a second reading of it, or nothing can be told
 
 Quad = list[list[float]]
@@ -41,9 +43,25 @@ def _held(t: str) -> str:
     return "".join(counterparts(t[i])[0] if char_script(t[i]) == "zh-Hant" else t[i] for i in read_marks(t))
 
 
+def alike(x: str, y: str) -> bool:
+    return x.translate(_ALIKE) == y.translate(_ALIKE)
+
+
 def _matched(x: str, y: str) -> dict[int, int]:
     return {i + k: j + k for i, j, size in SequenceMatcher(
         None, x.translate(_ALIKE), y.translate(_ALIKE), autojunk=False).get_matching_blocks() for k in range(size)}
+
+
+def _fewer_beside(cut: tuple[int, int], put: tuple[int, int], ends: tuple[int, int], first: dict[int, int],
+                  now: dict[int, int], had: int, got: int) -> bool:
+    """Whether a character beside the changed ones is gone, though it was misread before (the O of
+    HEREOF as Q): there are fewer than there should be between the nearest that both readings show."""
+    (i1, i2), (j1, j2) = cut, put
+    left = next((k for k in range(1, i1 + 1) if i1 - k in first and j1 - k in now), None)
+    right = next((k for k in range(min(ends[0] - i2, ends[1] - j2)) if i2 + k in first and j2 + k in now), None)
+    was = (had if right is None else first[i2 + right]) - (0 if left is None else first[i1 - left] + 1)
+    are = (got if right is None else now[j2 + right]) - (0 if left is None else now[j1 - left] + 1)
+    return are - was < (j2 - j1) - (i2 - i1)
 
 
 def doubtful(old: str, new: str, before: str, after: str) -> bool:
@@ -62,7 +80,10 @@ def doubtful(old: str, new: str, before: str, after: str) -> bool:
         if tag == "equal":  # not touched, and no longer there
             if any(j1 + k not in now and i1 + k in first for k in range(i2 - i1)):
                 return True
-        elif any(j not in now or got[now[j]] != want[j] for j in range(j1, j2)):
+        elif any(j not in now or got[now[j]] != want[j] and (want[j].translate(_ALIKE) in was[i1:i2].translate(_ALIKE)
+                                                             or not alike(got[now[j]], want[j])) for j in range(j1, j2)):
+            return True  # (O read for the 0 that took the place of a 6 will do, but not where an O stood)
+        if tag != "equal" and _fewer_beside((i1, i2), (j1, j2), (len(was), len(want)), first, now, len(had), len(got)):
             return True
 
     def beside(text: str, at: dict[int, int]) -> Counter:
@@ -86,6 +107,27 @@ def reaching(quad: Quad, bbox) -> Quad:
     more = [max([0.0, *(float((np.array(e) - at) @ way) for e in ends)]) for at, way in ((left, -u), (right, u))]
     q[[0, 3]] -= more[0] * u
     q[[1, 2]] += more[1] * u
+    return q.tolist()
+
+
+def close_around(quad: Quad, before: np.ndarray, after: np.ndarray, bbox) -> Quad:
+    """The corners of a line as far as the edit really changed it (``bbox``, where to look,
+    has a margin of a line or two), and no narrower than what is read as a line, not a column."""
+    q = np.array(quad, np.float64)
+    if bbox is not None:
+        x0, y0 = max(0, int(bbox[0])), max(0, int(bbox[1]))
+        x1, y1 = int(bbox[2]), int(bbox[3])
+        a, b = (p[y0:y1, x0:x1].astype(np.int16) for p in (before, after))
+        ys, xs = np.nonzero((np.abs(a - b).reshape(*a.shape[:2], -1) > CHANGED).any(axis=2))
+        if len(xs):
+            q = np.array(reaching(quad, (x0 + int(xs.min()), y0 + int(ys.min()), x0 + int(xs.max()) + 1, y0 + int(ys.max()) + 1)))
+    along, down = (q[1] - q[0] + q[2] - q[3]) / 2, (q[3] - q[0] + q[2] - q[1]) / 2
+    wide, high = float(np.linalg.norm(along)), float(np.linalg.norm(down))
+    if wide < 1:
+        return q.tolist()
+    more = max(CLOSE_ENDS * high, (high / 1.3 - wide) / 2) * along / wide
+    q[[0, 3]] -= more
+    q[[1, 2]] += more
     return q.tolist()
 
 

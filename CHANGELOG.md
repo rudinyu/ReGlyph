@@ -2,6 +2,12 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Fixed: after a correct edit of a short line in a scan or image, such as a number in a table cell, ReGlyph often asked you to check it. It now looks a second time, at the line alone, and only warns when neither reading says what you typed. On faxes there are fewer needless warnings too.
+- Fixed: an edit that wiped out the character beside the new one could go without a warning where that character had been hard to read before.
+- Fixed: in a label of two short lines in a narrow table cell, a narrow character on a line of its own (人 below 付款) could be left unread, and a click on it opened the line beside it. Pages read before are read once more.
+
 ## 0.1.68
 
 - Fixed: in scans and images, a new Chinese character in a label with wide spacing (戶　名, 金　額) was put up to a character too far to the left. It now stands where the old one did.

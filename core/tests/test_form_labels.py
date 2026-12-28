@@ -49,11 +49,11 @@ def test_a_spread_out_label_keeps_its_places(size, spread):
     assert np.array_equal(out[:, x.stop + 2:], img[:, x.stop + 2:])
 
 
-def cell_label(px: int = 40, sides=(1.85, 4.12)):
+def cell_label(px: int = 40, sides=(1.85, 4.12), below: str = "人"):
     """付款 over 人 in a cell as narrow as the two characters."""
     p = RenderParams(FaceRef(str(SANS)), px, color=BLACK)
     img = np.full((6 * px, 6 * px, 3), 255, np.uint8)
-    for text, x, y in (("付款", 2.0, 2.6), ("人", 2.5, 3.75)):
+    for text, x, y in (("付款", 2.0, 2.6), (below, 2.5, 3.75)):
         img = composite(img, render(text, p), p, (x * px, y * px))
     for x in sides:
         img[:, int(x * px):int(x * px) + 2] = 0
@@ -67,6 +67,18 @@ def test_the_two_lines_of_a_narrow_cell_are_told_apart():
     assert len(rows) == 2 and rows[0][3] == rows[1][2]
     assert 0.45 < rows[0][3] < 0.55  # at the blank between them
     assert all(a > 0.045 and b < 0.955 for a, b, _, _ in rows)  # without the sides of the cell
+
+
+@pytest.mark.parametrize("below", ["人", "1", "I"])
+def test_a_narrow_character_of_a_stack_is_a_line_not_a_column(below):
+    p = RenderParams(FaceRef(str(SANS)), 40, color=BLACK)
+    img = np.full((120, 100, 3), 255, np.uint8)
+    for text, x, y in (("付款", 10, 45), (below, 40, 100)):
+        img = composite(img, render(text, p), p, (float(x), float(y)))
+    rows = stacked_rows(img)
+    assert len(rows) == 2
+    for x0, x1, top, bottom in rows:
+        assert 0 <= x0 < x1 <= 1 and (bottom - top) * 120 < 1.5 * (x1 - x0) * 100
 
 
 @pytest.mark.parametrize("text", ["二", "三", "言", "付款", "10", "8:", "i", "="])
@@ -85,6 +97,9 @@ def test_a_label_in_two_lines_is_read_as_two():
     box = np.array([[72, 64], [168, 64], [168, 160], [72, 160]], np.float32)
     lines = pipe.recognize_quads(cell_label(), pipe._rows_of(cell_label(), box))
     assert [ln.text for ln in lines] == ["付款", "人"]
+    img = cell_label(below="8")  # a narrow character was taken for a column, and not read
+    lines = pipe.recognize_quads(img, pipe._rows_of(img, box))
+    assert [(ln.text, ln.orientation) for ln in lines] == [("付款", 0), ("8", 0)]
     # 品 has two rows of boxes, and is one character
     p = RenderParams(FaceRef(str(SANS)), 80, color=BLACK)
     img = composite(np.full((120, 120, 3), 255, np.uint8), render("品", p), p, (20.0, 90.0))

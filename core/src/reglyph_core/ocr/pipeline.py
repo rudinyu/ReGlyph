@@ -63,7 +63,7 @@ import numpy as np
 from . import char_boxes, columns, seals
 from .ppocr_onnx import CTC_STRIDE, PUNCT_CLASSES, PpOcrDetector, PpOcrRecognizer, RecChar, RecResult
 
-PIPELINE_VERSION = 17  # bump when the same image can give different text (OCR caches are keyed by it)
+PIPELINE_VERSION = 18  # bump when the same image can give different text (OCR caches are keyed by it)
 COLUMN_GAP = 0.7  # blank run / ink height at which one detected line is two cells
 # ... unless a full-width mark beside it explains the blank: up to this (marks
 # at the left of their cell left 0.70-0.95 in the phase 10 dataset; a cell gap
@@ -77,6 +77,7 @@ OPENING_MARKS = set("（「『【〔《〈［｛([")  # drawn at the right
 WORD_GAP_MAX = 1.1
 CURRENCY = set("$€£¥￥＄")
 DASHES = {"-", "–", "—", "－"}
+LINE_ASPECT = 1.3  # width a row of a stack has at least: its height / this (from 1 / 1.5 it is read as a column)
 STACKED = 0.75  # height / width from which a box may hold short lines one above the other (two Han side by side: 0.6)
 HALF_SCALE_MIN_H = 36  # crops at least this tall are also read at half size
 PUNCT = set("、，。；：·,.;:")
@@ -570,10 +571,16 @@ def stacked_rows(crop: np.ndarray) -> list[tuple[float, float, float, float]]:
     if not any(np.ptp(np.nonzero((b[a:z] > 0).any(axis=0))[0]) >= 1.5 * (z - a) for a, z in rows):
         return []
     cuts = [0.0, *((c[1] + d[0]) / 2 / h for c, d in zip(rows, rows[1:])), 1.0]
-    out = []
+    out, inside = [], np.nonzero((b > 0).any(axis=0))[0]
     for (a, z), top, bottom in zip(rows, cuts, cuts[1:]):
         xs, room = np.nonzero((b[a:z] > 0).any(axis=0))[0], 0.15 * (z - a)
-        out.append((max(0.0, (xs[0] - room) / w), min(1.0, (xs[-1] + 1 + room) / w), top, bottom))
+        x0, x1 = xs[0] - room, xs[-1] + 1 + room
+        # one narrow character (人) in the paper around it, or it would be read as a column
+        wide = min((bottom - top) * h / LINE_ASPECT, inside[-1] + 1 - inside[0])
+        if x1 - x0 < wide:
+            x0 = min(max((x0 + x1 - wide) / 2, inside[0]), inside[-1] + 1 - wide)
+            x1 = x0 + wide
+        out.append((max(0.0, x0 / w), min(1.0, x1 / w), top, bottom))
     return out
 
 
