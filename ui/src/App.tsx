@@ -39,7 +39,7 @@ const NO_FIELDS: number[][] = [];
 const isMac = navigator.userAgent.includes("Mac");
 const MOD = isMac ? "⌘" : "Ctrl+";
 
-type Banner = { kind: "info" | "error"; text: string } | null;
+type Banner = { kind: "info" | "warn" | "error"; text: string } | null;
 type Opening = { name: string; pct: number | null; abort: AbortController } | null;
 
 const baseName = (p: string) => p.split(/[\\/]/).pop() || p;
@@ -1022,11 +1022,13 @@ export function App() {
                       line={ocr.line} script={ocr.script} zoom={zoom} onClose={() => setOcr(null)}
                       onFormula={formulas && info.kind === "pdf" && !scanPages[`${info.doc_id}:${pg}`]
                         ? () => void toFormula(pg, ocr.line) : undefined}
-                      onCommitted={(c, note) => {
+                      onCommitted={(c, note, doubtful) => {
                         applyChanges(c); setOcr(null);
                         // the boxes stay (reading the page again takes long without a GPU), not what they said
                         setOcrPages((m) => (m[pg] ? { ...m, [pg]: m[pg].map((ln) => ({ ...ln, text: "" })) } : m));
-                        if (note) setBanner({ kind: "info", text: t("textLayerStale", { reason: coreText(note) }) });
+                        const said = note ? t("textLayerStale", { reason: coreText(note) }) : "";
+                        if (doubtful) setBanner({ kind: "warn", text: [t("rasterDoubtfulDone"), said].filter(Boolean).join(" ") });
+                        else if (said) setBanner({ kind: "info", text: said });
                       }}
                       onCorrected={(r) => {
                         setOcr({ ...ocr, line: r.line, corrected: r });

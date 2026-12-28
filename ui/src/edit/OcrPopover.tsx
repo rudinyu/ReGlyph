@@ -25,7 +25,8 @@ interface Props {
   zoom: number;
   onClose: () => void;
   /** An edit of this line was applied (phase 6). */
-  onCommitted?: (changes: Changes, note: string) => void;  // note: the hidden text layer was not updated
+  /** note: the hidden text layer was not updated; doubtful: read again, the line does not say what it should */
+  onCommitted?: (changes: Changes, note: string, doubtful: boolean) => void;
   onError?: (message: string) => void;
   /** Put a formula in place of the picture the line is in. */
   onFormula?: () => void;
@@ -239,10 +240,10 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
                                                 ? (edit.page_glyphs === "used" ? "read" : "off") : pageGlyphs,
                                               picked_glyphs: pickedGlyphs, copy_glyphs: copyGlyphs, cells,
                                               colors: runs, reflow: flow, acknowledge_signature: acknowledge });
-      if (r.status === "ok") onCommitted?.(r.changes, r.detail);
+      if (r.status === "ok") onCommitted?.(r.changes, r.detail, r.doubtful);
       else setEdit({ status: r.status as RasterPreviewResult["status"], detail: r.detail, overflow_px: r.overflow_px,
                      in_cell: typeof edit === "object" && !!edit?.in_cell,
-                     layout: null, banked: 0, library: "", file: null, rect: null, w: null, h: null, page_glyphs: "none",
+                     layout: null, banked: 0, library: "", doubtful: false, file: null, rect: null, w: null, h: null, page_glyphs: "none",
                      can_push: false, can_pull: false });
     } catch (e) {
       if (e instanceof RpcError && e.code === ErrorCode.SIGNATURE_NOT_ACKNOWLEDGED) {
@@ -524,6 +525,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
           {ignoreStamp && <div className="row small muted">{t("stampIgnored")}</div>}
           {typeof edit === "object" && edit && flow !== "off" && (edit.status === "overflow" || edit.status === "paragraph") &&
             <div className="row small status overflow" role="status">{say(describeReflow(edit.detail))}</div>}
+          {editOk && typeof edit === "object" && edit?.doubtful &&
+            <div className="row small status doubtful" role="status">{t("rasterDoubtful")}</div>}
           {typeof edit === "object" && edit && edit.status === "ok" && flow === "off" && edit.can_push && !noParagraph &&
             <div className="row small muted">{t("pastEdge")}</div>}
           {typeof edit === "object" && edit && edit.status === "overflow" && flow === "off" &&

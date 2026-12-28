@@ -11,6 +11,11 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - Fixed: a character with a gap in the middle (银, 比) could be taken without its left part, and one above an underline could bring specks of the line along.
 - Fixed: in a line of two colours, such as a blue link between black brackets, a new character came out gray. It now has the colour of the one it replaces, and characters that move along keep theirs. Coloured text also keeps its hue when a new character is drawn darker.
 - Fixed: in small coloured or gray print, a new character came out a little darker than the ones beside it.
+- Scans and images: after an edit, ReGlyph now reads the line again. When it does not say what you typed, as can happen on a blurry fax, on print over a pattern or where letters run together, the edit box asks you to check the preview, and a yellow bar says so once more when you apply it anyway. The edit itself is not refused.
+- Fixed: on blurry scans and faxes, and in monospaced print, a changed letter or digit often landed beside its place: over its neighbour, half a character off, or in place of a comma. The place of every Latin letter, digit and mark is now taken from its ink. Pages read before are read once more.
+- Fixed: on such pages a new letter could come out too small or stand too low. It now follows the size and the baseline of the rest of the line.
+- Fixed: where lines stand close together, as on faxes, changing a letter also wiped out the feet of the letters above it, or a piece of the rule beside the line. These now stay.
+- Fixed: a scan opened a second time was compared with the fonts of every language, not only those of its own, and could get a worse font than the first time.
 
 ## 0.1.67
 

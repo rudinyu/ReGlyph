@@ -47,6 +47,8 @@ from ..document.pdf.editor import (
 from ..plugins import Plugins
 from ..text.numbers import Seen, Style, decimal_at, find_number, formats, page_style, parse_format, reformat
 from .placing import Place
+from .read_back import Reader, ascii_word, line_png, reaching, read_marks
+from .read_back import check as check_line
 from .xmp import add_edit_record
 
 AMOUNT_SIGNS = "@＠#＃+＋-－−–±~～≈=＝*＊×<>＜＞≤≥△▲▽▼([{（［｛【「"  # and every currency sign
@@ -254,22 +256,6 @@ def _chain_seed(source_sha256: str, pno: int, xref: int = 0) -> str:
     return hashlib.sha1(tag.encode()).hexdigest()
 
 
-_LOOSE_MARKS = frozenset(",;:!?。、「」『』《》〈〉…")
-
-
-def _ascii_word(c: str) -> bool:
-    return c.isascii() and c.isalnum()
-
-
-def _read_marks(t: str) -> list[int]:
-    """The positions in a line of what a reading of it is held to: not spaces, nor
-    the marks it often loses (a sentence's last 。). A mark between two letters or
-    digits is (1,000)."""
-    at = [i for i, c in enumerate(t) if not c.isspace()]
-    return [i for n, i in enumerate(at) if t[i] not in _LOOSE_MARKS
-            or (0 < n < len(at) - 1 and _ascii_word(t[at[n - 1]]) and _ascii_word(t[at[n + 1]]))]
-
-
 def _changed_parts(old: str, new: str) -> list[tuple[int, int, str]]:
     """Where ``new`` differs from ``old``: (start, end in ``new``, what stood there
     in ``old``) of each part. A word or number counts whole; a Chinese character
@@ -278,7 +264,7 @@ def _changed_parts(old: str, new: str) -> list[tuple[int, int, str]]:
     import difflib
 
     def word(t: str, i: int) -> bool:  # characters i - 1 and i are of one word
-        return 0 < i < len(t) and all(_ascii_word(c) or c in ".,:/-" for c in (t[i - 1], t[i]))
+        return 0 < i < len(t) and all(ascii_word(c) or c in ".,:/-" for c in (t[i - 1], t[i]))
 
     out: list[tuple[int, int, str]] = []
     for tag, i0, i1, j0, j1 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
@@ -316,7 +302,7 @@ def _unread(readings: list[str], old: str, new: str, either_script: bool = False
     from ..text.script import char_script, counterparts
 
     def squash(t: str) -> str:
-        return "".join(t[i] for i in _read_marks(t))
+        return "".join(t[i] for i in read_marks(t))
 
     def fold(t: str) -> str:
         """In one script: in a line of Simplified characters OCR reads the few
@@ -328,7 +314,7 @@ def _unread(readings: list[str], old: str, new: str, either_script: bool = False
                 for k in range(size)}
 
     old, new = for_matching(old), for_matching(new)
-    held, want = _read_marks(new), squash(new)
+    held, want = read_marks(new), squash(new)
     parts = [(bisect_left(held, a), bisect_left(held, b), squash(was), (a, b)) for a, b, was in _changed_parts(old, new)]
     parts = [p for p in parts if p[0] < p[1]]
     left, share = set(range(len(parts))), 0.0
@@ -498,6 +484,7 @@ class EditSession:
         self._picture_pages: dict[int, list[int]] = {}  # image object -> the pages that draw it
         self.fits: dict[tuple, tuple] = {}  # line key -> (RenderParams, origin px, residual)
         self.raster_cache = RasterCache()
+        self._doubts: dict[str, bool] = {}  # edits read back, by the same keys (``_doubtful``)
         self._reflowed: tuple | None = None  # the last reflow previewed: its cache key and outcome
         self.editor = PdfEditor(self.doc, self._fallbacks(self.doc))
         self.records: list[EditRecord] = []
@@ -981,9 +968,10 @@ class EditSession:
 
     def raster_preview(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: Place | str | None,
                        allow_overflow: bool, out_dir: Path, cancelled=None, draft: bool = False,
-                       paragraph: dict | None = None) -> dict:
+                       paragraph: dict | None = None, read_back: Reader | None = None) -> dict:
         """``paragraph``: the lines after this one in its paragraph, as ``reflow`` in a record has
-        them, to say whether the text could go on there (``past_edge``)."""
+        them, to say whether the text could go on there (``past_edge``). ``read_back``: reads the line
+        as the edit leaves it (not a draft), to say whether that is ``doubtful``."""
         import cv2
 
         # the same plain values the record will hold, so the preview is
@@ -1023,7 +1011,33 @@ class EditSession:
             f = out_dir / f"preview_{uuid.uuid4().hex[:12]}.png"
             imwrite(f, pix[y0:y1, x0:x1])
             res.update(file=str(f), rect=self.px_rect_to_user(pno, o.bbox, xref), w=x1 - x0, h=y1 - y0)
-            return res
+            before, key = im.pixels, self._next_key(pno, rec_raster, old_text, new_text, layout)
+        if o.status == "ok" and not draft and read_back is not None:
+            res["doubtful"] = self._doubtful(key, before, pix, rec_raster, old_text, new_text, o.bbox, read_back)
+        return res
+
+    def _doubtful(self, key: str, before, after, rec_raster: dict, old_text: str, new_text: str, bbox,
+                  read_back: Reader) -> bool:
+        """Whether the edited line, read again, may not say what it should (``read_back.check``)."""
+        if old_text == new_text:  # only its colour or its place
+            return False
+        if key not in self._doubts:
+            quad = rec_raster["quad"]
+            if rec_raster.get("column"):
+                from ..render.column_edit import new_quad
+
+                quad = max(quad, new_quad(rec_raster, old_text, new_text), key=lambda q: q[2][1] - q[0][1])
+            else:
+                quad = reaching(quad, bbox)
+            whole = bool(rec_raster.get("reflow") or rec_raster.get("transform"))
+            if whole and bbox is not None:  # wherever the text went
+                xs, ys = ([p[k] for p in quad] + [bbox[k], bbox[k + 2]] for k in (0, 1))
+                x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+                quad = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+            if len(self._doubts) > 64:
+                self._doubts.clear()
+            self._doubts[key] = check_line(read_back, before, after, old_text, new_text, quad, whole)
+        return self._doubts[key]
 
     def clip_preview(self, pno: int, clip: dict, out_dir: Path, xref: int = 0) -> dict:
         """A part of the picture copied (``clip``: src box and dst top-left in its
@@ -1209,10 +1223,13 @@ class EditSession:
             return {}
 
     def raster_commit(self, pno: int, rec_raster: dict, old_text: str, new_text: str, layout: Place | str | None,
-                      allow_overflow: bool, style: dict | None = None) -> tuple[dict, ApplyReport]:
+                      allow_overflow: bool, style: dict | None = None,
+                      read_back: Reader | None = None) -> tuple[dict, ApplyReport]:
+        """``read_back``: as in ``raster_preview`` (read already when the preview shown was not a draft)."""
         rec_raster = _plain(rec_raster)
         with self._open():
             im = self.page_image(pno, xref=rec_raster.get("xref", 0))
+            before, bbox = im.pixels, None
             overflow = 0.0
             o = None
             ways = self._raster_ways(rec_raster, old_text, new_text, layout)
@@ -1228,12 +1245,12 @@ class EditSession:
                 tried, _ = self._raster_try(pno, im, rec_raster, old_text, new_text, lay, allow_overflow, dry_run=True)
                 if o is None or tried.status == "ok":
                     o, layout = tried, lay
+            key = self._next_key(pno, rec_raster, old_text, new_text, layout)
             if o is not None:
                 if o.status != "ok":
                     return {"status": o.status, "detail": o.detail, "overflow_px": round(o.overflow_px, 1)}, ApplyReport()
-                overflow = o.overflow_px
+                overflow, bbox = o.overflow_px, o.bbox
             if rec_raster.get("reflow"):
-                key = self._next_key(pno, rec_raster, old_text, new_text, layout)
                 if o is None or o.lines is None:  # as previewed, or worked out again
                     o = self._reflowed[1] if self._reflowed and self._reflowed[0] == key else \
                         self._raster_apply(im, rec_raster, old_text, new_text, layout, True, dry_run=True)[0]
@@ -1253,8 +1270,11 @@ class EditSession:
             self._undo.append(cmd)
             self._redo.clear()
             report = self._replay({pno})
-            return {"status": report.statuses.get(rec.id, "ok"), "detail": note, "edit_id": rec.id,
-                    "overflow_px": round(overflow, 1)}, report
+            status, after = report.statuses.get(rec.id, "ok"), self.page_image(pno, xref=rec_raster.get("xref", 0)).pixels
+        doubt = status == "ok" and read_back is not None and self._doubtful(
+            key, before, after, rec_raster, old_text, new_text, bbox, read_back)
+        return {"status": status, "detail": note, "edit_id": rec.id, "overflow_px": round(overflow, 1),
+                "doubtful": doubt}, report
 
     def raster_commit_many(self, items: list[tuple[int, dict, str, str]], dry_run: bool,
                            read_back=None, progress=None) -> tuple[list[dict], ApplyReport]:
@@ -1326,8 +1346,6 @@ class EditSession:
                          layout: str) -> tuple[bytes, list[list[float]]]:
         """The line as the edit would leave it (a PNG of it and a line's height
         around, and the line's corners in it), nothing kept."""
-        import cv2
-
         _o, pix = self._raster_apply(im, rec_raster, old_text, new_text, layout, False)
         pix = im.pixels if pix is None else pix
         quad = rec_raster["quad"]
@@ -1335,13 +1353,7 @@ class EditSession:
             from ..render.column_edit import new_quad
 
             quad = new_quad(rec_raster, old_text, new_text)
-        xs = [p[0] for p in quad]
-        ys = [p[1] for p in quad]
-        pad = max(4, int(0.6 * min(max(ys) - min(ys), max(xs) - min(xs))))
-        h, w = pix.shape[:2]
-        x0, y0 = max(0, int(min(xs)) - 2 * pad), max(0, int(min(ys)) - pad)
-        ok, png = cv2.imencode(".png", pix[y0:min(h, int(max(ys)) + pad + 1), x0:min(w, int(max(xs)) + 2 * pad + 1)])
-        return png.tobytes() if ok else b"", [[float(x) - x0, float(y) - y0] for x, y in quad]
+        return line_png(pix, quad)
 
     @staticmethod
     def _drawn_as(png: bytes, quad: list[list[float]], rec_raster: dict, old_text: str, new_text: str,

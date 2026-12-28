@@ -1149,6 +1149,8 @@ export interface RasterCommitResult {
   detail: string;
   edit_id: string | null;
   overflow_px: number;
+  /** as in raster.preview */
+  doubtful: boolean;
   changes: Changes;
 }
 
@@ -1208,6 +1210,8 @@ export interface RasterPreviewResult {
   can_pull: boolean;
   /** copy_glyphs: the characters taken from the glyph library */
   library: string;
+  /** the line, read again as the edit leaves it, does not say what it should: worth a look (not told for a draft) */
+  doubtful: boolean;
   file: string | null;
   rect: number[] | null;
   w: number | null;
