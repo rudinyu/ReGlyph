@@ -36,6 +36,10 @@ Taiwanese CJK fonts (0.71-0.92); a gap under ``WORD_GAP_MAX`` with a Latin
 letter on either side, a dash standing between spaces or a currency sign
 before it is a word space. Between digits and Han characters it stays a column.
 
+A nearly square box can hold two or three short lines, one above the other: the
+label of a narrow table cell (付款 | 人). It is cut at the blank between the rows
+(``stacked_rows``), unless it reads as one character (品).
+
 A small lexicon fixes look-alike misreadings that make no word in context
 (騰本 -> 謄本); the corrected characters keep a flag and the original
 reading as an alternative, so the user sees them.
@@ -59,7 +63,7 @@ import numpy as np
 from . import columns, seals
 from .ppocr_onnx import CTC_STRIDE, PUNCT_CLASSES, PpOcrDetector, PpOcrRecognizer, RecChar, RecResult
 
-PIPELINE_VERSION = 15  # bump when the same image can give different text (OCR caches are keyed by it)
+PIPELINE_VERSION = 16  # bump when the same image can give different text (OCR caches are keyed by it)
 COLUMN_GAP = 0.7  # blank run / ink height at which one detected line is two cells
 # ... unless a full-width mark beside it explains the blank: up to this (marks
 # at the left of their cell left 0.70-0.95 in the phase 10 dataset; a cell gap
@@ -73,6 +77,7 @@ OPENING_MARKS = set("（「『【〔《〈［｛([")  # drawn at the right
 WORD_GAP_MAX = 1.1
 CURRENCY = set("$€£¥￥＄")
 DASHES = {"-", "–", "—", "－"}
+STACKED = 0.75  # height / width from which a box may hold short lines one above the other (two Han side by side: 0.6)
 HALF_SCALE_MIN_H = 36  # crops at least this tall are also read at half size
 PUNCT = set("、，。；：·,.;:")
 # (misread, corrected): only where the misread is not a word.
@@ -534,6 +539,44 @@ def ink_extent(crop: np.ndarray) -> tuple[float, float, float, float]:
     return lft, rgt, t, btm
 
 
+def stacked_rows(crop: np.ndarray) -> list[tuple[float, float, float, float]]:
+    """The lines of text one above the other in a box, as fractions of it (left, right,
+    top, bottom): rows of ink about as high as each other and higher than the blank
+    between them, where the box is cut; at the sides without the rules of a table cell.
+    Empty for one line: the dot of an i or the strokes of 二 are no such rows."""
+    h, w = crop.shape[:2]
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+    _, b = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    if min(h, w) < 16 or (b > 0).mean() > 0.5:
+        return []
+    # the sides of the table cell, which go on past the box
+    for shape in ((1, int(0.8 * h)), (int(0.9 * w), 1)):
+        line = cv2.morphologyEx(b, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, shape))
+        b = cv2.bitwise_and(b, cv2.bitwise_not(cv2.dilate(line, np.ones((3, 3), np.uint8))))
+    ys = np.nonzero((b > 0).any(axis=1))[0]
+    if not len(ys):
+        return []
+    rows = [[int(ys[0]), int(ys[0]) + 1]]
+    for y in ys[1:]:
+        if y - rows[-1][1] >= max(1, 0.02 * h):
+            rows.append([int(y), int(y) + 1])
+        rows[-1][1] = int(y) + 1
+    rows = [r for r in rows if r[1] - r[0] > 0.05 * h]  # not dust, or what the lines left at the edges
+    high = [z - a for a, z in rows]
+    blank = [d[0] - c[1] for c, d in zip(rows, rows[1:])]
+    if not 2 <= len(rows) <= 3 or min(high) < 0.6 * max(high) or min(high) < 1.2 * max(blank):
+        return []
+    # a row of a stack is a line: somewhere two characters stand side by side
+    if not any(np.ptp(np.nonzero((b[a:z] > 0).any(axis=0))[0]) >= 1.5 * (z - a) for a, z in rows):
+        return []
+    cuts = [0.0, *((c[1] + d[0]) / 2 / h for c, d in zip(rows, rows[1:])), 1.0]
+    out = []
+    for (a, z), top, bottom in zip(rows, cuts, cuts[1:]):
+        xs, room = np.nonzero((b[a:z] > 0).any(axis=0))[0], 0.15 * (z - a)
+        out.append((max(0.0, (xs[0] - room) / w), min(1.0, (xs[-1] + 1 + room) / w), top, bottom))
+    return out
+
+
 def column_pieces(crop: np.ndarray) -> list[tuple[float, float]]:
     """Fractions (u0, u1) along a rectified line crop of the pieces separated
     by column gaps; one piece (0, 1) when there is none."""
@@ -697,7 +740,25 @@ class OcrPipeline:
         h, w = img.shape[:2]
         prob = self.det.prob_map(img)
         boxes = boxes_from_prob(prob, self.params, w / prob.shape[1], h / prob.shape[0])
-        return reading_order(columns.join_pieces(trim_overlaps(drop_overlapping(boxes))))
+        boxes = columns.join_pieces(trim_overlaps(drop_overlapping(boxes)))
+        return reading_order([r for b in boxes for r in self._rows_of(img, b)])
+
+    def _rows_of(self, img: np.ndarray, box: np.ndarray) -> list[np.ndarray]:
+        """The lines of a detected box: itself, or the two or three short ones it holds
+        (付款 over 人 in a narrow table cell). Read as one line they lose characters, and
+        an edit draws them over each other."""
+        w = max(np.linalg.norm(box[0] - box[1]), np.linalg.norm(box[3] - box[2]))
+        h = max(np.linalg.norm(box[0] - box[3]), np.linalg.norm(box[1] - box[2]))
+        if columns.is_tall(box) or h < STACKED * w:
+            return [box]
+        crop = crop_quad(img, box)
+        rows = stacked_rows(crop)
+        if not rows:
+            return [box]
+        one = self.rec.recognize_batch([crop])[0]
+        if len(one.text.strip()) < 2:  # 品 is one character
+            return [box]
+        return [np.array(sub_quad(box, *r), np.float32) for r in rows]
 
     @staticmethod
     def line_boxes(img: np.ndarray, quads: list[np.ndarray]) -> list[Quad]:

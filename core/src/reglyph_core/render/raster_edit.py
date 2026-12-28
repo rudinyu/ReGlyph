@@ -152,6 +152,10 @@ class Ink:
         reg = out[y0:y1, x0:x1].astype(np.float32)
         ratio = np.clip(np.array(color, np.float32) / np.maximum(self.paper, 1.0), 0, 1.5)
         res = reg * (1 - a * (1 - ratio))  # multiply: the paper under the ink stays
+        ink = self.paper * ratio
+        over = reg.mean(axis=2) < (float(np.mean(self.paper)) + float(ink.mean())) / 2
+        if ink.mean() < np.mean(self.paper) and over.any():  # ink on ink (a coloured underline) gets no darker
+            res[over] = np.maximum(res, np.minimum(reg, ink))[over]
         if self.grain > 0.5 and not copied:
             res += self._noise(res.shape[:2])[..., None] * a
         out[y0:y1, x0:x1] = np.clip(res, 0, 255).astype(np.uint8)
@@ -190,6 +194,22 @@ def _line_ink_color(crop: np.ndarray, ink: np.ndarray, line_region: np.ndarray):
     px = crop[sel].astype(np.float32)
     lum = px.mean(axis=1)
     return np.median(px[lum <= np.percentile(lum, 33)], axis=0)
+
+
+def _printed_tones(crop: np.ndarray, x0: int, y0: int) -> np.ndarray:
+    """``crop`` (at ``x0``, ``y0`` of the picture) with no tone that is not in the
+    page: enlarging small print goes past the ink at the edge of a stroke, and
+    coloured or gray print measured there is darker than it is. For measuring
+    colours only: the shape of the strokes is judged on the enlarged picture."""
+    k = _enlarged.get()
+    if k == 1:
+        return crop
+    at = np.zeros(crop.shape[:2], bool)  # the middles, which have the page's own pixels
+    at[(k // 2 - y0) % k::k, (k // 2 - x0) % k::k] = True
+    near = np.ones((3 * k, 3 * k), np.uint8)
+    low = cv2.erode(np.where(at[..., None], crop, np.uint8(255)), near)
+    high = cv2.dilate(np.where(at[..., None], crop, np.uint8(0)), near)
+    return np.clip(crop, low, high)
 
 
 def _stroke_color(crop: np.ndarray, gray: np.ndarray, ink: np.ndarray, line_region: np.ndarray,
@@ -443,6 +463,8 @@ PRINT_HAN_MIN = 5  # fewer different Han on a line do not tell its weight (dot-m
 PRINT_FEW_HAN_TOL = 0.4  # ... strokes up to this far apart may still be the same
 PRINT_LINE_TOL = 0.4  # no kind in common: line heights within 40% (OCR's box is lower around digits alone) ...
 PRINT_ANY_STROKE_TOL = 0.2  # ... and the strokes of all their glyphs within 20%
+CRISP_TONES = 0.05  # of a line's ink between paper and full ink: none in a program's own pixels, 0.2 and more in scans
+SAME_SIZE = 0.04  # of the ink height (or a pixel): characters of one print, one size
 PRINT_TINT_TOL = 40  # two lines' inks differ this much in colour (channel levels, their darkness aside): not one print ...
 PRINT_TINT_SHARE = 0.4  # ... nor this share of the paler one's contrast: a pale stamp has little colour to differ by
 
@@ -520,6 +542,11 @@ def _ink_columns(pixels: np.ndarray, quad: np.ndarray, chars, lh: float) -> dict
         # every column by one: each must stay near its box and no wider than a cell
         pitch = float(np.median(np.diff(mids)))
         if any(b - a > 1.6 * pitch or abs((a + b) / 2 - mids[k]) > 0.8 * pitch for k, (a, b) in seg.items()):
+            return None
+        # a Han character is no wider than its cell: else it has a part of the next one (户 the 钅 of 银)
+        cells = [n - m for m, n, c, d in zip(mids, mids[1:], chars, chars[1:]) if _kind(c[0]) == _kind(d[0]) == "han"]
+        if cells and any(b - a > 1.1 * float(np.median(cells)) for k, (a, b) in seg.items()
+                         if _kind(chars[k][0]) == "han"):
             return None
     return seg
 
@@ -805,6 +832,41 @@ def _drop_stray_rows(alpha: np.ndarray, ch: str, lh: float) -> None:
             alpha[max(0, a - gap):min(len(mass), b + gap + 1)] = 0
 
 
+def _drop_beyond_line(alpha: np.ndarray, pixels: np.ndarray, window: tuple[int, int, int, int], paper: float,
+                      dark: float, rows: tuple[float, float], lh: float) -> None:
+    """Clear from a donor's window (``window``: rows, columns of ``pixels``) the ink that
+    is no part of the line: the sides of a table cell, an underline, and strokes of the
+    line above or below that reach into the window. ``rows``: the line's top and bottom."""
+    r0, r1, c0, c1 = window
+    top, end = int(max(0, r0 - lh)), int(min(pixels.shape[0], math.ceil(r1 + lh)))
+    left = int(max(0, c0 - 3 * lh))
+    gray = _ink_gray(pixels[top:end, left:int(c1 + 3 * lh)]).astype(np.float32)
+    mask = ((paper - gray) / (paper - dark) > 0.3).astype(np.uint8)
+    flat = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((1, max(15, int(3 * lh))), np.uint8))
+    mask, flat = (m[:, c0 - left:c1 - left] for m in (mask, flat))
+    drop = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((max(8, int(CELL_SIDE * lh)), 1), np.uint8)) | flat
+    edge = cv2.dilate(flat, np.ones((5, 1), np.uint8))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(cv2.subtract(mask, drop), connectivity=8)
+    for k in range(1, n):
+        if stats[k][3] <= max(1, 0.08 * lh) and edge[labels == k].all():  # the ragged edge of a scanned rule
+            drop[labels == k] = 1
+            continue
+        a, b = top + stats[k][1], top + stats[k][1] + stats[k][3]
+        beyond = (a < r0 and (a + b) / 2 < rows[0]) or (b > r1 and (a + b) / 2 > rows[1])
+        if not beyond and (b <= rows[0] or a >= rows[1]):
+            # a stroke by itself outside the line (the foot of 鱼 above): the line's whose ink is nearer
+            x = stats[k][0]
+            ink = np.nonzero(mask[:, x:x + stats[k][2]].any(axis=1))[0] + top
+            up, down = ink[ink < a], ink[ink >= b]
+            over, under = a - up[-1] if len(up) else math.inf, down[0] + 1 - b if len(down) else math.inf
+            beyond = over < under if b <= rows[0] else under < over
+        if beyond:
+            drop[labels == k] = 1
+    if drop.any():
+        near = cv2.dilate(drop, np.ones((3, 3), np.uint8)) > 0  # with their soft edges
+        alpha[(near & ~((mask > 0) & (drop == 0)))[r0 - top:r1 - top]] = 0
+
+
 RINGED = "0689０６８９"
 
 
@@ -858,7 +920,7 @@ def line_print(pixels: np.ndarray, quad, chars, unsure: bool = False) -> dict | 
     (``donor_glyphs``' ``like``): its height, the stroke width of its glyphs, and
     by kind (digits, Han) their ink height, stroke width and how many there are; and
     the colour of its ink, apart from how dark it is ("tint"), and how far that is from the
-    paper ("contrast").
+    paper ("contrast"); whether it is ink and paper with nothing between ("crisp").
     ``quad`` and ``chars`` as in ``donor_glyphs``. None when no glyph of it can be cut. With
     ``unsure`` a line none of whose characters was read surely (a fax) is measured all the
     same, but without "kinds": what its characters are is not known."""
@@ -871,11 +933,13 @@ def line_print(pixels: np.ndarray, quad, chars, unsure: bool = False) -> dict | 
         own = donor_glyphs(pixels, [(quad, chars)], chosen, 0.0, ink_box=True)
     if not own:
         return None
-    inks = []
+    inks, tones = [], []
     for g in own.values():
         x0, y0, x1, y1 = g["ink_box"]
         cell = pixels[y0:y1, x0:x1].reshape(-1, 3).astype(np.float32)
         gray = cell.mean(axis=1)
+        depth = (gray.max() - gray) / max(1.0, float(gray.max() - gray.min()))
+        tones.append(np.count_nonzero((depth > 0.15) & (depth < 0.85)) / max(1, np.count_nonzero(depth > 0.15)))
         inks.append(np.median(cell[gray <= np.percentile(gray, 15)], axis=0))
     ink = np.median(inks, axis=0)
     # the paper of the whole line: the box of a bold 1 holds hardly any
@@ -888,6 +952,7 @@ def line_print(pixels: np.ndarray, quad, chars, unsure: bool = False) -> dict | 
     return {"line_h": lh, "stroke": float(np.median([g["stroke"] for g in own.values()])),
             "tint": tuple(float(v) for v in ink - ink.mean()),
             "contrast": max(0.0, paper - float(ink.mean())),
+            "crisp": float(np.median(tones)) < CRISP_TONES,
             # the upper quartile: some Han are low by nature (口, 四, 二)
             "kinds": {k: (float(np.percentile([h for h, _ in v], 75)), float(np.median([w for _, w in v])), len(v))
                       for k, v in kinds.items()}}
@@ -915,6 +980,41 @@ def _same_print(a: dict, b: dict, ch: str) -> int | None:
     return 1 if kind == "han" and min(na, nb) < PRINT_HAN_MIN and off <= PRINT_FEW_HAN_TOL * wa else None
 
 
+def _evened(chars, lh: float) -> list:
+    """``chars`` with the boxes of the Han moved to where their neighbours say they are
+    (``_han_drift``): Han stand at an even pitch, OCR boxes some pixels off it, and a
+    window that begins inside a character cuts part of it off (银 without its 钅)."""
+    mids = [(b[0] + b[2]) / 2 for _, b, _ in chars]
+    out = list(chars)
+    for i, x in _han_drift("".join(c for c, _, _ in chars), mids).items():
+        if abs(x - mids[i]) <= 0.35 * lh:  # (further: a blank in the line, not a box that is off)
+            c, b, conf = chars[i]
+            out[i] = (c, (b[0] + x - mids[i], b[1], b[2] + x - mids[i], b[3]), conf)
+    return out
+
+
+def _same_size(a: dict, b: dict, ch: str) -> bool:
+    """Whether ``ch`` is as large in both lines (``line_print``), up to the pixel by
+    which characters of one size differ."""
+    kind = _kind(ch)
+    if kind not in a["kinds"] or kind not in b["kinds"]:
+        return False
+    ha, hb = a["kinds"][kind][0], b["kinds"][kind][0]
+    return abs(ha - hb) <= max(1.0, SAME_SIZE * hb)
+
+
+def _slope(quad) -> float:
+    return (quad[1][1] - quad[0][1]) / ((quad[1][0] - quad[0][0]) or 1.0)
+
+
+def _foot(pixels: np.ndarray, quad, chars, kind: str) -> float | None:
+    """The height (at x = 0, the line's slope taken off) on which the line's Han (or
+    digits: ``kind``) stand."""
+    own = donor_glyphs(pixels, [(quad, chars)], {c for c, _, _ in chars if _kind(c) == kind}, 0.0, ink_box=True)
+    feet = [g["ink_box"][3] - _slope(quad) * (g["ink_box"][0] + g["ink_box"][2]) / 2 for g in own.values()]
+    return float(np.percentile(feet, 60)) if feet else None
+
+
 def same_ink(a: dict, b: dict) -> bool:
     """Whether two lines (``line_print``) are in one colour of ink. A rubber stamp can have
     the size and weight of the form's print, but not its face, and its ink is uneven."""
@@ -938,7 +1038,9 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
     edit record can carry it and replay it exactly. Returns char -> {"png",
     "line_h", "ink_h", "stroke"}; the most confident reading of each char wins. With
     ``like`` (``line_print`` of the line to lend to) only lines printed like it lend
-    theirs, in the same colour (``same_ink``), the surely alike first (``_same_print``). With ``ink_box``
+    theirs, in the same colour (``same_ink``; pixel-crisp text in any), the surely alike first
+    (``_same_print``); "same" marks one of the same size, to be used pixel for pixel, and "drop"
+    tells how far below the foot of its line it reaches. With ``ink_box``
     each also gives "ink_box": where its ink is in ``pixels`` (x0, y0, x1, y1), and
     "conf", for the glyph library (``render.glyph_library``)."""
     import base64
@@ -952,17 +1054,24 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
             continue
         if like is not None:
             own = line_print(pixels, quad, chars)
-            if own is None or not same_ink(like, own):
+            if own is None:
                 continue
             lends = {c: r for c in wanted if (r := _same_print(like, own, c)) is not None}
+            if not same_ink(like, own):
+                # a program draws a link and the text beside it with one set of pixels: the shape
+                # is lent, to be drawn in the line's own colour (scans have no such lines)
+                lends = {c: 2 for c in lends if like["crisp"] and own["crisp"] and _same_size(like, own, c)}
             if not lends:
                 continue
+            feet = {k: _foot(pixels, quad, chars, k) for k in {_kind(c) for c in lends} if k in like["kinds"]}
         else:
             lends = dict.fromkeys(wanted, 0)
         ys = q[:, 1]
         one_each = all(len(c) == 1 for c, _, _ in chars)
         joined = _ligated("".join(c for c, _, _ in chars)) if one_each else set()
         sure = _sure_marks("".join(c for c, _, _ in chars), [conf for _, _, conf in chars]) if one_each else set()
+        if one_each:
+            chars = _evened(chars, lh)
         seg = _ink_columns(pixels, q, chars, lh) if any(c in lends for c, _, _ in chars) else None
         r0, r1 = int(max(0, ys.min() - 0.15 * lh)), int(min(H, ys.max() + 0.15 * lh))
         for k, (ch, box, conf) in enumerate(chars):
@@ -985,6 +1094,7 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
                 continue
             alpha = np.clip((paper - gray) / (paper - dark), 0, 1)
             alpha[alpha < 0.12] = 0
+            _drop_beyond_line(alpha, pixels, (r0, r1, c0, c1), paper, dark, (ys.min(), ys.max()), lh)
             if not cut:
                 _drop_neighbours(alpha, pixels[r0:r1], (c0, c1), paper, dark, chars, k, lh)
             on = alpha > 0.3
@@ -1005,6 +1115,11 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
             bx0, bx1 = box[0] - c0, box[2] - c0
             lo, hi = max(runs, key=lambda r_: (min(r_[1] + 1, bx1) - max(r_[0], bx0),
                                                -abs((r_[0] + r_[1]) / 2 - (bx0 + bx1) / 2)))
+            if _kind(ch) == "han":  # its left and right parts may stand a pixel apart (银, 比)
+                for a_, b_ in runs:
+                    inside = min(b_ + 1, bx1) - max(a_, bx0)
+                    if inside >= 0.6 * (b_ + 1 - a_) and max(hi, b_) - min(lo, a_) < 1.1 * max(bx1 - bx0, 0.8 * lh):
+                        lo, hi = min(lo, a_), max(hi, b_)
             if cut:  # the window holds this glyph only, hairline breaks and all
                 lo, hi = idx[0], idx[-1]
             alpha[:, :lo] = 0
@@ -1023,6 +1138,11 @@ def donor_glyphs(pixels: np.ndarray, lines, wanted: set[str], min_conf: float = 
                 continue
             g = {"png": base64.b64encode(buf.tobytes()).decode("ascii"), "line_h": round(lh, 2),
                  "ink_h": int(rows[-1] - rows[0] + 1), "stroke": round(_stroke_width(alpha > 0.5), 2)}
+            if like is not None and _same_size(like, own, ch):
+                g["same"] = True  # printed as here: its pixels are used as they are
+                if feet.get(_kind(ch)) is not None:  # where it stands among the line's others
+                    x = c0 + (cols[0] + cols[-1] + 1) / 2
+                    g["drop"] = round(float(r0 + rows[-1] + 1 - feet[_kind(ch)] - _slope(quad) * x), 2)
             if ink_box:
                 g.update(ink_box=[int(c0 + cols[0]), int(r0 + rows[0]), int(c0 + cols[-1] + 1), int(r0 + rows[-1] + 1)],
                          conf=round(float(conf), 4))
@@ -1078,6 +1198,8 @@ CALIBRATION_FAR = 5.0  # size corrections up to this factor when the line's glyp
 CALIBRATION_SPREAD = 0.15  # ... agreeing: interquartile range within this share of the median
 WEIGHT_MIN_LINE_PX = 32  # shorter lines (150 dpi and below): strokes too few pixels wide to measure
 SPLIT_BOX_SPREAD = 0.3  # of the line height: touching glyphs told apart further than this from their OCR boxes are not trusted
+CELL_SIDE = 1.8  # line heights: an upright stroke at least this long is the side of a table cell
+SPACING_ERASED = 0.1  # of the line height: letter spacing erased with a character, on each side
 HAN_DRIFT = 0.04  # of the line height: Han characters fitted further than this from their boxes are moved onto them
 DIGIT_MISFIT_MAX = 0.45  # squared difference, as a share of the digits' own: above it nothing was learnt from them
 DIGIT_GAIN_MAX = 1.8  # a new digit is darkened at most this much to match the line's own
@@ -1127,7 +1249,11 @@ def _toned(color, paper: np.ndarray, depth: float):
     full = float(np.mean(paper)) - float(np.mean(color))
     if full < 30:
         return color
-    return tuple(int(v) for v in np.clip(paper + (np.array(color, np.float32) - paper) * (depth / full), 0, 255))
+    way = np.array(color, np.float32) - paper
+    # no further than to where one channel has no light left: past it only the
+    # others go down, and a blue turns violet
+    most = min((float(p_ / -w) for p_, w in zip(np.broadcast_to(paper, 3), way) if w < 0), default=1.0)
+    return tuple(int(v) for v in np.clip(paper + way * min(depth / full, max(most, 1.0)), 0, 255))
 
 
 def _lent_color(gray: np.ndarray, boxes, text: str, band: tuple[int, int], paper: np.ndarray, color):
@@ -1146,6 +1272,37 @@ def _lent_color(gray: np.ndarray, boxes, text: str, band: tuple[int, int], paper
         if cell.size >= 16:
             found.append(float(np.percentile(cell, 2)))
     return _toned(color, paper, max(0.0, float(np.mean(paper)) - float(np.median(found)))) if len(found) > 1 else color
+
+
+def _char_inks(crop: np.ndarray, gray: np.ndarray, strokes: np.ndarray, boxes, band: tuple[int, int],
+               bg_lum: float) -> list[np.ndarray | None]:
+    """The ink colour of each character: of the third of its stroke pixels farthest
+    from the paper. Without the sides of its box, which hold some of the next one."""
+    out: list[np.ndarray | None] = []
+    for b in boxes:
+        side = 0.15 * (b[2] - b[0])
+        cell = (slice(*band), slice(max(0, int(b[0] + side)), max(0, int(math.ceil(b[2] - side)))))
+        on = strokes[cell]
+        if on.sum() < 8:
+            out.append(None)
+            continue
+        off = np.abs(gray[cell][on].astype(np.float32) - bg_lum)
+        out.append(np.median(crop[cell][on][off >= np.percentile(off, 70)].astype(np.float32), axis=0))
+    return out
+
+
+def _other_inks(inks: list, at, bg_lum: float) -> dict[int, tuple]:
+    """In a line printed in more than one colour (a link between black brackets) the
+    characters in another one than the first of ``at``, with theirs. Empty in any other line."""
+    own = next((inks[i] for i in at if inks[i] is not None), None)
+    if own is None:
+        return {}
+
+    def print_of(c):
+        return {"tint": tuple(c - c.mean()), "contrast": abs(bg_lum - float(c.mean()))}
+
+    return {i: tuple(int(v) for v in c) for i, c in enumerate(inks)
+            if c is not None and not same_ink(print_of(own), print_of(c))}
 
 
 def _match_weight(coverage: np.ndarray, width_ratio: float, density: float,
@@ -1168,6 +1325,13 @@ def _match_weight(coverage: np.ndarray, width_ratio: float, density: float,
     return cov
 
 
+def _on_grid(v: float, start: int) -> int:
+    """``v`` in a crop that begins at ``start``, moved onto the pixels of the picture as
+    it was before it was enlarged: a glyph's own pixels then stay as sharp as they are."""
+    k = _enlarged.get()
+    return int(round((v + start) / k)) * k - start
+
+
 def _donor_alpha(d: dict, ink_h: float) -> tuple[np.ndarray, int, int, int, int]:
     """A donor glyph scaled so its ink is ``ink_h`` pixels tall: (alpha, ink
     left, ink top, ink right, ink bottom) in the scaled array."""
@@ -1175,7 +1339,7 @@ def _donor_alpha(d: dict, ink_h: float) -> tuple[np.ndarray, int, int, int, int]
 
     a = cv2.imdecode(np.frombuffer(base64.b64decode(d["png"]), np.uint8), cv2.IMREAD_GRAYSCALE)
     a = a.astype(np.float32) / 255.0
-    k = ink_h / max(1, d["ink_h"])
+    k = 1.0 if d.get("same") else ink_h / max(1, d["ink_h"])
     if abs(k - 1) > 0.02:
         size = max(1, int(round(a.shape[1] * k))), max(1, int(round(a.shape[0] * k)))
         a = cv2.resize(a, size, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
@@ -1202,6 +1366,14 @@ def _shared(old_text: str, new_text: str) -> tuple[int, int]:
 def _cell(text: str, r, i: int) -> tuple[float, float]:
     """Pen extent of character ``i`` along the line."""
     return r.char_x[i], (r.char_x[i + 1] if i + 1 < len(text) else r.advance)
+
+
+def _body(text: str, r, i: int, p: RenderParams) -> tuple[float, float]:
+    """``_cell`` without the letter spacing, which follows the character: in a
+    label spread out over its column (户　名) that is most of the cell, and the
+    middle of the cell is not where the character is."""
+    a, b = _cell(text, r, i)
+    return a, b - p.tracking_px
 
 
 def _slots(old_text: str, new_text: str, geo: LineGeometry) -> list[int] | None:
@@ -1696,6 +1868,8 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         return RasterOutcome("ok", bbox=(x0, y0, x1, y1)), None
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     bg_lum = float(np.median(gray[(ink == 0) & (line_region > 0)])) if ((ink == 0) & (line_region > 0)).any() else 255.0
+    printed = _printed_tones(crop, x0, y0)
+    tones = cv2.cvtColor(printed, cv2.COLOR_BGR2GRAY)
     bank = _bank(crop, ink, geo, old_text, p, o, off, p.color, bg_lum) if use_bank else {}
     inked = ink  # rules and all: they are not part of the paper
     # glyph measurements must not see table rules or underlines running through the line
@@ -1716,7 +1890,7 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
     if slot_ink.sum() >= 20:
         g = gray[slot_ink].astype(np.float32)
         dark = g <= np.percentile(g, 30) if bg_lum > g.mean() else g >= np.percentile(g, 70)
-        color_t = tuple(int(v) for v in np.median(crop[slot_ink][dark], axis=0))
+        color_t = tuple(int(v) for v in np.median(printed[slot_ink][dark], axis=0))
         blur = _local_blur(gray, slot_ink, abs(bg_lum - float(np.mean(color_t))))
     p = p.with_(color=color_t, blur_sigma=blur, rotation_deg=rot)
     tan = math.tan(math.radians(rot))
@@ -2077,7 +2251,9 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             cx = centre if centre is not None else old_cx
             bottom = base_y + ink_bottom(render(ch, p))
             ax, ay = int(round(cx - (l_ + r_) / 2)), int(round(bottom - b_))
-            out = inkpen.draw_alpha(out, alpha, ax, ay, _lent_color(gray, boxes, old_text, band, inkpen.paper, p.color),
+            if donors[ch].get("same"):
+                ax, ay = _on_grid(cx - (l_ + r_) / 2, off[0]), _on_grid(bottom - b_, off[1])
+            out = inkpen.draw_alpha(out, alpha, ax, ay, _lent_color(tones, boxes, old_text, band, inkpen.paper, p.color),
                                     copied=True)
             banked += 1
             continue
@@ -2727,7 +2903,8 @@ def _donor_enlarged(d: dict, k: int) -> dict:
     a = cv2.imdecode(np.frombuffer(base64.b64decode(d["png"]), np.uint8), cv2.IMREAD_GRAYSCALE)
     a = cv2.resize(a, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
     _, png = cv2.imencode(".png", a)
-    return dict(d, png=base64.b64encode(png.tobytes()).decode(), line_h=d["line_h"] * k, ink_h=d["ink_h"] * k)
+    return dict(d, png=base64.b64encode(png.tobytes()).decode(), line_h=d["line_h"] * k, ink_h=d["ink_h"] * k,
+                **({"drop": d["drop"] * k} if "drop" in d else {}))
 
 
 PIXEL_BLUR = 0.35  # softness (pixels) that enlarging adds to an edge one pixel sharp
@@ -2901,7 +3078,7 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
             d = []
             for i in sorted(redraw_old):
                 b = geo.chars[i][1]
-                c0, c1 = _cell(old_text, old, i)
+                c0, c1 = _body(old_text, old, i, p)
                 d.append((b[0] + b[2]) / 2 - x0 - (o[0] + (c0 + c1) / 2 * math.cos(math.radians(p.rotation_deg))))
             med = float(np.median(d))
             if abs(med) > 0.25 * line_h:
@@ -2912,7 +3089,7 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
             # so the boxes around each one say where it goes.
             if (all(_kind(old_text[i]) == "han" for i in redraw_old)
                     and all(_kind(new_text[j]) == "han" for j in redraw_new)):
-                offsets = [(b[0] + b[2]) / 2 - x0 - (o[0] + sum(_cell(old_text, old, i)) / 2
+                offsets = [(b[0] + b[2]) / 2 - x0 - (o[0] + sum(_body(old_text, old, i, p)) / 2
                                                      * math.cos(math.radians(p.rotation_deg)))
                            for i, (_, b, _) in enumerate(geo.chars)]
                 local = _han_drift(old_text, offsets)
@@ -2927,7 +3104,11 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
     if span:
         span_x = float(qc[1][0] - qc[0][0]) or 1.0
         for i in redraw_old:
-            c0, c1 = _cell(old_text, old, i)
+            c0, c1 = _body(old_text, old, i, p)
+            # as much of the letter spacing on either side: all of a wide one, on
+            # the right, would reach into what stands after the line
+            room = min(max(0.0, p.tracking_px) / 2, SPACING_ERASED * line_h)
+            c0, c1 = c0 - room, c1 + min(0.0, p.tracking_px) + room
             # pen extent -> fraction along the quad's top and bottom edges
             u0 = (_pen(o, c0, p.rotation_deg)[0] + shifts.get(i, shift) - qc[0][0]) / span_x
             u1 = (_pen(o, c1, p.rotation_deg)[0] + shifts.get(i, shift) - qc[0][0]) / span_x
@@ -2978,29 +3159,52 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
         return RasterOutcome("ok", overflow_px=pl.overflow_px, bbox=(x0, y0, x1, y1), ends=ends), None
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     bg_lum = float(np.median(gray[(ink == 0) & (line_region > 0)])) if ((ink == 0) & (line_region > 0)).any() else 255.0
+    printed = _printed_tones(crop, x0, y0)
+    tones = cv2.cvtColor(printed, cv2.COLOR_BGR2GRAY)
+    ys_weight = np.nonzero(line_region.any(axis=1))[0]
+    band_weight = ((int(ys_weight.min()), int(ys_weight.max()) + 1) if len(ys_weight)
+                   else (0, crop.shape[0]))
+    weight_boxes = [tuple(v - off[k % 2] for k, v in enumerate(b)) for _, b, _ in geo.chars]
+    rule = cv2.dilate(inpaint.rules(ink, line_h), np.ones((3, 3), np.uint8))
+    weight_ink = cv2.bitwise_and(ink, cv2.bitwise_not(rule))
+    # a line in more than one colour is measured by the characters printed like
+    # those that change: by all of it, a new character in a link comes out in
+    # the black of the brackets around it, as pale as the link is
+    other_ink, like_region, like_text = {}, line_region, old_text
+    if span and len(geo.chars) == len(old_text):
+        a, c = _shared(old_text, new_text)
+        at = ([i for i in range(len(old_text)) if old_text[i] != new_text[i]] if len(old_text) == len(new_text)
+              else list(range(a, len(old_text) - c)))
+        if old_text == new_text:  # (made larger, or moved)
+            at = range(len(old_text))
+        elif not at:  # put in between two: like the one of its own kind
+            beside = [i for i in (a - 1, a) if 0 <= i < len(old_text)]
+            at = sorted(beside, key=lambda i: _kind(old_text[i]) != _kind(new_text[a]))
+        other_ink = _other_inks(_char_inks(printed, tones, (weight_ink > 0) & (line_region > 0), weight_boxes,
+                                           band_weight, bg_lum), at, bg_lum)
+    if other_ink:
+        like_region = cv2.bitwise_and(line_region, cv2.bitwise_not(
+            _cells(weight_boxes, other_ink, band_weight, crop.shape)))
+        like_text = "".join(" " if i in other_ink else ch for i, ch in enumerate(old_text))
     # the ink no lighter than the line's own strokes: a fit with a substitute
     # font makes up for its shapes with a lighter colour, and a line redrawn
     # with that colour comes out faded beside the ones left alone
-    own = _stroke_color(crop, gray, ink, line_region, line_h, bg_lum)
-    if own is not None and abs(bg_lum - float(np.mean(own))) > abs(bg_lum - float(np.mean(p.color))):
+    own = _stroke_color(printed, tones, ink, like_region, line_h, bg_lum)
+    if own is not None and other_ink:  # (the fit's colour is a mix of the line's)
+        p, q2 = p.with_(color=own), q2.with_(color=own)
+    elif own is not None and abs(bg_lum - float(np.mean(own))) > abs(bg_lum - float(np.mean(p.color))):
         p, q2 = p.with_(color=own), q2.with_(color=own)
     bank = _bank(crop, ink, geo, old_text, p, o, off, p.color, bg_lum) if use_bank else {}
     out = cleaned
     banked = 0
     # new glyphs are no blurrier than the line's own edges: a fit with a
     # substitute font can drift to more blur to make up for its shapes
-    rule = cv2.dilate(inpaint.rules(ink, line_h), np.ones((3, 3), np.uint8))
-    weight_ink = cv2.bitwise_and(ink, cv2.bitwise_not(rule))
-    strokes = (weight_ink > 0) & (line_region > 0)
+    strokes = (weight_ink > 0) & (like_region > 0)
     seen = _local_blur(gray, strokes, abs(bg_lum - float(np.mean(p.color))))
     qd = q2.with_(blur_sigma=seen) if 0 < seen < q2.blur_sigma else q2
     inkpen = Ink(crop, ink, cv2.dilate(line_region, np.ones((int(line_h) | 1, int(line_h) | 1), np.uint8)), seed + 1,
                  blur=qd.blur_sigma)
     start = (pl.origin[0] + shift + push, pl.origin[1])
-    ys_weight = np.nonzero(line_region.any(axis=1))[0]
-    band_weight = ((int(ys_weight.min()), int(ys_weight.max()) + 1) if len(ys_weight)
-                   else (0, crop.shape[0]))
-    weight_boxes = [tuple(v - off[k % 2] for k, v in enumerate(b)) for _, b, _ in geo.chars]
     # against the old text drawn as the new will be: with the fit's blur (more,
     # for a substitute font) its strokes measure wider, and the new ones,
     # thinned to match, come out faint
@@ -3011,18 +3215,30 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
     if any(_kind(new_text[i]) == "han" for i in redraw_new):
         plain = p.with_(blur_sigma=0.0, color=(255, 255, 255))
         sharp = composite(np.zeros(crop.shape, np.uint8), render(old_text, plain), plain, o)[:, :, 0]
-        seen_ink = _han_ink(gray, (line_region > 0) & (rule == 0), sharp.astype(np.float32) / 255, bg_lum)
+        seen_ink = _han_ink(gray, (like_region > 0) & (rule == 0), sharp.astype(np.float32) / 255, bg_lum)
         if seen_ink is not None:
             han_blur, han_color = _han_blur(seen_ink[0]), _toned(p.color, inkpen.paper, seen_ink[1])
-    lent = _lent_color(gray, weight_boxes, old_text, band_weight, inkpen.paper, p.color)
+    lent = _lent_color(tones, weight_boxes, like_text, band_weight, inkpen.paper, p.color)
+
+    def ink_at(i: int, color):
+        """``color`` (of the characters that change) for the new character ``i``, or
+        where the line has another ink that of the character it was, or replaces."""
+        a, c = _shared(old_text, new_text)
+        k = (i if i < a or len(old_text) == len(new_text)
+             else i - len(new_text) + len(old_text) if i >= len(new_text) - c else None)
+        if k not in other_ink:
+            return color
+        full = [float(np.mean(inkpen.paper)) - float(np.mean(v)) for v in (color, p.color, other_ink[k])]
+        return _toned(other_ink[k], inkpen.paper, full[2] * full[0] / max(full[1], 1.0))
+
     weights = {}
     for kind in ("digit", "han"):
         if not any(_kind(c) == kind for c in old_text):
             continue
-        area = _kind_region(crop.shape, line_region, weight_boxes, old_text, kind,
+        area = _kind_region(crop.shape, like_region, weight_boxes, old_text, kind,
                             band_weight, line_h)
         # (Han compared as soft as it will be drawn: at another blur its strokes are of another width and tone)
-        ratio = (_han_ink_weight(gray, weight_ink, weight_boxes, old_text, band_weight, p.with_(blur_sigma=han_blur),
+        ratio = (_han_ink_weight(gray, weight_ink, weight_boxes, like_text, band_weight, p.with_(blur_sigma=han_blur),
                                  bg_lum, float(np.mean(han_color)), line_h)
                  if kind == "han" else None)
         if ratio is None:
@@ -3033,6 +3249,8 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
     copies = {}
     if span and len(old_text) == len(new_text) == len(geo.chars) and q2 == p and _clean_paper(crop, ink, line_region):
         copies = _han_copies(crop, ink, line_region, geo, old_text, new_text, redraw_new, off, bg_lum, line_h)
+    feet = {k: _foot(pixels, geo.quad, geo.chars, k)
+            for k in {_kind(c) for c, d in (donors or {}).items() if "drop" in d} if len(geo.chars) == len(old_text)}
     currency_alignment = None
     old_currency = next((i for i, ch in enumerate(old_text)
                          if any(_currency_equivalent(ch, candidate) for candidate in ("¥", "￥"))), None)
@@ -3058,16 +3276,19 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
             ax, ay = int(round(cx + dx)), int(round(cy + dy))
             h, w = alpha.shape
             if 0 <= ax and 0 <= ay and ax + w <= out.shape[1] and ay + h <= out.shape[0]:
-                out = inkpen.draw_alpha(out, alpha, ax, ay, p.color, copied=True)
+                out = inkpen.draw_alpha(out, alpha, ax, ay, ink_at(i, p.color), copied=True)
                 banked += 1
                 continue
         if i in copies:
             alpha, ax, ay, color = copies[i]
+            if other_ink:  # (cut from a character that may be in another ink)
+                color = ink_at(i, lent)
             out = inkpen.draw_alpha(out, alpha, ax, ay, color, copied=True)
             banked += 1
             continue
         han = _kind(ch) == "han"
         draw_params = qd.with_(blur_sigma=han_blur, color=han_color) if han else qd
+        draw_params = draw_params.with_(color=ink_at(i, draw_params.color))
         r = render(ch, draw_params)
         if currency_alignment is not None and currency_alignment[0] == i:
             cols = np.nonzero(_solid(r.coverage).any(axis=0))[0]
@@ -3082,13 +3303,20 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
             on = _solid(r.coverage)
             rows, cols = np.nonzero(on.any(axis=1))[0], np.nonzero(on.any(axis=0))[0]
             if len(rows) and len(cols) and donors[ch]["ink_h"] >= DONOR_MIN_SCALE * (rows[-1] - rows[0] + 1):
-                alpha, l_, t_, r_, b_ = _donor_alpha(donors[ch], float(rows[-1] - rows[0] + 1))
-                if ch.isdigit() and not _right_size(alpha > 0.3, _drawn_height(r.coverage), line_h):
-                    out = inkpen.draw(out, r, qd, (cx, cy))
+                d = donors[ch]
+                alpha, l_, t_, r_, b_ = _donor_alpha(d, float(rows[-1] - rows[0] + 1))
+                stand = feet.get(_kind(ch)) if "drop" in d else None
+                if ch.isdigit() and stand is None and not _right_size(alpha > 0.3, _drawn_height(r.coverage), line_h):
+                    out = inkpen.draw(out, r, draw_params, (cx, cy))
                     continue
                 gx = cx - r.origin[0] + (cols[0] + cols[-1] + 1) / 2
                 gb = cy - r.origin[1] + rows[-1] + 1
-                out = inkpen.draw_alpha(out, alpha, int(round(gx - (l_ + r_) / 2)), int(round(gb - b_)), lent, copied=True)
+                ax, ay = int(round(gx - (l_ + r_) / 2)), int(round(gb - b_))
+                if d.get("same"):
+                    if stand is not None:
+                        gb = stand + _slope(geo.quad) * (gx + off[0]) + d["drop"] - off[1]
+                    ax, ay = _on_grid(gx - (l_ + r_) / 2, off[0]), _on_grid(gb - b_, off[1])
+                out = inkpen.draw_alpha(out, alpha, ax, ay, ink_at(i, lent), copied=True)
                 banked += 1
                 continue
         weight = weights.get(_kind(ch))
@@ -3100,7 +3328,7 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
             ax, ay = int(round(cx - r.origin[0])), int(round(cy - r.origin[1]))
             out = inkpen.draw_alpha(out, r.coverage * draw_params.opacity, ax, ay, draw_params.color)
             continue
-        out = inkpen.draw(out, r, qd, (cx, cy))
+        out = inkpen.draw(out, r, draw_params, (cx, cy))
     result = pixels.copy()
     result[y0:y1, x0:x1] = out
     return RasterOutcome("ok", overflow_px=pl.overflow_px, bbox=(x0, y0, x1, y1), banked=banked, ends=ends), result
