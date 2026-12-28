@@ -60,10 +60,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import columns, seals
+from . import char_boxes, columns, seals
 from .ppocr_onnx import CTC_STRIDE, PUNCT_CLASSES, PpOcrDetector, PpOcrRecognizer, RecChar, RecResult
 
-PIPELINE_VERSION = 16  # bump when the same image can give different text (OCR caches are keyed by it)
+PIPELINE_VERSION = 17  # bump when the same image can give different text (OCR caches are keyed by it)
 COLUMN_GAP = 0.7  # blank run / ink height at which one detected line is two cells
 # ... unless a full-width mark beside it explains the blank: up to this (marks
 # at the left of their cell left 0.70-0.95 in the phase 10 dataset; a cell gap
@@ -830,8 +830,15 @@ class OcrPipeline:
                 q = quads[i]
                 lf, rt, tp, bt = ink_extent(crops[i])
                 chars = []
-                for c, alts in restore_commas(restore_punct(r, others), r, others):
-                    cq = sub_quad(q, max(lf, c.x0 / width), min(rt, c.x1 / width), tp, bt)
+                read_chars = restore_commas(restore_punct(r, others), r, others)
+                w = crops[i].shape[1]
+                inked = char_boxes.snap(crops[i], [(c.char, c.x0 / width * w, c.x1 / width * w)
+                                                   for c, _ in read_chars])
+                for n, (c, alts) in enumerate(read_chars):
+                    x0, x1 = c.x0 / width, c.x1 / width
+                    if inked and not char_boxes.is_wide(c.char):  # (a Han character fills its cell: its frames say enough)
+                        x0, x1 = (v / w for v in inked[n])
+                    cq = sub_quad(q, max(lf, x0), min(rt, x1), tp, bt)
                     flags = () if alts is None else (FLAG_PUNCT,)
                     chars.append(OcrChar(c.char, cq, round(c.confidence, 4), flags, alts or (), c.rivals))
                 chars = apply_lexicon(chars)

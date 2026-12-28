@@ -1617,6 +1617,100 @@ def _split_by_widths(runs: list[list[int]], w: list[float], colsum: np.ndarray, 
     return best[m][n] + uneven, out
 
 
+FAR_FROM_READ = 0.7  # line heights from where a character was read to its ink
+
+
+def _inked_boxes(colsum: np.ndarray, boxes, text: str, line_h: float) -> dict[int, tuple[float, float]]:
+    """The characters whose OCR box already is the columns of their ink
+    (``ocr.char_boxes``): it begins and ends with ink, beside a blank or thin
+    column or the next character's box. Told from the ink itself, so the looser
+    boxes of an older reading are not taken for these."""
+    W = len(colsum)
+    tol = max(2, int(round(0.06 * line_h)))
+    out: dict[int, tuple[float, float]] = {}
+
+    def edge(x: float, step: int) -> int | None:
+        """The first inked column from outside, near ``x``: at a blank, else at the thinnest column."""
+        near = [c for c in range(int(round(x)) - tol, int(round(x)) + tol + 1) if 0 <= c < W and colsum[c] > 0]
+        clear = [c for c in near if not 0 <= c - step < W or colsum[c - step] == 0]
+        if clear:
+            return min(clear, key=lambda c: abs(c - x))
+        return min(near, key=lambda c: (colsum[c], abs(c - x)), default=None)
+
+    for i, ch in enumerate(text):
+        if ch.isspace() or ch in _WIDE or _kind(ch) == "han":
+            continue
+        a, b = edge(boxes[i][0], 1), edge(boxes[i][2] - 1, -1)
+        if a is None or b is None or b < a:
+            continue
+        inside = colsum[a:b + 1]
+        thin = 0.6 * inside.max()
+        if (a and colsum[a - 1] > 0 and inside[0] > thin) or (b + 1 < W and colsum[b + 1] > 0 and inside[-1] > thin):
+            continue  # cut through a stroke
+        out[i] = float(a), float(b + 1)
+    return out
+
+
+def _own_boxes(inked: dict, boxes, text: str, i: int, j: int, line_h: float,
+               colsum: np.ndarray) -> dict[int, tuple[float, float]] | None:
+    """The columns of the characters ``i`` to ``j`` (a token) by their OCR boxes,
+    when these are the ink's (``_inked_boxes``) but for a few: a pale point, a
+    letter with a speck beside it. None when they are not."""
+    if sum(k in inked for k in range(i, j)) < 0.75 * (j - i):
+        return None
+    W, far = len(colsum), max(2, int(round(0.12 * line_h)))
+    at = [inked.get(k) or (float(boxes[k][0]), float(boxes[k][2])) for k in range(i, j)]
+    edges = [_blank_beside(colsum, int(at[0][0]), -1, far)]
+    for (a0, b0), (a1, b1) in zip(at, at[1:]):
+        if b0 - a1 > far:
+            return None
+        # they part at the blank between them, or where the ink is thinnest: what is
+        # left out of both stays behind when they go
+        mid = (b0 + a1) / 2
+        lo = int(max(edges[-1] + 2, a0 + 1, min(b0, a1) - far))
+        hi = int(min(b1 - 1, max(b0, a1) + far, W - 1))
+        if hi <= lo:
+            return None
+        edges.append(min(range(lo, hi + 1), key=lambda x: (colsum[x], abs(x - mid))))
+    edges.append(_blank_beside(colsum, int(math.ceil(at[-1][1])), 1, far))
+    # boxes half a character off cut one character after the other in two: an ink that
+    # stands by itself, less wide than the two that would share it
+    halved = 0
+    for (a0, b0), (a1, b1), x in zip(at, at[1:], edges[1:]):
+        lo = hi = x
+        while lo > 0 and colsum[lo - 1] > 0:
+            lo -= 1
+        while hi < W and colsum[hi] > 0:
+            hi += 1
+        halved += lo < x < hi and hi - lo < 0.75 * (b0 - a0 + b1 - a1)
+    if halved > 0.25 * (j - i):
+        return None
+    out = {}
+    for k, (a, b) in enumerate(zip(edges, edges[1:]), i):
+        on = np.nonzero(colsum[a:b])[0]
+        if not len(on):
+            return None
+        out[k] = float(a + on[0]), float(a + on[-1] + 1)
+    return out if _even_digits(text[i:j], [b - a for a, b in out.values()]) else None
+
+
+def _blank_beside(colsum: np.ndarray, x: int, step: int, far: int) -> int:
+    """The first blank column from ``x`` outwards, or as far as that may be."""
+    x = min(max(x, 0), len(colsum))
+    for _ in range(far):
+        y = x - 1 if step < 0 else x
+        if not 0 <= y < len(colsum) or colsum[y] == 0:
+            break
+        x += step
+    return x
+
+
+def _even_digits(token: str, widths: list[float]) -> bool:
+    """Digits but the 1 are about as wide in any face: half a hollow 0 is not one."""
+    w = [v for c, v in zip(token, widths) if c.isdigit() and c != "1"]
+    return not w or all(0.65 <= v / float(np.median(w)) <= 1.8 for v in w)  # (wider with a mark not read)
+
+
 def _token_boxes(ink: np.ndarray, boxes, text: str, changed: list[int], band: tuple[int, int],
                  line_h: float) -> dict[int, tuple[float, float]] | None:
     """Per-character column extents, from the ink, for the tokens (runs of
@@ -1629,6 +1723,7 @@ def _token_boxes(ink: np.ndarray, boxes, text: str, changed: list[int], band: tu
     H, W = ink.shape
     clean = cv2.bitwise_and(ink, cv2.bitwise_not(inpaint.rules(ink, line_h)))[band[0]:band[1]] > 0
     colsum = clean.sum(axis=0)
+    inked = _inked_boxes(colsum, boxes, text, line_h)
     out: dict[int, tuple[float, float]] = {}
     i = 0
     while i < len(text):
@@ -1638,7 +1733,11 @@ def _token_boxes(ink: np.ndarray, boxes, text: str, changed: list[int], band: tu
         j = i
         while j < len(text) and not text[j].isspace():
             j += 1
-        if any(i <= k < j for k in changed):
+        own = _own_boxes(inked, boxes, text, i, j, line_h, colsum) \
+            if any(i <= k < j for k in changed) else None
+        if own is not None:
+            out.update(own)
+        elif any(i <= k < j for k in changed):
             # the token's extent: from the blank gap before its first box to the one after its last
             gap = max(2, int(0.25 * line_h))
             lo, hi = int(boxes[i][0]), int(np.ceil(boxes[j - 1][2]))
@@ -1672,6 +1771,9 @@ def _token_boxes(ink: np.ndarray, boxes, text: str, changed: list[int], band: tu
                     return None
             if len(runs) != n:
                 return None
+            if any(abs((runs[k - i][0] + runs[k - i][1] - boxes[k][0] - boxes[k][2]) / 2) > FAR_FROM_READ * line_h
+                   for k in changed if i <= k < j):
+                return None  # another character than the one that was read there
             for k, (a, b) in enumerate(runs):
                 out[i + k] = (float(a), float(b))
         i = j
@@ -1791,6 +1893,41 @@ def digit_aspect_error(crop: np.ndarray, text: str, chars, p: RenderParams) -> t
     return (float(np.median(errors)), len(errors)) if errors else (float("inf"), 0)
 
 
+def _other_lines(ink: np.ndarray, band: tuple[int, int], line_h: float) -> np.ndarray:
+    """The ink in the rows of a line (``band``) that is not the line's: on faxes the lines
+    stand so close that the feet of one are in the box of the next. A piece that comes from
+    outside and stays at the edge (not a dot, which may be the line's own), or a stretch of
+    a rule there, too broken to be taken for one."""
+    tall = band[1] - band[0]
+    n, labels, stats, _ = cv2.connectedComponentsWithStats((ink > 0).astype(np.uint8), connectivity=8)
+    theirs = np.zeros(n, bool)
+    for k in range(1, n):
+        _x, top, w, h, _area = stats[k]
+        above, below = band[0] + 0.2 * tall - (top + h / 2), top + h / 2 - (band[1] - 0.2 * tall)
+        if h >= 0.25 * line_h:
+            theirs[k] = (above > 0 and top < band[0] and top + h < band[0] + 0.45 * tall
+                         or below > 0 and top + h > band[1] and top > band[1] - 0.45 * tall)
+        else:
+            theirs[k] = max(above, below) > 0 and w >= 1.2 * line_h
+    out = theirs[labels]
+    # a letter of the next line that touches one of this: parted where the letters beside it end
+    whole = [k for k in range(1, n) if stats[k][3] >= 0.4 * line_h
+             and stats[k][1] >= band[0] and stats[k][1] + stats[k][3] <= band[1]]
+    for k in range(1, n):
+        x, top, w, h, _area = stats[k]
+        over, under = band[0] - top, top + h - band[1]
+        if theirs[k] or max(over, under) < 0.1 * line_h or len(whole) < 3:
+            continue
+        near = sorted(whole, key=lambda j: abs(stats[j][0] + stats[j][2] / 2 - x - w / 2))[:4]
+        rows = np.zeros(len(ink), bool)
+        if over >= 0.1 * line_h:
+            rows[:min(stats[j][1] for j in near)] = True
+        if under >= 0.1 * line_h:
+            rows[max(stats[j][1] + stats[j][3] for j in near):] = True
+        out |= (labels == k) & rows[:, None]
+    return out
+
+
 def _ownership(ink: np.ndarray, boxes, text: str, changed: set[int], band: tuple[int, int],
                line_h: float, exact=()) -> tuple[np.ndarray, np.ndarray]:
     """Which ink is the changed characters' (to erase) and which the others'
@@ -1800,8 +1937,10 @@ def _ownership(ink: np.ndarray, boxes, text: str, changed: set[int], band: tuple
     the midpoints between them."""
     H, W = ink.shape
     clean = cv2.bitwise_and(ink, cv2.bitwise_not(inpaint.rules(ink, line_h)))
+    others = _other_lines(clean, band, line_h)
     clean[:band[0]] = 0
     clean[band[1]:] = 0
+    clean[others] = 0
     solid = [i for i in range(len(text)) if not text[i].isspace()]
     centres = np.array([(boxes[i][0] + boxes[i][2]) / 2 for i in solid], np.float32)
     owner_of_col = np.array([solid[int(np.argmin(np.abs(centres - x)))] for x in range(W)]) if solid else None
@@ -1809,7 +1948,9 @@ def _ownership(ink: np.ndarray, boxes, text: str, changed: set[int], band: tuple
         if owner_of_col is not None:
             owner_of_col[max(0, int(boxes[i][0])):max(0, int(math.ceil(boxes[i][2])))] = i
     region = np.zeros((H, W), np.uint8)
-    keep = np.zeros((H, W), np.uint8)
+    keep = np.where(others, 255, 0).astype(np.uint8)
+    keep[:band[0]] = 0  # (the rest of them is only not to be erased: paper is copied from between them)
+    keep[band[1]:] = 0
     if owner_of_col is None:
         return region, keep
     n, labels, stats, cent = cv2.connectedComponentsWithStats((clean > 0).astype(np.uint8), connectivity=8)
@@ -1835,6 +1976,7 @@ def _ownership(ink: np.ndarray, boxes, text: str, changed: set[int], band: tuple
             keep[mask & ~cols] = 255
     region = cv2.dilate(region, _margin(3))
     region = cv2.bitwise_and(region, cv2.bitwise_not(keep))
+    region[others] = 0
     return region, keep
 
 
@@ -2186,6 +2328,40 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         ay = r0 + int(round(slope * (bottoms[i][0] - bottoms[k][0])))
         return inkpen.draw_alpha(out, alpha, ax, ay, color, copied=True)
 
+    letters: list = []
+
+    def by_letters():
+        """(scale, baseline at x = 0): how the line's own letters and digits stand
+        against the fitted font. The line's box is no measure of them: on a fax it
+        may hold the feet of the line above, and a letter lent by another line came
+        out a third too small. None when they are too few or do not agree."""
+        if letters:
+            return letters[0]
+        letters.append(None)
+        clean = ink[band[0]:band[1]] > 0
+        found = []
+        for k, (a_, b_) in {**_inked_boxes(clean.sum(axis=0), boxes, old_text, line_h), **seg}.items():
+            if not _latin(old_text[k]):
+                continue
+            cell = clean[:, int(a_):int(math.ceil(b_))] & (line_region[band[0]:band[1], int(a_):int(math.ceil(b_))] > 0)
+            own = _body_rows(cell)
+            r_ = render(old_text[k], p)
+            tall = _drawn_height(r_.coverage)
+            if own is not None and tall:
+                found.append(((own[1] - own[0]) / tall, (a_ + b_) / 2, band[0] + own[1], ink_bottom(r_)))
+        if len(found) < 4:
+            return None
+        ratio = np.array([f[0] for f in found])
+        scale = float(np.median(ratio))
+        close = [f for f in found if abs(f[0] - scale) <= 0.12 * scale]
+        if len(close) < 4 or len(close) < 0.6 * len(found) or not 0.5 < scale < 2.0:
+            return None
+        at0 = np.array([y + x * tan - scale * down for _, x, y, down in close])
+        if float(np.median(np.abs(at0 - np.median(at0)))) > 0.06 * line_h:
+            return None
+        letters[0] = scale, float(np.median(at0))
+        return letters[0]
+
     for i in slots:
         ch = new_text[i]
         b = boxes[i]
@@ -2210,6 +2386,11 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             from_ink = band[0] + rows[-1] + 1 - ink_bottom(old_r)
             if abs(from_ink - base_y) <= 0.25 * line_h:  # else the ink is not that glyph's: keep the fitted line
                 base_y = from_ink
+                line_ = by_letters() if _latin(ch) and _latin(old_text[i]) else None
+                if line_ is not None:  # ... nor when all the others stand elsewhere (the heads of the line below)
+                    even_y = line_[1] - old_cx * tan
+                    if from_ink - even_y > 0.08 * line_h:
+                        base_y = even_y
         # how tall the new glyph must come out: as the one it replaces, in the
         # fitted font's proportion between the two. Whatever its source, a
         # glyph that would not is not drawn.
@@ -2225,6 +2406,11 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             was, will = (_drawn_height(render(c, p).coverage) for c in (old_text[i], ch))
             if 0.3 * line_h <= old_h <= line_h and was and will:  # else not a measure of one glyph
                 want = old_h * will / was
+        stands = by_letters() if _latin(ch) and not ch.isdigit() else None
+        if stands is not None:
+            scale, at0 = stands
+            want = scale * _drawn_height(render(ch, p).coverage)
+            base_y = at0 - old_cx * tan
         copy = own_copy(out, i, centre if centre is not None else old_cx, want) if ch.isdigit() else None
         if copy is not None:
             out = copy
@@ -2243,13 +2429,15 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         if donors and ch in donors:
             # from another line of this page, at this line's height for its kind
             ink_h = float(np.median(hs)) if hs else donors[ch]["ink_h"] * line_h / donors[ch]["line_h"]
+            if stands is not None and want:
+                ink_h = want
         borrowed = None
         if ink_h is not None and donors[ch]["ink_h"] >= DONOR_MIN_SCALE * ink_h:
             borrowed = _donor_alpha(donors[ch], ink_h)
         if borrowed is not None and _right_size(borrowed[0] > 0.3, want, line_h):
             alpha, l_, t_, r_, b_ = borrowed
             cx = centre if centre is not None else old_cx
-            bottom = base_y + ink_bottom(render(ch, p))
+            bottom = base_y + (stands[0] if stands is not None else 1.0) * ink_bottom(render(ch, p))
             ax, ay = int(round(cx - (l_ + r_) / 2)), int(round(bottom - b_))
             if donors[ch].get("same"):
                 ax, ay = _on_grid(cx - (l_ + r_) / 2, off[0]), _on_grid(bottom - b_, off[1])
@@ -2274,7 +2462,7 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             q = q.with_(size_px=q.size_px * want / drawn)
             r = render(ch, q)
             at = (centre if centre is not None else old_cx) - ink_cx(r)
-            if len(rows):
+            if len(rows) and stands is None:
                 base_y = band[0] + rows[-1] + 1 - ink_bottom(r)
         row = figures() if _kind(ch) == "digit" and _kind(old_text[i]) == "digit" else None
         if row is not None:
@@ -2301,6 +2489,24 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
     result = pixels.copy()
     result[y0:y1, x0:x1] = out
     return RasterOutcome("ok", bbox=(x0, y0, x1, y1), banked=banked), result
+
+
+def _latin(ch: str) -> bool:
+    return ch.isascii() and ch.isalnum()
+
+
+def _body_rows(cell: np.ndarray) -> tuple[int, int] | None:
+    """First row and end of a letter's ink in its columns, less specks and what
+    the lines above and below leave there (parted from it by blank rows)."""
+    rows = cell.sum(axis=1)
+    on, runs, start = rows > 0, [], None
+    for y in range(len(rows) + 1):
+        if y < len(rows) and on[y]:
+            start = y if start is None else start
+        elif start is not None:
+            runs.append((start, y))
+            start = None
+    return max(runs, key=lambda r: int(rows[r[0]:r[1]].sum())) if runs else None
 
 
 def _figure(ch: str) -> bool:

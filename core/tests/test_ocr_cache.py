@@ -78,7 +78,7 @@ def test_a_cancelled_page_is_still_kept_when_it_arrives(server, tmp_path):
         server._ocr_page_to(d, d.path, 0, cache, _cancelled_ctx(server))
     assert not cache.exists()
     pool.future.set_result({"lines": [{"text": "hello"}]})
-    assert server._read_ocr_cache(SimpleNamespace(script=LanguageTally()), cache) == {"lines": [{"text": "hello"}]}
+    assert server._read_ocr_cache(SimpleNamespace(script=LanguageTally(), script_from=set()), cache) == {"lines": [{"text": "hello"}]}
 
 
 def test_a_page_being_read_is_not_queued_again(server, tmp_path):
@@ -161,3 +161,19 @@ def test_quick_requests_do_not_wait_behind_requests_that_wait_for_ocr(server):
         time.sleep(0.01)
     gate.set()
     assert "quick" in replies
+
+
+def test_a_page_read_before_tells_what_the_document_is_written_in(server, tmp_path):
+    """Opened again, its script was unknown, and fonts of every language were compared."""
+    pool = _Pool()
+    server._read_page = lambda *args: pool.future
+    page = {"lines": [{"text": "請於三個月內辦理報關與貨物驗收"}, {"text": "發票號碼與訂單"}]}
+    first = _doc(str(tmp_path / "a.pdf"))
+    cache = server._ocr_cache_path(first, 0, "m")
+    pool.future.set_result(page)
+    server._ocr_page_to(first, first.path, 0, cache, RequestContext(server, None))
+    again = _doc(str(tmp_path / "a.pdf"))
+    assert again.script.script == "und"
+    for _ in range(2):  # counted once, however often it is asked for
+        server._read_ocr_cache(again, cache)
+    assert again.script == first.script and again.script.script == "zh-Hant"

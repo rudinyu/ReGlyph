@@ -170,6 +170,7 @@ class _Doc:
     fields: dict[tuple, dict] = field(default_factory=dict)  # (page, its state) -> workers.ocr.blanks
     ocr_search: dict[int, str] = field(default_factory=dict)  # page -> "scan" | "pictures" | "" (``_searched_by_ocr``)
     script: LanguageTally = field(default_factory=LanguageTally)  # from OCR results (plan section 5)
+    script_from: set[Path] = field(default_factory=set)  # the page readings counted in it, by their cache file
     # a PDF that needs a password: ``path`` is an unlocked copy of ``shown`` (the user's
     # file), removed when the document is closed; the password stays in memory only
     shown: str = ""
@@ -1802,7 +1803,8 @@ class Server:
         base = self._with_reflow(d, s, p, base, ctx)
         try:
             r = s.raster_preview(p.page, base, p.line.text, p.text, _place(p), p.allow_overflow, self.preview_dir,
-                                 cancelled=ctx.cancelled, draft=p.draft, paragraph=para)
+                                 cancelled=ctx.cancelled, draft=p.draft, paragraph=para,
+                                 read_back=self._read_back(ctx))
         except InterruptedError:
             raise RpcFailure(ErrorCode.CANCELLED, "cancelled") from None
         self._prune_previews()
@@ -1929,10 +1931,26 @@ class Server:
             base = dict(base, ignore_stamp=True)
         base = self._with_reflow(d, s, p, self._with_colors(p, self._with_transform(s, p, base)), ctx)
         res, rep = s.raster_commit(p.page, base, p.line.text, p.text, _place(p), p.allow_overflow,
-                                   p.style.model_dump() if p.style else None)
+                                   p.style.model_dump() if p.style else None, read_back=self._read_back(ctx))
         return P.RasterCommitResult(status=res["status"], detail=res.get("detail", ""),
                                     edit_id=res.get("edit_id"), overflow_px=res.get("overflow_px", 0.0),
+                                    doubtful=res.get("doubtful", False),
                                     changes=self._changes(d, s, rep.page_revs))
+
+    def _read_back(self, ctx: RequestContext):
+        """Reads an edited line again, for a session (``read_back.Reader``); None without OCR.
+        The edit does not fail with it: a reading that fails says nothing."""
+        from ..ocr.models import find_models
+
+        def read(png: bytes, quad) -> str | None:
+            try:
+                return self._ocr_click(ctx, ocr_worker.read_pixels, png, quad)
+            except Exception as e:
+                if not ctx.cancelled():
+                    print(f"[core] an edited line could not be read back: {e}", file=sys.stderr, flush=True)
+                return None
+
+        return read if find_models() else None
 
     def rpc_raster_replace_all(self, p: P.ImageReplaceParams, ctx: RequestContext):
         """Replace text found in images (``ocr.find``): the matches of one line
@@ -2664,7 +2682,18 @@ class Server:
             os.utime(cache)
         except OSError:
             pass
-        return self._served(d, res, cache)
+        return self._page_served(d, res, cache)
+
+    def _page_served(self, d: _Doc, res: dict, cache: Path) -> dict:
+        """``_served`` for a whole page, whose text then tells what the document is
+        written in. Also when it was read another day: with that unknown, a document
+        opened again was matched against fonts of every language."""
+        res = self._served(d, res, cache)
+        if cache not in d.script_from:
+            d.script_from.add(cache)
+            for ln in res["lines"]:
+                d.script.add(ln["text"])
+        return res
 
     def _served(self, d: _Doc, res: dict | None, cache: Path | None) -> dict | None:
         """``res`` as the user sees it: with the readings that fit the page's language, the
@@ -3058,10 +3087,7 @@ class Server:
             self._write_ocr_cache(cache, res)
             if path == d.path or not rev:
                 self._collect_glyphs(d, page, res)
-        res = self._served(d, res, cache)
-        for ln in res["lines"]:
-            d.script.add(ln["text"])
-        return res
+        return self._page_served(d, res, cache)
 
     def rpc_ocr_boxes(self, p: P.OcrPageParams, ctx: RequestContext):
         from ..ocr.models import find_models

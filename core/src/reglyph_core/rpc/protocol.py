@@ -1238,6 +1238,8 @@ class RasterPreviewResult(Model):
                                               "reflow=push may put the rest on the next line")
     can_pull: bool = Field(False, description="the line got shorter and others follow it in its paragraph (reflow=pull)")
     library: str = Field("", description="copy_glyphs: the characters taken from the glyph library")
+    doubtful: bool = Field(False, description="the line, read again as the edit leaves it, does not say what it "
+                                              "should: worth a look (not told for a draft)")
     file: str | None = None
     rect: list[float] | None = None
     w: int | None = None
@@ -1249,6 +1251,7 @@ class RasterCommitResult(Model):
     detail: str
     edit_id: str | None
     overflow_px: float
+    doubtful: bool = Field(False, description="as in raster.preview")
     changes: Changes
 
 

@@ -128,9 +128,9 @@ def test_the_server_applies_the_list_to_cached_results(server, tmp_path):
     assert server.lexicon.path == tmp_path / "cache" / "lexicon.txt"  # beside the caches in tests
     cache = server.ocr_dir / ("a" * 20 + ".json")
     cache.write_text(json.dumps({"lines": [_line("Prepald", {5: 0.5})]}), "utf-8")
-    assert server._read_ocr_cache(SimpleNamespace(script=LanguageTally()), cache)["lines"][0]["text"] == "Prepald"
+    assert server._read_ocr_cache(SimpleNamespace(script=LanguageTally(), script_from=set()), cache)["lines"][0]["text"] == "Prepald"
     info = server.rpc_lexicon_add(P.LexiconAddParams(word="Prepaid"), None)
     assert info.added and info.words == 1 and info.exists
-    assert server._read_ocr_cache(SimpleNamespace(script=LanguageTally()), cache)["lines"][0]["text"] == "Prepaid"
+    assert server._read_ocr_cache(SimpleNamespace(script=LanguageTally(), script_from=set()), cache)["lines"][0]["text"] == "Prepaid"
     assert json.loads(cache.read_text("utf-8"))["lines"][0]["text"] == "Prepald"  # the cache keeps the reading
     assert server.rpc_lexicon_info(P.Empty(), None).words == 1
