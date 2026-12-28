@@ -183,7 +183,7 @@ Real scans and pictures (two scans and an image, 72 lines, each with an insertio
 Known limits:
 
 - Some replaced text with visible marks is still reported as fine, mostly with an outline or a shadow: when only a few characters change, the new ones have no outline.
-- Brick walls and halftone prints are taken for a pattern.
+- Brick walls and halftone prints are taken for a pattern. (Corrected on 2026-12-28, see [ADR 0026](0026-lifting-the-upper-layer.md) point 7.)
 - At very low resolution some are missed: of 15 rosettes, 9 at 0.6 times the size (none at full size or 1.5 times).
 - A pale pattern without colour (for example a light wavy tint in a gray scan) cannot be told from woven paper and is not refused.
 

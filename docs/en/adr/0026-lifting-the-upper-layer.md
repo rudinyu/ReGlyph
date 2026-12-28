@@ -53,6 +53,24 @@ These three harm other people, not the one who presses the button, so "at my own
 
 PDF pages sometimes draw the same text twice or more (false bold, a shadow, an outline, an invisible copy). Copies within 0.15 of the font size are changed with it, and Find counts them once. Text covered by a picture of the whole page counts as not visible, and the picture is what gets edited.
 
+### 7. The judgement behind a lock has to be right
+
+A lock cannot be waived, so a wrong one leaves the user with nothing to do. The judgement is what has to improve.
+
+- **Seals**: any red frame or ring within 8 line heights used to count. The frame now has to stand around the line: seen from the middle of the text, it shows in 55% of the directions or more (60% for all pieces of a broken frame together). Tables, lists, notice boxes and page borders are not seals, also when scanned up to 3° askew.
+- **Security patterns**: the fine lines of security printing bend, so their direction differs from place to place. Halftone screens, squared and ruled paper, hatching and bricks run the same way everywhere and no longer count. Straight lines in colour less than 10 pixels apart stay locked, since cheques have those too.
+
+| Made-up test pages | Before | Now |
+|---|---|---|
+| Ordinary coloured text taken for a seal (88) | 26 | 0 |
+| Seals missed (256, worn ones included) | 34 | 12 |
+| Ordinary grounds taken for a security pattern (94) | 48 | 3 |
+| Security patterns missed (42) | 7 | 7 |
+
+On 900 random pages not used for tuning, ordinary coloured text taken for a seal went from about 30% to 3%, and seals missed from about 30% to 4%. A few very worn seals that were told before are not told now.
+
+In an older project, an edit of text that is only now told as a seal's own shows as one that cannot be applied.
+
 ## Limits
 
 - A black stamp on black print cannot be told apart; the reason is given.

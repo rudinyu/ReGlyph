@@ -45,6 +45,9 @@ page (not a scan) that a drawn, pasted or annotated seal lies over can be edited
 seal in place, as before ADR 0026; edits recorded before a check existed replay as they
 were made (ADR 0024); and a project file changed by hand is not proof of anything.
 
+A lock cannot be waived, so a wrong one is a bug in the judgement: make ``seal_content`` or
+``ground.patterned`` tell the two apart (``tests/test_false_locks.py``), not a way round.
+
 To change any of this: first change the decision (docs/adr/0026, with 0002 and 0004), as
 the project's owner, then this note, then the code and ``tests/test_locked.py``, which
 fails when one of these refusals gets a way round.

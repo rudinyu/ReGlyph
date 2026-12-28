@@ -120,6 +120,14 @@ def remains(out: np.ndarray, target: np.ndarray, zone: np.ndarray, busy: np.ndar
     return float((off[look] > limit).sum()) / max(1, int((target > 0).sum()))
 
 
+# What tells security printing from a screen of dots, ruled or squared paper, hatching, bricks and
+# wood: its fine lines bend, so their direction differs from place to place. The others run the same
+# way everywhere.
+SAME_WAY = 3.0  # degrees
+SAME_SHARE = 0.9  # of the tiles
+CROSSED = 0.75  # the weaker of two directions against the stronger, in one tile: dots, squares
+FINE_STEP = 10.0  # pixels; straight lines or rows closer than this, in colour, may be a cheque's tint
+FINE_COLOUR = 2.0
 TILE = 64  # pixels
 STEP = (3.5, 16)  # between the lines of a fine pattern
 
@@ -144,12 +152,54 @@ def _repeats(g: np.ndarray, win: np.ndarray, own: np.ndarray, lag: np.ndarray) -
     return float(ac[peak].max())
 
 
+_FY, _FX = np.meshgrid(np.fft.fftfreq(4 * TILE), np.fft.fftfreq(4 * TILE), indexing="ij")
+_FR = np.hypot(_FX, _FY)
+_FA = np.degrees(np.arctan2(_FY, _FX))
+
+
+def _apart(a, b):
+    """The angle between two directions (degrees, 0-90)."""
+    return np.abs((a - b + 90.0) % 180.0 - 90.0)
+
+
+def _runs(g: np.ndarray, win: np.ndarray) -> tuple[float, float, float]:
+    """Which way the pattern of a tile repeats (degrees), at which step (pixels), and how strong the
+    strongest other direction is against that one."""
+    power = np.abs(np.fft.fft2((g - g.mean()) * win, s=_FR.shape)) ** 2
+    power[(_FR < 1 / 24) | (_FR > 1 / 3)] = 0
+    k = int(np.argmax(power))
+    top, way = float(power.flat[k]), float(_FA.flat[k])
+    if top <= 0:
+        return 0.0, 0.0, 0.0
+    along = _apart(_FA, way)
+    # thin lines are as strong in their overtones: the step is that of the lowest strong one
+    step = 1 / float(_FR[(along < SAME_WAY) & (power > 0.5 * top)].min())
+    return way, step, float(power[along > 25].max()) / top
+
+
+def _ordinary(tiles: list[np.ndarray], win: np.ndarray, colour: float) -> bool:
+    """Whether a regular pattern is ordinary print rather than security printing: it runs the same
+    way all over. Fine straight lines or rows in colour are not let through: cheques have those too."""
+    runs = np.array([_runs(g, win) for g in tiles])
+    way, step, second = runs.T
+    crossed = float(np.median(second)) >= CROSSED
+    if crossed:  # two directions as strong as each other: either may come out on top
+        way = way % 90.0
+        gap = np.abs((way[:, None] - way[None] + 45.0) % 90.0 - 45.0)
+    else:
+        gap = _apart(way[:, None], way[None])
+    if float((gap <= SAME_WAY).mean(axis=1).max()) < SAME_SHARE:
+        return False
+    return crossed or colour < FINE_COLOUR or float(np.median(step)) >= FINE_STEP
+
+
 def fine_pattern(pixels: np.ndarray, quad) -> float:
     """Share of the ground around a line that is a fine, regular pattern, as security printing is
-    (certificates, cheques, tickets): lines a few pixels apart, coloured or strong. A woven paper
-    is regular too, but pale and of one colour. Tiles with print in them tell nothing and are left
-    out. Lines of pale or coloured text that are not told as print repeat a little too: tiles that
-    do so only fairly well count when there are many. 0 when there is too little ground to tell."""
+    (certificates, cheques, tickets): lines a few pixels apart, coloured or strong, that bend. A
+    woven paper is regular too, but pale and of one colour; for others see ``_ordinary``. Tiles
+    with print in them tell nothing and are left out. Lines of pale or coloured text that are not
+    told as print repeat a little too: tiles that do so only fairly well count when there are many.
+    0 when there is too little ground to tell."""
     q = np.array(quad, np.float32)
     lh = float(max(np.linalg.norm(q[0] - q[3]), np.linalg.norm(q[1] - q[2])))
     H, W = pixels.shape[:2]
@@ -181,6 +231,7 @@ def fine_pattern(pixels: np.ndarray, quad) -> float:
     own = np.maximum(np.fft.fftshift(np.fft.irfft2(np.abs(np.fft.rfft2(win)) ** 2, s=(TILE, TILE))), 1e-3)
     lag = np.hypot(*np.meshgrid(np.arange(-TILE // 2, TILE // 2), np.arange(-TILE // 2, TILE // 2)))
     sure = fair = total = 0
+    regular, colours = [], []
     for y in range(0, lum.shape[0] - TILE + 1, TILE // 2):
         for x in range(0, lum.shape[1] - TILE + 1, TILE // 2):
             t = (slice(y, y + TILE), slice(x, x + TILE))
@@ -193,8 +244,11 @@ def fine_pattern(pixels: np.ndarray, quad) -> float:
             if strong >= 3.0 and printed and _even(g):
                 again = _repeats(g, win, own, lag)
                 fair += again > 0.45
+                if again > 0.45:
+                    regular.append(g)
+                    colours.append(colour)
                 sure += again > (0.65 if strong >= 14.0 else 0.68)
-    if total < 4:
+    if total < 4 or not regular or _ordinary(regular, win, float(np.median(colours))):
         return 0.0
     if fair >= 6 and fair > 0.2 * total:
         return fair / total
