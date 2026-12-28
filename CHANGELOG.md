@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.69
 
 - Fixed: after a correct edit of a short line in a scan or image, such as a number in a table cell, ReGlyph often asked you to check it. It now looks a second time, at the line alone, and only warns when neither reading says what you typed. On faxes there are fewer needless warnings too.
 - Fixed: an edit that wiped out the character beside the new one could go without a warning where that character had been hard to read before.
