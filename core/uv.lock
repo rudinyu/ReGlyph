@@ -435,7 +435,7 @@ wheels = [
 
 [[package]]
 name = "reglyph-core"
-version = "0.1.67"
+version = "0.1.68"
 source = { editable = "." }
 dependencies = [
     { name = "fonttools" },

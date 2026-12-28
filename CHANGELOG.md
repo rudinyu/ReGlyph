@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.68
 
 - Fixed: in scans and images, a new Chinese character in a label with wide spacing (戶　名, 金　額) was put up to a character too far to the left. It now stands where the old one did.
 - Fixed: in scans and images, a label of two short lines in a narrow table cell (付款 above 人) was read as one line, and an edit drew the characters over each other. The two lines are now read and edited apart. Pages read before are read once more.
