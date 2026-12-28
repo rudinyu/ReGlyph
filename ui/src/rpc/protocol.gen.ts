@@ -108,6 +108,10 @@ export interface ClipCommitParams {
   lines?: boolean;
   /** nothing is pasted: src is only filled like the paper around it (cut and not pasted, or erased); dst is not used */
   erase?: boolean;
+  /** nothing is pasted: what lies over the text in src is taken off (a stamp, a watermark, a picture, coloured ink on a scan) and the text stays; it goes back with edit.set_enabled. dst is not used */
+  upper?: boolean;
+  /** upper: also where the part looks like a picture (the user's risk) */
+  force?: boolean;
   /** one character for another: src and dst frame one each; the one in dst is removed and the copy set on its bottom, centred where it stood */
   replace?: boolean;
   /** replace: where on the old ones the copy stands */
@@ -132,6 +136,10 @@ export interface ClipParams {
   lines?: boolean;
   /** nothing is pasted: src is only filled like the paper around it (cut and not pasted, or erased); dst is not used */
   erase?: boolean;
+  /** nothing is pasted: what lies over the text in src is taken off (a stamp, a watermark, a picture, coloured ink on a scan) and the text stays; it goes back with edit.set_enabled. dst is not used */
+  upper?: boolean;
+  /** upper: also where the part looks like a picture (the user's risk) */
+  force?: boolean;
   /** one character for another: src and dst frame one each; the one in dst is removed and the copy set on its bottom, centred where it stood */
   replace?: boolean;
   /** replace: where on the old ones the copy stands */
@@ -316,6 +324,10 @@ export interface EditInfo {
   /** send_behind of a shape or line: its colour, RGB 0..1 */
   colour: number[] | null;
   style: TextStyleOutput | null;
+  /** took what lies over the text off (a stamp, a watermark, a picture) */
+  lifted: boolean;
+  /** lifted: it is a seal (guessed, or the user's word: edit.set_seal); a seal goes back only while nothing under it changed */
+  seal: boolean;
   /** a page's text lines taken off the picture to be written again as text */
   rebuilt: boolean;
 }
@@ -1133,6 +1145,8 @@ export interface RasterCommitParams {
   fonts?: string[];
   /** the user judged that no stamp or seal covers the text (the check is a guess): edit anyway */
   ignore_stamp?: boolean;
+  /** the user takes how it looks: edit although the background cannot be repaired well (complex_background) or print there was not read (unread). Text of a seal or on a security pattern stays refused (LOCKED: render/locked.py) */
+  force?: boolean;
   /** installed PostScript name the user chose for the new glyphs; empty = automatic */
   font?: string;
   /** move or resize the line (box_width_pt and push: PDF text only) */
@@ -1180,6 +1194,8 @@ export interface RasterPreviewParams {
   fonts?: string[];
   /** the user judged that no stamp or seal covers the text (the check is a guess): edit anyway */
   ignore_stamp?: boolean;
+  /** the user takes how it looks: edit although the background cannot be repaired well (complex_background) or print there was not read (unread). Text of a seal or on a security pattern stays refused (LOCKED: render/locked.py) */
+  force?: boolean;
   /** installed PostScript name the user chose for the new glyphs; empty = automatic */
   font?: string;
   /** move or resize the line (box_width_pt and push: PDF text only) */
@@ -1193,7 +1209,7 @@ export interface RasterPreviewParams {
 }
 
 export interface RasterPreviewResult {
-  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "vertical" | "paragraph" | "unread" | "security_pattern";
+  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "vertical" | "paragraph" | "unread" | "security_pattern" | "no_colour";
   /** used: characters cut from other lines (commit with page_glyphs=read); available: the line lacks some, and reading the page might find them (preview again with page_glyphs=read); none: not needed or not found */
   page_glyphs: "used" | "available" | "none";
   /** the layout used, also when it was chosen automatically */
@@ -1227,7 +1243,7 @@ export interface RebuildParams {
 }
 
 export interface RebuildResult {
-  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "vertical" | "paragraph" | "unread" | "security_pattern";
+  status: "ok" | "overflow" | "complex_background" | "stamp" | "seal_text" | "vertical" | "paragraph" | "unread" | "security_pattern" | "no_colour";
   /** lines rebuilt as text */
   lines: number;
   /** objects the rest of the picture was split into */
@@ -1404,6 +1420,13 @@ export interface SendBehindResult {
   detail: string;
   edit_id: string | null;
   changes: Changes;
+}
+
+export interface SetSealParams {
+  doc_id: string;
+  edit_id: string;
+  /** what the edit took off the page is a seal (true) or not (a watermark, a logo) */
+  seal: boolean;
 }
 
 export interface SplitObject {
@@ -1601,6 +1624,8 @@ export interface Methods {
   "edit.redo": { params: DocParams; result: Changes };
   /** turn one edit on or off */
   "edit.set_enabled": { params: ToggleParams; result: Changes };
+  /** say whether what an edit took off the page (EditInfo.lifted) is a seal */
+  "edit.set_seal": { params: SetSealParams; result: Changes };
   /** list of edits */
   "edit.history": { params: DocParams; result: History };
   /** the places of a page to fill in */

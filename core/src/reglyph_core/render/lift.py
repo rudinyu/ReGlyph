@@ -1,0 +1,228 @@
+"""Take the coloured ink off a part of a scan and leave the black print under it.
+
+A stamp, a signature in blue or a coloured mark over black print are two inks on one
+sheet. Ink lets light through: what a pixel darkens by (its optical density, the
+logarithm of the paper's brightness over its own) is the sum of what each ink darkens
+it by. Black print darkens the three channels alike, a coloured ink darkens some of
+them more. So each pixel is split into an amount of the coloured ink and an amount of
+black, the coloured part is dropped, and the page shows the black part on its paper.
+
+What this cannot do: two inks of one colour (a black stamp on black print, or anything
+on a scan without colour) are one density and cannot be told apart; the caller is told
+so (``NoColour``) and nothing changes.
+
+Only pixels the coloured ink reaches change. What was taken off can go back where it was
+(the edit is turned off, or ``put_back`` when the print under it changed meanwhile), but
+it is never kept as a cut-out that could be pasted elsewhere, and a seal does not go back
+over changed text (ADR 0026; LOCKED, see ``render.locked``).
+"""
+
+from __future__ import annotations
+
+import cv2
+import numpy as np
+
+NO_COLOUR = "there is no coloured ink in the part: ink of one colour cannot be told from the text under it"
+MOSTLY_COLOUR = "the part is mostly coloured: it is a picture, not ink over print"
+
+MIN_TINT = 0.12  # density one channel has over another: coloured ink (scanner and JPEG noise is about 0.05)
+TRACE = 0.05  # ... and what touches it with this much is its thin or pale end
+MIN_SHARE = 0.10  # ... of the pixel's own density: black print has a cast of its own
+MIN_PIXELS = 40
+MAX_SHARE = 0.6  # of the part covered in colour: more is a picture or a coloured ground
+MINOR = 0.08  # of all the colour in the part: another ink, not a fringe
+HUE_GAP = 25  # degrees (of 180) between two inks
+REACH = 3  # pixels a stroke's soft edge and a JPEG's colour go beyond it
+STILL = 0.15  # of the light, one channel over another: still coloured
+DENSE = 0.72  # of the light the print takes: print even where it looks coloured
+PRINT = 0.5  # of the light the print takes: surely print (a stamp's edges leave less)
+FAINT = 0.12  # ... and what touches it is its soft edge down to this
+BARE = 28  # gray levels from the sheet's own: still paper
+BLACK = 0.85  # the light black print takes, where the part shows none by itself
+
+
+class NoColour(Exception):
+    pass
+
+
+class MostlyColour(Exception):
+    pass
+
+
+def _paper(img: np.ndarray) -> np.ndarray:
+    """The sheet without its ink, shading included (float BGR): the bare pixels around
+    each place, near ones first, so that ink however dense does not colour it."""
+    h, w = img.shape[:2]
+    k = 4 if min(h, w) >= 80 else 1
+    small = cv2.resize(img, (max(1, w // k), max(1, h // k)), interpolation=cv2.INTER_AREA).astype(np.float32)
+    sheet = np.percentile(small.reshape(-1, 3), 85, axis=0)  # the sheet as a whole
+    level, bare = np.broadcast_to(sheet, small.shape).astype(np.float32), None
+    for wide in (0.25 * max(small.shape[:2]), 40 / k):  # once roughly, then by what is near
+        off = small - level
+        bare = ((np.abs(off).max(2) < BARE) & (off.max(2) - off.min(2) < BARE / 2)).astype(np.uint8)
+        bare = cv2.erode(bare, np.ones((3, 3), np.uint8)).astype(np.float32)
+        if bare.sum() < 20:
+            break
+        total = np.zeros_like(small)
+        weight = np.zeros(small.shape[:2], np.float32)
+        for sigma, share in ((max(2.0, wide), 1.0), (3 * max(2.0, wide), 1e-2)):  # farther ones only where none is near
+            total += share * cv2.GaussianBlur(small * bare[..., None], (0, 0), sigma)
+            weight += share * cv2.GaussianBlur(bare, (0, 0), sigma)
+        known = weight > 1e-6
+        level = np.where(known[..., None], total / np.maximum(weight, 1e-6)[..., None], level)
+    return np.maximum(cv2.resize(level.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR), 8.0)
+
+
+def _inks(density: np.ndarray, sure: np.ndarray) -> tuple[list[np.ndarray], np.ndarray]:
+    """The coloured inks of the part (unit density vectors, purest pixels) and which of
+    them each pixel in ``sure`` has (-1 elsewhere)."""
+    vec = density[sure]
+    # the hue of an ink is that of the light it lets through
+    light = np.exp(-vec / np.maximum(vec.max(1, keepdims=True), 1e-3) * 1.2)
+    hue = cv2.cvtColor((light[None] * 255).astype(np.uint8), cv2.COLOR_BGR2HSV)[0, :, 0].astype(np.float32)
+    tint = vec.max(1) - vec.min(1)
+    left, of, inks = np.ones(len(vec), bool), np.full(len(vec), -1), []
+    while left.sum() >= MIN_PIXELS and len(inks) < 4:
+        hist = np.bincount(hue[left].astype(int), weights=tint[left], minlength=180)
+        near = np.convolve(np.concatenate([hist[-6:], hist, hist[:6]]), np.ones(13), "valid")
+        peak = int(np.argmax(near))
+        away = np.abs(hue - peak)
+        mine = left & (np.minimum(away, 180 - away) <= HUE_GAP)
+        if mine.sum() < MIN_PIXELS or (inks and tint[mine].sum() < MINOR * tint.sum()):
+            break  # (the fringe a scanner or a JPEG leaves on black is not another ink)
+        pure = tint[mine] / vec[mine].max(1)
+        best = pure >= np.percentile(pure, 60)  # least mixed with black
+        ink = np.median(vec[mine][best] / np.linalg.norm(vec[mine][best], axis=1, keepdims=True), axis=0)
+        inks.append((ink / max(np.linalg.norm(ink), 1e-6)).astype(np.float32))
+        of[mine] = len(inks) - 1
+        left &= ~mine
+    which = np.full(sure.shape, -1)
+    which[sure] = of
+    return inks, which
+
+
+def lift(img: np.ndarray, box, seed: int = 0, force: bool = False) -> tuple[np.ndarray, tuple[int, int, int, int]]:
+    """``img`` (BGR) without the coloured ink inside ``box`` (x0, y0, x1, y1), and the box
+    of what changed. Raises ``NoColour`` when the part has none that can be taken off, and
+    ``MostlyColour`` when it looks like a picture (not with ``force``)."""
+    H, W = img.shape[:2]
+    x0, y0, x1, y1 = (int(v) for v in box)
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
+    if x1 - x0 < 2 or y1 - y0 < 2:
+        raise ValueError("the part to erase is empty")
+    if img.ndim != 3:
+        raise NoColour(NO_COLOUR)
+    m = 24 + min(200, max(x1 - x0, y1 - y0) // 4)  # paper around it, to know the sheet and the print by
+    cx0, cy0, cx1, cy1 = max(0, x0 - m), max(0, y0 - m), min(W, x1 + m), min(H, y1 + m)
+    crop = img[cy0:cy1, cx0:cx1]
+    part = np.zeros(crop.shape[:2], bool)
+    part[y0 - cy0:y1 - cy0, x0 - cx0:x1 - cx0] = True
+
+    paper = _paper(crop)
+    density = -np.log(np.clip((crop.astype(np.float32) + 1) / (paper + 1), 1 / 256, 1.0))
+    # (a JPEG keeps colour at half the size: judged without its speckle)
+    calm = cv2.GaussianBlur(density, (0, 0), 0.7)
+    tint = calm.max(2) - calm.min(2)
+    coloured = part & (tint > np.maximum(MIN_TINT, MIN_SHARE * calm.max(2)))
+    coloured = cv2.morphologyEx(coloured.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)) > 0
+    if coloured.sum() < MIN_PIXELS:
+        raise NoColour(NO_COLOUR)
+    if coloured.sum() > MAX_SHARE * part.sum() and not force:
+        raise MostlyColour(MOSTLY_COLOUR)
+    inks, which = _inks(calm, coloured)
+    if not inks:
+        raise NoColour(NO_COLOUR)
+
+    # every pixel the ink reaches belongs to the nearest coloured one's ink
+    n, labels = cv2.connectedComponents((coloured | (part & (tint > TRACE))).astype(np.uint8), connectivity=8)
+    held = np.zeros(n, bool)
+    held[np.unique(labels[coloured])] = True
+    held[0] = False
+    reach = (cv2.dilate(held[labels].astype(np.uint8), np.ones((2 * REACH + 1,) * 2, np.uint8)) > 0) & part
+    black = np.full(crop.shape[:2], np.inf, np.float32)  # density of black print, per channel
+    near = [cv2.distanceTransform((which != i).astype(np.uint8), cv2.DIST_L2, 3) for i in range(len(inks))]
+    nearest = np.min(near, axis=0)
+    for i, ink in enumerate(inks):
+        # read where this ink lets the light through, less the little it does stop there
+        clear, dark = int(np.argmin(ink)), int(np.argmax(ink))
+        amount = (density[..., dark] - density[..., clear]) / max(float(ink[dark] - ink[clear]), 0.05)
+        most = float(np.percentile(amount[which == i], 90))
+        left = density[..., clear] - np.clip(amount, 0, most) * ink[clear]
+        # black print darkens every channel: where two inks cross, the lower reading holds
+        here = near[i] <= np.maximum(nearest, REACH)
+        black[here] = np.minimum(black, left)[here]
+    black = np.maximum(black, 0)
+
+    # how dark the print is here (a share of the light taken: densities have no end near
+    # black), from ink without colour, away from the coloured one
+    taken = 1 - np.exp(-black)
+    other = 1 - np.exp(-density.min(2))
+    plain = other[~reach & (tint < MIN_TINT) & (other > 0.4)]
+    full = float(np.percentile(plain, 75)) if len(plain) >= MIN_PIXELS else BLACK
+    # a stamp's soft edges leave a little grey: kept only where it touches real print
+    # (print under a coloured ink is black still; a dense navy one is dark but blue)
+    light = cv2.GaussianBlur(np.exp(-density), (0, 0), 0.7)
+    tinted = light.max(2) - light.min(2) > STILL
+    sure = np.where(reach, taken, other) > np.where(reach & tinted, DENSE, PRINT) * full
+    sure = cv2.morphologyEx(sure.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    beside = cv2.dilate(sure, np.ones((5, 5), np.uint8)) > 0
+    black[~(beside & (taken > FAINT * full))] = 0
+
+    out = img.copy()
+    bare = paper.copy()
+    clean = ~reach & ~part | (part & ~reach & (density.max(2) < 0.08))
+    if clean.sum() >= MIN_PIXELS:  # the sheet's own grain goes on where the ink stood
+        left = crop.astype(np.float32) - paper
+        left = left[clean]
+        left = left[np.abs(left).max(1) < 25]
+        if len(left):
+            bare += left[np.random.default_rng(seed).integers(0, len(left), crop.shape[:2])]
+    new = np.clip(bare * np.exp(-black)[..., None], 0, 255)
+    view = out[cy0:cy1, cx0:cx1]
+    view[reach] = new[reach].astype(np.uint8)
+    ys, xs = np.nonzero(reach)
+    return out, (cx0 + int(xs.min()), cy0 + int(ys.min()), cx0 + int(xs.max()) + 1, cy0 + int(ys.max()) + 1)
+
+
+def looks_like_seal(img: np.ndarray, box) -> bool:
+    """Whether the coloured ink in the part is likely a seal: strong red or blue, as seal
+    ink is, and not a pale mark or another colour. A guess for the user to put right."""
+    from ..ocr import seals
+
+    x0, y0, x1, y1 = (max(0, int(v)) for v in box)
+    part = img[y0:y1, x0:x1]
+    if part.ndim != 3 or not part.size:
+        return False
+    hsv = cv2.cvtColor(part, cv2.COLOR_BGR2HSV)
+    coloured = (hsv[..., 1] >= seals.MIN_SAT // 2) & (hsv[..., 2] >= seals.MIN_VAL)
+    ink = seals._hue_mask(hsv, seals.RED_HUES) | seals._hue_mask(hsv, seals.BLUE_HUES)
+    return bool(coloured.sum() >= MIN_PIXELS and ink.sum() >= 0.5 * coloured.sum())
+
+
+def put_back(now: np.ndarray, before: np.ndarray, without: np.ndarray) -> np.ndarray:
+    """What was taken off (``before`` it, ``without`` it) back over the page as it is ``now``:
+    as it was where nothing changed, and as ink over print where something did.
+
+    Not for seals: LOCKED, see ``render.locked`` (``SEAL_BACK``)."""
+    if now.shape != before.shape:
+        return now
+    out = now.copy()
+    same = (now == without).all(axis=2)
+    out[same] = before[same]
+    moved = ~same & (before != without).any(axis=2)
+    if not moved.any():
+        return out
+    ys, xs = np.nonzero(moved)
+    m = 12
+    area = np.s_[max(0, ys.min() - m):ys.max() + m + 1, max(0, xs.min() - m):xs.max() + m + 1]
+    was, bare = before[area].astype(np.float32), without[area].astype(np.float32)
+    through = np.clip((was + 1) / (bare + 1), 0, 1)  # the light the ink lets through
+    # where print stood under it that cannot be seen: as beside it
+    dark = (bare.max(2) < 0.6 * np.percentile(bare.max(2), 90)).astype(np.uint8)
+    dark = cv2.dilate(dark, np.ones((3, 3), np.uint8))
+    if dark.all():
+        return out
+    through = cv2.inpaint((through * 255).astype(np.uint8), dark, 3, cv2.INPAINT_TELEA).astype(np.float32) / 255
+    new = np.clip(now[area].astype(np.float32) * through, 0, 255).astype(np.uint8)
+    out[area][moved[area]] = new[moved[area]]
+    return out

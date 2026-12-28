@@ -2,6 +2,18 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- New: "Copy part" can take off what lies over the text and leave the text: a coloured stamp or pen mark on a scan, and stamps, watermarks, pictures, comments and coloured text or shapes on a page of PDF text. A black stamp on black print cannot be told apart from it.
+- New: the history puts it back where it was. ReGlyph guesses whether it is a seal; you decide, with "This is a seal". A watermark, a logo or a picture also goes back over text changed meanwhile. A seal goes back only while the text under it has not changed.
+- New: "Edit anyway" for text in scans and images that was refused because the background cannot be repaired well, the text has an outline or a shadow, or a character there was not read. It is at your own risk, for that edit only, and can be undone. The text of a seal and text on a security pattern stay refused.
+- Fixed: on PDF pages, text drawn more than once in the same place (bold made by drawing it twice, a shadow, an outline, an invisible copy) was changed in one copy only, and the old text stayed visible or could still be found. All copies are now changed together, and Find counts them once.
+- Fixed: PDF text that a picture of the whole page covers was edited although the page shows the picture. The picture is now edited instead, as in other scans.
+- Fixed: ordinary text in red or blue was refused as the text of a seal when a seal stood near it, or in tables, lists and boxes about as tall as wide, such as the column headings of an invoice. Only text that a seal's frame stands around is refused now. Faint and worn seals are told more often.
+- Fixed: halftone print, squared or ruled paper, hatching and brick walls were taken for security printing, and text on them was refused.
+- Fixed: a worn 0, 6, 8 or 9 broken from top to bottom could be copied to a new place with a part missing, such as the tail of a 9. It is now compared with the size of the line's other digits.
+- Projects that use any of this cannot be opened in earlier versions.
+
 ## 0.1.69
 
 - Fixed: after a correct edit of a short line in a scan or image, such as a number in a table cell, ReGlyph often asked you to check it. It now looks a second time, at the line alone, and only warns when neither reading says what you typed. On faxes there are fewer needless warnings too.

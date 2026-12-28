@@ -498,6 +498,80 @@ def test_a_0_broken_off_its_middle_keeps_both_sides(width, cut):
     assert np.array_equal(alpha, before)
 
 
+def _set_line(face, size: int, text: str, broken: tuple | None = None):
+    """A printed line, its quad and characters. ``broken``: (index, where across it, columns
+    lost, how many columns the break leans over a row)."""
+    p = RenderParams(FaceRef(str(face)), size, color=(30, 30, 30))
+    ink, chars, x = np.zeros((size * 2 + 20, size * len(text) + 80), np.float32), [], 20
+    for i, c in enumerate(text):
+        cover = render(c, p).coverage
+        xs = np.nonzero((cover > 0.05).any(axis=0))[0]
+        cell = cover[:, xs[0]:xs[-1] + 1].copy()
+        h, w = cell.shape
+        if broken and broken[0] == i:
+            rows = np.nonzero((cell > 0.3).any(axis=1))[0]
+            at = w * broken[1] + (np.arange(h)[:, None] - rows.mean()) * broken[3]
+            cell[(np.arange(w) >= at) & (np.arange(w) < at + broken[2])] = 0
+        ink[10:10 + h, x:x + w] = cell
+        chars.append([c, x, x + w])
+        x += w + max(1, round(0.07 * size))
+    rows = np.nonzero((ink > 0.3).any(axis=1))[0]
+    top, bottom = float(rows[0] - 2), float(rows[-1] + 3)
+    img = np.repeat((245 - 215 * ink).astype(np.uint8)[..., None], 3, 2)
+    quad = [[18, top], [x, top], [x, bottom], [18, bottom]]
+    return img, quad, [(c, (float(a), top, float(b), bottom), 0.99) for c, a, b in chars]
+
+
+@pytest.mark.parametrize("face", [TIMES, TIMES_BOLD])
+@pytest.mark.parametrize("size", [28, 40, 64])
+@pytest.mark.parametrize("digit", "0689")
+@pytest.mark.parametrize("text", ["23{}45", "2345({}2)", "2341{}1"])
+def test_a_broken_digit_is_lent_whole(face, size, digit, text):
+    """Wherever it is broken: a 9 through its tail, an 8 or a 0 through the side of its ring."""
+    if not face.exists():
+        pytest.skip(f"{face.name} not installed")
+    text = text.format(digit)
+    i = text.index(digit)
+
+    def width(broken=None):
+        img, quad, chars = _set_line(face, size, text, broken)
+        x0, _y0, x1, _y1 = donor_glyphs(img, [(quad, chars)], {digit}, ink_box=True)[digit]["ink_box"]
+        return x1 - x0
+
+    whole = width()
+    for where in (0.2, 0.3, 0.4, 0.5, 0.6, 0.7):
+        for lean in (0, 0.12):
+            assert whole - width((i, where, 1, lean)) <= 1, (where, lean)
+
+
+@pytest.mark.parametrize("cut", [0.3, 0.35, 0.6])
+def test_a_0_broken_across_its_bend_is_left_whole_without_other_digits(cut):
+    """The ends of the break are a few rows apart there."""
+    if not TIMES.exists():
+        pytest.skip("Times New Roman not installed")
+    cover = render("0", RenderParams(FaceRef(str(TIMES)), 40, color=(30, 30, 30))).coverage
+    xs = np.nonzero((cover > 0.3).any(axis=0))[0]
+    alpha = np.pad(cover[:, xs[0]:xs[-1] + 1], 5).astype(np.float32)
+    x = 5 + int(len(xs) * cut)
+    alpha[:, x:x + 2] = 0
+    before = alpha.copy()
+    _drop_beside_digit(alpha, "0")
+    assert np.array_equal(alpha, before)
+
+
+@pytest.mark.parametrize("face", [TIMES, TIMES_BOLD])
+@pytest.mark.parametrize("digit", "0689")
+@pytest.mark.parametrize("side", "()[]/|1.,-:")
+def test_what_is_set_close_beside_a_digit_is_not_lent_with_it(face, digit, side):
+    if not face.exists():
+        pytest.skip(f"{face.name} not installed")
+    for text in (f"2345{digit}{side}72", f"2345{side}{digit}72"):
+        img, quad, chars = _set_line(face, 40, text)
+        _c, (a, _t, b, _b), _conf = chars[text.index(digit)]
+        x0, _y0, x1, _y1 = donor_glyphs(img, [(quad, chars)], {digit}, ink_box=True)[digit]["ink_box"]
+        assert x0 >= a - 1 and x1 <= b + 1, text
+
+
 @pytest.mark.parametrize("digit", "0689")
 @pytest.mark.parametrize("other,left", [("(", True), (")", False), ("]", False), ("1", True), ("3", False)])
 @pytest.mark.parametrize("face", [TIMES, TIMES_BOLD])

@@ -687,6 +687,7 @@ def edit(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, p:
     """``raster_edit.apply`` for a line with ``unread`` pieces of print (``find``)."""
     q = np.array(geo.quad, np.float32)
     if seal_content(pixels, tuple(q.mean(axis=0)), q):  # judged on the colours as they are
+        # LOCKED: a seal\'s own text, no way round it (also not ``force``); why: render/locked.py
         return RasterOutcome("seal_text", "this text is part of a seal; seals are not edited"), None
     work = 255 - pixels if inverted else pixels
     found = sorted((u for u in pieces(unread) if 0 <= u.at <= len(old_text)), key=lambda u: (u.at, u.x0))

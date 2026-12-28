@@ -5,6 +5,8 @@ import { t } from "../i18n";
 interface Props {
   history: History;
   onToggle: (editId: string, enabled: boolean) => void;
+  /** the user's word on whether what an edit took off the page is a seal */
+  onSeal: (editId: string, seal: boolean) => void;
   onUndo: () => void;
   onRedo: () => void;
   onGoTo: (page: number) => void;
@@ -16,7 +18,7 @@ const SENT_BEHIND = {
   image: "sentBehindImage", shape: "sentBehindShape", line: "sentBehindLine", annotation: "sentBehindAnnotation",
 } as const;
 
-export function HistoryPanel({ history, onToggle, onUndo, onRedo, onGoTo }: Props) {
+export function HistoryPanel({ history, onToggle, onSeal, onUndo, onRedo, onGoTo }: Props) {
   return (
     <aside className="history" aria-label={t("history")}>
       <div className="history-head">
@@ -39,6 +41,16 @@ export function HistoryPanel({ history, onToggle, onUndo, onRedo, onGoTo }: Prop
                   style={{ background: `rgb(${e.colour.map((v) => Math.round(v * 255)).join(", ")})` }} />}
                 {" · "}<q>{e.old_text}</q>
               </span>
+            ) : e.lifted ? (
+              <span className="change">
+                {t(e.enabled ? "lifted" : "liftedBack")}{e.old_text && <>{" · "}<q>{e.old_text}</q></>}
+                <span className="row small lifted">
+                  <button onClick={() => onToggle(e.id, !e.enabled)}
+                    title={t(e.enabled ? "liftBackHint" : "liftAgainHint")}>{t(e.enabled ? "liftBack" : "liftAgain")}</button>
+                  <label title={t("isSealHint")}><input type="checkbox" checked={e.seal}
+                    onChange={(ev) => onSeal(e.id, ev.target.checked)} /> {t("isSeal")}</label>
+                </span>
+              </span>
             ) : e.engine === "insert" ? (
               <span className="change">{t("added")} <ins>{e.new_text}</ins></span>
             ) : e.rebuilt ? (
@@ -54,7 +66,7 @@ export function HistoryPanel({ history, onToggle, onUndo, onRedo, onGoTo }: Prop
             )}
             {e.enabled && e.status !== "ok" && <span className="badge" title={e.status}>{t("statusConflictShort")}</span>}
             {e.style && <span className="badge ok" title={t("sizedText")}>{styleLabel(e.style)}</span>}
-            {e.allow_overflow && <span className="badge warn" title={t("allowOverflow")}>↔</span>}
+            {e.allow_overflow && !e.lifted && <span className="badge warn" title={t("allowOverflow")}>↔</span>}
           </li>
         ))}
       </ol>

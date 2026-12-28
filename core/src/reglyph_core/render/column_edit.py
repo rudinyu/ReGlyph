@@ -482,6 +482,7 @@ def edit(pixels: np.ndarray, rec: dict, old: str, new: str, p: RenderParams, all
     col, inverted = Column.of(rec["column"]), rec.get("inverted", False)
     q = np.array(rec["quad"], np.float32)
     if seal_content(pixels, tuple(q.mean(axis=0)), q):  # judged on the colours as they are
+        # LOCKED: a seal\'s own text, no way round it (also not ``force``); why: render/locked.py
         return RasterOutcome("seal_text", "this text is part of a seal; seals are not edited"), None
     if not new.strip():
         new = ""

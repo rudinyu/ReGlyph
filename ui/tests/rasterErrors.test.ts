@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import enUS from "../src/i18n/en-US.json";
-import { describeRasterReason, describeReflow, isNoParagraph, rasterFailure } from "../src/edit/rasterErrors";
+import { canForce, describeRasterReason, describeReflow, isNoParagraph, rasterFailure } from "../src/edit/rasterErrors";
 import { ErrorCode } from "../src/rpc/protocol.gen";
 
 const refused = (why: string) => `this picture cannot be edited in place: ${why}`;
@@ -55,4 +55,11 @@ it("why text cannot go on to the next line is said in the user's language, and t
   const none = rpcError(ErrorCode.UNSUPPORTED, "the lines around this one do not make a paragraph");
   expect(isNoParagraph(none)).toBe(true);
   expect(rasterFailure(none)?.final).toBe(false);
+});
+
+describe("edit anyway", () => {
+  it("is offered for how an edit looks, never for a seal's text or a security pattern (LOCKED)", () => {
+    expect(["complex_background", "unread"].every(canForce)).toBe(true);
+    expect(["seal_text", "security_pattern", "stamp", "ok"].some(canForce)).toBe(false);
+  });
 });

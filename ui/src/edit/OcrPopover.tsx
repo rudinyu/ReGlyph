@@ -13,7 +13,7 @@ import { BoxPicker } from "./BoxPicker";
 import { MoveRow } from "./MoveRow";
 import { TextObject, useOtherText } from "./TextObject";
 import { clampPercent, MAX_PERCENT, MIN_PERCENT, lengthRatio, objectOnScreen, scaledPercent, textStyle, type Move } from "./textStyle";
-import { describeRasterReason, describeReflow, isNoParagraph, rasterFailure, type Reason } from "./rasterErrors";
+import { canForce, describeRasterReason, describeReflow, isNoParagraph, rasterFailure, type Reason } from "./rasterErrors";
 import { colourItems, ContextMenu, fieldItems, menuAt, type Menu, type MenuItem } from "./ContextMenu";
 import { codePoints, colorRuns, hexColour, mapRange, paint, respliceColors, rgbColour, type CharColors } from "./colorRuns";
 
@@ -135,6 +135,9 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
   const [reflow, setReflow] = useState<"off" | "push" | "pull">("off");
   const [noParagraph, setNoParagraph] = useState(false);  // asked for, and the lines around do not make one
   const [ignoreStamp, setIgnoreStamp] = useState(false);  // the user judged there is no stamp here
+  // "edit anyway": the user takes how it looks. For this line only. Never offered for a seal's own text or
+  // a security pattern: LOCKED, see core/src/reglyph_core/render/locked.py
+  const [force, setForce] = useState(false);
   // characters the line lacks: drawn with the font at once ("auto": from other lines only when the page was
   // read already), or cut from other lines after the whole page is read ("read", a minute on a slow computer)
   const [pageGlyphs, setPageGlyphs] = useState<"auto" | "read">("auto");
@@ -197,7 +200,7 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
     let full: ReturnType<typeof setTimeout> | undefined;
     const preview = (draft: boolean) =>
       call("raster.preview", { doc_id: info.doc_id, page, line, text, grow, align, allow_overflow: allowOverflow,
-                               ignore_stamp: ignoreStamp, fonts: fontNames, font: font ?? "", style, draft,
+                               ignore_stamp: ignoreStamp, force, fonts: fontNames, font: font ?? "", style, draft,
                                page_glyphs: pageGlyphs, picked_glyphs: pickedGlyphs, copy_glyphs: copyGlyphs, cells,
                                colors: runs, reflow: flow },
            { signal: abort.signal });
@@ -227,13 +230,13 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
         .catch(failed);
     }, 250);
     return () => { clearTimeout(timer); clearTimeout(full); abort.abort(); };
-  }, [text, grow, align, allowOverflow, ignoreStamp, fonts, font, style, pageGlyphs, pickedGlyphs, copyGlyphs, cells, runs, flow]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [text, grow, align, allowOverflow, ignoreStamp, force, fonts, font, style, pageGlyphs, pickedGlyphs, copyGlyphs, cells, runs, flow]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function apply(acknowledge = false) {
     setBusy(true);
     try {
       const r = await call("raster.commit", { doc_id: info.doc_id, page, line, text, grow, align,
-                                              allow_overflow: allowOverflow, ignore_stamp: ignoreStamp,
+                                              allow_overflow: allowOverflow, ignore_stamp: ignoreStamp, force,
                                               fonts: fontNames, font: font ?? "", style,
                                               // exactly what the preview shown did
                                               page_glyphs: typeof edit === "object" && edit
@@ -516,11 +519,15 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             <div className="row small status overflow">{t("rasterVertical")}</div>}
           {typeof edit === "object" && edit && edit.status === "unread" &&
             <div className="row small status overflow">{t("rasterUnread")}</div>}
+          {!refusal && !force && typeof edit === "object" && edit && canForce(edit.status) &&
+            <div className="row small"><button title={t("editAnywayHint")} onClick={() => setForce(true)}>{t("editAnyway")}</button></div>}
+          {force && <div className="row small muted">{t("editedAnyway")}</div>}
           {typeof edit === "object" && edit && edit.status === "seal_text" &&
             <div className="row small status overflow">{t("ocrSeal")}</div>}
           {typeof edit === "object" && edit && edit.status === "stamp" && (<>
             <div className="row small status overflow">{t("rasterStamp")}</div>
             {!ignoreStamp && <div className="row small"><button onClick={() => setIgnoreStamp(true)}>{t("notAStamp")}</button></div>}
+            <div className="row small muted">{t("stampLiftHint")}</div>
           </>)}
           {ignoreStamp && <div className="row small muted">{t("stampIgnored")}</div>}
           {typeof edit === "object" && edit && flow !== "off" && (edit.status === "overflow" || edit.status === "paragraph") &&

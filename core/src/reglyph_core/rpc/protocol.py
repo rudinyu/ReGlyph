@@ -371,6 +371,9 @@ class EditInfo(Model):
     engine: Literal["pdf_text", "raster", "outline", "send_behind", "insert", "objects", "paste", "drop"] = "pdf_text"
     colour: list[float] | None = Field(None, description="send_behind of a shape or line: its colour, RGB 0..1")
     style: TextStyle | None = None
+    lifted: bool = Field(False, description="took what lies over the text off (a stamp, a watermark, a picture)")
+    seal: bool = Field(False, description="lifted: it is a seal (guessed, or the user's word: edit.set_seal); a seal goes "
+                                          "back only while nothing under it changed")
     rebuilt: bool = Field(False, description="a page's text lines taken off the picture to be written again as text")
 
 
@@ -643,6 +646,12 @@ class ToggleParams(Model):
     doc_id: str
     edit_id: str
     enabled: bool
+
+
+class SetSealParams(Model):
+    doc_id: str
+    edit_id: str
+    seal: bool = Field(description="what the edit took off the page is a seal (true) or not (a watermark, a logo)")
 
 
 class SaveAsParams(Model):
@@ -1103,6 +1112,9 @@ class RasterEditParams(Model):
     fonts: list[str] = Field(default_factory=list, description="font candidates; empty = match first")
     ignore_stamp: bool = Field(False, description="the user judged that no stamp or seal covers the text "
                                                   "(the check is a guess): edit anyway")
+    force: bool = Field(False, description="the user takes how it looks: edit although the background cannot be repaired "
+                                           "well (complex_background) or print there was not read (unread). Text of a "
+                                           "seal or on a security pattern stays refused (LOCKED: render/locked.py)")
     font: str = Field("", description="installed PostScript name the user chose for the new glyphs; "
                                       "empty = automatic")
     style: TextStyle | None = Field(None, description="move or resize the line (box_width_pt and push: PDF text only)")
@@ -1163,6 +1175,10 @@ class ClipParams(Model):
         "table's rules)"))
     erase: bool = Field(False, description=(
         "nothing is pasted: src is only filled like the paper around it (cut and not pasted, or erased); dst is not used"))
+    upper: bool = Field(False, description=(
+        "nothing is pasted: what lies over the text in src is taken off (a stamp, a watermark, a picture, coloured "
+        "ink on a scan) and the text stays; it goes back with edit.set_enabled. dst is not used"))
+    force: bool = Field(False, description="upper: also where the part looks like a picture (the user's risk)")
     replace: bool = Field(False, description=(
         "one character for another: src and dst frame one each; the one in dst is removed and the copy set on "
         "its bottom, centred where it stood"))
@@ -1182,9 +1198,12 @@ class RasterCommitParams(RasterEditParams):
 # stamp: the text lies under a seal; seal_text: it is the seal's own content; vertical: half of a cell of
 # a column would change; paragraph: the lines after it cannot be moved (detail says why); unread: a character
 # the reading left out is printed where the text changes, and cannot be placed in the new text;
-# security_pattern: the ground is a fine regular pattern, as on certificates and cheques (no way round it)
+# security_pattern: the ground is a fine regular pattern, as on certificates and cheques; no_colour (clip,
+# upper): nothing lies over the text that can be told from it.
+# ``force`` ("edit anyway") goes past complex_background and unread. LOCKED: nothing goes past seal_text and
+# security_pattern (the reasons are in render/locked.py)
 RasterStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_text", "vertical", "paragraph", "unread",
-                       "security_pattern"]
+                       "security_pattern", "no_colour"]
 
 
 class ImageReplaceMatch(Model):
@@ -1314,6 +1333,8 @@ METHODS: dict[str, Method] = {m.name: m for m in [
     Method("edit.undo", DocParams, Changes, "thread", "undo the last change"),
     Method("edit.redo", DocParams, Changes, "thread", "redo"),
     Method("edit.set_enabled", ToggleParams, Changes, "thread", "turn one edit on or off"),
+    Method("edit.set_seal", SetSealParams, Changes, "thread",
+           "say whether what an edit took off the page (EditInfo.lifted) is a seal"),
     Method("edit.history", DocParams, History, "thread", "list of edits"),
     Method("insert.fields", TextObjectsParams, InsertFields, "thread", "the places of a page to fill in"),
     Method("insert.suggest", InsertSuggestParams, InsertSuggestion, "thread", "how a text added at a point would stand"),

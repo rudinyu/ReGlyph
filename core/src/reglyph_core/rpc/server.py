@@ -913,6 +913,14 @@ class Server:
             raise _failure(e) from e
         return self._changes(d, s, rep.page_revs)
 
+    def rpc_edit_set_seal(self, p: P.SetSealParams, ctx: RequestContext):
+        d, s = self._session(p.doc_id)
+        try:
+            rep = s.set_seal(p.edit_id, p.seal)
+        except SessionError as e:
+            raise _failure(e) from e
+        return self._changes(d, s, rep.page_revs)
+
     def rpc_edit_find(self, p: P.FindParams, ctx: RequestContext):
         if not p.query and not p.convert:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, "nothing to find")
@@ -1795,6 +1803,8 @@ class Server:
         base = self._with_picked(s, p, base)  # apart from page_glyphs: a commit sends the same picks
         if p.ignore_stamp:
             base = dict(base, ignore_stamp=True)
+        if p.force:
+            base = dict(base, force=1)
         base = self._with_colors(p, self._with_transform(s, p, base))
         # whether the lines after it could take part: told only from a page read before
         lines, para = (self._lines_read(d, p.page), None) if p.reflow == "off" and not p.style else (None, None)
@@ -1929,6 +1939,8 @@ class Server:
         base = self._with_picked(s, p, base)
         if p.ignore_stamp:
             base = dict(base, ignore_stamp=True)
+        if p.force:
+            base = dict(base, force=1)
         base = self._with_reflow(d, s, p, self._with_colors(p, self._with_transform(s, p, base)), ctx)
         res, rep = s.raster_commit(p.page, base, p.line.text, p.text, _place(p), p.allow_overflow,
                                    p.style.model_dump() if p.style else None, read_back=self._read_back(ctx))
@@ -2206,6 +2218,8 @@ class Server:
         from ..session.clipboard import Clipboard
 
         board = Clipboard(s)
+        if p.upper:
+            return d, s, board, p.page
         src = p.page if p.from_page is None else p.from_page
         with s._open():
             own = src == p.page and board.scanned(p.page)
@@ -2224,7 +2238,8 @@ class Server:
         except ClipError as e:
             code = {"unsupported": ErrorCode.UNSUPPORTED, "invalid_params": ErrorCode.INVALID_PARAMS}.get(e.code)
             if code is None:
-                return {"status": "complex_background", "detail": str(e), "overflow_px": 0.0, "banked": 0}
+                status = e.code if e.code in ("no_colour", "security_pattern") else "complex_background"
+                return {"status": status, "detail": str(e), "overflow_px": 0.0, "banked": 0}
             raise RpcFailure(code, str(e)) from None
         except ValueError as e:
             raise RpcFailure(ErrorCode.INVALID_PARAMS, str(e)) from None
@@ -2233,7 +2248,8 @@ class Server:
         board = self._clipboard(p)
         if board is not None:
             _d, s, b, src = board
-            r = self._clipboard_call(lambda: b.preview(p.page, src, p.src, p.dst, p.cut, p.erase, self.preview_dir, p.lines))
+            r = self._clipboard_call(lambda: b.preview(p.page, src, p.src, p.dst, p.cut, p.erase, self.preview_dir,
+                                                         p.lines, p.upper, p.force))
             self._prune_previews()
             rect = r.pop("rect", None)
             return P.RasterPreviewResult(**r, rect=list(rect) if rect else None)
@@ -2251,7 +2267,7 @@ class Server:
         if board is not None:
             d, s, b, src = board
             self._signature_ok(s, p.acknowledge_signature)
-            res = self._clipboard_call(lambda: b.commit(p.page, src, p.src, p.dst, p.cut, p.erase, p.lines))
+            res = self._clipboard_call(lambda: b.commit(p.page, src, p.src, p.dst, p.cut, p.erase, p.lines, p.upper, p.force))
             if isinstance(res, dict):  # it could not be made: nothing was added
                 return P.RasterCommitResult(status=res["status"], detail=res["detail"], edit_id=None, overflow_px=0.0,
                                             changes=self._changes(d, s, {}))

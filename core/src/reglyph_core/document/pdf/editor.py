@@ -222,6 +222,15 @@ RUN_BLANK_GAP = 1.0  # beside a blank that is in the text
 RUN_BASELINE = 0.05
 
 
+TWIN = 0.15  # of the font size: how far a second copy of a text may stand off (a drop shadow)
+
+
+def same_place(a: list[GlyphInfo], b: list[GlyphInfo], size: float) -> bool:
+    """Whether two lists of the same characters are drawn over each other, glyph for glyph."""
+    return len(a) == len(b) and all(max(abs(g.origin[0] - h.origin[0]), abs(g.origin[1] - h.origin[1])) <= TWIN * size
+                                    and g.wmode == h.wmode for g, h in zip(a, b))
+
+
 @dataclass
 class Run:
     """Neighbouring operators that read as one piece of text."""
@@ -251,6 +260,7 @@ class PageModel:
     # what is drawn but cannot be edited: (glyph, font name, size, why). ``op`` is the
     # operator, or -1 for text that is not in the page's own streams
     locked: list[tuple[GlyphInfo, str, float, str]] = field(default_factory=list)
+    look: tuple | None = field(default=None, repr=False)  # of ``PdfEditor.twins``
     runs: list[Run] | None = None  # made when first asked for (``PdfEditor.runs``)
     run_of: dict[int, Run] = field(default_factory=dict)  # operator -> its run
     drawn: list[tuple[float, float, float, float]] | None = None  # boxes of shapes and pictures (``drawn``)
@@ -296,6 +306,32 @@ def span_painted(span: dict) -> bool:
     copied: the OCR text layer of a searchable scan, as Acrobat or a scanner's
     software write it."""
     return span.get("type") != 3 and span.get("opacity", 1.0) > 0
+
+
+PAGE_COVER = 0.9  # of the page: a picture this large drawn over text is what the page shows
+
+
+def covered_until(page: pymupdf.Page) -> int:
+    """The drawing order (a trace's ``seqno``) before which text cannot be seen: a picture over
+    the whole page, that lets nothing through, is drawn on top of it, as some scanning software
+    puts the scan over its OCR text. -1 when there is none."""
+    whole = pymupdf.Rect(page.rect * page.derotation_matrix).normalize()
+
+    def covers(box) -> bool:
+        return (pymupdf.Rect(box) & whole).get_area() >= PAGE_COVER * whole.get_area()
+
+    if not page.get_images() or not (big := [i for i in page.get_image_info(xrefs=True)
+                                             if covers(i["bbox"]) and not i.get("has-mask")]):
+        return -1
+    log = page.get_bboxlog()
+    last = max((i for i, (kind, box) in enumerate(log) if kind == "fill-image" and covers(box)), default=-1)
+    if not any("text" in kind for kind, _ in log[:last + 1]):
+        return -1
+    from .zorder import _Walker
+
+    seen = [d.draw_st.see_fill() for d in _Walker(page.parent, page).draws
+            if d.kind in ("image", "inline") and (d.kind == "inline" or d.xref in {i.get("xref") for i in big})]
+    return last if seen and not any(seen) else -1
 
 
 def _drawn_spans(trace: list[dict]) -> list[tuple[int, dict]]:
@@ -610,6 +646,7 @@ class PdfEditor:
         except ValueError as e:  # damaged content stream: show the page, but edit nothing on it
             ops, notes = [], [f"content stream not readable: {e}"]
         trace = page.get_texttrace()
+        under = covered_until(page)
         flat = [(si, span, ch) for si, span in _drawn_spans(trace) for ch in span["chars"]]
         glyphs: list[GlyphInfo] = []
         by_op: dict[int, list[GlyphInfo]] = {}
@@ -631,7 +668,8 @@ class PdfEditor:
             if span["wmode"] and code >= 0:
                 box = _vertical_cell(ch, span, *self.codec_for(pno, op).vertical(code))
             return GlyphInfo(op.ordinal if op else -1, i, code, chr(ch[0]) if ch[0] >= 0 else "\ufffd",
-                             box, tuple(ch[2]), span_painted(span), tuple(span["dir"]), span["wmode"])
+                             box, tuple(ch[2]), span_painted(span) and span.get("seqno", 0) >= under,
+                             tuple(span["dir"]), span["wmode"])
 
         if not why and sum(len(c) for _, c in per_op) == len(flat):
             owner, k = [], 0
@@ -854,6 +892,29 @@ class PdfEditor:
         run = self.run_of(a.page, a.op)
         k = run.starts[a.op] if run else 0
         return run.glyphs[k + a.start:k + a.end] if run else []
+
+    def twins(self, a: Anchor) -> list[Anchor]:
+        """The other copies of the text at ``a`` that the page draws in the same place: text drawn
+        twice to look bold, a drop shadow, a coloured outline, an invisible copy to be searched."""
+        own = self.glyphs_of(a)
+        inked = [(i, g) for i, g in enumerate(own) if not g.char.isspace()]
+        if not inked:
+            return []
+        m = self.page_model(a.page)
+        mine = {id(g) for g in own}
+        if m.look is None:  # asked for each match of a replace-all
+            m.look = {id(g): i for i, g in enumerate(m.glyphs)}, [(r, r.text) for r in self.runs(a.page)]
+        at, texts = m.look
+        size = m.span_of[at[id(inked[0][1])]][2]
+        text, out = "".join(g.char for g in own), []
+        for run, t in texts:
+            k = -1
+            while (k := t.find(text, k + 1)) >= 0:
+                part = run.glyphs[k:k + len(own)]
+                if not mine & {id(g) for g in part} and same_place([g for _, g in inked],
+                                                                   [part[i] for i, _ in inked], size):
+                    out.append(self.anchor_in(a.page, run, k, k + len(own)))
+        return out
 
     @staticmethod
     def anchor_in(pno: int, run: Run, start: int, end: int) -> Anchor:

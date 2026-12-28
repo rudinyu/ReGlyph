@@ -184,5 +184,9 @@
  "{n} characters and {m} pictures there cannot be edited and stay": "那裡有 {n} 個字與 {m} 張圖片無法編輯，保留不動",
  "{n} of the {total} changes could not be made": "{total} 項修改中有 {n} 項無法完成",
  "the part could not be kept": "無法保存這一塊",
- "a pasted part that cannot be read": "貼上的這一塊無法讀取"
+ "a pasted part that cannot be read": "貼上的這一塊無法讀取",
+ "there is no coloured ink in the part: ink of one colour cannot be told from the text under it": "框內沒有彩色的墨：同一種顏色的墨和下面的字分不開",
+ "the part is mostly coloured: it is a picture, not ink over print": "框內大部分是彩色，看起來是圖片，不是蓋在字上的墨",
+ "there is nothing in the part that lies over the text": "框內沒有蓋在文字上面的東西",
+ "a seal is not put back over text changed since it was taken off; undo those changes first, or say that it is not a seal": "移走印章之後下面的字改過了，印章不能放回去。請先復原那些修改；如果它不是印章，請取消勾選「這是印章」"
 }

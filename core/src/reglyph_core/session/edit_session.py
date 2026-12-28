@@ -43,8 +43,10 @@ from ..document.pdf.editor import (
     Layout,
     PdfEditor,
     TextStyle,
+    same_place,
 )
 from ..plugins import Plugins
+from ..render import locked
 from ..text.numbers import Seen, Style, decimal_at, find_number, formats, page_style, parse_format, reformat
 from .placing import Place
 from .read_back import Reader, ascii_word, close_around, line_png, reaching, read_marks
@@ -76,6 +78,7 @@ PROJECT_FORMAT_ALIGN = 6  # has a text box whose lines stand at another side tha
 PROJECT_FORMAT_ADDED = 7  # has text added where there was none
 PROJECT_FORMAT_OBJECTS = 8  # has a picture split into objects (ADR 0015)
 PROJECT_FORMAT_OBJECT_EDITS = 9  # has a split object moved or deleted (0.1.56 would draw it where it was)
+PROJECT_FORMAT_LIFTED = 10  # has something taken off the text under it, an edit made anyway, or text drawn twice
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 # A project holds a small manifest and one line per edit. Reading is capped, whatever the
 # archive declares: a few kilobytes of deflate can inflate to gigabytes.
@@ -153,10 +156,21 @@ class EditRecord:
     style: dict | None = None  # PDF text drawn at another size or in a text box (editor.TextStyle)
     end_op: int | None = None  # the last operator of PDF text that several draw (editor.Anchor)
     box: dict | None = None  # insert: where and how the new text stands (added_text.AddedText)
+    # PDF text the page draws more than once in the same place (bold made by drawing it twice, a
+    # shadow, an invisible copy): the other copies, [op, start, end, end_op], changed with it
+    also: list | None = None
 
     @property
     def anchor(self) -> Anchor:
         return Anchor(self.page, self.op, self.start, self.end, self.old_text, self.end_op)
+
+    @property
+    def anchors(self) -> list[Anchor]:
+        """Of every copy of the text, the last on the page first: an edit moves only the
+        anchors after it."""
+        copies = [Anchor(self.page, int(op), int(a), int(b), self.old_text, None if end is None else int(end))
+                  for op, a, b, end in self.also or ()]
+        return sorted([self.anchor, *copies], key=lambda c: (c.op, c.start), reverse=True)
 
 
 @dataclass
@@ -235,7 +249,8 @@ def _raster_step(raster: dict, old_text: str, new_text: str, layout: str) -> str
     # the hidden text layer an edit also changes (``text_layer``), carries (``hidden``) or
     # deletes (``hidden_drop``) does not change its pixels; nor does saying where they are (``areas``)
     pixels = {k: v for k, v in raster.items()
-              if k not in ("text_layer", "text_layers", "hidden", "over", "hidden_drop", "areas")}
+              if k not in ("text_layer", "text_layers", "hidden", "over", "hidden_drop", "areas", "seal",
+                           "under")}
     return json.dumps([pixels, old_text, new_text, layout], sort_keys=True, ensure_ascii=False, default=str)
 
 
@@ -249,6 +264,25 @@ def _xref(rec: EditRecord) -> int:
     """The picture of a native page a raster edit changes (its image object), or
     0 for the image of a scan or an image document."""
     return int((rec.raster or {}).get("xref", 0) or 0)
+
+
+def _lifted(rec: EditRecord) -> bool:
+    """An edit that took what lies over the text off the page (a stamp, a mark, a picture)."""
+    raster = rec.raster if isinstance(rec.raster, dict) else {}
+    return bool(raster.get("upper") if rec.engine in ("drop", "pdf_text") else
+                rec.engine == "raster" and (raster.get("clip") or {}).get("upper"))
+
+
+@dataclass(frozen=True)
+class _Put:
+    """A step of a page image's replay that is no edit: what ``rec`` takes off comes off
+    (``on`` False) or goes on again."""
+    rec: EditRecord
+    on: bool
+
+    @property
+    def key(self) -> str:
+        return ("put on " if self.on else "take off ") + _raster_step(self.rec.raster, "", "", self.rec.layout)
 
 
 def _chain_seed(source_sha256: str, pno: int, xref: int = 0) -> str:
@@ -808,13 +842,24 @@ class EditSession:
         from ..render import ground
 
         # (edits recorded before the ground was looked at replay as they were: ADR 0024)
-        with ground.scope(bool(rec_raster.get("ground"))):
-            if ground.checked() and rec_raster.get("quad") and (old_text != new_text or rec_raster.get("transform")) \
-                    and ground.patterned(im.pixels, rec_raster["quad"]):
+        force = bool(rec_raster.get("force"))  # "edit anyway": the user takes how it looks (ADR 0026)
+        with ground.scope(bool(rec_raster.get("ground")) or force, forced=force):
+            quad = rec_raster.get("quad") if old_text != new_text or rec_raster.get("transform") else None
+            clip = rec_raster.get("clip") or {}
+            if clip.get("upper") or clip.get("erase") and force:
+                x0, y0, x1, y1 = clip["src"]
+                quad = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+            if ground.checked() and quad and ground.patterned(im.pixels, quad):
                 from ..render.raster_edit import RasterOutcome
 
+                # LOCKED, also with ``force``: see render/locked.py
                 return RasterOutcome("security_pattern", ground.PATTERN), None
-            return self._raster_edit(im, rec_raster, old_text, new_text, layout, allow_overflow, dry_run)
+            o, pix = self._raster_edit(im, rec_raster, old_text, new_text, layout, allow_overflow, dry_run)
+            if force and o.status == "unread" and rec_raster.get("unread"):
+                # what was not read cannot be placed: the line is written as it was read
+                o, pix = self._raster_edit(im, {**rec_raster, "unread": []}, old_text, new_text, layout,
+                                           allow_overflow, dry_run)
+            return o, pix
 
     def _raster_try(self, pno: int, im, rec_raster: dict, old_text: str, new_text: str, layout: str,
                     allow_overflow: bool, dry_run: bool = False):
@@ -904,7 +949,8 @@ class EditSession:
         if rec_raster.get("clip"):  # a part of the picture copied (or cut) and pasted, or erased
             c = rec_raster["clip"]
             return paste_clip(im.pixels, c["src"], c["dst"], c.get("cut", False), c.get("replace", False), dry_run,
-                              c.get("align", "center"), tuple(c.get("shift", (0.0, 0.0))), c.get("erase", False))
+                              c.get("align", "center"), tuple(c.get("shift", (0.0, 0.0))), c.get("erase", False),
+                              c.get("upper", False), bool(rec_raster.get("force")))
         geo = LineGeometry(tuple(tuple(p) for p in rec_raster["quad"]),
                            tuple((c, tuple(b), conf) for c, b, conf in rec_raster["chars"]))
         if rec_raster.get("transform"):
@@ -1592,9 +1638,7 @@ class EditSession:
         """Cache key of the page after one more raster edit on top of the
         current enabled ones of the same image (what a commit of this edit would replay)."""
         xref = rec_raster.get("xref", 0)
-        recs = [r for r in self.records if r.page == pno and r.enabled and r.engine == "raster"
-                and _xref(r) == xref]
-        prev = self._chain(pno, recs, xref)
+        prev = self._chain(pno, self._raster_steps(pno, xref), xref)
         h = prev[-1] if prev else _chain_seed(self.source_sha256, pno, xref)
         return hashlib.sha1((h + _raster_step(_plain(rec_raster), old_text, new_text, layout)).encode()).hexdigest()
 
@@ -1647,6 +1691,10 @@ class EditSession:
         if not any(pymupdf.Rect(g.bbox).intersects(r) for g in hidden for r in rects):
             return ""
         return HIDDEN_ON_SCAN if self.page_is_scan(pno) else HIDDEN_ON_MIXED
+
+    def _also(self, sel: Selection) -> list | None:
+        """The other copies of the selected text drawn in its place, as a record keeps them."""
+        return [[a.op, a.start, a.end, a.end_op] for a in self.editor.twins(sel.anchor)] or None
 
     def _refuse_hidden(self, sel: Selection) -> dict | None:
         why = self._hidden_reason(sel.page, self.editor.glyphs_of(sel.anchor)) if sel.op >= 0 else ""
@@ -2077,8 +2125,10 @@ class EditSession:
             page = self.doc[pno]
             area = pymupdf.Rect(area.x0 - 2, area.y0 - 2, area.x1 + 2, area.y1 + 2) & (page.rect * page.derotation_matrix)
             try:
-                self.editor.replace(anchor, text, lay, allow_overflow=True, preferred_font=preferred_font,
-                                    style=TextStyle.of(style))
+                copies = [anchor, *self.editor.twins(anchor)]  # (as committing does it)
+                for at in sorted(copies, key=lambda c: (c.op, c.start), reverse=True):
+                    self.editor.replace(at, text, lay, allow_overflow=True, preferred_font=preferred_font,
+                                        style=TextStyle.of(style))
                 page = self.doc[pno]
                 pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=area * page.rotation_matrix, alpha=False)
             finally:
@@ -2145,7 +2195,7 @@ class EditSession:
             else:
                 new = EditRecord(uuid.uuid4().hex[:12], _now(), sel.page, sel.op, sel.start, sel.end,
                                  sel.text, text, lay.value, allow_overflow, True, kind,
-                                 preferred_font=preferred_font, style=style, end_op=sel.end_op)
+                                 preferred_font=preferred_font, style=style, end_op=sel.end_op, also=self._also(sel))
                 cmd = _Cmd("add", None, new)
             self._do(cmd)
             self._undo.append(cmd)
@@ -2397,7 +2447,8 @@ class EditSession:
                              lambda x, k: editor.keep_key(pno, x, k), self.__dict__.setdefault("_empty_forms", {}))
             if raster.get("lines"):  # the lines and shapes wholly in the part draw nothing
                 try:
-                    n += hide_lines(editor.doc, pno, pymupdf.Rect(raster["lines"]), lambda x: editor.keep_stream(pno, x))
+                    n += hide_lines(editor.doc, pno, pymupdf.Rect(raster["lines"]), lambda x: editor.keep_stream(pno, x),
+                                    only=raster.get("shapes"))
                 except (TypeError, ValueError):
                     pass
             editor.invalidate(pno)
@@ -2892,6 +2943,7 @@ class EditSession:
         q = None if regex else for_matching(query, case_sensitive)
 
         out: list[Match] = []
+        copies: dict[tuple, list] = {}  # what was found where: text drawn twice is one match
         with self._open():
             # the runs to search, in page order: (page, model, run, its text)
             todo = []
@@ -2938,10 +2990,20 @@ class EditSession:
                         max(g.bbox[2] for g in glyphs), max(g.bbox[3] for g in glyphs))
                 codec = self.editor.codec_for(pno, op)
                 hidden = self._hidden_reason(pno, glyphs)
+                inked = [g for g in glyphs if not g.char.isspace()]
+                seen = copies.setdefault((pno, text[a:b]), [])
+                same = next((c for c in seen if inked and same_place(c[0], inked, op.state.size)), None)
+                if same is not None and (same[1] or not inked[0].painted):
+                    continue
                 sel = Selection(pno, at.op, at.start, at.end, text[a:b], "text",
                                 self._rect_to_user(pno, rect), SUBSET_TAG.sub("", codec.base_font),
                                 op.state.size, codec.program_kind != "", not hidden, hidden,
                                 end_op=at.end_op)
+                if same is not None:  # the copy that shows stands for the one that does not
+                    out[same[2]] = Match(sel, text, new, a)
+                    same[1] = True
+                    continue
+                seen.append([inked, bool(inked and inked[0].painted), len(out)])
                 out.append(Match(sel, text, new, a))
                 if len(out) >= limit:
                     return out, True
@@ -2996,7 +3058,7 @@ class EditSession:
                 sel = selections[k]
                 recs.append(EditRecord(uuid.uuid4().hex[:12], _now(), sel.page, sel.op, sel.start, sel.end,
                                        sel.text, new_for(k), (layout or sel.default_layout), allow_overflow, True,
-                                       "text", preferred_font=preferred_font, end_op=sel.end_op))
+                                       "text", preferred_font=preferred_font, end_op=sel.end_op, also=self._also(sel)))
             cmd = _Cmd("batch", None, None, recs)
             self._do(cmd)
             self._undo.append(cmd)
@@ -3028,15 +3090,82 @@ class EditSession:
                 raise SessionError("not_found", f"unknown edit {edit_id}")
             if rec.enabled == enabled:
                 return ApplyReport()
-            cmd = _Cmd("toggle", rec, replace(rec, enabled=enabled))
+            after = replace(rec, enabled=enabled)
+            if _lifted(rec):
+                under = [] if enabled else self._made_under(rec)
+                if under and rec.raster.get("seal"):  # LOCKED: see render/locked.py
+                    raise SessionError("invalid_params", locked.SEAL_BACK)
+                after = replace(after, raster={**rec.raster, "under": under})
+            elif enabled and self._under_seal(rec):  # LOCKED: see render/locked.py
+                raise SessionError("invalid_params", locked.SEAL_BACK)
+            cmd = _Cmd("toggle", rec, after)
             self._do(cmd)
             self._undo.append(cmd)
             self._redo.clear()
             return self._replay({rec.page})
 
+    def set_seal(self, edit_id: str, seal: bool) -> ApplyReport:
+        """The user's word on whether what an edit took off the page is a seal: a watermark,
+        a logo or a picture may go back over what was changed meanwhile, a seal may not."""
+        with self._open():
+            rec = next((r for r in self.records if r.id == edit_id), None)
+            if rec is None or not _lifted(rec):
+                raise SessionError("not_found", f"unknown edit {edit_id}")
+            if bool(rec.raster.get("seal")) == seal:
+                return ApplyReport()
+            if seal and not rec.enabled and self._made_under(rec):  # LOCKED: see render/locked.py
+                raise SessionError("invalid_params", locked.SEAL_BACK)
+            cmd = _Cmd("toggle", rec, replace(rec, raster={**rec.raster, "seal": seal}))
+            self._do(cmd)
+            self._undo.append(cmd)
+            self._redo.clear()
+            return self._replay({rec.page})
+
+    def _under_seal(self, rec: EditRecord) -> bool:
+        """Whether an edit that is off changed the page where a seal, taken off before it, is back."""
+        for r in self.records[:self.records.index(rec)]:
+            if r.page == rec.page and not r.enabled and _lifted(r) and r.raster.get("seal"):
+                a, b = self._changed_area(r), self._changed_area(rec)
+                if a is None or b is None or a.intersects(b):
+                    return True
+        return False
+
+    def _made_under(self, rec: EditRecord) -> list[str]:
+        """The edits in force that changed the page, after ``rec`` took something off it, where
+        that stood."""
+        later = self.records[self.records.index(rec) + 1:]
+        if not rec.enabled:  # put back: those made meanwhile, not those made since
+            known = set(rec.raster.get("under", ()))
+            return [r.id for r in later if r.enabled and r.id in known]
+        area = self._changed_area(rec)
+        return [r.id for r in later if r.enabled and r.page == rec.page
+                and (area is None or (b := self._changed_area(r)) is None or b.intersects(area))]
+
+    def _changed_area(self, r: EditRecord) -> pymupdf.Rect | None:
+        """About where an edit changes its page (MuPDF page space); None: not known."""
+        raster = r.raster or {}
+        if r.engine != "raster":
+            box = raster.get("rect") if r.engine == "drop" else self.areas.get(r.id)
+            return pymupdf.Rect(box) if box else None
+        clip = raster.get("clip")
+        if clip and (clip.get("erase") or clip.get("upper")):
+            x0, y0, x1, y1 = clip["src"]
+            pts = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
+        elif raster.get("quad") and not raster.get("transform") and not raster.get("reflow"):
+            (x0, y0), (x1, y1) = (tuple(f(p[k] for p in raster["quad"]) for k in (0, 1)) for f in (min, max))
+            # a longer text runs on past its line, on either side
+            more = (x1 - x0) * max(0.0, len(r.new_text) / max(1, len(r.old_text)) - 1) + (y1 - y0)
+            pts = [(x0 - more, y0), (x1 + more, y0), (x0 - more, y1), (x1 + more, y1)]
+        else:
+            return None
+        to_page = self.page_image(r.page, xref=_xref(r)).to_page
+        ps = [pymupdf.Point(*p) * to_page for p in pts]
+        return pymupdf.Rect(min(p.x for p in ps), min(p.y for p in ps), max(p.x for p in ps), max(p.y for p in ps))
+
     def history(self) -> dict:
         return {"edits": [dict(asdict(r), status=self.statuses.get(r.id, "ok" if r.enabled else "disabled"),
                                colour=(r.target or {}).get("colour"),
+                               lifted=_lifted(r), seal=bool(_lifted(r) and r.raster.get("seal")),
                                rebuilt=bool(r.raster and r.raster.get("erase_lines"))) for r in self.records],
                 "can_undo": bool(self._undo), "can_redo": bool(self._redo)}
 
@@ -3059,8 +3188,7 @@ class EditSession:
             loaded = {0 if k == pno else k[1] for k in images if k == pno or (isinstance(k, tuple) and k[0] == pno)}
             ims = {}
             for xref in sorted(edited | loaded):
-                recs = [r for r in self.records if r.page == pno and r.enabled and r.engine == "raster"
-                        and _xref(r) == xref]
+                recs = self._raster_steps(pno, xref)
                 try:
                     im = self.page_image(pno, editor.doc, images, xref)
                 except SessionError:
@@ -3068,7 +3196,7 @@ class EditSession:
                         raise
                     # a picture that can no longer be edited in place (a project
                     # opened on a file it was not made for): its edits are not applied
-                    statuses.update({r.id: EditStatus.CONFLICT.value for r in recs})
+                    statuses.update({r.id: EditStatus.CONFLICT.value for r in recs if isinstance(r, EditRecord)})
                     continue
                 raster.restore(editor.doc, pno, im)
                 ims[xref] = im
@@ -3102,8 +3230,11 @@ class EditSession:
                     statuses[r.id] = self._replay_outline(editor, pno, r)
                     continue
                 else:
-                    o = editor.replace(r.anchor, r.new_text, Layout(r.layout), allow_overflow=True,
-                                       preferred_font=r.preferred_font, style=TextStyle.of(r.style))
+                    for at in r.anchors:
+                        done = editor.replace(at, r.new_text, Layout(r.layout), allow_overflow=True,
+                                              preferred_font=r.preferred_font, style=TextStyle.of(r.style))
+                        if at == r.anchor:
+                            o = done
                     if self._tick is not None:
                         self._tick()
                     statuses[r.id] = o.status.value
@@ -3176,9 +3307,29 @@ class EditSession:
         h = _chain_seed(self.source_sha256, pno, xref)
         keys = []
         for r in recs:
-            h = hashlib.sha1((h + _raster_step(r.raster, r.old_text, r.new_text, r.layout)).encode()).hexdigest()
+            step = r.key if isinstance(r, _Put) else _raster_step(r.raster, r.old_text, r.new_text, r.layout)
+            h = hashlib.sha1((h + step).encode()).hexdigest()
             keys.append(h)
         return keys
+
+    def _raster_steps(self, pno: int, xref: int = 0) -> list:
+        """What is done to one image of the page, in order: its enabled raster edits, and
+        for something taken off it and put back (``put_back``) a ``_Put`` where it came off
+        and one after the last edit made meanwhile, where it goes on again."""
+        steps, back = [], {}
+        for r in self.records:
+            if r.page != pno or r.engine != "raster" or _xref(r) != xref:
+                continue
+            if r.enabled:
+                steps.append(r)
+            elif _lifted(r) and not r.raster.get("seal"):
+                under = [e.id for e in self.records if e.enabled and e.id in set(r.raster.get("under", ()))]
+                if under:
+                    steps.append(_Put(r, False))
+                    back.setdefault(under[-1], []).insert(0, r)  # the last taken off goes on first
+            for lifted in back.pop(r.id, ()):
+                steps.append(_Put(lifted, True))
+        return steps
 
     def _replay_raster(self, pno: int, im, recs, xref: int = 0) -> dict[str, str]:
         """Apply the enabled raster edits of one image of the page in order,
@@ -3187,13 +3338,31 @@ class EditSession:
         keys = self._chain(pno, recs, xref)
         start = 0
         for i in range(len(keys) - 1, -1, -1):
+            if any(isinstance(r, _Put) and not r.on for r in recs[:i + 1]) and i < len(keys) - 1:
+                continue  # (what was taken off is needed to put it back)
             hit = self.raster_cache.get(keys[i])
             if hit is not None:
                 im.pixels = hit[0]
                 start = i + 1
                 break
         statuses = {}
+        off: dict[str, tuple] = {}  # taken off for now: the pixels with it and without
         for i, r in enumerate(recs):
+            if isinstance(r, _Put):
+                if i < start:
+                    continue
+                if r.on:
+                    if r.rec.id in off:
+                        from ..render.lift import put_back
+
+                        im.pixels = put_back(im.pixels, *off.pop(r.rec.id))
+                else:
+                    o, pix = self._raster_apply(im, r.rec.raster, "", "", r.rec.layout, True)
+                    if pix is not None:
+                        off[r.rec.id] = (im.pixels, pix)
+                        im.pixels = pix
+                self.raster_cache.put(keys[i], im.pixels, "ok")
+                continue
             if i < start:
                 statuses[r.id] = self.raster_cache.statuses[keys[i]]
                 continue
@@ -3529,7 +3698,8 @@ class EditSession:
         split = any(r.engine == "objects" for r in self.records)
         object_edits = any(r.engine == "objects" and ((r.raster or {}).get("moved") or (r.raster or {}).get("removed"))
                            for r in self.records)
-        manifest = {"format_version": (PROJECT_FORMAT_OBJECT_EDITS if object_edits else PROJECT_FORMAT_OBJECTS if split else PROJECT_FORMAT_ADDED if added else PROJECT_FORMAT_ALIGN if aligned else PROJECT_FORMAT_OUTLINE if shapes else PROJECT_FORMAT_RUNS if runs else PROJECT_FORMAT_MOVED if moved else
+        lifted = any(_lifted(r) or r.also or (isinstance(r.raster, dict) and r.raster.get("force")) for r in self.records)
+        manifest = {"format_version": (PROJECT_FORMAT_LIFTED if lifted else PROJECT_FORMAT_OBJECT_EDITS if object_edits else PROJECT_FORMAT_OBJECTS if split else PROJECT_FORMAT_ADDED if added else PROJECT_FORMAT_ALIGN if aligned else PROJECT_FORMAT_OUTLINE if shapes else PROJECT_FORMAT_RUNS if runs else PROJECT_FORMAT_MOVED if moved else
                                        PROJECT_FORMAT_STYLED if sized else PROJECT_FORMAT), "app": f"ReGlyph {__version__}", "saved": _now(),
                     "source_path": project_source_ref(self.shown or self.source, path.parent),
                     "source_sha256": self.project_sha256,
@@ -3563,7 +3733,7 @@ class EditSession:
         if manifest.get("format_version") not in (PROJECT_FORMAT, PROJECT_FORMAT_STYLED, PROJECT_FORMAT_MOVED,
                                                   PROJECT_FORMAT_RUNS, PROJECT_FORMAT_OUTLINE,
                                                   PROJECT_FORMAT_ALIGN, PROJECT_FORMAT_ADDED, PROJECT_FORMAT_OBJECTS,
-                                                  PROJECT_FORMAT_OBJECT_EDITS):
+                                                  PROJECT_FORMAT_OBJECT_EDITS, PROJECT_FORMAT_LIFTED):
             raise SessionError("unsupported", f"project format {manifest.get('format_version')} is not supported")
         # The hash is what proves the project belongs to the file it names: a missing,
         # empty or malformed one must never read as "matches" (an empty prefix matches
@@ -3586,6 +3756,7 @@ class EditSession:
                     AddedText.of(records[-1].box)
                 if type(records[-1].end_op) not in (int, type(None)):
                     raise TypeError("end_op is not a number")
+                records[-1].anchors  # refuses copies of a text that are not places
                 if isinstance(records[-1].raster, dict) and records[-1].raster.get("transform"):
                     from ..render.raster_move import Transform
 

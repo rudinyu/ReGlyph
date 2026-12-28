@@ -155,6 +155,29 @@ def test_a_flat_patch_that_would_show_is_refused():
     assert o.status == "complex_background" and out is None
 
 
+def photo() -> np.ndarray:
+    """A ground of strong blotches nothing continues: neither a plane, a clone nor PatchMatch."""
+    rng = np.random.default_rng(4)
+    big = cv2.resize(rng.uniform(120, 250, (6, 16, 3)).astype(np.float32), (W, H), interpolation=cv2.INTER_CUBIC)
+    return noisy(np.clip(big, 0, 255))
+
+
+@pytest.mark.parametrize("bg,shadow", [("shadow", True), ("wood", False), ("photo", False)])
+def test_a_refused_ground_is_edited_when_the_user_wants_it_anyway(bg, shadow):
+    """"Edit anyway" (ADR 0026): the old text goes, however the ground then looks."""
+    plain = {"shadow": lambda: noisy(np.full((H, W, 3), 225, np.float32)), "wood": wood, "photo": photo}[bg]()
+    img, geo, p = line_on(plain, shadow=shadow)
+    o, _ = edit(img, geo, p, "", True)
+    assert o.status == "complex_background"
+    with ground.scope(True, forced=True):
+        o, out = apply(img, geo, OLD, "", p, AT, "align_left", span=True)
+    assert o.status == "ok" and out is not None
+    assert not ground.forced()  # for that edit only
+    left = np.abs(out.astype(int) - plain.astype(int)).max(axis=2)
+    there = np.abs(img.astype(int) - plain.astype(int)).max(axis=2)
+    assert (left > 60).sum() < 0.12 * (there > 60).sum()
+
+
 @pytest.mark.parametrize("paper", ["plain", "weave", "fibres", "ruled"])
 def test_ordinary_paper_comes_out_as_before(paper):
     bg = {"plain": lambda: noisy(np.full((H, W, 3), 236, np.float32)), "ruled": ruled}.get(paper, lambda: _paper(paper))()
