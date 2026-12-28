@@ -67,6 +67,8 @@ if [ "$WHEEL_ARCH" = arm64 ]; then  # no Intel build is published
   uv run --no-project --python 3.12 python tools/build_opencv.py --target macos-arm64 \
     --numpy-include "$SP/numpy/_core/include" --out "$WORK/opencv/cv2.cpython-312-darwin.so"
   rm -rf "$SP/cv2" && cp "$WORK/opencv/cv2.cpython-312-darwin.so" "$SP/"
+  # the core must not use what only the wheel has
+  PYTHONPATH="$WORK/opencv:$SP" uv run --no-project --python 3.12 python tools/opencv_names.py
 fi
 # The interpreter is linked statically: nothing loads libpython, whose install name is this
 # machine's uv folder. The build variables name that folder too; the core never reads them.

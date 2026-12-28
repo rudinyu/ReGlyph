@@ -35,3 +35,5 @@ On a Mac the 46 fingerprinted results of `tools/compare_opencv.py` are the same 
 
 - A release build compiles OpenCV once per platform (about a minute on a Mac, a few minutes in the container); the result is kept in `packaging/build/opencv` and in the container's cache volume.
 - Raising OpenCV in `core/uv.lock` means raising `OPENCV_VERSION` and its hash in `tools/build_opencv.py`.
+
+Addition (2026-12-28): development and the tests use the full OpenCV, so a function the smaller build lacks goes unnoticed there (`cv2.inpaint` did, until the Windows release check stopped it). `tools/opencv_names.py` checks every name the core uses against the packaged module and records them in `core/tests/opencv_names.txt`; a test fails when the core uses a name not recorded, and the macOS packaging checks again.

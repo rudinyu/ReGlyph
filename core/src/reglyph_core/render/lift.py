@@ -22,6 +22,8 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from .inpaint import from_edges
+
 NO_COLOUR = "there is no coloured ink in the part: ink of one colour cannot be told from the text under it"
 MOSTLY_COLOUR = "the part is mostly coloured: it is a picture, not ink over print"
 
@@ -222,7 +224,7 @@ def put_back(now: np.ndarray, before: np.ndarray, without: np.ndarray) -> np.nda
     dark = cv2.dilate(dark, np.ones((3, 3), np.uint8))
     if dark.all():
         return out
-    through = cv2.inpaint((through * 255).astype(np.uint8), dark, 3, cv2.INPAINT_TELEA).astype(np.float32) / 255
+    through = from_edges(through, dark > 0)
     new = np.clip(now[area].astype(np.float32) * through, 0, 255).astype(np.uint8)
     out[area][moved[area]] = new[moved[area]]
     return out
