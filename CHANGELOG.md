@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.70
 
 - New: "Copy part" can take off what lies over the text and leave the text: a coloured stamp or pen mark on a scan, and stamps, watermarks, pictures, comments and coloured text or shapes on a page of PDF text. A black stamp on black print cannot be told apart from it.
 - New: the history puts it back where it was. ReGlyph guesses whether it is a seal; you decide, with "This is a seal". A watermark, a logo or a picture also goes back over text changed meanwhile. A seal goes back only while the text under it has not changed.
