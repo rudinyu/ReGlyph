@@ -77,6 +77,45 @@ def test_print_with_a_cast_away_from_the_stamp_is_not_touched(tmp_path):
     assert (np.abs(out[378:383].astype(int) - page[378:383]).max() < 40)
 
 
+def noisy(page, seed=3):
+    """As a colour scanner sees it: no black is quite without colour."""
+    out = page.astype(np.float32) * 0.94 + 9
+    out += cv2.GaussianBlur(np.random.default_rng(seed).normal(0, 5, page.shape).astype(np.float32), (0, 0), 1.0)
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def test_a_colour_scan_of_black_print_has_nothing_to_take_off(tmp_path):
+    _, page, _ = scan(tmp_path)
+    page = noisy(page)
+    jpeg = cv2.imdecode(cv2.imencode(".jpg", page, [cv2.IMWRITE_JPEG_QUALITY, 85])[1], cv2.IMREAD_COLOR)
+    for img in (page, jpeg):
+        with pytest.raises(lift.NoColour):
+            lift.lift(img, (60, 100, 700, 330))
+
+
+@pytest.mark.parametrize("colour", [RED, BLUE])
+def test_on_a_colour_scan_the_print_beside_a_stamp_keeps_every_stroke(tmp_path, colour):
+    page = noisy(scan(tmp_path, colour)[1])
+    out, _ = lift.lift(page, (60, 60, 1050, 400))
+    assert tint(out) == 0
+    away = np.s_[60:400, 460:1050]  # words the stamp does not reach
+    assert (out[away] == page[away]).all()
+
+
+def test_a_thin_rule_beside_and_under_a_stamp_stays_whole():
+    page = np.full((240, 300, 3), 255, np.uint8)  # drawn by a program: a rule one pixel wide
+    cv2.circle(page, (120, 120), 90, (90, 70, 215), 2, cv2.LINE_AA)
+    page[20:220, 212] = 0  # two pixels from the ring
+    page[120, 100:290] = 0  # through it
+    out, _ = lift.lift(page, (20, 20, 216, 220))
+    assert tint(out) == 0
+    assert (out[20:220, 212] == 0).all()
+    assert (out[120, 100:290].max(axis=1) < 60).all()
+    out[20:220, 212] = 255
+    out[120, 100:290] = 255
+    assert out.min() > 225  # ... and nothing else is left
+
+
 @pytest.fixture
 def make(tmp_path):
     made = []
@@ -220,3 +259,79 @@ def test_a_picture_partly_in_the_part_is_lifted_in_its_pixels(tmp_path, make):
     e = lift_off(s, [40 + USER[0], 500 - 260 + USER[1], 40 + USER[2], 500 - 260 + USER[3]])
     assert e["engine"] == "raster"
     assert tint(seen(s).astype(np.uint8)) < 20
+
+
+MAROON = (0.5, 0, 0)
+
+
+def invoice(p):
+    """A form printed in dark red with a red seal as an annotation over its title."""
+    p.insert_text((40, 40), "TAX INVOICE", fontsize=18, color=MAROON)
+    p.draw_line((30, 46), (260, 46), color=MAROON)
+    p.insert_text((40, 120), "Buyer:", fontsize=12, color=MAROON)
+    p.insert_text((40 + pymupdf.get_text_length("Buyer", fontsize=12) + 0.5, 120), "9135", fontsize=12)  # into the colon
+
+
+def seal_annot(p):
+    invoice(p)
+    p.add_stamp_annot(pymupdf.Rect(60, 20, 180, 60), stamp=0)
+
+
+def seal_drawn(p):
+    invoice(p)
+    p.draw_circle((110, 40), 30, color=(0.9, 0.1, 0.1), width=2.5)
+    p.insert_text((90, 62), "PAID", fontsize=12, color=(0.9, 0.1, 0.1))
+
+
+def framed(p):
+    """... in a frame and a grid, each drawn as one path."""
+    seal_drawn(p)
+    p.draw_rect(pymupdf.Rect(28, 5, 380, 150), color=(0.9, 0.1, 0.1), width=1)
+    shape = p.new_shape()
+    for x in (28, 150, 380):
+        shape.draw_line((x, 100), (x, 140))
+    shape.draw_line((28, 100), (380, 100))
+    shape.finish(color=MAROON, width=1)
+    shape.commit()
+
+
+@pytest.mark.parametrize("over", [seal_annot, seal_drawn])
+def test_a_forms_own_coloured_print_is_not_taken_off_with_the_seal(tmp_path, make, over):
+    s, bare = make(pdf(tmp_path, over)), make(pdf(tmp_path, invoice, "bare.pdf"))
+    was = seen(s)
+    e = lift_off(s, [25, 20, 390, 155])
+    assert np.abs(seen(s) - seen(bare)).max() < 12
+    assert "TAX INVOICE" in s.doc[0].get_text() and "Buyer" in s.doc[0].get_text()
+    s.set_enabled(e["id"], False)
+    assert (seen(s) == was).all()
+
+
+def test_a_frame_around_the_text_is_not_over_it(tmp_path, make):
+    s = make(pdf(tmp_path, framed))
+    lift_off(s, [20, 1, 395, 159])
+    page = s.doc[0]
+    left = [d for d in page.get_drawings() if (d["color"] or (0, 0, 0))[0] > 0.3]
+    boxes = [tuple(round(v) for v in d["rect"]) for d in left]
+    assert (28, 5, 380, 150) in boxes and (28, 100, 380, 140) in boxes and len(boxes) == 3  # and the title's rule
+    assert "PAID" not in page.get_text() and "TAX INVOICE" in page.get_text()
+    assert len(s.history()["edits"]) == 2
+
+
+def test_what_was_taken_off_together_goes_back_together(tmp_path, make):
+    """The ring and the words of a drawn seal are two edits: none of them counts as a change under the other."""
+    for which in (0, -1):
+        s = make(pdf(tmp_path, seal_drawn, f"drawn{which}.pdf"))
+        was = seen(s)
+        lift_off(s, [25, 20, 390, 155])
+        off = seen(s)
+        ids = [e["id"] for e in s.history()["edits"]]
+        assert len(ids) == 2 and all(e["lifted"] and e["seal"] for e in s.history()["edits"])
+        s.set_enabled(ids[which], False)
+        assert (seen(s) == was).all() and not any(e["enabled"] for e in s.history()["edits"])
+        s.undo()
+        assert (seen(s) == off).all()
+        s.redo()
+        s.set_enabled(ids[which], True)
+        assert (seen(s) == off).all()
+        s.set_seal(ids[which], False)
+        assert not any(e["seal"] for e in s.history()["edits"])

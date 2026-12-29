@@ -2,6 +2,13 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Fixed: taking a stamp off a page of PDF text also took off the page's own coloured print beside it, such as the dark red title of an invoice under its seal, without a warning. Coloured text and shapes now only go when they lie over something else. When nothing in the frame does, all the coloured text in it goes, as before.
+- Fixed: such a stamp could then not be put back before the text was. What was taken off in one step now goes back in one.
+- Fixed: on colour scans, taking off a stamp thinned or broke strokes of black print in the frame, and a frame with black print only was accepted and damaged. ReGlyph now says that there is no coloured ink there, and print the stamp does not touch stays exactly as it was.
+- Fixed: in images made by a program, a thin table rule beside or under a stamp lost a piece when the stamp was taken off.
+
 ## 0.1.70
 
 - New: "Copy part" can take off what lies over the text and leave the text: a coloured stamp or pen mark on a scan, and stamps, watermarks, pictures, comments and coloured text or shapes on a page of PDF text. A black stamp on black print cannot be told apart from it.

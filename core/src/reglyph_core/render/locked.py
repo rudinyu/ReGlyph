@@ -32,6 +32,9 @@ ReGlyph refuses an edit for two different kinds of reason.
                       Judged by the edits made meanwhile (``EditSession._made_under``,
                       and ``_under_seal`` for one turned on again once the seal is back);
                       refused in ``EditSession.set_enabled`` and ``set_seal``.
+                      What came off in one step (a drawn seal's ring and its words) is one
+                      mark: its parts do not count as changes under each other, and they go
+                      back together or not at all (``EditSession._lift_of``).
                       The ink taken off is never kept as a cut-out that can be pasted.
 
 What is the user's to decide even here: whether a mark is a seal at all. The guess goes by

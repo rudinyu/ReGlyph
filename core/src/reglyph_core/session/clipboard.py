@@ -137,6 +137,31 @@ def _path_boxes(page, w):
         yield d, box, pymupdf.Rect(box.x0 - half, box.y0 - half, box.x1 + half, box.y1 + half)
 
 
+def _rules(d, page) -> list[pymupdf.Rect] | None:
+    """The lines a path is made of, when all of them run across or down (a rule, a frame, a
+    table's grid), MuPDF page space; None for any other shape."""
+    lines, first, at = [], None, None
+    for op, pts in d.steps:
+        if op == b"re":
+            lines += zip(pts, pts[1:] + pts[:1])
+            first = at = pts[0]
+        elif op == b"m" and pts:
+            first = at = pts[0]
+        elif op == b"l" and pts and at is not None:
+            lines.append((at, pts[0]))
+            at = pts[0]
+        elif op == b"h":
+            if first is not None and at is not None:
+                lines.append((at, first))
+                at = first
+        else:
+            return None
+    if any(min(abs(p.x - q.x), abs(p.y - q.y)) > 0.1 for p, q in lines):
+        return None
+    return [pymupdf.Rect(min(p.x, q.x), min(p.y, q.y), max(p.x, q.x), max(p.y, q.y)) * page.transformation_matrix
+            for p, q in lines]
+
+
 def _rgb(setting: tuple) -> tuple[float, float, float] | None:
     """The colour an operator sets (``zorder.GState.fill``), RGB 0..1; None when it is not a plain one."""
     words = b" ".join(setting).split()
@@ -244,6 +269,90 @@ def _bgr(pix: pymupdf.Pixmap) -> np.ndarray:
     if pix.n == 1:
         return cv2.cvtColor(a, cv2.COLOR_GRAY2BGR)
     return cv2.cvtColor(a[:, :, :3], cv2.COLOR_RGB2BGR)
+
+
+class _Over:
+    """What lies over what in a part of a page: ``chars`` are (index in drawing order, glyph,
+    colour) of the characters shown there."""
+
+    def __init__(self, chars: list):
+        self.chars = chars
+        self.box = np.array([g.bbox for _, g, _ in chars], np.float64).reshape(-1, 4)
+        self.ink = np.array([rgb or (-9, -9, -9) for _, _, rgb in chars], np.float64).reshape(-1, 3)
+        self.mark = np.array([_is_mark(rgb) for _, _, rgb in chars], bool)
+        self.op = np.array([g.op for _, g, _ in chars])
+        self.order = np.array([i for i, _, _ in chars])
+        self.area = np.maximum((self.box[:, 2:] - self.box[:, :2]).clip(0).prod(1), 1e-6)
+
+    @staticmethod
+    def _alike(inks: np.ndarray, ink) -> np.ndarray:
+        """One ink: a seal's frame and its words, a form's rules and its labels."""
+        if ink is None:
+            return np.zeros(len(inks), bool)
+        return np.abs(inks - np.asarray(ink)).max(1) < 0.12
+
+    @staticmethod
+    def _meet(boxes: np.ndarray, b) -> np.ndarray:
+        return (boxes[:, 0] < b[2]) & (boxes[:, 2] > b[0]) & (boxes[:, 1] < b[3]) & (boxes[:, 3] > b[1])
+
+    def written(self, k: int) -> bool:
+        """Whether character ``k`` is written over text of another ink (black over black: also)."""
+        b, mark = self.box[k], self.mark[k]
+        shared = (np.minimum(self.box[:, 2:], b[2:]) - np.maximum(self.box[:, :2], b[:2])).clip(0).prod(1)
+        on = (shared > 0.4 * np.minimum(self.area, self.area[k])) & (self.op != self.op[k])
+        if not mark:
+            return bool((on & (self.order < self.order[k]) & ~self.mark).any())
+        # (a label's colon is as wide as a letter and reaches into the number after it)
+        return self.chars[k][1].char.isalnum() and bool(
+            (on & ~self._alike(self.ink, self.chars[k][2]) & ((self.order < self.order[k]) | ~self.mark)).any())
+
+    def crossed(self, at: pymupdf.Rect, ink) -> bool:
+        """Whether something drawn in ``at`` crosses text of another ink."""
+        other = ~self._alike(self.ink, ink)
+        x0, y0, x1, y1 = self.box.T
+        if min(at.width, at.height) > 2:
+            return bool((other & self._meet(self.box, at)).any())
+        # a rule under or beside a word is not over it
+        x, y = (at.x0 + at.x1) / 2, (at.y0 + at.y1) / 2
+        if at.width > at.height:
+            on = (x0 < at.x1) & (x1 > at.x0) & (y0 + 0.2 * (y1 - y0) < y) & (y < y1 - 0.3 * (y1 - y0))
+        else:
+            on = (y0 < at.y1) & (y1 > at.y0) & (x0 + 0.2 * (x1 - x0) < x) & (x < x1 - 0.2 * (x1 - x0))
+        return bool((other & on).any())
+
+    def only(self, drawn: list, marks: dict, more: bool) -> tuple[list, dict]:
+        """Of the coloured shapes ``drawn`` (box, where drawn, colour) and the characters
+        ``marks`` of the part, those that lie over something, with what is of one ink with them
+        there (a seal's ring crosses the print, its star may not). The others are the page's own
+        coloured print, a form's title, labels and rules, and stay. When nothing at all lies over
+        anything (nor is there ``more`` to take off), all of them: the part was framed for them."""
+        at = {i: k for k, (i, _, _) in enumerate(self.chars)}
+        parts = []  # (box, colour, which shape or character)
+        for k, (_, where, ink) in enumerate(drawn):
+            parts += [(tuple(b), ink, ("shape", k)) for b in where]
+        for i, (g, ink) in marks.items():
+            size = max(g.bbox[3] - g.bbox[1], g.bbox[2] - g.bbox[0]) / 3  # as far as the next letter of the word
+            parts.append(((g.bbox[0] - size, g.bbox[1], g.bbox[2] + size, g.bbox[3]), ink, ("text", i)))
+        first = {("shape", k) for k, (_, where, ink) in enumerate(drawn) if any(self.crossed(b, ink) for b in where)}
+        first |= {("text", i) for i in marks if self.written(at[i])}
+        if not (first or more):
+            return drawn, marks
+        boxes = np.array([b for b, _, _ in parts], np.float64).reshape(-1, 4)
+        thin = np.maximum(0, 0.2 - (boxes[:, 2:] - boxes[:, :2]) / 2)  # (a line has a width)
+        boxes += np.hstack([-thin, thin])
+        inks = np.array([ink or (-9, -9, -9) for _, ink, _ in parts], np.float64).reshape(-1, 3)
+        of: dict = {}
+        for n, (_, _, name) in enumerate(parts):
+            of.setdefault(name, []).append(n)
+        kept, todo = set(first), [n for name in first for n in of[name]]
+        while todo:  # the rest of the same mark
+            n = todo.pop()
+            for m in np.nonzero(self._meet(boxes, boxes[n]) & self._alike(inks, parts[n][1]))[0]:
+                if parts[m][2] not in kept:
+                    kept.add(parts[m][2])
+                    todo += of[parts[m][2]]
+        return ([d for k, d in enumerate(drawn) if ("shape", k) in kept],
+                {i: m for i, m in marks.items() if ("text", i) in kept})
 
 
 class Clipboard:
@@ -804,9 +913,11 @@ class Clipboard:
 
         s, mu = self.s, self._mu(pno, user)
 
+        one = uuid.uuid4().hex[:12]  # what comes off in one step goes back in one (``EditSession._lift_of``)
+
         def rec(engine: str, raster: dict, op: int = -1, a: int = 0, b: int = 0, old: str = "") -> EditRecord:
             return EditRecord(uuid.uuid4().hex[:12], _now(), pno, op, a, b, old, "", "align_left", True, True,
-                              "text", engine, _plain(raster))
+                              "text", engine, _plain({**raster, "lift": one}))
 
         recs = [] if s.is_image else self._upper_objects(pno, mu, rec)
         if recs:
@@ -868,31 +979,24 @@ class Clipboard:
                 continue
             (grounds if before_text("image", box) else pictures).append(names[x])
 
-        shapes = []
+        drawn = []  # (box, where it is drawn, colour)
         for d, box, whole in _path_boxes(page, zorder._Walker(s.doc, page)):
             if not mu.contains(whole):
                 continue
             op = d.name.encode()
-            if op in zorder.STROKES and _is_mark(_rgb(d.draw_st.stroke)):
-                shapes.append(box)
-            elif op in zorder.FILLS and _is_mark(_rgb(d.draw_st.fill)) and not before_text("path", box):
-                shapes.append(box)
-        shapes += [pymupdf.Rect(c.area) for c in zorder.find_covers(s.doc, pno)
-                   if c.kind in ("shape", "line") and mu.contains(c.area)]
+            if op in zorder.STROKES and _is_mark(ink := _rgb(d.draw_st.stroke)):
+                drawn.append((box, _rules(d, page) or [whole], ink))
+            elif op in zorder.FILLS and _is_mark(ink := _rgb(d.draw_st.fill)) and not before_text("path", box):
+                drawn.append((box, [whole], ink))
+        covers = [pymupdf.Rect(c.area) for c in zorder.find_covers(s.doc, pno)
+                  if c.kind in ("shape", "line") and mu.contains(c.area)]
 
         # marks written as text: coloured or pale ones, and what is written over other text
-        marks: dict[int, tuple] = {}
-        for i, g, rgb in chars:
-            if not mu.contains(_mid(g.bbox)):
-                continue
-            mark = _is_mark(rgb)
-            if not mark:
-                b = pymupdf.Rect(g.bbox)
-                mark = any(h.op != g.op and j < i and not _is_mark(c)
-                           and (b & pymupdf.Rect(h.bbox)).get_area()
-                           > 0.4 * min(b.get_area(), pymupdf.Rect(h.bbox).get_area()) for j, h, c in chars)
-            if mark:
-                marks[i] = (g, rgb)
+        over = _Over(chars)
+        marks = {i: (g, rgb) for k, (i, g, rgb) in enumerate(chars)
+                 if mu.contains(_mid(g.bbox)) and (_is_mark(rgb) or over.written(k))}
+        drawn, marks = over.only(drawn, marks, bool(annots or forms or pictures or covers))
+        shapes = [box for box, _, _ in drawn] + covers
         if not (annots or forms or pictures or shapes or marks):
             pictures = grounds  # nothing over the text: a watermark behind it
         if not (annots or forms or pictures or shapes or marks):

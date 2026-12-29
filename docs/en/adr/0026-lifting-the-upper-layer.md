@@ -19,12 +19,16 @@ The user agreed that two things stay closed, changing the text of a seal and cha
 ### 1. Taking the upper layer off (Copy part, `upper`)
 
 - **Scans** (`render/lift.py`): how much darker a pixel is than the paper is the sum of what each ink takes away. Black print darkens all three channels alike and a coloured ink does not, so the two can be told apart. The coloured part goes and the black print stays.
+  - Whether a pixel is coloured is judged by its light too (`MIN_GAP`), not by the density of the ink alone: near black a little scanner noise is a large density, and black print would pass for coloured. A part without colour is told so (`no_colour`).
+  - Black print and thin rules the ink does not reach, only stands close to, keep every pixel.
 - **Pages of PDF text**: comments, form objects, pictures, shapes that are coloured or cover text, and text that is coloured, pale or written over other text are taken off. Black text and black table rules stay.
+  - Coloured text and shapes count only where they lie over something else, together with what is of one colour and joined with them. A form's own coloured title, labels and rules stay.
+  - Where nothing in the part lies over anything, the coloured text is what the user framed, and all of it goes.
 - The invisible text layer is not touched.
 
 ### 2. Putting it back
 
-- Turning that edit off in the history restores what was there.
+- Turning that edit off in the history restores what was there. What came off in one step (a seal's ring and its words) is one thing: it goes back together, and "This is a seal" holds for all of it.
 - Where print under it changed on a scan, the ink goes back as ink over the new content.
 - What was taken off is never kept as a picture that could be pasted elsewhere.
 

@@ -175,6 +175,7 @@ class _Draw:
     sets_clip: bool = False  # a path painted after W: it is also a clip
     groups: list = field(default_factory=list)  # (start, end, place, members): q/Q holding only paths
     pts: list = field(default_factory=list)  # a path's points, user space
+    steps: list = field(default_factory=list)  # (operator, its points) of a path, user space
     mu_any: pymupdf.Rect | None = None  # a path's points' box, MuPDF page space
     mu_rect: pymupdf.Rect | None = None  # what a path paints (fill and stroke), as MuPDF logged it
     mu_ink: pymupdf.Rect | None = None  # the same, kept when mu_rect is widened for a group
@@ -379,6 +380,7 @@ class _Walker:
         cont: list[_Container] = []
         path: list = []
         path_start = None
+        steps: list = []
         clip_pending = False
         operands: list = []
         depth_arr = 0
@@ -477,9 +479,13 @@ class _Walker:
                     pts = [pymupdf.Point(x, y), pymupdf.Point(x + w, y), pymupdf.Point(x + w, y + h),
                            pymupdf.Point(x, y + h)]
                     path.append(("rect", [p * st.ctm for p in pts]))
+                    steps.append((op, path[-1][1]))
                 elif op != b"h":
                     path.append(("complex", [pymupdf.Point(v[i], v[i + 1]) * st.ctm
                                              for i in range(0, len(v) - 1, 2)]))
+                    steps.append((op, path[-1][1]))
+                else:
+                    steps.append((op, []))
             elif op in (b"W", b"W*"):
                 clip_pending = True
             elif op in PAINT or op == b"n":
@@ -493,11 +499,11 @@ class _Walker:
                     # no state operator may appear inside a path: the state at its start is the state now
                     add(_Draw("path", op.decode(), 0, sid, chain, (path_start, t.end), (path_start, t.end),
                               here(path_start), in_text, _snap(st), sets_clip=clip_pending,
-                              pts=[q for _, pts in path for q in pts]))
+                              pts=[q for _, pts in path for q in pts], steps=steps))
                 if clip is not None:
                     st.clips = st.clips + (clip,)
                 clip_pending = False
-                path, path_start = [], None
+                path, path_start, steps = [], None, []
             elif op in (b"BDC", b"BMC"):
                 tag = args[0].value if args and args[0].kind == "name" else b""
                 props = data[args[1].start:args[-1].end] if len(args) > 1 else b""

@@ -30,7 +30,12 @@ MOSTLY_COLOUR = "the part is mostly coloured: it is a picture, not ink over prin
 MIN_TINT = 0.12  # density one channel has over another: coloured ink (scanner and JPEG noise is about 0.05)
 TRACE = 0.05  # ... and what touches it with this much is its thin or pale end
 MIN_SHARE = 0.10  # ... of the pixel's own density: black print has a cast of its own
+MIN_GAP = 0.06  # of the light, one channel over another: coloured. Near black a few gray levels are a large
+# density, so black print looks coloured by density alone (on scans it is at 0.05 at most, inks at 0.07 or more)
+NO_GAP = 0.03  # ... and this little is no colour at all
 MIN_PIXELS = 40
+MIN_PART = 0.0005  # of the part: fewer coloured pixels than this are specks of the scan, not a mark
+SPECK = 8  # pixels: less black than this in a coloured stroke is the ink's own dense spot, not print
 MAX_SHARE = 0.6  # of the part covered in colour: more is a picture or a coloured ground
 MINOR = 0.08  # of all the colour in the part: another ink, not a fringe
 HUE_GAP = 25  # degrees (of 180) between two inks
@@ -125,9 +130,12 @@ def lift(img: np.ndarray, box, seed: int = 0, force: bool = False) -> tuple[np.n
     # (a JPEG keeps colour at half the size: judged without its speckle)
     calm = cv2.GaussianBlur(density, (0, 0), 0.7)
     tint = calm.max(2) - calm.min(2)
-    coloured = part & (tint > np.maximum(MIN_TINT, MIN_SHARE * calm.max(2)))
+    passes = np.exp(-density)
+    light = cv2.GaussianBlur(passes, (0, 0), 0.7)
+    gap = light.max(2) - light.min(2)
+    coloured = part & (tint > np.maximum(MIN_TINT, MIN_SHARE * calm.max(2))) & (gap > MIN_GAP)
     coloured = cv2.morphologyEx(coloured.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)) > 0
-    if coloured.sum() < MIN_PIXELS:
+    if coloured.sum() < max(MIN_PIXELS, MIN_PART * part.sum()):
         raise NoColour(NO_COLOUR)
     if coloured.sum() > MAX_SHARE * part.sum() and not force:
         raise MostlyColour(MOSTLY_COLOUR)
@@ -136,7 +144,7 @@ def lift(img: np.ndarray, box, seed: int = 0, force: bool = False) -> tuple[np.n
         raise NoColour(NO_COLOUR)
 
     # every pixel the ink reaches belongs to the nearest coloured one's ink
-    n, labels = cv2.connectedComponents((coloured | (part & (tint > TRACE))).astype(np.uint8), connectivity=8)
+    n, labels = cv2.connectedComponents((coloured | (part & (tint > TRACE) & (gap > NO_GAP))).astype(np.uint8), connectivity=8)
     held = np.zeros(n, bool)
     held[np.unique(labels[coloured])] = True
     held[0] = False
@@ -163,12 +171,21 @@ def lift(img: np.ndarray, box, seed: int = 0, force: bool = False) -> tuple[np.n
     full = float(np.percentile(plain, 75)) if len(plain) >= MIN_PIXELS else BLACK
     # a stamp's soft edges leave a little grey: kept only where it touches real print
     # (print under a coloured ink is black still; a dense navy one is dark but blue)
-    light = cv2.GaussianBlur(np.exp(-density), (0, 0), 0.7)
-    tinted = light.max(2) - light.min(2) > STILL
+    tinted = gap > STILL
     sure = np.where(reach, taken, other) > np.where(reach & tinted, DENSE, PRINT) * full
     sure = cv2.morphologyEx(sure.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
     beside = cv2.dilate(sure, np.ones((5, 5), np.uint8)) > 0
     black[~(beside & (taken > FAINT * full))] = 0
+
+    # print the ink does not reach, only stands close to: black by itself, with the soft
+    # edge that touches it. It stays as it is, pixel for pixel
+    grey = passes.max(2) - passes.min(2) < NO_GAP
+    n, labels, stats, _ = cv2.connectedComponentsWithStats((grey & (other > PRINT * full)).astype(np.uint8), connectivity=8)
+    solid = stats[:, cv2.CC_STAT_AREA] >= SPECK
+    solid[0] = False
+    own = solid[labels]
+    own |= grey & (other > FAINT * full) & (cv2.dilate(own.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
+    reach &= ~own
 
     out = img.copy()
     bare = paper.copy()
@@ -183,6 +200,8 @@ def lift(img: np.ndarray, box, seed: int = 0, force: bool = False) -> tuple[np.n
     view = out[cy0:cy1, cx0:cx1]
     view[reach] = new[reach].astype(np.uint8)
     ys, xs = np.nonzero(reach)
+    if not len(xs):
+        raise NoColour(NO_COLOUR)
     return out, (cx0 + int(xs.min()), cy0 + int(ys.min()), cx0 + int(xs.max()) + 1, cy0 + int(ys.max()) + 1)
 
 
