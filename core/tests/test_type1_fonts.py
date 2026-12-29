@@ -328,11 +328,19 @@ def test_the_substitute_keeps_the_class_of_the_original(base, want):
     ("PMingLiU", "壹", ["STSongti-TC-Regular", "PMingLiU", "SimSun"], "SimSun"),
     ("MicrosoftJhengHei", "壹", ["SourceHanSansTC-Regular", "SimHei"], "SimHei"),
     ("PMingLiU", "壹", ["STSongti-TC-Regular"], "STSongti-TC-Regular"),
-    ("Arial", "¥1,000.50", ["ArialMT", "SimHei", "STXihei", "TimesNewRomanPSMT"], "TimesNewRomanPSMT"),
-    ("Arial", "1,000", ["ArialMT", "SimHei", "STXihei"], "STXihei"),
-    ("Arial", "1,000", ["ArialMT", "SimHei", "STHeitiTC-Light"], "STHeitiTC-Light"),
-    ("Arial", "1,000", ["ArialMT", "SimHei"], "SimHei"),
-    ("Arial", "1,000", ["ArialMT"], "ArialMT"),
+    # amounts: of a serif or unknown font Times New Roman first, of a sans or typewriter font its own kind
+    ("PMingLiU", "¥1,000.50", ["ArialMT", "SimHei", "STXihei", "TimesNewRomanPSMT"], "TimesNewRomanPSMT"),
+    ("DFKaiShu-SB-Estd-BF", "1,000", ["ArialMT", "STXihei", "TimesNewRomanPSMT"], "TimesNewRomanPSMT"),
+    ("F1", "1,000", ["ArialMT", "SimHei", "STXihei", "TimesNewRomanPSMT"], "TimesNewRomanPSMT"),
+    ("F1", "1,000", ["ArialMT", "SimHei", "STXihei"], "STXihei"),
+    ("F1", "1,000", ["ArialMT", "SimHei", "STHeitiTC-Light"], "STHeitiTC-Light"),
+    ("F1", "1,000", ["ArialMT", "SimHei"], "SimHei"),
+    ("F1", "1,000", ["ArialMT"], "ArialMT"),
+    ("Arial", "¥1,000.50", ["ArialMT", "SimHei", "STXihei", "TimesNewRomanPSMT"], "ArialMT"),
+    ("Arial", "1,000", ["SimHei", "TimesNewRomanPSMT"], "SimHei"),
+    ("MicrosoftJhengHeiRegular", "3850", ["ArialMT", "SimHei", "STXihei", "TimesNewRomanPSMT"], "STXihei"),
+    ("微軟正黑體", "3850", ["ArialMT", "TimesNewRomanPSMT"], "ArialMT"),
+    ("CourierNewPSMT", "3850", ["ArialMT", "CourierNewPSMT", "TimesNewRomanPSMT"], "CourierNewPSMT"),
     ("Arial", "No. 1", ["ArialMT", "TimesNewRomanPSMT"], "ArialMT"),
 ])
 def test_substitute_preference_order(tmp_path, base, text, installed, want):
@@ -466,7 +474,8 @@ def test_resized_full_width_characters_keep_their_pitch(tmp_path, layout):
     ("PMingLiU", "壹", ["STSongti-TC-Regular", "NotoSerifCJKtc-Regular"], "NotoSerifCJKtc-Regular"),
     ("SimHei", "壹", ["PingFangSC-Regular", "NotoSansCJKtc-Regular"], "PingFangSC-Regular"),
     ("STXihei", "壹", ["NotoSansCJKtc-Regular", "NotoSansCJKtc-Light"], "NotoSansCJKtc-Light"),
-    ("Arial", "1,000", ["ArialMT", "LiberationSerif"], "LiberationSerif"),
+    ("PMingLiU", "1,000", ["ArialMT", "LiberationSerif"], "LiberationSerif"),
+    ("Arial", "1,000", ["LiberationSans", "LiberationSerif"], "LiberationSans"),
 ])
 def test_bundled_faces_stand_in(tmp_path, base, text, installed, want):
     from reglyph_core.fonts.substitute import substitute
@@ -496,6 +505,28 @@ def test_the_substitute_is_as_heavy_as_the_original(tmp_path, original, stem, in
     assert face.postscript_name == want
 
 
+DIGITS = {"STXihei": 75, "NotoSansCJKtc-Light": 60, "SimHei": 84, "ArialMT": 93, "Arial-BoldMT": 140,
+          "ArialNarrow-Bold": 117, "TimesNewRomanPSMT": 82}
+
+
+@pytest.mark.parametrize("original, looks, stem, without, want", [
+    ("MicrosoftJhengHeiRegular", None, 82, (), "STXihei"),
+    ("MicrosoftJhengHeiRegular", None, 82, ("STXihei",), "SimHei"),  # the light one is much thinner
+    ("MicrosoftJhengHeiRegular", None, 82, ("STXihei", "SimHei"), "ArialMT"),
+    ("MicrosoftJhengHeiBold", None, 125, (), "Arial-BoldMT"),  # not the narrow one, though nearer
+    ("Arial", None, 93, (), "ArialMT"),
+    ("F1", "sans", 93, (), "ArialMT"),  # a sans by its strokes, with no name
+    ("F1", "serif", 82, (), "TimesNewRomanPSMT"),
+    ("PMingLiU", None, 82, (), "TimesNewRomanPSMT"),
+])
+def test_the_digits_of_a_sans_font_are_as_heavy_as_the_original(tmp_path, original, looks, stem, without, want):
+    from reglyph_core.fonts.substitute import substitute
+
+    index, _ = _test_index(tmp_path, [(name, "0358", 0) for name in DIGITS if name not in without])
+    face = substitute(index, original, "3850", looks, lambda f: (stem, DIGITS[f.postscript_name]))
+    assert face.postscript_name == want
+
+
 @pytest.mark.parametrize("original, want", [("MicrosoftJhengHeiBold", "NotoSansCJKtc-Bold"),
                                             ("MicrosoftJhengHeiRegular", "SimHei")])
 def test_without_strokes_to_measure_a_bold_name_gets_a_bold_face(tmp_path, original, want):
@@ -515,9 +546,23 @@ def test_strokes_are_measured_on_the_characters_both_fonts_have(monkeypatch):
         return [_box(x, 0, x + width, 800) for x in (100, 600)]
 
     monkeypatch.setattr(embed, "outlines", lambda face, chars: {c: bars(110) for c in chars if c == "船"})
-    stems = embed._stems({"船": bars(50), "價": bars(90), "A": bars(10)})
+    stems = embed._stems({"船": bars(50), "價": bars(90), "A": bars(10)}, "合")
     assert stems(SimpleNamespace(path="a test face", index=0)) == pytest.approx((50, 110))
-    assert embed._stems({"A": bars(10)}) is None  # nothing Chinese to go by
+    assert embed._stems({"A": bars(10)}, "合") is None  # nothing Chinese to go by
+
+
+def test_digits_are_compared_by_the_digits_of_the_original(monkeypatch):
+    from types import SimpleNamespace
+
+    from reglyph_core.fonts import embed
+
+    def bars(width):
+        return [_box(x, 0, x + width, 800) for x in (100, 600)]
+
+    monkeypatch.setattr(embed, "outlines", lambda face, chars: {c: bars(75) for c in chars})
+    own = {"元": bars(50), "3": bars(82), "A": bars(10)}
+    assert embed._stems(own, "3850")(SimpleNamespace(path="a digits face", index=0)) == pytest.approx((82, 75))
+    assert embed._stems({"元": bars(50), "A": bars(10)}, "3850") is None  # no digit to go by
 
 
 def test_an_edit_chooses_the_face_by_the_strokes_on_the_page(tmp_path, monkeypatch):

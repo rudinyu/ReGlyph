@@ -7,7 +7,7 @@ import type { Changes, ClipCommitParams, RasterPreviewResult } from "../rpc/prot
 import { BoxPicker } from "./BoxPicker";
 import { ContextMenu, menuAt, type Menu } from "./ContextMenu";
 import { clipKey, pastePlace } from "./clipKeys";
-import { userRectToCss, viewToUser } from "./geometry";
+import { usePanelPlace, userRectToCss, viewToUser } from "./geometry";
 
 const isMac = navigator.userAgent.includes("Mac");
 const MOD = isMac ? "⌘" : "Ctrl+";
@@ -82,6 +82,10 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
     const [bx, by] = viewToUser(info, page, (ghost.left + ghost.width) / zoom, (ghost.top + ghost.height) / zoom);
     return [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)];
   };
+  // the panel keeps off what is framed, and off where it goes
+  const targetBox = replacing && target ? userRectToCss(info, page, target, zoom) : null;
+  const panel = usePanelPlace([box, targetBox, place && !replacing ? ghost : null].filter((b) => b !== null),
+    layer, !picking && !(replacing && !target && box), () => drag.current !== null);
   const still = replacing ? target === null : !place;
   const cutShown = heldHere && held!.kind === "cut" && !place && !replacing;  // its place shown as paper until pasted
 
@@ -288,7 +292,7 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
     const to: [number, number] = [g.from[0] + e.clientX - g.x, g.from[1] + e.clientY - g.y];
     if (replacing) setNudge(to); else setPlace(to);
   };
-  const up = (e: PointerEvent<HTMLDivElement>) => { e.stopPropagation(); drag.current = null; };
+  const up = (e: PointerEvent<HTMLDivElement>) => { e.stopPropagation(); drag.current = null; panel.place(); };
   // right-click: what the panel's buttons do, pasting where the click was
   const openMenu = (e: ReactMouseEvent<HTMLDivElement>) => {
     const r = layer.current!.getBoundingClientRect();
@@ -334,8 +338,8 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
         onClick={(e) => e.stopPropagation()} onContextMenu={openMenu} />
       {heldHere && heldBox && <div className={`clip-source ${held!.kind === "cut" ? "cut" : ""}`} style={heldBox} />}
       {box && !(heldHere && held!.src === src) && <div className="clip-source" style={box} />}
-      {replacing && target
-        ? <div className="clip-target" style={userRectToCss(info, page, target, zoom)} />
+      {targetBox
+        ? <div className="clip-target" style={targetBox} />
         : ghost
           ? <div className={`clip-copy ${following ? "following" : ""}`} style={ghost} title={t("clipDragHint")}
               onPointerDown={(e) => { if (e.button === 0) down(e, true); }} onPointerMove={move} onPointerUp={up}
@@ -345,7 +349,7 @@ export function ClipTool({ info, page, zoom, clipboard, onClipboard, onCommitted
           : !held && box && <div className="clip-copy" style={box} title={t("clipDragHint")}
               onPointerDown={(e) => { if (e.button === 0) down(e, true); }} onPointerMove={move} onPointerUp={up}
               onClick={(e) => e.stopPropagation()} onContextMenu={openMenu} />}
-      <div className="edit-popover clip-panel"
+      <div ref={panel.ref} className="edit-popover clip-panel" style={panel.style}
         onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
         <div className="row small muted clip-status">{status}</div>
         {replacing && target && (

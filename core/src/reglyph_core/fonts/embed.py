@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 import pymupdf
 
 from .index import FontFace, FontIndex
-from .shape import is_ideograph, outline, stem_runs, stem_width
+from .shape import is_full_width, is_ideograph, outline, stem_runs, stem_width
 from .substitute import substitute
 
 SUBSET_TAG_CHARS = string.ascii_uppercase
@@ -193,7 +193,7 @@ class FallbackFonts:
                     widths = measure(face, text)
                     if widths is not None:
                         return face, widths, True, ""
-            other = substitute(self.index, postscript_name, text, looks, _stems(drawn or {}))
+            other = substitute(self.index, postscript_name, text, looks, _stems(drawn or {}, text))
             widths = measure(other, text) if other else None
             if widths is not None:
                 return other, widths, True, ""
@@ -351,10 +351,12 @@ def _face_stems(face: FontFace, chars: list[str]) -> dict[str, list[float]]:
     return {c: r for c in chars if (r := _stem_cache[(face.path, face.index, c)]) is not None}
 
 
-def _stems(own: dict[str, list]):
+def _stems(own: dict[str, list], text: str):
     """For ``substitute``: how thick the original's strokes and a face's are, over
-    the Chinese characters both have. None when the original has none to measure."""
-    chars = [c for c in own if is_ideograph(c)][:STEM_GLYPHS]
+    the Chinese characters both have, or for a ``text`` without any the digits.
+    None when the original has none to measure."""
+    wide = any(is_full_width(c) for c in text)
+    chars = [c for c in own if (is_ideograph(c) if wide else c in string.digits)][:STEM_GLYPHS]
     if not chars:
         return None
     mine = {c: stem_runs(own[c]) for c in chars}

@@ -2,6 +2,11 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Fixed: on a page of PDF text, a number whose font lacks a new digit was set in Times New Roman whatever the font was, so that a price in Microsoft JhengHei came out with serifs. The number now takes an installed font of the same kind, and of a sans font the one whose strokes are about as thick. Ming, Kai and unknown fonts still take Times New Roman first, as before.
+- Fixed: the panel of "Copy part" covered what was framed near the top middle of the page, and could not be moved. It now steps aside, also for the place where a copy is pasted or text is replaced.
+
 ## 0.1.72
 
 - Fixed: on a page of PDF text, a frame that cut the edge of a stamp left the stamp and took the page's own coloured print instead, such as an invoice's red title, without a warning. A stamp that is at least half in the frame now goes whole. One the frame only touches stays, and so does the print: ReGlyph asks to frame all of it.
