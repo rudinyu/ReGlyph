@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.72
 
 - Fixed: on a page of PDF text, a frame that cut the edge of a stamp left the stamp and took the page's own coloured print instead, such as an invoice's red title, without a warning. A stamp that is at least half in the frame now goes whole. One the frame only touches stays, and so does the print: ReGlyph asks to frame all of it.
 - Fixed: the same happened when the stamp is one object that several pages share. ReGlyph now says why it cannot be taken off one page.
