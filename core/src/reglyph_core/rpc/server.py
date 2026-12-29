@@ -114,6 +114,14 @@ def default_data_dir() -> Path:
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "ReGlyph"
 
 
+def _turned_and_cropped(page: tuple) -> bool:
+    """Whether the page has both /Rotate and a crop box: up to 0.1.71 its places were read off
+    by the margin that is cropped, so what was read then is not used again."""
+    w, h, _to_user, (a, _b, _c, _d, x, y) = page
+    at_corner = min(abs(x), abs(x - w)) < 0.01 and min(abs(y), abs(y - h)) < 0.01  # where user space starts
+    return a <= 0 and not at_corner
+
+
 def default_ocr_cache_bytes() -> int:
     # Recognised text of every page read, kept between runs; the oldest unused results go first.
     return int(os.environ.get("REGLYPH_OCR_CACHE_MB", "256")) * 1024 * 1024
@@ -2372,10 +2380,10 @@ class Server:
         """ADR 0012: the page's body lines erased from the picture and added as PDF text."""
         import statistics
 
+        import numpy as np
         import pymupdf
 
-        import numpy as np
-
+        from ..document.pdf.page_space import to_mupdf
         from ..ocr.models import find_models
         from ..render.glyph_copy import _baseline
         from ..render.raster_edit import _ink_box
@@ -2406,7 +2414,7 @@ class Server:
         # an invisible text layer (a searchable scan, ADR 0014) shows nothing and does not count
         with pymupdf.open(d.path) as src:  # OCR's quads are user space; spans are MuPDF's (y down)
             pg = src[p.page]
-            words = [pymupdf.Rect(t["bbox"]) * pg.transformation_matrix for t in pg.get_texttrace()
+            words = [pymupdf.Rect(t["bbox"]) * ~to_mupdf(pg) for t in pg.get_texttrace()
                      if t["type"] != 3 and t.get("opacity", 1) > 0]
 
         def drawn_over(ln) -> bool:
@@ -2667,8 +2675,8 @@ class Server:
         # an edited page is named by its edits, so that undoing one, or opening the
         # document again with the same ones, finds the result read before
         edit_tag = "0" if original or d.session is None or not d.rev(page) else d.session.page_state(page) or "0"
-        key = hashlib.sha1(f"{d.key}|{page}|{edit_tag}|{models}|{PIPELINE_VERSION}|{_OCR_CACHE_FORMAT}"
-                           .encode()).hexdigest()[:20]
+        key = hashlib.sha1((f"{d.key}|{page}|{edit_tag}|{models}|{PIPELINE_VERSION}|{_OCR_CACHE_FORMAT}"
+                            + ("|crop" if _turned_and_cropped(d.pages[page]) else "")).encode()).hexdigest()[:20]
         path = self.ocr_dir / f"{key}.json"
         if len(self._cache_keys) > 4096:
             self._cache_keys.clear()

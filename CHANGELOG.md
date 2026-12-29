@@ -7,6 +7,8 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - Fixed: on a page of PDF text, a frame that cut the edge of a stamp left the stamp and took the page's own coloured print instead, such as an invoice's red title, without a warning. A stamp that is at least half in the frame now goes whole. One the frame only touches stays, and so does the print: ReGlyph asks to frame all of it.
 - Fixed: the same happened when the stamp is one object that several pages share. ReGlyph now says why it cannot be taken off one page.
 - Fixed: a see-through picture across more than half of a page of PDF text was taken for the page's scan, so the watermark stayed and the page's coloured text went.
+- Fixed: on a colour scan of 200 dpi or less, taking off a stamp broke the thin strokes of the black print under it, so that a number could be misread, without a warning. They now stay whole. Under very thick, wet ink in a strongly compressed JPEG a stroke can still be lost: compare with the original there.
+- Fixed: on a page that is both turned and cropped, text you add landed off by the margin that is cropped, text covered by a shape was not recognised, and a stamp framed whole could be refused.
 
 ## 0.1.71
 

@@ -41,6 +41,8 @@ def probe(path: Path, password: str | None = None) -> dict:
     one, or with a wrong one, NEEDS_PASSWORD says so (``data.wrong``)."""
     import pymupdf
 
+    from .pdf.page_space import to_mupdf
+
     if not path.exists():
         raise RpcFailure(ErrorCode.NOT_FOUND, f"file not found: {path.name}")
     if not path.is_file():
@@ -68,7 +70,7 @@ def probe(path: Path, password: str | None = None) -> dict:
         pages = []
         for p in doc:
             # user space -> the page as it is seen, /Rotate included (a tuple for images)
-            tm = pymupdf.Matrix(p.transformation_matrix) * pymupdf.Matrix(p.rotation_matrix)
+            tm = to_mupdf(p) * pymupdf.Matrix(p.rotation_matrix)
             inv = ~tm
             pages.append((round(p.rect.width, 3), round(p.rect.height, 3),
                           [round(v, 6) + 0.0 for v in (inv.a, inv.b, inv.c, inv.d, inv.e, inv.f)],

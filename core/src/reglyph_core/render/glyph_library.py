@@ -333,6 +333,8 @@ def lines_in_pixels(path: str, pno: int, ocr_lines) -> tuple[np.ndarray, list] |
     gives them) in its pixels; None when the page is not one image (a native page)."""
     import pymupdf
 
+    from ..document.pdf.page_space import to_mupdf
+
     from ..document import raster
 
     try:
@@ -344,7 +346,7 @@ def lines_in_pixels(path: str, pno: int, ocr_lines) -> tuple[np.ndarray, list] |
             im = raster.load(doc, pno, None if doc.is_pdf else path, 0)
         except raster.RasterError:
             return None
-        m = pymupdf.Matrix(doc[pno].transformation_matrix) * im.to_pixel
+        m = to_mupdf(doc[pno]) * im.to_pixel
 
         def px(pts):
             return [((pymupdf.Point(x, y) * m).x, (pymupdf.Point(x, y) * m).y) for x, y in pts]

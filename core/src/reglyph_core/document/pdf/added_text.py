@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass
 import pymupdf
 
 from ...text.wrap import wrap
+from .page_space import to_mupdf
 
 # First line of the layer in a working copy; the OCR reads the page without what
 # follows it. A saved copy has no mark: there the text is the page's like any other.
@@ -84,7 +85,7 @@ def _n(v: float) -> bytes:
 
 def _area(page: pymupdf.Page, box: AddedText, cos: float, sin: float, length: float, up: float, down: float):
     """The box of what stands from the first baseline's start, in page space."""
-    pts = [pymupdf.Point(box.x + cos * s + sin * t, box.y + sin * s - cos * t) * page.transformation_matrix
+    pts = [pymupdf.Point(box.x + cos * s + sin * t, box.y + sin * s - cos * t) * to_mupdf(page)
            for s in (0.0, length) for t in (-up, down)]
     return min(p.x for p in pts), min(p.y for p in pts), max(p.x for p in pts), max(p.y for p in pts)
 

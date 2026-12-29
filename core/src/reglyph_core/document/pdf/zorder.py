@@ -76,6 +76,7 @@ from dataclasses import dataclass, field
 import pymupdf
 
 from .content_stream import tokenize
+from .page_space import to_mupdf
 
 _I = pymupdf.Matrix(1, 0, 0, 1, 0, 0)
 FILLS = {b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*"}
@@ -639,7 +640,7 @@ def may_cover(page) -> bool:
 def _annotations(doc, page, chars) -> list[_Annot]:
     """The page's annotations, shown on screen and opaque, that overlap text."""
     out = []
-    pdf2mu = page.transformation_matrix
+    pdf2mu = to_mupdf(page)
     for x, t, _ in page.annot_xrefs():
         if t in _NOT_ANNOTS:
             continue
@@ -857,7 +858,7 @@ class _Analysis:
     def _look(self, chars) -> None:
         doc, page = self.doc, self.page
         self.w = w = _Walker(doc, page)
-        self.pdf2mu = page.transformation_matrix
+        self.pdf2mu = to_mupdf(page)
         self.mu2pdf = ~self.pdf2mu
         log = page.get_bboxlog()
         cands: list[_Cand] = []

@@ -63,6 +63,7 @@ from .added_text import Layer
 from .content_stream import TextOp, encode_string_token, text_ops, tokenize
 from .forms import inline_forms
 from .font_codec import FontCodec, UnsupportedFont, descendant_font, load_codec
+from .page_space import to_mupdf
 
 SUBSET_TAG = re.compile(r"^[A-Z]{6}\+")
 MAX_REFERENCE_GLYPHS = 80  # of the original font, for matching a substitute to it
@@ -855,7 +856,7 @@ class PdfEditor:
             out = [tuple(i["bbox"]) for i in page.get_image_info()]
             try:
                 for p in read_paints([self.doc.xref_stream(x) or b"" for x in m.stream_xrefs]):
-                    to_page = pymupdf.Matrix(*p.look.ctm) * page.transformation_matrix
+                    to_page = pymupdf.Matrix(*p.look.ctm) * to_mupdf(page)
                     out += [bounds(s.points, to_page) for s in p.shapes]
             except (OutlineError, ValueError):
                 pass  # a drawing with too many shapes, or a damaged stream: only text counts

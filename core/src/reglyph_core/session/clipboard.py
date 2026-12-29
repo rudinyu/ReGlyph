@@ -52,6 +52,7 @@ from pathlib import Path
 import numpy as np
 import pymupdf
 
+from ..document.pdf.page_space import to_mupdf
 from ..files import imwrite
 
 PDF_DPI = 300  # a part pasted on a page of PDF text is kept at this resolution
@@ -125,7 +126,7 @@ def _path_boxes(page, w):
         if d.kind != "path" or d.stream != zorder.PAGE or not d.pts:
             continue
         box = pymupdf.Rect(min(p.x for p in d.pts), min(p.y for p in d.pts),
-                           max(p.x for p in d.pts), max(p.y for p in d.pts)) * page.transformation_matrix
+                           max(p.x for p in d.pts), max(p.y for p in d.pts)) * to_mupdf(page)
         half = 0.0
         if d.name.encode() in zorder.STROKES:
             width = next((raw for op, raw in d.draw_st.line if op == b"w"), b"1 w").split()
@@ -158,7 +159,7 @@ def _rules(d, page) -> list[pymupdf.Rect] | None:
             return None
     if any(min(abs(p.x - q.x), abs(p.y - q.y)) > 0.1 for p, q in lines):
         return None
-    return [pymupdf.Rect(min(p.x, q.x), min(p.y, q.y), max(p.x, q.x), max(p.y, q.y)) * page.transformation_matrix
+    return [pymupdf.Rect(min(p.x, q.x), min(p.y, q.y), max(p.x, q.x), max(p.y, q.y)) * to_mupdf(page)
             for p, q in lines]
 
 
@@ -536,7 +537,7 @@ class Clipboard:
         text, whether another page draws it too)) of the page, their boxes in MuPDF page space."""
         doc = self.s.doc
         page = doc[pno]
-        tm = page.transformation_matrix
+        tm = to_mupdf(page)
         annots, popups = [], {}
         for x, kind, _ in page.annot_xrefs():
             k, v = doc.xref_get_key(x, "Rect")
@@ -579,9 +580,9 @@ class Clipboard:
         ``dst`` as it is shown on its own page."""
         a, b = self.s.doc[src_page], self.s.doc[dst_page]
         s_shown, d_shown = self._shown(src_page, src), self._shown(dst_page, dst)
-        return (a.transformation_matrix * a.rotation_matrix
+        return (to_mupdf(a) * a.rotation_matrix
                 * pymupdf.Matrix(1, 0, 0, 1, d_shown.x0 - s_shown.x0, d_shown.y0 - s_shown.y0)
-                * b.derotation_matrix * ~pymupdf.Matrix(b.transformation_matrix))
+                * b.derotation_matrix * ~to_mupdf(b))
 
     def _texts(self, src_page: int, src: pymupdf.Rect, dst_page: int, move: pymupdf.Matrix):
         """(added-text edits for the other page, boxes of the characters they take over):
@@ -597,7 +598,7 @@ class Clipboard:
         if m.problem:
             return [], []
         look = {id(g): v for g, v in zip(m.glyphs, m.span_of)}
-        inv = ~pymupdf.Matrix(s.doc[src_page].transformation_matrix)
+        inv = ~to_mupdf(s.doc[src_page])
         recs, taken = [], []
         for run in s.editor.runs(src_page):
             segments, cur = [], []
@@ -690,7 +691,7 @@ class Clipboard:
         move = self._onto(src_page, src, dst_page, dst)
         texts, taken = self._texts(src_page, src, dst_page, move)
         data = self._drawing(src_page, src, taken)
-        inv = ~pymupdf.Matrix(self.s.doc[src_page].transformation_matrix)
+        inv = ~to_mupdf(self.s.doc[src_page])
         clip = pymupdf.Rect(src * inv).normalize()  # the part in the source's content space
         return {"pdf": base64.b64encode(data).decode("ascii"), "clip": [round(v, 3) for v in clip],
                 "matrix": [round(v, 6) for v in move], "rect": [round(v, 3) for v in dst]}, texts
@@ -785,7 +786,7 @@ class Clipboard:
             data = mini.tobytes(garbage=3, deflate=True)
         finally:
             mini.close()
-        inv = ~pymupdf.Matrix(self.s.doc[src_page].transformation_matrix)
+        inv = ~to_mupdf(self.s.doc[src_page])
         clip = pymupdf.Rect(src * inv).normalize()  # the part in the source's content space
         return {"pdf": base64.b64encode(data).decode("ascii"), "clip": [round(v, 3) for v in clip],
                 "matrix": [round(v, 6) for v in self._fit(src_page, src, dst_page, dst)],
@@ -847,7 +848,7 @@ class Clipboard:
             data = mini.tobytes(garbage=3, deflate=True)
         finally:
             mini.close()
-        inv = ~pymupdf.Matrix(s.doc[src_page].transformation_matrix)
+        inv = ~to_mupdf(s.doc[src_page])
         clip = pymupdf.Rect(src * inv).normalize()  # the part in the source's content space
         return {"pdf": base64.b64encode(data).decode("ascii"), "clip": [round(v, 3) for v in clip],
                 "matrix": [round(v, 6) for v in self._fit(src_page, src, dst_page, dst)],
@@ -858,9 +859,9 @@ class Clipboard:
         a, b = self.s.doc[src_page], self.s.doc[dst_page]
         s_shown, d_shown = self._shown(src_page, src), self._shown(dst_page, dst)
         sx, sy = d_shown.width / max(1e-9, s_shown.width), d_shown.height / max(1e-9, s_shown.height)
-        return (a.transformation_matrix * a.rotation_matrix * pymupdf.Matrix(1, 0, 0, 1, -s_shown.x0, -s_shown.y0)
+        return (to_mupdf(a) * a.rotation_matrix * pymupdf.Matrix(1, 0, 0, 1, -s_shown.x0, -s_shown.y0)
                 * pymupdf.Matrix(sx, 0, 0, sy, d_shown.x0, d_shown.y0)
-                * b.derotation_matrix * ~pymupdf.Matrix(b.transformation_matrix))
+                * b.derotation_matrix * ~to_mupdf(b))
 
     def hidden_drop(self, pno: int, mu: pymupdf.Rect, painted: bool = False) -> list[dict]:
         """The invisible characters of the part (``painted``: and those drawn over the scan)
