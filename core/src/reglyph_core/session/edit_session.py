@@ -45,6 +45,7 @@ from ..document.pdf.editor import (
     TextStyle,
     same_place,
 )
+from ..document.pdf.page_space import to_mupdf
 from ..plugins import Plugins
 from ..render import locked
 from ..text.numbers import Seen, Style, decimal_at, find_number, formats, page_style, parse_format, reformat
@@ -670,7 +671,7 @@ class EditSession:
                     continue
                 path, index = face.path, face.index
             faces.append(ot.Face(path, index, name))
-        inv = ~pymupdf.Matrix(page.transformation_matrix)
+        inv = ~to_mupdf(page)
         boxes = [g.bbox for g in (*m.glyphs, *(v[0] for v in m.locked)) if g.painted and not g.char.isspace()]
         boxes += [i["bbox"] for i in page.get_image_info()]
         s = TextStyle.of(style)
@@ -727,7 +728,7 @@ class EditSession:
         editor.invalidate(pno)
 
     def _user_box_to_mu(self, pno: int, r) -> tuple[float, float, float, float]:
-        return tuple(pymupdf.Rect(r) * self.doc[pno].transformation_matrix)
+        return tuple(pymupdf.Rect(r) * to_mupdf(self.doc[pno]))
 
     def outline_check(self, pno: int, rec: dict) -> str:
         """Why a recognised line cannot be edited as shapes, or "" when it can be."""
@@ -797,7 +798,7 @@ class EditSession:
     def user_to_px(self, pno: int, pts, xref: int = 0):
         """PDF user space points -> pixels of the page's image (or of that picture)."""
         im = self.page_image(pno, xref=xref)
-        tm = self.doc[pno].transformation_matrix
+        tm = to_mupdf(self.doc[pno])
         out = []
         for x, y in pts:
             q = pymupdf.Point(x, y) * tm * im.to_pixel
@@ -806,7 +807,7 @@ class EditSession:
 
     def px_rect_to_user(self, pno: int, bbox, xref: int = 0) -> tuple[float, float, float, float]:
         im = self.page_image(pno, xref=xref)
-        inv = ~pymupdf.Matrix(self.doc[pno].transformation_matrix)
+        inv = ~to_mupdf(self.doc[pno])
         x0, y0, x1, y1 = bbox
         pts = [pymupdf.Point(x, y) * im.to_page * inv for x, y in ((x0, y0), (x1, y0), (x0, y1), (x1, y1))]
         return (round(min(q.x for q in pts), 3), round(min(q.y for q in pts), 3),
@@ -1648,11 +1649,11 @@ class EditSession:
     # ------------------------------------------------------------ coordinates
 
     def _to_mu(self, pno: int, x: float, y: float) -> tuple[float, float]:
-        p = pymupdf.Point(x, y) * self.doc[pno].transformation_matrix
+        p = pymupdf.Point(x, y) * to_mupdf(self.doc[pno])
         return p.x, p.y
 
     def _rect_to_user(self, pno: int, r) -> tuple[float, float, float, float]:
-        inv = ~pymupdf.Matrix(self.doc[pno].transformation_matrix)  # an image document gives a tuple
+        inv = ~to_mupdf(self.doc[pno])
         rr = pymupdf.Rect(r)
         pts = [rr.tl * inv, rr.br * inv, rr.tr * inv, rr.bl * inv]
         xs, ys = [p.x for p in pts], [p.y for p in pts]
@@ -2143,8 +2144,8 @@ class EditSession:
 
     def _user_rect_to_mu(self, pno, rect):
         x0, y0, x1, y1 = rect
-        a = pymupdf.Point(x0, y0) * self.doc[pno].transformation_matrix
-        b = pymupdf.Point(x1, y1) * self.doc[pno].transformation_matrix
+        a = pymupdf.Point(x0, y0) * to_mupdf(self.doc[pno])
+        b = pymupdf.Point(x1, y1) * to_mupdf(self.doc[pno])
         return (min(a.x, b.x), min(a.y, b.y), max(a.x, b.x), max(a.y, b.y))
 
     @staticmethod
@@ -2230,7 +2231,7 @@ class EditSession:
                 im = self.page_image(pno, xref=_xref(r))
             except Exception:  # noqa: BLE001 - the picture is gone: nothing to pick
                 continue
-            inv = ~pymupdf.Matrix(self.doc[pno].transformation_matrix)
+            inv = ~to_mupdf(self.doc[pno])
             moved, removed = split.get("moved") or {}, set(split.get("removed") or ())
 
             def at(x: float, y: float, part: str) -> pymupdf.Point:
@@ -2398,7 +2399,7 @@ class EditSession:
 
         pixels = im.pixels
         paper = paper_colour(pixels)
-        inv = ~pymupdf.Matrix(editor.doc[pno].transformation_matrix)  # page space -> the content's own
+        inv = ~to_mupdf(editor.doc[pno])  # page space -> the content's own
 
         def at(x: float, y: float) -> pymupdf.Point:
             return pymupdf.Point(x, y) * im.to_page * inv
@@ -2464,7 +2465,7 @@ class EditSession:
         from ..render.objects import Block, cut, paper_colour
         from .clipboard import unpng
 
-        inv = ~pymupdf.Matrix(editor.doc[pno].transformation_matrix)  # page space -> the content's own
+        inv = ~to_mupdf(editor.doc[pno])  # page space -> the content's own
 
         def n(v: float) -> str:
             return f"{v:.3f}".rstrip("0").rstrip(".")

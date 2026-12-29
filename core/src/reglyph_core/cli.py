@@ -439,6 +439,7 @@ def cmd_compare(args) -> int:
     """List where two files render differently, page by page."""
     import pymupdf
 
+    from .document.pdf.page_space import to_mupdf
     from .session.verify import _open, compare
 
     a, b = Path(args.original).resolve(), Path(args.other).resolve()
@@ -451,7 +452,7 @@ def cmd_compare(args) -> int:
     if rep.outside:
         with _open(a) as doc:
             def user(pno, r):
-                inv = ~doc[pno].transformation_matrix
+                inv = ~to_mupdf(doc[pno])
                 rr = pymupdf.Rect(r) * inv
                 return [round(rr.x0, 2), round(rr.y0, 2), round(rr.x1, 2), round(rr.y1, 2)]
             changes = [{"page": o["page"] + 1, "rect": user(o["page"], o["rect"])} for o in rep.outside]

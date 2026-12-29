@@ -55,6 +55,67 @@ def test_the_coloured_ink_goes_and_the_black_print_stays(tmp_path, colour):
     assert (out[same] == page[same]).all()
 
 
+def small_print(dpi, ink, how, dark=25):
+    """(small black print at ``dpi`` under a stamp, the same without the stamp, how much ink)."""
+    d = pymupdf.open()
+    p = d.new_page(width=300, height=150)
+    for i in range(5):
+        p.insert_text((20, 30 + 24 * i), f"Item {i}  bracket {17 * i + 12} x 899   9787.0{i}", fontsize=9 + i,
+                      fontname=("helv", "tiro", "cour")[i % 3])
+        p.draw_line((12, 36 + 24 * i), (288, 36 + 24 * i), width=0.8)
+    pix = p.get_pixmap(dpi=2 * dpi)
+    k = pix.w / 300
+    bare = dark + np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w, 3).astype(np.float32) * (255 - dark) / 255
+    cover = np.zeros(bare.shape[:2], np.uint8)
+    cv2.ellipse(cover, (int(170 * k), int(75 * k)), (int(70 * k), int(48 * k)), 0, 0, 360, 255, int(2 * k), cv2.LINE_AA)
+    cv2.putText(cover, "PAID", (int(115 * k), int(92 * k)), 0, 1.55 * k, 255, int(5 * k), cv2.LINE_AA)
+    cover = cover.astype(np.float32) / 255
+    page = bare * (1 - cover[..., None] * (1 - ink(cover.shape, k)))
+
+    def scanned(a):
+        a = cv2.resize(a, (pix.w // 2, pix.h // 2), interpolation=cv2.INTER_AREA)
+        if how == "jpeg":
+            a = cv2.imdecode(cv2.imencode(".jpg", cv2.GaussianBlur(a, (0, 0), 0.6), [1, 75])[1], 1)
+        return np.clip(a, 0, 255).astype(np.uint8)
+
+    k /= 2
+    return scanned(page), scanned(bare), cv2.resize(cover, (pix.w // 2, pix.h // 2)), \
+        [int(v * k) for v in (92, 20, 248, 130)]
+
+
+def gone_and_left(out, bare, cover):
+    """(the share of the print under the ink that is gone, the share of the bare paper left dark)."""
+    now, was = out.max(2).astype(int), bare.max(2).astype(int)
+    paper = cv2.erode((was > 215).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    under = cover > 0.15
+    return (now > was + 80)[under & (was < 110)].mean(), (now < was - 50)[under & paper].mean()
+
+
+@pytest.mark.parametrize("how", ["clean", "jpeg"])
+@pytest.mark.parametrize("dpi", [150, 200, 300])
+@pytest.mark.parametrize("colour", [RED, BLUE, (60, 30, 170), (200, 60, 120), (110, 45, 30)])
+def test_small_print_under_a_stamp_stays_whole_on_a_coarse_scan(colour, dpi, how):
+    ink = 1 - 0.85 * (1 - np.array(colour, np.float32) / 255)
+    page, bare, cover, box = small_print(dpi, lambda shape, k: ink, how)
+    gone, left = gone_and_left(lift.lift(page, box)[0], bare, cover)
+    assert gone < 0.02 and left < (0.12 if colour[2] == 30 else 0.02)  # (a navy ink is nearly black itself)
+
+
+@pytest.mark.parametrize("dpi", [150, 200])
+@pytest.mark.parametrize("through", [(0.72, 0.12, 0.04), (0.10, 0.08, 0.78)])
+def test_a_wet_stamps_dense_spots_are_no_print(through, dpi):
+    """Ink so thick that it is black here and there, on bare paper and over print."""
+    def ink(shape, k):
+        rng = np.random.default_rng(3)
+        thick = sum(0.35 * cv2.resize(rng.normal(0, 1, (int(shape[0] / g / k) + 1, int(shape[1] / g / k) + 1))
+                                      .astype(np.float32), shape[::-1], interpolation=cv2.INTER_CUBIC) for g in (1.5, 5))
+        return np.array(through, np.float32) ** (1.6 * np.exp(thick))[..., None]
+
+    page, bare, cover, box = small_print(dpi, ink, "clean", dark=5)
+    gone, left = gone_and_left(lift.lift(page, box)[0], bare, cover)
+    assert gone < 0.05 and left < 0.04
+
+
 def test_ink_of_one_colour_is_not_told_apart(tmp_path):
     _, page, _ = scan(tmp_path, (40, 40, 40))
     with pytest.raises(lift.NoColour):

@@ -36,13 +36,20 @@ NO_GAP = 0.03  # ... and this little is no colour at all
 MIN_PIXELS = 40
 MIN_PART = 0.0005  # of the part: fewer coloured pixels than this are specks of the scan, not a mark
 SPECK = 8  # pixels: less black than this in a coloured stroke is the ink's own dense spot, not print
+DOT = 3  # ... unless it is black in earnest: a full stop on a coarse scan
 MAX_SHARE = 0.6  # of the part covered in colour: more is a picture or a coloured ground
 MINOR = 0.08  # of all the colour in the part: another ink, not a fringe
 HUE_GAP = 25  # degrees (of 180) between two inks
 REACH = 3  # pixels a stroke's soft edge and a JPEG's colour go beyond it
-STILL = 0.15  # of the light, one channel over another: still coloured
-DENSE = 0.72  # of the light the print takes: print even where it looks coloured
-PRINT = 0.5  # of the light the print takes: surely print (a stamp's edges leave less)
+DENSE = 0.7  # of the light the print takes: black in earnest. Every piece of print has some of it
+PRINT = 0.5  # of the light the print takes: print, where no coloured ink is (a stamp's edges leave less)
+UNDER = 0.4  # ... and under a coloured ink, where the scanner lets a thin stroke's black seem less
+DARKER = 3.0  # ... or this many times what the ink itself seems to have, if that is more
+WET = 0.05  # of the light: an ink that lets less than this through somewhere is so thick that its own
+# dense spots look black (a wet stamp). Under it print is
+UNDER_WET = 0.6  # ... this dark at least, and every piece of it
+BLACK_WET = 0.93  # ... has some this black, and
+PIECE_WET = 12  # ... this many pixels
 FAINT = 0.12  # ... and what touches it is its soft edge down to this
 BARE = 28  # gray levels from the sheet's own: still paper
 BLACK = 0.85  # the light black print takes, where the part shows none by itself
@@ -150,6 +157,7 @@ def lift(img: np.ndarray, box, seed: int = 0, force: bool = False) -> tuple[np.n
     held[0] = False
     reach = (cv2.dilate(held[labels].astype(np.uint8), np.ones((2 * REACH + 1,) * 2, np.uint8)) > 0) & part
     black = np.full(crop.shape[:2], np.inf, np.float32)  # density of black print, per channel
+    wet = []
     near = [cv2.distanceTransform((which != i).astype(np.uint8), cv2.DIST_L2, 3) for i in range(len(inks))]
     nearest = np.min(near, axis=0)
     for i, ink in enumerate(inks):
@@ -157,6 +165,7 @@ def lift(img: np.ndarray, box, seed: int = 0, force: bool = False) -> tuple[np.n
         clear, dark = int(np.argmin(ink)), int(np.argmax(ink))
         amount = (density[..., dark] - density[..., clear]) / max(float(ink[dark] - ink[clear]), 0.05)
         most = float(np.percentile(amount[which == i], 90))
+        wet.append(np.exp(-most * float(ink[dark])) < WET)
         left = density[..., clear] - np.clip(amount, 0, most) * ink[clear]
         # black print darkens every channel: where two inks cross, the lower reading holds
         here = near[i] <= np.maximum(nearest, REACH)
@@ -169,11 +178,27 @@ def lift(img: np.ndarray, box, seed: int = 0, force: bool = False) -> tuple[np.n
     other = 1 - np.exp(-density.min(2))
     plain = other[~reach & (tint < MIN_TINT) & (other > 0.4)]
     full = float(np.percentile(plain, 75)) if len(plain) >= MIN_PIXELS else BLACK
-    # a stamp's soft edges leave a little grey: kept only where it touches real print
-    # (print under a coloured ink is black still; a dense navy one is dark but blue)
-    tinted = gap > STILL
-    sure = np.where(reach, taken, other) > np.where(reach & tinted, DENSE, PRINT) * full
-    sure = cv2.morphologyEx(sure.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    # a stamp's soft edges leave a little grey: kept only where it touches real print.
+    # Print under a coloured ink is black still, however thin; what an ink seems to have of
+    # black by itself is seen where it stands on bare paper (a dense navy one: a lot)
+    share = np.where(reach, taken, other) / full
+    least, thick = np.full(share.shape, PRINT, np.float32), np.zeros(share.shape, bool)
+    for i in range(len(inks)):
+        by_itself = share[(which == i) & (share < PRINT)]
+        seems = float(np.median(by_itself)) if len(by_itself) >= MIN_PIXELS else 0.0
+        mine = reach & (near[i] <= np.maximum(nearest, REACH))
+        thick |= mine & wet[i]
+        least[mine & (gap > NO_GAP)] = UNDER_WET if wet[i] else np.clip(DARKER * seems, UNDER, DENSE)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats((share > least).astype(np.uint8), connectivity=8)
+    size, peak = stats[:, cv2.CC_STAT_AREA], np.zeros(n)
+    np.maximum.at(peak, labels.ravel(), share.ravel())
+    clear, soaked = np.zeros(n, bool), np.zeros(n, bool)
+    clear[labels[~reach]] = True  # it goes on outside the ink
+    soaked[labels[thick]] = True
+    alone = np.where(soaked, (peak > BLACK_WET) & (size >= PIECE_WET), (peak > DENSE) & (size >= DOT))
+    held = (clear & (size >= SPECK)) | alone
+    held[0] = False
+    sure = held[labels].astype(np.uint8)
     beside = cv2.dilate(sure, np.ones((5, 5), np.uint8)) > 0
     black[~(beside & (taken > FAINT * full))] = 0
 

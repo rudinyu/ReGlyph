@@ -287,7 +287,7 @@ S = w_1 \cdot \mathrm{SSIM}(I, R) + w_2 \cdot \left(1 - \frac{\mathrm{Chamfer}(E
 
 ## 9. 核心資料結構
 
-**所有座標以 PDF 使用者空間（pt，原點左下）為準，影像座標只在影像子系統內部使用。** 這條規則避免縮放、旋轉頁面與 Retina 倍率造成的換算錯誤，是此類軟體最常見的錯誤來源。所有結構皆為不可變（frozen），編輯以新物件取代舊物件，Undo 因此只需保存參照。
+**所有座標以 PDF 使用者空間（pt，原點左下）為準，影像座標只在影像子系統內部使用。** 這條規則避免縮放、旋轉頁面與 Retina 倍率造成的換算錯誤，是此類軟體最常見的錯誤來源。和 MuPDF 座標的換算一律用 `document/pdf/page_space.to_mupdf`，不直接用 PyMuPDF 的 `transformation_matrix`：頁面旋轉過時，它不含裁切的位移。所有結構皆為不可變（frozen），編輯以新物件取代舊物件，Undo 因此只需保存參照。
 
 ```python
 from dataclasses import dataclass, field

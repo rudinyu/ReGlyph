@@ -250,6 +250,8 @@ def blanks(job: OcrJob, texts: list | None = None) -> dict:
     import cv2
     import pymupdf
 
+    from ..document.pdf.page_space import to_mupdf
+
     from ..ocr import blanks as finder
     from ..ocr import seals
 
@@ -263,7 +265,7 @@ def blanks(job: OcrJob, texts: list | None = None) -> dict:
         lines = _pipe().line_boxes(seen, _detected(seen, job, page, scale, page.rect))
         around = [(min(p[0] for p in q), min(p[1] for p in q), max(p[0] for p in q), max(p[1] for p in q)) for q in lines]
     else:
-        m = (pymupdf.Matrix(page.transformation_matrix) * pymupdf.Matrix(page.rotation_matrix)
+        m = (to_mupdf(page) * pymupdf.Matrix(page.rotation_matrix)
              * pymupdf.Matrix(scale, scale))
         around = [tuple((pymupdf.Rect(t) * m).normalize()) for t in texts]
         placed = pymupdf.Matrix(page.rotation_matrix) * pymupdf.Matrix(scale, scale)
@@ -282,8 +284,10 @@ def _to_user(page, scale: float, clip):
     """Turns a quad in image pixels into PDF user space."""
     import pymupdf
 
+    from ..document.pdf.page_space import to_mupdf
+
     # (MuPDF's page space is that of the page before /Rotate; the image shows it turned)
-    inv = ~(pymupdf.Matrix(page.transformation_matrix) * pymupdf.Matrix(page.rotation_matrix))
+    inv = ~(to_mupdf(page) * pymupdf.Matrix(page.rotation_matrix))
 
     def point(p):
         q = pymupdf.Point(clip.x0 + p[0] / scale, clip.y0 + p[1] / scale) * inv
@@ -306,6 +310,8 @@ def seal_check(job: OcrJob, quad_user: list | None) -> bool:
     import numpy as np
     import pymupdf
 
+    from ..document.pdf.page_space import to_mupdf
+
     from ..ocr.seals import seal_content
 
     doc, page = _page(job)
@@ -316,7 +322,7 @@ def seal_check(job: OcrJob, quad_user: list | None) -> bool:
 
     quad = None
     if quad_user is not None:
-        seen = pymupdf.Matrix(page.transformation_matrix) * pymupdf.Matrix(page.rotation_matrix)
+        seen = to_mupdf(page) * pymupdf.Matrix(page.rotation_matrix)
         quad = np.array([px(pymupdf.Point(*p) * seen) for p in quad_user], np.float32)
     return seal_content(_image(page, scale, page.rect), px(pymupdf.Point(*job.point_mu)), quad)
 

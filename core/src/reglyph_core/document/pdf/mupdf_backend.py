@@ -16,6 +16,7 @@ from ...model import (ContentRef, EditResult, EditStatus, FontRef, Glyph, HitRes
                       Quad, TextStyle)
 from .content_stream import ShowString, encode_string_token, show_strings
 from .font_codec import FontCodec, UnsupportedFont, load_codec
+from .page_space import to_mupdf
 
 _NUMBER = re.compile(r"[0-9][0-9,.]*[0-9]|[0-9]")
 
@@ -64,10 +65,10 @@ class PdfDocument:
     # ------------------------------------------------------------ coordinates
 
     def _to_mu(self, page: pymupdf.Page, x: float, y: float) -> pymupdf.Point:
-        return pymupdf.Point(x, y) * page.transformation_matrix
+        return pymupdf.Point(x, y) * to_mupdf(page)
 
     def _to_user_quad(self, page: pymupdf.Page, bbox) -> Quad:
-        inv = ~page.transformation_matrix
+        inv = ~to_mupdf(page)
         r = pymupdf.Rect(bbox)
         pts = [r.bl * inv, r.br * inv, r.tr * inv, r.tl * inv]
         return Quad(tuple((round(p.x, 3), round(p.y, 3)) for p in pts))
