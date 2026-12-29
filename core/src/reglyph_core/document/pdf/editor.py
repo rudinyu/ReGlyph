@@ -265,6 +265,14 @@ class PageModel:
     runs: list[Run] | None = None  # made when first asked for (``PdfEditor.runs``)
     run_of: dict[int, Run] = field(default_factory=dict)  # operator -> its run
     drawn: list[tuple[float, float, float, float]] | None = None  # boxes of shapes and pictures (``drawn``)
+    sizes: dict[int, float] | None = field(default=None, repr=False)  # of ``size_of``
+
+    def size_of(self, g: GlyphInfo) -> float:
+        """How large (pt) the page shows glyph ``g``: the size its operator names, as the text and
+        page matrices scale it."""
+        if self.sizes is None:
+            self.sizes = {id(h): s[2] for h, s in zip(self.glyphs, self.span_of)}
+        return self.sizes.get(id(g)) or self.ops[g.op].state.size
 
 
 @dataclass(frozen=True)

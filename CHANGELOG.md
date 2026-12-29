@@ -9,6 +9,10 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - Fixed: a see-through picture across more than half of a page of PDF text was taken for the page's scan, so the watermark stayed and the page's coloured text went.
 - Fixed: on a colour scan of 200 dpi or less, taking off a stamp broke the thin strokes of the black print under it, so that a number could be misread, without a warning. They now stay whole. Under very thick, wet ink in a strongly compressed JPEG a stroke can still be lost: compare with the original there.
 - Fixed: on a page that is both turned and cropped, text you add landed off by the margin that is cropped, text covered by a shape was not recognised, and a stamp framed whole could be refused.
+- Fixed: on a page of PDF text, a stamp on bare paper whose edge the frame cut was taken off in part: its words went and its ring stayed, or a piece of the picture was cut out. It now goes whole when at least half of it is in the frame, and stays whole otherwise.
+- Fixed: a stamp in the same colour as the form's own title, labels or grid could leave its ring or a word behind, or take letters of the title with it. A stamp with a thick frame could also stay although ReGlyph said it was taken off.
+- Fixed: a watermark word framed closely was refused, because its letters' boxes are taller than what one sees.
+- Fixed: the edit box showed a wrong font size on pages that scale their text, such as 3.9 pt for text of 11 pt.
 
 ## 0.1.71
 

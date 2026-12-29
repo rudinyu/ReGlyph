@@ -322,3 +322,26 @@ def test_project_reading_is_bounded_and_malformed_records_are_named(sess, tmp_pa
         with pytest.raises(SessionError, match="edit record 1 is malformed|not a ReGlyph project"):
             EditSession.read_project(_project(tmp_path, manifest, bad.encode() + b"\n", f"bad{n}.reglyph"))
 
+
+
+@pytest.mark.parametrize("nominal, scale", [(1, 11), (30, 0.3), (12, 1)])
+@pytest.mark.parametrize("how", ["cm", "Tm"])
+def test_the_size_shown_is_the_one_on_the_page(tmp_path, nominal, scale, how):
+    """Many programs name a size of 1, or a large one, and scale it by a matrix."""
+    d = pymupdf.open()
+    p = d.new_page(width=300, height=100)
+    p.insert_text((40, 50), "x", fontsize=12, fontname="helv")
+    text = f"BT /helv {nominal} Tf {{}} (Total 4096) Tj ET"
+    code = f"q {scale} 0 0 {scale} 40 50 cm " + text.format("0 0 Td") + " Q" if how == "cm" \
+        else text.format(f"{scale} 0 0 {scale} 40 50 Tm")
+    d.update_stream(p.get_contents()[0], code.encode())
+    d.save(tmp_path / "scaled.pdf")
+    s = EditSession(tmp_path / "scaled.pdf", tmp_path / "work")
+    try:
+        (word,), _ = s.find("4096")
+        x0, y0, x1, y1 = word.selection.rect
+        at = s.select(0, (x0 + x1) / 2, (y0 + y1) / 2)
+        assert at.text == "4096"
+        assert at.font_size == word.selection.font_size == pytest.approx(nominal * scale, rel=0.01)
+    finally:
+        s.close()
