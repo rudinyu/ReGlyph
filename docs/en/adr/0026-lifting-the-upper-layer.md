@@ -24,6 +24,8 @@ The user agreed that two things stay closed, changing the text of a seal and cha
 - **Pages of PDF text**: comments, form objects, pictures, shapes that are coloured or cover text, and text that is coloured, pale or written over other text are taken off. Black text and black table rules stay.
   - Coloured text and shapes count only where they lie over something else, together with what is of one colour and joined with them. A form's own coloured title, labels and rules stay.
   - Where nothing in the part lies over anything, the coloured text is what the user framed, and all of it goes.
+  - A frame drawn by hand often cuts the edge of the stamp. What lies over the text and is at least half in the frame counts as framed and goes whole. With less than half in it, it stays, the coloured text in the frame stays too, and the user is asked for a larger frame. Anything larger than a quarter of the page (a watermark across it) counts only when all of it is framed.
+  - A stamp that is one object used by other pages too cannot be taken off one page alone; the reason is given.
 - The invisible text layer is not touched.
 
 ### 2. Putting it back

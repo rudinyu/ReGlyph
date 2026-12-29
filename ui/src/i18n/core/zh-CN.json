@@ -188,5 +188,7 @@
  "there is no coloured ink in the part: ink of one colour cannot be told from the text under it": "框内没有彩色的墨：同一种颜色的墨和下面的字分不开",
  "the part is mostly coloured: it is a picture, not ink over print": "框内大部分是彩色，看起来是图片，不是盖在字上的墨",
  "there is nothing in the part that lies over the text": "框内没有盖在文字上面的东西",
+ "the frame cuts what lies over the text: frame all of it": "框切到了盖在文字上面的东西：请框住它的全部",
+ "what lies over the text there is used by other pages too, and cannot be taken off this one": "这里盖在文字上面的东西也用在其他页，不能只从这一页移走",
  "a seal is not put back over text changed since it was taken off; undo those changes first, or say that it is not a seal": "移走印章之后下面的字改过了，印章不能放回去。请先撤销那些修改；如果它不是印章，请取消勾选“这是印章”"
 }

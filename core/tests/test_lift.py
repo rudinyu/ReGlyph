@@ -335,3 +335,128 @@ def test_what_was_taken_off_together_goes_back_together(tmp_path, make):
         assert (seen(s) == off).all()
         s.set_seal(ids[which], False)
         assert not any(e["seal"] for e in s.history()["edits"])
+
+
+def stamped_form(p, at=(56, 20, 176, 60), words="PAID"):
+    """A seal drawn from an object of its own."""
+    art = pymupdf.open()
+    q = art.new_page(width=120, height=40)
+    q.draw_rect(pymupdf.Rect(2, 2, 118, 38), color=(0.9, 0.1, 0.1), width=2)
+    q.insert_text((30, 26), words, fontsize=18, color=(0.9, 0.1, 0.1))
+    p.show_pdf_page(pymupdf.Rect(at), art, 0)
+
+
+def seal_form(p):
+    invoice(p)
+    stamped_form(p)
+
+
+def seal_picture(p):
+    invoice(p)
+    im = np.zeros((80, 240, 4), np.uint8)
+    cv2.ellipse(im, (120, 40), (110, 34), 0, 0, 360, (40, 40, 215, 220), 8)
+    p.insert_image(pymupdf.Rect(60, 20, 180, 60), stream=cv2.imencode(".png", im)[1].tobytes())
+
+
+# the seals stand at (60, 20)-(180, 60), the form 4 to the left, the drawn one at (80, 10)-(140, 70); page 160 high
+CUTS = [[70, 90, 200, 158], [40, 105, 200, 155], [30, 90, 165, 155], [64, 103, 176, 137]]
+
+
+@pytest.mark.parametrize("over", [seal_annot, seal_form, seal_picture, seal_drawn])
+@pytest.mark.parametrize("part", CUTS)
+def test_a_frame_that_cuts_the_edge_of_a_seal_takes_all_of_it(tmp_path, make, over, part):
+    s, bare = make(pdf(tmp_path, over)), make(pdf(tmp_path, invoice, "bare.pdf"))
+    was = seen(s)
+    shown = Clipboard(s).preview(0, 0, part, part, False, False, tmp_path / "out", upper=True)
+    e = lift_off(s, part)
+    assert np.abs(seen(s) - seen(bare)).max() < 12
+    assert "TAX INVOICE" in s.doc[0].get_text()
+    if over is not seal_drawn:  # the preview shows all that goes, and saving checks no less
+        x0, y0, x1, y1 = shown["rect"]
+        assert x0 <= 62 and x1 >= 174 and y0 <= 105 and y1 >= 135  # (the annotation is less high than its box)
+    s.save_as(tmp_path / "off.pdf")
+    assert s.verify_saved(tmp_path / "off.pdf")["ok"]
+    s.set_enabled(e["id"], False)
+    assert (seen(s) == was).all()
+
+
+@pytest.mark.parametrize("over", [seal_annot, seal_form, seal_picture, seal_drawn])
+def test_a_frame_with_only_a_corner_of_a_seal_leaves_the_page_alone(tmp_path, make, over):
+    s = make(pdf(tmp_path, over))
+    was = seen(s)
+    with pytest.raises(ClipError) as e:
+        lift_off(s, [30, 105, 95, 135])  # "TAX IN"
+    assert e.value.code == "no_colour" and "frame all of it" in str(e.value)
+    assert (seen(s) == was).all() and not s.records
+
+
+def test_a_seal_several_pages_share_is_not_mistaken_for_the_title(tmp_path, make):
+    d = pymupdf.open()
+    for _ in range(2):
+        invoice(d.new_page(width=400, height=160))
+    stamped_form(d[0], words="")
+    kind, res = d.xref_get_key(d.page_xref(0), "Resources")
+    x = int(res.split()[0]) if kind == "xref" else None
+    if x is None:
+        x = d.get_new_xref()
+        d.update_object(x, res)
+        d.xref_set_key(d.page_xref(0), "Resources", f"{x} 0 R")
+    d.xref_set_key(d.page_xref(1), "Resources", f"{x} 0 R")
+    out = tmp_path / "shared.pdf"
+    d.save(out)
+    s = make(out)
+    was = seen(s)
+    with pytest.raises(ClipError) as e:
+        lift_off(s, [30, 90, 200, 155])
+    assert "other pages" in str(e.value)
+    assert (seen(s) == was).all() and not s.records
+
+
+def test_a_page_wide_mark_is_not_taken_with_most_of_the_page(tmp_path, make):
+    """A watermark across the page: only a frame around all of it means it."""
+    def page(p):
+        invoice(p)
+        im = np.zeros((300, 780, 4), np.uint8)
+        cv2.line(im, (10, 290), (770, 10), (40, 40, 215, 120), 12)
+        p.insert_image(pymupdf.Rect(35, 15, 335, 145), stream=cv2.imencode(".png", im)[1].tobytes())
+    s = make(pdf(tmp_path, page))
+    was = seen(s)
+    with pytest.raises(ClipError):
+        lift_off(s, [2, 2, 280, 158])
+    assert (seen(s) == was).all()
+    lift_off(s, [1, 1, 399, 159])
+    assert np.abs(seen(s) - seen(make(pdf(tmp_path, invoice, "bare.pdf")))).max() < 12
+
+
+@pytest.mark.parametrize("wide", [390, 180])
+def test_a_forms_own_grid_that_touches_a_letter_is_no_stamp(tmp_path, make, wide):
+    """A label framed alone goes as before, and the grid around it is not in question."""
+    def page(p):
+        invoice(p)
+        for y in (75, 98, 128, 150):  # the first runs through "Total 4096 paid"
+            p.draw_line((10, y), (wide, y), color=(0.5, 0, 0), width=1)
+        for x in (10, 90, wide):
+            p.draw_line((x, 75), (x, 150), color=(0.5, 0, 0), width=1)
+    s = make(pdf(tmp_path, page))
+    lift_off(s, [35, 30, 70, 52])  # "Buyer:"
+    text = s.doc[0].get_text()
+    assert "Buyer" not in text and "9135" in text and "TAX INVOICE" in text
+    assert [r.engine for r in s.records] == ["pdf_text"]
+
+
+def test_a_seal_wholly_framed_goes_also_where_the_frame_cuts_another(tmp_path, make):
+    def two(p, both=True):
+        invoice(p)
+        if both:
+            p.draw_circle((90, 45), 28, color=(0.9, 0.1, 0.1), width=2)
+        p.draw_rect(pymupdf.Rect(105, 28, 300, 74), color=(0.1, 0.2, 0.9), width=2)
+    s = make(pdf(tmp_path, two))
+    lift_off(s, [58, 84, 122, 147])
+    left = make(pdf(tmp_path, lambda p: two(p, False), "one.pdf"))
+    assert np.abs(seen(s) - seen(left)).max() < 12
+
+
+def test_coloured_print_with_nothing_over_it_still_goes_when_framed(tmp_path, make):
+    s = make(pdf(tmp_path, invoice))
+    lift_off(s, [30, 105, 260, 140])
+    assert "TAX INVOICE" not in s.doc[0].get_text() and "Buyer" in s.doc[0].get_text()
