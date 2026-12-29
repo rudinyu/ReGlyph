@@ -304,7 +304,7 @@
  "clipLinesHint": "When ticked, Cut and Delete also take off the lines and shapes wholly inside the frame (underlines, boxes, tick boxes); when not, they stay, so a table's rules are not cut. Copy always brings the lines as they are.",
  "clipErase": "Delete",
  "clipLift": "Take off the upper layer (stamp, watermark)",
- "clipLiftHint": "Takes off what lies over the text in the part and leaves the text: on a scan the coloured ink (a red or blue stamp, a pen) is told from the black print; on a page of PDF text stamps, pictures, comments and coloured text and shapes go. A black stamp on black print cannot be told apart. The history puts it back.",
+ "clipLiftHint": "Takes off what lies over the text in the part and leaves the text: on a scan the coloured ink (a red or blue stamp, a pen) is told from the black print; on a page of PDF text stamps, pictures, comments and coloured text and shapes over other text go. A black stamp on black print cannot be told apart. The history puts it back.",
  "clipLiftAnyway": "Take it off anyway",
  "clipLifted": "The upper layer is off. To put it back, use “Put back” in the edit history.",
  "lifted": "Upper layer taken off",

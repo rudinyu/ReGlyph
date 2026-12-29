@@ -11,7 +11,7 @@ from reglyph_core.rpc import protocol as P
 from reglyph_core.session.clipboard import ClipError, Clipboard
 from reglyph_core.session.edit_session import SessionError
 
-from .test_lift import RED, erase, lift_off, make, pdf, ring, scan, tint  # noqa: F401
+from .test_lift import RED, erase, lift_off, make, pdf, ring, scan, seal_drawn, tint  # noqa: F401
 
 
 def test_the_note_is_there():
@@ -52,6 +52,22 @@ def test_a_drawn_seal_does_not_go_back_over_changed_pdf_text(tmp_path, make):  #
     s.set_seal(e["id"], False)
     s.set_enabled(e["id"], False)
     assert "7351" in s.doc[0].get_text()
+
+
+def test_a_seal_of_several_parts_does_not_go_back_part_by_part(tmp_path, make):  # noqa: F811
+    s = make(pdf(tmp_path, seal_drawn))
+    lift_off(s, [25, 20, 390, 155])
+    ids = [e["id"] for e in s.history()["edits"]]
+    s.commit(s.find("INVOICE")[0][0].selection, "RECEIPT")
+    for i in ids:
+        with pytest.raises(SessionError):
+            s.set_enabled(i, False)
+    s.set_seal(ids[0], False)
+    s.set_enabled(ids[0], False)
+    assert "RECEIPT" in s.doc[0].get_text()
+    for i in ids:
+        with pytest.raises(SessionError):
+            s.set_seal(i, True)
 
 
 def patterned():

@@ -250,7 +250,7 @@ def _raster_step(raster: dict, old_text: str, new_text: str, layout: str) -> str
     # deletes (``hidden_drop``) does not change its pixels; nor does saying where they are (``areas``)
     pixels = {k: v for k, v in raster.items()
               if k not in ("text_layer", "text_layers", "hidden", "over", "hidden_drop", "areas", "seal",
-                           "under")}
+                           "under", "lift")}
     return json.dumps([pixels, old_text, new_text, layout], sort_keys=True, ensure_ascii=False, default=str)
 
 
@@ -3091,12 +3091,16 @@ class EditSession:
             if rec.enabled == enabled:
                 return ApplyReport()
             after = replace(rec, enabled=enabled)
-            if _lifted(rec):
-                under = [] if enabled else self._made_under(rec)
-                if under and rec.raster.get("seal"):  # LOCKED: see render/locked.py
-                    raise SessionError("invalid_params", locked.SEAL_BACK)
-                after = replace(after, raster={**rec.raster, "under": under})
-            elif enabled and self._under_seal(rec):  # LOCKED: see render/locked.py
+            if _lifted(rec):  # what was taken off together goes back together
+                befores = [r for r in self._lift_of(rec) if r.enabled != enabled]
+                afters = []
+                for r in befores:
+                    under = [] if enabled else self._made_under(r)
+                    if under and any(x.raster.get("seal") for x in befores):  # LOCKED: see render/locked.py
+                        raise SessionError("invalid_params", locked.SEAL_BACK)
+                    afters.append(replace(r, enabled=enabled, raster={**r.raster, "under": under}))
+                return self._change_many(befores, afters)
+            if enabled and self._under_seal(rec):  # LOCKED: see render/locked.py
                 raise SessionError("invalid_params", locked.SEAL_BACK)
             cmd = _Cmd("toggle", rec, after)
             self._do(cmd)
@@ -3111,15 +3115,25 @@ class EditSession:
             rec = next((r for r in self.records if r.id == edit_id), None)
             if rec is None or not _lifted(rec):
                 raise SessionError("not_found", f"unknown edit {edit_id}")
-            if bool(rec.raster.get("seal")) == seal:
+            befores = [r for r in self._lift_of(rec) if bool(r.raster.get("seal")) != seal]
+            if not befores:
                 return ApplyReport()
-            if seal and not rec.enabled and self._made_under(rec):  # LOCKED: see render/locked.py
+            if seal and any(not r.enabled and self._made_under(r) for r in befores):  # LOCKED: see render/locked.py
                 raise SessionError("invalid_params", locked.SEAL_BACK)
-            cmd = _Cmd("toggle", rec, replace(rec, raster={**rec.raster, "seal": seal}))
-            self._do(cmd)
-            self._undo.append(cmd)
-            self._redo.clear()
-            return self._replay({rec.page})
+            return self._change_many(befores, [replace(r, raster={**r.raster, "seal": seal}) for r in befores])
+
+    def _change_many(self, befores: list[EditRecord], afters: list[EditRecord]) -> ApplyReport:
+        cmd = _Cmd("many", None, None, afters, befores)
+        self._do(cmd)
+        self._undo.append(cmd)
+        self._redo.clear()
+        return self._replay({r.page for r in afters})
+
+    def _lift_of(self, rec: EditRecord) -> list[EditRecord]:
+        """``rec`` and what else was taken off the page in the same step (a drawn seal's ring
+        and its words): one mark, so one seal or none, and on or off the page as one."""
+        one = (rec.raster or {}).get("lift")
+        return [r for r in self.records if r.id == rec.id or one and _lifted(r) and r.raster.get("lift") == one]
 
     def _under_seal(self, rec: EditRecord) -> bool:
         """Whether an edit that is off changed the page where a seal, taken off before it, is back."""
@@ -3133,7 +3147,8 @@ class EditSession:
     def _made_under(self, rec: EditRecord) -> list[str]:
         """The edits in force that changed the page, after ``rec`` took something off it, where
         that stood."""
-        later = self.records[self.records.index(rec) + 1:]
+        same = {r.id for r in self._lift_of(rec)}
+        later = [r for r in self.records[self.records.index(rec) + 1:] if r.id not in same]
         if not rec.enabled:  # put back: those made meanwhile, not those made since
             known = set(rec.raster.get("under", ()))
             return [r.id for r in later if r.enabled and r.id in known]
