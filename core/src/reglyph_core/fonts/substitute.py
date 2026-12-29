@@ -29,7 +29,8 @@ CJK = {
 }
 # STXihei (named STHeiti Light on macOS), else the bundled light sans
 XIHEI = ("stxihei", "stheititclight", "stheitisclight", "notosanscjktclight")
-# digits and amounts: Times New Roman, then STXihei, then SimHei, else bundled Liberation Serif
+# digits and amounts of a serif font, or one whose class is not known: Times New Roman,
+# then STXihei, then SimHei, else bundled Liberation Serif
 NUMERIC = ("timesnewromanps", "stxihei", "stheititclight", "stheitisclight", "simhei", "liberationserif")
 CJK_LAST = ("arialunicodems",)
 LATIN = {
@@ -37,6 +38,8 @@ LATIN = {
     "sans": ("arial", "helvetica", "liberationsans"),
     "mono": ("couriernewps", "courier", "liberationmono"),
 }
+# ... of a Chinese sans font (the first as thick as the original's own digits is taken)
+NUMERIC_HEI = XIHEI + ("simhei",) + LATIN["sans"]
 HEAVY = ("粗", "bold", "semibold", "demibold", "heavy", "black", "w6", "w7", "w8", "w9")
 # Chinese font names (楷体, 標楷體, 微軟正黑體, 仿宋, 新細明體): these characters say the class
 CHINESE_NAMES = (("楷", "kai"), ("黑圓圆蘋苹", "sans"), ("宋明", "serif"))
@@ -78,29 +81,45 @@ def _is_numeric(text: str) -> bool:
     return any(c.isdigit() for c in text) and not any(c.isalpha() or _is_wide(c) for c in text)
 
 
+def _region(k: str) -> str:
+    """Chinese variant of the font with key ``k``."""
+    return "SC" if any(s in k for s in ("simsun", "simhei", "yahei", "pingfangsc", "songtisc", "heitisc",
+                                        "kaitisc", "cjksc", "gb2312", *"体华软圆简苹仪")) else "TC"
+
+
+def _named_class(k: str, wide: bool) -> str | None:
+    """The class the name with key ``k`` says, or None when it says nothing."""
+    if wide and any(s in k for s in ("kai", "biau")):
+        return "kai"
+    chinese = next((cls for signs, cls in CHINESE_NAMES if any(c in k for c in signs)), None)
+    if chinese:
+        return chinese if wide or chinese != "kai" else "serif"
+    if any(s in k for s in ("courier", "mono", "consol")):
+        return "serif" if wide else "mono"
+    if any(s in k for s in ("hei", "gothic", "sans", "arial", "helvetica", "pingfang", "verdana", "calibri",
+                            "tahoma")):
+        return "sans"
+    if any(s in k for s in ("ming", "song", "sun", "serif", "times", "roman", "georgia", "cambria", "garamond")):
+        return "serif"
+    return None
+
+
 def _classify(base_font: str, wide: bool, looks: str | None = None) -> tuple[str, str]:
     """(class, Chinese variant) the original font's name suggests. ``looks``
     ("serif" or "sans", from the shape of its strokes) decides when the name
     says nothing."""
     k = _key(base_font)
-    region = "SC" if any(s in k for s in ("simsun", "simhei", "yahei", "pingfangsc", "songtisc", "heitisc",
-                                          "kaitisc", "cjksc", "gb2312", *"体华软圆简苹仪")) else "TC"
-    if wide and any(s in k for s in ("kai", "biau")):
-        return "kai", region
-    chinese = next((cls for signs, cls in CHINESE_NAMES if any(c in k for c in signs)), None)
-    if chinese:
-        return (chinese if wide or chinese != "kai" else "serif"), region
-    if any(s in k for s in ("courier", "mono", "consol")):
-        return ("serif" if wide else "mono"), region
-    if any(s in k for s in ("hei", "gothic", "sans", "arial", "helvetica", "pingfang", "verdana", "calibri",
-                            "tahoma")):
-        return "sans", region
-    if any(s in k for s in ("ming", "song", "sun", "serif", "times", "roman", "georgia", "cambria", "garamond")):
-        return "serif", region
-    if looks:
-        return looks, region
     # unnamed or unknown: Ming is the usual Chinese text face
-    return ("serif" if wide else "sans"), region
+    return _named_class(k, wide) or looks or ("serif" if wide else "sans"), _region(k)
+
+
+def _for_digits(k: str, looks: str | None) -> tuple[str, ...]:
+    """The preference list for digits and amounts set in the font with key ``k``."""
+    cls = _named_class(k, False) or looks
+    if cls == "sans":
+        chinese = any(s in k for s in ("hei", "gothic", "pingfang", "cjk", "hansans", *"黑圓圆蘋苹"))
+        return NUMERIC_HEI if chinese else LATIN["sans"] + NUMERIC_HEI
+    return (LATIN["mono"] if cls == "mono" else ()) + NUMERIC + LATIN[cls or "sans"]
 
 
 def is_kai(name: str) -> bool:
@@ -115,7 +134,8 @@ def usual_faces(index: FontIndex, text: str) -> list[FontFace]:
         return []
     found = []
     for name in ("SimSun", "SimHei"):
-        face = index.by_postscript_name(name) or substitute(index, name, text)
+        # amounts without SimHei: Times New Roman, as for SimSun
+        face = index.by_postscript_name(name) or substitute(index, "SimSun" if _is_numeric(text) else name, text)
         if face is not None and index.covers(face, text) and face.id not in {f.id for f in found}:
             found.append(face)
     return found
@@ -158,8 +178,9 @@ def substitute(index: FontIndex, base_font: str, text: str, looks: str | None = 
 
     The first family of the preference list that has a face of the original's
     weight; when none has, the nearest. ``stems`` gives the thickness of the
-    original's strokes and of a face's (Chinese text only): a name says bold or
-    not, but regular faces differ by half (SimHei against Microsoft JhengHei).
+    original's strokes and of a face's (Chinese text, and digits of a sans font):
+    a name says bold or not, but regular faces differ by half (SimHei against
+    Microsoft JhengHei).
     ``region`` ("TC" or "SC"): the Chinese variant wanted, when not the original's."""
     wide = any(_is_wide(c) for c in text)
     cls, own_region = _classify(base_font, wide, looks)
@@ -168,8 +189,9 @@ def substitute(index: FontIndex, base_font: str, text: str, looks: str | None = 
     k = _key(base_font)
     if "xihei" in k:
         wanted = XIHEI + wanted
-    if _is_numeric(text):
-        wanted = NUMERIC + wanted
+    numeric = _is_numeric(text)
+    if numeric:
+        wanted = _for_digits(k, looks)
     bold = any(s in k for s in HEAVY)
     italic = "italic" in k or "oblique" in k
     faces = [f for f in index.covering(text) if f.embeddable]
@@ -183,10 +205,12 @@ def substitute(index: FontIndex, base_font: str, text: str, looks: str | None = 
         return (heavy(f) != bold, f.italic != italic, any(s in name for s in LIGHT) and bold,
                 abs(f.weight - (700 if bold else 400)), len(f.postscript_name), f.postscript_name, f.path)
 
-    if wide and stems is not None:
+    if stems is not None and (wide or numeric and (_named_class(k, False) or looks) == "sans"):
         nearest: tuple[float, FontFace] | None = None
         for family in families:
             upright = [f for f in family if f.italic == italic] or family
+            if not wide:  # its regular and its bold, not a narrow or rounded one that happens to be as thick
+                upright = [min(of, key=rank) for b in (False, True) if (of := [f for f in upright if heavy(f) == b])]
             sized = [(max(a, b) / min(a, b), abs(a - b), f) for f in sorted(upright, key=rank)
                      if (s := stems(f)) is not None for a, b in (s,)]
             if not sized:

@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import type { RefObject } from "react";
 import type { DocumentInfo } from "../rpc/client";
 import { apply, userRectToView } from "../canvas/tiles";
 
@@ -75,4 +76,78 @@ export function useInView(anchor: { left: number; top: number; width: number; he
     return () => { ro.disconnect(); view?.removeEventListener("scroll", place); };
   }, [place]);
   return { ref, style: pos };
+}
+
+const PANEL_TOP = 176; // where a panel that floats over the page area usually is
+const PANEL_GAP = 12;
+
+function overlap(at: { left: number; top: number }, size: { w: number; h: number }, box: Rect, gap: number): number {
+  const w = Math.min(at.left + size.w, box.right + gap) - Math.max(at.left, box.left - gap);
+  const h = Math.min(at.top + size.h, box.bottom + gap) - Math.max(at.top, box.top - gap);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+
+/** Where a floating panel of ``size`` goes so that it covers none of ``boxes`` (all screen rects):
+ *  where it is (``now``) while that is free, so that it does not jump about, else its ``usual``
+ *  place, else below, above or beside one of them or in a corner of ``view``, whichever is first
+ *  free. Nothing free (a box as large as the page): where it covers the least. */
+export function panelPlace(size: { w: number; h: number }, boxes: Rect[], view: Rect, usual: { left: number; top: number },
+                           now: { left: number; top: number } | null = null, margin = 8) {
+  const minLeft = view.left + margin, maxLeft = Math.max(minLeft, view.right - margin - size.w);
+  const minTop = view.top + margin, maxTop = Math.max(minTop, view.bottom - margin - size.h);
+  const inside = (p: { left: number; top: number }) =>
+    ({ left: Math.min(Math.max(p.left, minLeft), maxLeft), top: Math.min(Math.max(p.top, minTop), maxTop) });
+  const seen = boxes.filter((b) => b.right > view.left && b.left < view.right && b.bottom > view.top && b.top < view.bottom);
+  const covers = (p: { left: number; top: number }) => seen.reduce((sum, b) => sum + overlap(p, size, b, PANEL_GAP / 2), 0);
+  const tries = [usual];
+  if (now && inside(now).left === now.left && inside(now).top === now.top) tries.unshift(now);
+  for (const b of seen) {
+    const left = (b.left + b.right - size.w) / 2, top = (b.top + b.bottom - size.h) / 2;
+    tries.push(inside({ left, top: b.bottom + PANEL_GAP }), inside({ left, top: b.top - PANEL_GAP - size.h }),
+               inside({ left: b.right + PANEL_GAP, top }), inside({ left: b.left - PANEL_GAP - size.w, top }));
+  }
+  tries.push({ left: maxLeft, top: minTop }, { left: minLeft, top: minTop },
+             { left: maxLeft, top: maxTop }, { left: minLeft, top: maxTop });
+  let best = tries[0], least = Infinity;
+  for (const p of tries) {
+    const c = covers(p);
+    if (c === 0) return p;
+    if (c < least) { best = p; least = c; }
+  }
+  return best;
+}
+
+/** Position on the screen of a floating panel that keeps off ``boxes`` (page coordinates of ``page``,
+ *  an element that fills the page). Found again when they, the panel or the window change size and
+ *  when the page scrolls, but not while ``still()``: under a drag it would run away from the pointer. */
+export function usePanelPlace(boxes: Box[], page: RefObject<HTMLElement | null>, shown: boolean, still: () => boolean) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const latest = useRef({ boxes, still });
+  latest.current = { boxes, still };
+  const key = boxes.map((b) => [b.left, b.top, b.width, b.height].map(Math.round).join()).join(";");
+  const place = useCallback(() => {
+    const el = ref.current, on = page.current, view = on?.closest(".scroller");
+    if (!el || !on || !view || latest.current.still()) return;
+    const origin = on.getBoundingClientRect(), all = view.getBoundingClientRect();
+    const size = { w: el.offsetWidth, h: el.offsetHeight };
+    const rects = latest.current.boxes.map((b) => ({ left: origin.left + b.left, top: origin.top + b.top,
+      right: origin.left + b.left + b.width, bottom: origin.top + b.top + b.height }));
+    const area = { left: all.left, top: all.top, right: all.left + view.clientWidth, bottom: all.top + view.clientHeight };
+    setPos((old) => {
+      const to = panelPlace(size, rects, area, { left: (window.innerWidth - size.w) / 2, top: PANEL_TOP }, old);
+      return old && old.left === to.left && old.top === to.top ? old : to;
+    });
+  }, [page]);
+  useLayoutEffect(() => {
+    if (!shown) { setPos(null); return undefined; }  // next time from its usual place
+    const el = ref.current, view = page.current?.closest(".scroller");
+    const ro = new ResizeObserver(() => place());
+    if (el) ro.observe(el);
+    if (view) ro.observe(view);
+    view?.addEventListener("scroll", place, { passive: true });
+    return () => { ro.disconnect(); view?.removeEventListener("scroll", place); };
+  }, [shown, place, page]);
+  useLayoutEffect(() => { if (shown) place(); }, [shown, key, place]);
+  return { ref, place, style: pos ? { ...pos, transform: "none" } : undefined };
 }
