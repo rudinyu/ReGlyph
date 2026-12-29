@@ -521,3 +521,133 @@ def test_coloured_print_with_nothing_over_it_still_goes_when_framed(tmp_path, ma
     s = make(pdf(tmp_path, invoice))
     lift_off(s, [30, 105, 260, 140])
     assert "TAX INVOICE" not in s.doc[0].get_text() and "Buyer" in s.doc[0].get_text()
+
+
+# (what stands on bare paper, or is of one ink with the form)
+
+def empty_form(p, text=True, grid=True):
+    """A form with everything in one ink: title, labels, grid."""
+    if text:
+        p.insert_text((40, 24), "TAX INVOICE", fontsize=16, color=MAROON)
+        for i in range(3):
+            p.insert_text((40, 56 + 24 * i), f"Item {i}", fontsize=10, color=MAROON)
+            p.insert_text((150, 56 + 24 * i), f"Bracket {i}7 x 899", fontsize=10)
+    if grid:
+        for y in (40, 64, 88, 112, 136):
+            p.draw_line((30, y), (380, y), color=MAROON, width=0.7)
+        for x in (30, 130, 270, 380):
+            p.draw_line((x, 40), (x, 136), color=MAROON, width=0.7)
+
+
+def date_stamp(p, box, shapes=True, words=True):
+    x0, y0, x1, y1 = box
+    h = (y1 - y0) / 3
+    if shapes:
+        p.draw_rect(pymupdf.Rect(box), color=MAROON, width=1.6)
+        for k in (1, 2):
+            p.draw_line((x0, y0 + k * h), (x1, y0 + k * h), color=MAROON, width=1.2)
+    if words:
+        for k, t in enumerate(("RECEIVED", "2026-12-29", "OFFICE 7")):
+            p.insert_text((x0 + 6, y0 + (k + 0.72) * h), t, fontsize=h * 0.55, color=MAROON)
+
+
+def round_seal(p, box, colour=MAROON):
+    r = pymupdf.Rect(box)
+    p.draw_oval(r, color=colour, width=2)
+    p.draw_oval(r + (4, 4, -4, -4), color=colour, width=0.8)
+    p.insert_text((r.x0 + r.width * 0.28, r.y0 + r.height * 0.6), "PAID", fontsize=r.width * 0.18, color=colour)
+
+
+def thick_form(p, box):
+    art = pymupdf.open()
+    q = art.new_page(width=90, height=54)
+    q.draw_rect(pymupdf.Rect(3, 3, 87, 51), color=RED1, width=3)
+    q.draw_circle((45, 27), 14, color=RED1, width=2)
+    q.insert_text((22, 33), "OK 7", fontsize=16, color=RED1)
+    p.show_pdf_page(pymupdf.Rect(box), art, 0)
+
+
+RED1 = (0.9, 0.1, 0.1)
+ON_TEXT, ON_PAPER = (170, 46, 260, 100), (285, 46, 375, 100)
+
+
+def mu_user(box, grow=(0, 0, 0, 0)):
+    x0, y0, x1, y1 = (a + b for a, b in zip(box, grow))
+    return [x0, 160 - y1, x1, 160 - y0]
+
+
+def drawn(tmp_path, page, name):
+    d = pymupdf.open()
+    page(d.new_page(width=400, height=160))
+    d.save(tmp_path / name)
+    return tmp_path / name
+
+
+FRAMES = {"whole": (-5, -5, 5, 5), "edge": (8, -5, 5, -6)}
+
+
+@pytest.mark.parametrize("frame", list(FRAMES))
+@pytest.mark.parametrize("at", [ON_TEXT, ON_PAPER])
+@pytest.mark.parametrize("stamp", [date_stamp, round_seal, thick_form])
+@pytest.mark.parametrize("grid", [True, False])
+def test_a_stamp_goes_whole_on_bare_paper_and_in_the_forms_own_ink(tmp_path, make, stamp, at, frame, grid):
+    s = make(drawn(tmp_path, lambda p: (empty_form(p, grid=grid), stamp(p, at)), "stamped.pdf"))
+    bare = make(drawn(tmp_path, lambda p: empty_form(p, grid=grid), "bare.pdf"))
+    was = seen(s)
+    lift_off(s, mu_user(at, FRAMES[frame]))
+    assert np.abs(seen(s) - seen(bare)).max() < 12
+    for e in s.history()["edits"]:
+        s.set_enabled(e["id"], False)
+    assert np.abs(seen(s) - was).max() < 3
+
+
+@pytest.mark.parametrize("words", ["", "PAID"])
+def test_a_stamp_on_a_page_without_other_text(tmp_path, make, words):
+    def page(p):
+        p.draw_oval(pymupdf.Rect(ON_PAPER), color=RED1, width=2)
+        if words:
+            p.insert_text((310, 78), words, fontsize=14, color=RED1)
+    s = make(drawn(tmp_path, page, "alone.pdf"))
+    lift_off(s, mu_user(ON_PAPER, FRAMES["edge"]))
+    assert (seen(s) == 255).all()
+
+
+@pytest.mark.parametrize("stamp", [date_stamp, round_seal, thick_form])
+def test_a_corner_of_a_stamp_on_bare_paper_is_not_cut_off(tmp_path, make, stamp):
+    s = make(drawn(tmp_path, lambda p: (empty_form(p), stamp(p, ON_PAPER)), "stamped.pdf"))
+    was = seen(s)
+    with pytest.raises(ClipError) as e:
+        lift_off(s, mu_user(ON_PAPER, (45, 27, 5, 5)))
+    assert "frame all of it" in str(e.value) and (seen(s) == was).all() and not s.records
+
+
+def test_a_stamp_whose_words_are_drawn_with_the_pages_text(tmp_path, make):
+    """Some programs draw all the lines of a page first and then all its text."""
+    def page(p, on=True):
+        empty_form(p, text=False)
+        if on:
+            date_stamp(p, ON_TEXT, words=False)
+        empty_form(p, grid=False)
+        if on:
+            date_stamp(p, ON_TEXT, shapes=False)
+    s = make(drawn(tmp_path, page, "stamped.pdf"))
+    lift_off(s, mu_user(ON_TEXT, FRAMES["whole"]))
+    assert np.abs(seen(s) - seen(make(drawn(tmp_path, lambda p: page(p, False), "bare.pdf")))).max() < 12
+
+
+def test_a_watermark_word_framed_tightly(tmp_path, make):
+    """A letter's box is taller than what it shows: a frame around the ink holds the word."""
+    def page(p, on=True):
+        empty_form(p)
+        if on:
+            p.insert_text((150, 100), "COPY", fontsize=40, color=(0.7, 0.7, 0.7))
+    s = make(drawn(tmp_path, page, "marked.pdf"))
+    lift_off(s, mu_user((149, 69, 152 + pymupdf.get_text_length("COPY", fontsize=40), 101)))
+    assert np.abs(seen(s) - seen(make(drawn(tmp_path, lambda p: page(p, False), "bare.pdf")))).max() < 12
+
+
+def test_words_of_the_forms_own_print_go_whole_or_stay(tmp_path, make):
+    s = make(drawn(tmp_path, lambda p: empty_form(p, grid=False), "form.pdf"))
+    lift_off(s, mu_user((36, 46, 56, 60)))  # most of "Item" in the first row
+    text = s.doc[0].get_text()
+    assert text.count("Item") == 2 and "0" in text and "TAX INVOICE" in text

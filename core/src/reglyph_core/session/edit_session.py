@@ -1751,7 +1751,7 @@ class EditSession:
             if hidden == HIDDEN_ON_SCAN:
                 return None  # a searchable scan: the line is edited as an image (ocr.at)
             return Selection(pno, at.op, at.start, at.end, sel_text, kind, self._rect_to_user(pno, rect),
-                             SUBSET_TAG.sub("", codec.base_font), m.ops[g.op].state.size,
+                             SUBSET_TAG.sub("", codec.base_font), m.size_of(glyphs[0]),
                              codec.program_kind != "", not hidden, hidden, layout.value, _direction(g), at.end_op,
                              self._colour_at(pno, glyphs[0].bbox))
 
@@ -2993,12 +2993,13 @@ class EditSession:
                 hidden = self._hidden_reason(pno, glyphs)
                 inked = [g for g in glyphs if not g.char.isspace()]
                 seen = copies.setdefault((pno, text[a:b]), [])
-                same = next((c for c in seen if inked and same_place(c[0], inked, op.state.size)), None)
+                same = next((c for c in seen if inked and same_place(c[0], inked, m.size_of(inked[0]))), None)
                 if same is not None and (same[1] or not inked[0].painted):
                     continue
                 sel = Selection(pno, at.op, at.start, at.end, text[a:b], "text",
                                 self._rect_to_user(pno, rect), SUBSET_TAG.sub("", codec.base_font),
-                                op.state.size, codec.program_kind != "", not hidden, hidden,
+                                m.size_of(inked[0]) if inked else op.state.size, codec.program_kind != "",
+                                not hidden, hidden,
                                 end_op=at.end_op)
                 if same is not None:  # the copy that shows stands for the one that does not
                     out[same[2]] = Match(sel, text, new, a)
