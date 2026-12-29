@@ -271,6 +271,9 @@ def _bgr(pix: pymupdf.Pixmap) -> np.ndarray:
     return cv2.cvtColor(a[:, :, :3], cv2.COLOR_RGB2BGR)
 
 
+CUT = "the frame cuts what lies over the text: frame all of it"
+
+
 class _Over:
     """What lies over what in a part of a page: ``chars`` are (index in drawing order, glyph,
     colour) of the characters shown there."""
@@ -320,12 +323,11 @@ class _Over:
             on = (y0 < at.y1) & (y1 > at.y0) & (x0 + 0.2 * (x1 - x0) < x) & (x < x1 - 0.2 * (x1 - x0))
         return bool((other & on).any())
 
-    def only(self, drawn: list, marks: dict, more: bool) -> tuple[list, dict]:
+    def stamps(self, drawn: list, marks: dict) -> list[set]:
         """Of the coloured shapes ``drawn`` (box, where drawn, colour) and the characters
-        ``marks`` of the part, those that lie over something, with what is of one ink with them
-        there (a seal's ring crosses the print, its star may not). The others are the page's own
-        coloured print, a form's title, labels and rules, and stay. When nothing at all lies over
-        anything (nor is there ``more`` to take off), all of them: the part was framed for them."""
+        ``marks``, those that lie over something, each with what is of one ink with it and joined
+        to it (a seal's ring crosses the print, its star may not): ("shape", which) and
+        ("text", which) of one mark in one set."""
         at = {i: k for k, (i, _, _) in enumerate(self.chars)}
         parts = []  # (box, colour, which shape or character)
         for k, (_, where, ink) in enumerate(drawn):
@@ -333,10 +335,8 @@ class _Over:
         for i, (g, ink) in marks.items():
             size = max(g.bbox[3] - g.bbox[1], g.bbox[2] - g.bbox[0]) / 3  # as far as the next letter of the word
             parts.append(((g.bbox[0] - size, g.bbox[1], g.bbox[2] + size, g.bbox[3]), ink, ("text", i)))
-        first = {("shape", k) for k, (_, where, ink) in enumerate(drawn) if any(self.crossed(b, ink) for b in where)}
-        first |= {("text", i) for i in marks if self.written(at[i])}
-        if not (first or more):
-            return drawn, marks
+        first = [("shape", k) for k, (_, where, ink) in enumerate(drawn) if any(self.crossed(b, ink) for b in where)]
+        first += [("text", i) for i in marks if self.written(at[i])]
         boxes = np.array([b for b, _, _ in parts], np.float64).reshape(-1, 4)
         thin = np.maximum(0, 0.2 - (boxes[:, 2:] - boxes[:, :2]) / 2)  # (a line has a width)
         boxes += np.hstack([-thin, thin])
@@ -344,13 +344,29 @@ class _Over:
         of: dict = {}
         for n, (_, _, name) in enumerate(parts):
             of.setdefault(name, []).append(n)
-        kept, todo = set(first), [n for name in first for n in of[name]]
-        while todo:  # the rest of the same mark
-            n = todo.pop()
-            for m in np.nonzero(self._meet(boxes, boxes[n]) & self._alike(inks, parts[n][1]))[0]:
-                if parts[m][2] not in kept:
-                    kept.add(parts[m][2])
-                    todo += of[parts[m][2]]
+        out, seen = [], set()
+        for name in first:
+            if name in seen:
+                continue
+            seen.add(name)
+            one, todo = {name}, list(of[name])
+            while todo:  # the rest of the same mark
+                n = todo.pop()
+                for m in np.nonzero(self._meet(boxes, boxes[n]) & self._alike(inks, parts[n][1]))[0]:
+                    if parts[m][2] not in seen:
+                        seen.add(parts[m][2])
+                        one.add(parts[m][2])
+                        todo += of[parts[m][2]]
+            out.append(one)
+        return out
+
+    def only(self, drawn: list, marks: dict, more: bool) -> tuple[list, dict]:
+        """Of the coloured shapes and characters of the part, those of ``stamps``. The others are
+        the page's own coloured print, a form's title, labels and rules, and stay. When nothing at
+        all lies over anything (nor is there ``more`` there), all of them: the part was framed for them."""
+        kept = set().union(*self.stamps(drawn, marks))
+        if not (kept or more):
+            return drawn, marks
         return ([d for k, d in enumerate(drawn) if ("shape", k) in kept],
                 {i: m for i, m in marks.items() if ("text", i) in kept})
 
@@ -491,34 +507,37 @@ class Clipboard:
                     return True
         return False
 
-    def _form_extent(self, pno: int, at: tuple[int, str]) -> pymupdf.Rect | None:
-        """Where a form the page draws stands (page space): what the page draws without it."""
+    def _form_extent(self, pno: int, at: tuple[int, str]) -> tuple[pymupdf.Rect, bool] | None:
+        """(where a form the page draws stands (page space), whether text is drawn there before
+        it): what the page draws without it."""
         from collections import Counter
 
         doc = self.s.doc
         key = lambda log: Counter((t, tuple(round(v, 1) for v in r)) for t, r in log)  # noqa: E731
-        before = key(doc[pno].get_bboxlog())
+        full = doc[pno].get_bboxlog()
+        before = key(full)
         old = doc.xref_get_key(*at)
         doc.xref_set_key(*at, f"{empty_form(doc, self.s.__dict__.setdefault('_empty_forms', {}))} 0 R")
         try:
-            after = key(doc[pno].get_bboxlog())
+            rest = doc[pno].get_bboxlog()
         finally:
             doc.xref_set_key(*at, old[1])
-        lost = before - after
+        lost = before - key(rest)
         if not lost:
             return None
         out = pymupdf.Rect()
         for (_, r) in lost:
             out |= pymupdf.Rect(r)
-        return out
+        first = next((i for i, (a, b) in enumerate(zip(full, rest)) if a != b), len(rest))
+        return out, any("text" in t and t != "ignore-text" and out.intersects(pymupdf.Rect(r)) for t, r in full[:first])
 
-    def _objects_inside(self, pno: int, mu: pymupdf.Rect):
-        """(annotations, form names, their boxes) wholly in the part: comments, form fields,
-        stamps, and objects drawn from forms (a seal, a logo) that the part holds."""
+    def _objects_of(self, pno: int):
+        """(annotations (number, box), popups with their comment, forms (name, box, whether over
+        text, whether another page draws it too)) of the page, their boxes in MuPDF page space."""
         doc = self.s.doc
         page = doc[pno]
         tm = page.transformation_matrix
-        annots, boxes, popups = [], [], {}
+        annots, popups = [], {}
         for x, kind, _ in page.annot_xrefs():
             k, v = doc.xref_get_key(x, "Rect")
             if k != "array":
@@ -531,22 +550,29 @@ class Clipboard:
                 pk, pv = doc.xref_get_key(x, "Parent")
                 popups[x] = int(pv.split()[0]) if pk == "xref" else None
                 continue
-            if not r.is_empty and mu.contains(r):
-                annots.append(x)
-                boxes.append(r)
-        annots += [x for x, parent in popups.items() if parent in annots]  # a comment's popup goes with it
+            if not r.is_empty:
+                annots.append((x, r))
         forms = []
         for xref, name, invoker, _ in page.get_xobjects():
             if invoker != 0 or doc.xref_get_key(xref, "Subtype") != ("name", "/Form"):
                 continue
             at = name_at(doc, pno, name)
-            if at is None or self._shared(pno, at[0]):
+            if at is None:
                 continue
-            extent = self._form_extent(pno, at)
-            if extent is not None and not extent.is_empty and mu.contains(extent):
-                forms.append(name)
-                boxes.append(extent)
-        return annots, forms, boxes
+            extent, over = self._form_extent(pno, at) or (pymupdf.Rect(), False)
+            if not extent.is_empty:
+                forms.append((name, extent, over, self._shared(pno, at[0])))
+        return annots, popups, forms
+
+    def _objects_inside(self, pno: int, mu: pymupdf.Rect, objects=None):
+        """(annotations, form names, their boxes) wholly in the part: comments, form fields,
+        stamps, and objects drawn from forms (a seal, a logo) that the part holds.
+        ``objects``: what ``_objects_of`` gave."""
+        there, popups, drawn = objects or self._objects_of(pno)
+        annots = [x for x, r in there if mu.contains(r)]
+        annots += [x for x, parent in popups.items() if parent in annots]  # a comment's popup goes with it
+        forms = [(name, r) for name, r, _, shared in drawn if not shared and mu.contains(r)]
+        return annots, [name for name, _ in forms], [r for _, r in there if mu.contains(r)] + [r for _, r in forms]
 
     def _onto(self, src_page: int, src: pymupdf.Rect, dst_page: int, dst: pymupdf.Rect) -> pymupdf.Matrix:
         """The source page's content space -> the other page's, so that the part stands at
@@ -919,7 +945,7 @@ class Clipboard:
             return EditRecord(uuid.uuid4().hex[:12], _now(), pno, op, a, b, old, "", "align_left", True, True,
                               "text", engine, _plain({**raster, "lift": one}))
 
-        recs = [] if s.is_image else self._upper_objects(pno, mu, rec)
+        recs, cut = ([], False) if s.is_image else self._upper_objects(pno, mu, rec)
         if recs:
             return recs
         from ..render.lift import looks_like_seal
@@ -940,12 +966,36 @@ class Clipboard:
                 refused = o
         if recs:
             return recs
+        if cut and (refused is None or refused.status == "no_colour"):
+            raise ClipError("no_colour", CUT)
         if refused is None:
             raise ClipError("no_colour", "there is nothing in the part that lies over the text")
         raise ClipError(refused.status, refused.detail)
 
-    def _upper_objects(self, pno: int, mu: pymupdf.Rect, rec) -> list:
-        """``_upper``: the edits for what is drawn over the text in the part as objects."""
+    @staticmethod
+    def _reach(mu: pymupdf.Rect, things: list, limit: float) -> tuple[pymupdf.Rect, bool, list]:
+        """A frame drawn by hand often cuts the edge of the stamp it is meant for. (the part, made
+        larger to hold what is at least half in it; whether it cuts something else; which of
+        ``things`` smaller than ``limit`` it cuts). ``things``: boxes of what lies over the text.
+        What is larger than ``limit`` (a watermark across the page, all of the page in one object)
+        counts only when it is wholly in the part."""
+        out, cut, small = pymupdf.Rect(mu), False, []
+        for n, box in enumerate(things):
+            box = pymupdf.Rect(box.x0 - 0.1, box.y0 - 0.1, box.x1 + 0.1, box.y1 + 0.1)  # (a line has a width)
+            both = box & mu
+            if both.is_empty or min(both.width, both.height) < min(1, box.width / 2, box.height / 2) or mu.contains(box):
+                continue
+            fits = box.get_area() < limit
+            if fits and both.get_area() >= 0.5 * box.get_area():
+                out |= box
+            else:
+                cut = True
+                small += [n] if fits else []
+        return out, cut, [n for n in small if not out.contains(things[n])]
+
+    def _upper_objects(self, pno: int, mu: pymupdf.Rect, rec) -> tuple[list, bool]:
+        """``_upper``: the edits for what is drawn over the text in the part as objects, and
+        whether the frame cuts something there."""
         from ..document.pdf import zorder
         from ..render.lift import looks_like_seal
 
@@ -954,8 +1004,8 @@ class Clipboard:
         m = s.editor.page_model(pno)
         log = [(k, pymupdf.Rect(r)) for k, r in page.get_bboxlog()]
         # when each character is drawn: what stands under or over something
-        chars = [] if m.problem else [(i, g, _rgb_of(m.span_of[i][3])) for i, g in enumerate(m.glyphs)
-                                      if g.painted and not g.char.isspace() and mu.intersects(pymupdf.Rect(g.bbox))]
+        everywhere = [] if m.problem else [(i, g, _rgb_of(m.span_of[i][3])) for i, g in enumerate(m.glyphs)
+                                           if g.painted and not g.char.isspace()]
         texts = [(i, r) for i, (k, r) in enumerate(log) if "text" in k and k != "ignore-text"]
 
         def before_text(kinds: str, box: pymupdf.Rect) -> bool:
@@ -965,42 +1015,81 @@ class Clipboard:
             return bool(at and over) and max(at) < min(over)
 
         links = {x for x, kind, _ in page.annot_xrefs() if kind in (pymupdf.PDF_ANNOT_LINK, pymupdf.PDF_ANNOT_WIDGET)}
-        annots, forms, _ = self._objects_inside(pno, mu)
+        objects = self._objects_of(pno)
+        images = [(pymupdf.Rect(i["bbox"]), i.get("xref")) for i in page.get_image_info(xrefs=True)]
+        paths = list(_path_boxes(page, zorder._Walker(s.doc, page)))
+        hiding = [c for c in zorder.find_covers(s.doc, pno) if c.kind in ("shape", "line")]
+        scan = s.page_image(pno).xref if self.scanned(pno) else 0
+        names = {it[0]: it[7] for it in page.get_images(full=True) if it[9] == 0}
+
+        # what lies over the text and is cut by the frame: more than half in it, it is meant too
+        on_text = lambda box: any(r.intersects(box) for _, r in texts)  # noqa: E731
+        if scan and any(it[0] == scan and it[1] for it in page.get_images(full=True)) \
+                and any(x == scan and on_text(r) and not before_text("image", r) for r, x in images):
+            scan = 0  # a large picture one sees through, over text: a watermark, not the page's scan
+        things = [r for x, r in objects[0] if x not in links and on_text(r)]
+        things += [r for _, r, over, _ in objects[2] if over]
+        things += [r for r, x in images if x in names and x != scan and on_text(r) and not before_text("image", r)]
+        inked = []  # the coloured shapes of the page: (box, where it is drawn, colour), box with half its line's width
+        for d, box, whole in paths:
+            op = d.name.encode()
+            if op in zorder.STROKES and _is_mark(ink := _rgb(d.draw_st.stroke)):
+                inked.append(((box, _rules(d, page) or [whole], ink), whole))
+            elif op in zorder.FILLS and _is_mark(ink := _rgb(d.draw_st.fill)) and not before_text("path", box):
+                inked.append(((box, [whole], ink), whole))
+        coloured = {i: (g, rgb) for i, g, rgb in everywhere if _is_mark(rgb)}
+        things += [pymupdf.Rect(c.area) for c in hiding]
+        limit, marked = page.rect.get_area() / 4, {}
+        for one in _Over(everywhere).stamps([d for d, _ in inked], coloured):
+            area = pymupdf.Rect()
+            for kind, k in one:
+                area |= inked[k][1] if kind == "shape" else pymupdf.Rect(coloured[k][0].bbox)
+            # (a form's own grid that touches a letter is no stamp, nor is a frame around the page)
+            rules = sum(len(inked[k][0][1]) for kind, k in one if kind == "shape")
+            if rules <= 6 and area.get_area() < limit:  # a date stamp: a frame and two lines
+                marked[len(things)] = one
+                things.append(area)
+        mu, cut, small = self._reach(mu, things, limit)
+        held = set().union(*(marked.get(n, ()) for n in small))  # the letters and shapes of what is cut
+        # a stamp several pages draw from one object cannot be taken off this one alone
+        shared = any(over and shared and mu.contains(r) for _, r, over, shared in objects[2])
+
+        chars = [c for c in everywhere if mu.intersects(pymupdf.Rect(c[1].bbox))]
+        annots, forms, _ = self._objects_inside(pno, mu, objects)
         annots = [x for x in annots if x not in links]
         stamps = any(kind == pymupdf.PDF_ANNOT_STAMP for x, kind, _ in page.annot_xrefs() if x in annots)
 
-        scan = s.page_image(pno).xref if self.scanned(pno) else 0
-        names = {it[0]: it[7] for it in page.get_images(full=True) if it[9] == 0}
         pictures, grounds = [], []
-        for info in page.get_image_info(xrefs=True):
-            box, x = pymupdf.Rect(info["bbox"]), info.get("xref")
+        for box, x in images:
             at = name_at(s.doc, pno, names[x]) if x in names and x != scan else None
-            if at is None or self._shared(pno, at[0]) or not mu.contains(box):
+            if at is None or not mu.contains(box):
                 continue
-            (grounds if before_text("image", box) else pictures).append(names[x])
+            ground = before_text("image", box)
+            if self._shared(pno, at[0]):
+                shared = shared or not ground and on_text(box)
+                continue
+            (grounds if ground else pictures).append(names[x])
 
-        drawn = []  # (box, where it is drawn, colour)
-        for d, box, whole in _path_boxes(page, zorder._Walker(s.doc, page)):
-            if not mu.contains(whole):
-                continue
-            op = d.name.encode()
-            if op in zorder.STROKES and _is_mark(ink := _rgb(d.draw_st.stroke)):
-                drawn.append((box, _rules(d, page) or [whole], ink))
-            elif op in zorder.FILLS and _is_mark(ink := _rgb(d.draw_st.fill)) and not before_text("path", box):
-                drawn.append((box, [whole], ink))
-        covers = [pymupdf.Rect(c.area) for c in zorder.find_covers(s.doc, pno)
-                  if c.kind in ("shape", "line") and mu.contains(c.area)]
+        # (of what is cut nothing goes, not a letter of it either)
+        drawn = [d for k, (d, whole) in enumerate(inked) if mu.contains(whole) and ("shape", k) not in held]
+        covers = [pymupdf.Rect(c.area) for c in hiding if mu.contains(c.area)]
 
         # marks written as text: coloured or pale ones, and what is written over other text
         over = _Over(chars)
         marks = {i: (g, rgb) for k, (i, g, rgb) in enumerate(chars)
-                 if mu.contains(_mid(g.bbox)) and (_is_mark(rgb) or over.written(k))}
-        drawn, marks = over.only(drawn, marks, bool(annots or forms or pictures or covers))
+                 if mu.contains(_mid(g.bbox)) and ("text", i) not in held and (_is_mark(rgb) or over.written(k))}
+        # (what is cut or shared stays, and then the page's own coloured print is not what was meant)
+        drawn, marks = over.only(drawn, marks, bool(annots or forms or pictures or covers or cut or shared))
         shapes = [box for box, _, _ in drawn] + covers
         if not (annots or forms or pictures or shapes or marks):
-            pictures = grounds  # nothing over the text: a watermark behind it
+            if shared:
+                raise ClipError("no_colour", "what lies over the text there is used by other pages too, "
+                                             "and cannot be taken off this one")
+            if small and not scan:
+                raise ClipError("no_colour", CUT)
+            pictures = [] if cut else grounds  # nothing over the text: a watermark behind it
         if not (annots or forms or pictures or shapes or marks):
-            return []
+            return [], cut
 
         shown = self._shown(pno, mu)
         seen = self._render(pno, mu, max(2, round(shown.width * 2)), max(2, round(shown.height * 2)))
@@ -1021,7 +1110,7 @@ class Clipboard:
         for op, a, b in sorted(runs, reverse=True):  # the last first: a deletion never moves what comes before it
             old = "".join(g.char for g in sorted(m.by_op[op], key=lambda g: g.index) if a <= g.index < b)
             out.append(rec("pdf_text", {"upper": True, "seal": seal}, op, a, b, old))
-        return out
+        return out, cut
 
     def _picture_part(self, pno: int, mu: pymupdf.Rect, xref: int) -> list[int] | None:
         """The part in the pixels of a picture of the page (0: the scan's), None outside it."""
@@ -1167,6 +1256,9 @@ class Clipboard:
             res = {"status": "ok", "detail": "", "overflow_px": 0.0, "banked": 0, "layout": "align_left"}
             if erase or upper:
                 mu = self._mu(page, src_user)
+                for r in recs:
+                    if upper and r.engine == "drop":
+                        mu |= pymupdf.Rect(r.raster["rect"])  # (what the frame cut goes too)
                 img = (self._seen_with if upper else self._erased_view)(page, mu, recs)
                 rect = mu
             else:

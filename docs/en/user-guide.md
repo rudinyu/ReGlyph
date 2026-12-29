@@ -87,7 +87,7 @@ Copy part works like a clipboard, on any page:
 
 - On a scan the part is pasted as pixels, and an erased place is filled like the paper around it.
 - On a page of PDF text, Delete removes the characters, comments and form fields in the part; lines stay unless Cut lines too is ticked. Text pasted from a page of PDF text stays text that can be found, and can be edited again when its font is installed.
-- **Take off the upper layer (stamp, watermark)** removes what lies over the text in the part and leaves the text. On a scan a coloured stamp or pen mark is told from the black print; on a page of PDF text stamps, pictures, comments and coloured text and shapes go.
+- **Take off the upper layer (stamp, watermark)** removes what lies over the text in the part and leaves the text. On a scan a coloured stamp or pen mark is told from the black print; on a page of PDF text stamps, pictures, comments and coloured text and shapes go. On such a page the frame may cut the edge of the stamp: one at least half in the frame goes whole. When the frame only touches it, nothing changes and you are asked to frame all of it.
 - **Put back**, in Edits, puts it back where it was. The program guesses whether it is a seal and you decide with "This is a seal". What is not a seal goes back over changed text too; a seal does not, until those changes are undone.
 - **Replace text on the page** puts the framed text in place of other text on the page, aligned left, centre or right.
 
