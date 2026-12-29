@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.71
 
 - Fixed: taking a stamp off a page of PDF text also took off the page's own coloured print beside it, such as the dark red title of an invoice under its seal, without a warning. Coloured text and shapes now only go when they lie over something else. When nothing in the frame does, all the coloured text in it goes, as before.
 - Fixed: such a stamp could then not be put back before the text was. What was taken off in one step now goes back in one.
