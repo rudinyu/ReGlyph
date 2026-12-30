@@ -97,6 +97,20 @@ def doubtful(old: str, new: str, before: str, after: str) -> bool:
     return bool(beside(got, now) - beside(had, first))  # something left over, or drawn twice
 
 
+SEEN_LEVELS = 8  # a pixel that changed by less (of 255) looks as it did
+NOTHING_CHANGED = "the characters to change could not be found in the picture: nothing on the page would change"
+
+
+def leaves_as_it_was(before: np.ndarray, after: np.ndarray, old_text: str, new_text: str) -> bool:
+    """Whether an edit that should write other characters shows nothing on the page: the print of the
+    changed characters was not found where they were read (tiny print of a photo, read wrongly)."""
+    if "".join(old_text.split()) == "".join(new_text.split()):  # only blanks, or its colour or place
+        return False
+    import cv2
+
+    return after is before or not (cv2.absdiff(before, after) > SEEN_LEVELS).any()
+
+
 def reaching(quad: Quad, bbox) -> Quad:
     """The corners of a line, longer where the edit (``bbox``) went on past its ends."""
     q = np.array(quad, np.float64)

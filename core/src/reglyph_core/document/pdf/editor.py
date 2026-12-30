@@ -48,8 +48,9 @@ from __future__ import annotations
 
 import re
 import threading
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass, field, replace
+from difflib import SequenceMatcher
 from enum import Enum
 from pathlib import Path
 
@@ -70,6 +71,8 @@ MAX_REFERENCE_GLYPHS = 80  # of the original font, for matching a substitute to 
 FIT_MAX_TIGHTEN = 0.15  # FIT_BOX may tighten each gap by at most 15 % of an em
 OVERFLOW_TOLERANCE_PT = 0.5
 CELL_GAP_PT = 1.0  # text that grows stops this far from the middle of its cell's side
+REST = -1  # in place of a code: a further letter of a shape that stands for several, drawn with the first
+SHAPE_SLOPE = 0.05  # text this little askew is read as straight
 PAGE_MODEL_CACHE = 32  # parsed pages kept; searching a long document must not keep them all
 
 
@@ -158,6 +161,10 @@ class GlyphInfo:
     painted: bool = True  # False: invisible text (render mode 3, or no opacity)
     dir: tuple[float, float] = (1.0, 0.0)  # of the baseline
     wmode: int = 0  # 1: vertical writing, the glyphs go down
+    # one shape can stand for several characters ("fi", or letters that touched in a scan): it is as many
+    # of these, side by side in its box, and ``index`` counts characters, not shapes
+    part: int = 0  # which of its shape's characters this is
+    of: int = 1  # how many there are
 
 
 @dataclass(frozen=True)
@@ -306,6 +313,8 @@ class EditOutcome:
     in_cell: bool = False  # with an overflow: it is the side of its table cell the text would go over
 
 
+PART_OF_SHAPE = ("one shape of this font stands for several letters: select all of them to change their size, "
+                 "place or colour")
 NOT_PAGE_TEXT = "this text belongs to a comment, a form field or an embedded object, not to the page's own text"
 
 
@@ -695,12 +704,26 @@ class PdfEditor:
             owned = set()
             for (op, codes), at in zip(per_op, owner):
                 owned.update(at)
-                if codes is None or len(codes) != len(at):
+                shapes = None
+                if codes is not None and len(codes) != len(at):
+                    shapes = self._shapes_of_several(flat, at, len(codes))
+                if codes is None or len(codes) != len(at) and shapes is None:
                     reason = why.get(op.ordinal, "the characters of this text cannot be told apart")
                     locked += [(info(op, i, -1, flat[k]), flat[k][1]["font"], flat[k][1]["size"], reason)
                                for i, k in enumerate(at)]
                     continue
                 lst = by_op.setdefault(op.ordinal, [])
+                if shapes is not None:
+                    for code, ks in zip(codes, shapes):
+                        si, span, _ = flat[ks[0]]
+                        whole = info(op, 0, code, flat[ks[0]])
+                        for n, k in enumerate(ks):
+                            g = self._part_of(whole, n, len(ks), chr(flat[k][2][0]) if flat[k][2][0] >= 0 else "\ufffd",
+                                              len(lst))
+                            glyphs.append(g)
+                            lst.append(g)
+                            span_of.append((si, span["font"], span["size"], tuple(span["color"])))
+                    continue
                 for i, (code, k) in enumerate(zip(codes, at)):
                     si, span, _ = flat[k]
                     g = info(op, i, code, flat[k])
@@ -714,6 +737,59 @@ class PdfEditor:
         while len(self._pages) > PAGE_MODEL_CACHE:
             self._pages.popitem(last=False)  # rebuilt from the document when asked for again
         return m
+
+    @staticmethod
+    def _shapes_of_several(flat, at, count: int) -> list[list[int]] | None:
+        """The entries ``at`` of the trace by the shape they are drawn with, when that makes ``count``
+        shapes: MuPDF lists a shape that stands for several characters once for each, the further ones
+        without a glyph. None when it does not, or the text runs at an angle: a share of a box is not where
+        a character is then (a scan put in a little askew is still straight enough)."""
+        shapes: list[list[int]] = []
+        for k in at:
+            _, span, ch = flat[k]
+            if span["wmode"] or min(abs(v) for v in span["dir"]) > SHAPE_SLOPE:
+                return None
+            if ch[1] == -1 and shapes and flat[shapes[-1][0]][2][2] == ch[2]:
+                shapes[-1].append(k)
+            else:
+                shapes.append([k])
+        return shapes if len(shapes) == count else None
+
+    @staticmethod
+    def _part_of(g: GlyphInfo, n: int, of: int, char: str, index: int) -> GlyphInfo:
+        """Character ``n`` of the ``of`` that shape ``g`` stands for, with its share of the box."""
+        if of == 1:
+            return replace(g, char=char, index=index)
+        x0, y0, x1, y1 = g.bbox
+        dx, dy = g.dir
+        a, b = (n / of, (n + 1) / of) if dx + dy > 0 else (1 - (n + 1) / of, 1 - n / of)
+        if abs(dx) > abs(dy):
+            box, step = (x0 + a * (x1 - x0), y0, x0 + b * (x1 - x0), y1), (x1 - x0) * n / of
+        else:
+            box, step = (x0, y0 + a * (y1 - y0), x1, y0 + b * (y1 - y0)), (y1 - y0) * n / of
+        return replace(g, char=char, index=index, bbox=box, part=n, of=of,
+                       origin=(g.origin[0] + dx * step, g.origin[1] + dy * step))
+
+    @staticmethod
+    def _shape_at(glyphs: list[GlyphInfo], index: int) -> int:
+        """Which shape of its operator the character ``index`` is drawn with."""
+        return sum(g.part == 0 for g in glyphs[:index + 1]) - 1
+
+    def _whole_shapes(self, a: Anchor) -> tuple[Anchor, str, str]:
+        """``a`` made longer to whole shapes, and the characters that adds before and after it."""
+        run = self.run_of(a.page, a.op)
+        if run is None or a.end <= a.start:
+            return a, "", ""
+        start = run.starts[a.op] + a.start
+        end = start + (a.end - a.start)
+        i, j = start, end
+        while i > 0 and i < len(run.glyphs) and run.glyphs[i].part:
+            i -= 1
+        while j < len(run.glyphs) and run.glyphs[j].part:
+            j += 1
+        if (i, j) == (start, end):
+            return a, "", ""
+        return self.anchor_in(a.page, run, i, j), run.text[i:start], run.text[end:j]
 
     def _glyphs_by_colour(self, pno: int, xrefs: list[int], streams: list[bytes], ops: list[TextOp],
                           flat) -> list[list[int]] | None:
@@ -987,7 +1063,7 @@ class PdfEditor:
                      for mi, t in enumerate(other.members)
                      for c in ((None,) if t.kind == "num" else codec.codes(t.value))]
             g_pos = [i for i, it in enumerate(items) if it[0] == "g"]
-            first, last = g_pos[glyphs[0].index], g_pos[glyphs[-1].index]
+            first, last = (g_pos[self._shape_at(m.by_op[k], g.index)] for g in (glyphs[0], glyphs[-1]))
             moves = sum(-sign * v if kd == "k" else advance(v) for kd, v, _ in items[first:last + 1])
             head, tail = self._around(data, other, codec, items, first, last)
             if k != a.op:
@@ -995,11 +1071,12 @@ class PdfEditor:
             else:
                 like = other.members[items[first][2]]
                 middle, string, pen = [], [], 0.0
-                for i, g in enumerate(sel):
+                shapes = [g for g in sel if g.part == 0]
+                for i, g in enumerate(shapes):
                     string.append(g.code)
                     step = advance(g.code)
-                    if i + 1 < len(sel):
-                        drawn = (frame.rect(sel[i + 1].bbox)[0] - frame.rect(g.bbox)[0]) / unit
+                    if i + 1 < len(shapes):
+                        drawn = (frame.rect(shapes[i + 1].bbox)[0] - frame.rect(g.bbox)[0]) / unit
                         back = kern(step - drawn) if abs(step - drawn) > 0.5 else []
                         step = drawn if back else step
                     else:
@@ -1081,12 +1158,84 @@ class PdfEditor:
             for g in m.by_op.get(op.ordinal, []):
                 if len(out) >= MAX_REFERENCE_GLYPHS:
                     return out
-                if g.char in out or not g.char.isalnum():
+                if g.char in out or not g.char.isalnum() or g.of > 1:
                     continue
                 contours = codec.outline(g.code)
                 if contours:
                     out[g.char] = contours
         return out
+
+    def _codes_for(self, m: PageModel, op: TextOp, codec: FontCodec, sel: list[GlyphInfo],
+                   text: str) -> list[int | None]:
+        """The code to write each character of ``text`` with, in place of ``sel``; None for one
+        the font does not have. A font made from a scan has many shapes for one letter, some of
+        them traced or read wrongly: a character that stays keeps its own code, and one that is
+        typed takes the code the text around it has for it, then the one the page uses most.
+        A shape that stands for several characters is one code, then ``REST`` for each further one."""
+        kept: dict[int, int] = {}
+        for i, j, n in SequenceMatcher(None, [g.char for g in sel], list(text), autojunk=False).get_matching_blocks():
+            for k in range(n):
+                g = sel[i + k]
+                if g.of == 1:
+                    kept[j + k] = g.code
+                elif g.part == 0 and k + g.of <= n and codec.glyph_has_outline(g.code):  # all of the shape stays
+                    kept.update((j + k + q, REST if q else g.code) for q in range(g.of))
+        near = {g.char: g.code for g in reversed(sel) if g.of == 1}
+        used: Counter | None = None
+        out: list[int | None] = []
+        for j, ch in enumerate(text):
+            if kept.get(j) == REST or kept.get(j + 1) == REST and j in kept:
+                out.append(kept[j])
+                continue
+            code = codec.code_for(ch)
+            if code is not None:  # (a font that is not embedded has none: its codes are not taken either)
+                if j in kept or ch in near:
+                    code = kept.get(j, near.get(ch))
+                elif len(alike := [c for c, u in codec.to_unicode.items() if u == ch]) > 1 and not ch.isspace():
+                    if used is None:
+                        used = Counter(g.code for o in m.ops if o.state.font == op.state.font
+                                       for g in m.by_op.get(o.ordinal, ()))
+                    code = max((c for c in alike if used[c] and codec.glyph_has_outline(c)),
+                               key=lambda c: (used[c], -c), default=code)
+            elif j in kept and codec.program_kind and codec.glyph_has_outline(kept[j]):
+                code = kept[j]  # the font does not say what it reads, but it stays
+            out.append(code)
+        return out
+
+    def _own_face(self, m: PageModel, op: TextOp, codec: FontCodec, sel: list[GlyphInfo], missing: set[str],
+                  text: str):
+        """A font of the letters of ``text`` as they are drawn now, and their widths, when those
+        ``missing`` from the font by themselves stand in a shape of ``sel`` with others: they are cut
+        out of it. None when others are missing too."""
+        from ...fonts.own_shapes import make_face, split
+
+        cut: dict[str, tuple[list, float]] = {}
+        for i, g in enumerate(sel):
+            if g.of == 1 or g.part or i + g.of > len(sel) or not any(h.char in missing for h in sel[i:i + g.of]):
+                continue
+            parts = split(codec.outline(g.code) or [], codec.width(g.code), "".join(h.char for h in sel[i:i + g.of]))
+            for h, part in zip(sel[i:i + g.of], parts or ()):
+                if part[0]:
+                    cut.setdefault(h.char, part)
+        if not missing <= set(cut):
+            return None
+        near = {g.char: g.code for g in reversed(sel) if g.of == 1}
+        letters = {}
+        # (with the font's other letters, so that the word can be changed again)
+        others = {g.char for o in m.ops if o.state.font == op.state.font for g in m.by_op.get(o.ordinal, ())}
+        for ch in {*text, *others}:
+            code = near.get(ch) if near.get(ch) is not None else codec.code_for(ch)
+            contours = codec.outline(code) if code is not None else None
+            if ch == " " and code is not None:
+                letters[ch] = [], codec.width(code)
+            elif contours:
+                letters[ch] = contours, codec.width(code)
+            elif ch in cut:
+                letters[ch] = cut[ch]
+        if any(ch not in letters and not ch.isspace() for ch in text):
+            return None
+        return (make_face(SUBSET_TAG.sub("", codec.base_font), letters),
+                {ch: letters[ch][1] if ch in letters else 250.0 for ch in text})
 
     def _match_size(self, own: dict[str, list], face, new_text: str) -> SizeMatch:
         from ...fonts.embed import outlines
@@ -1183,8 +1332,23 @@ class PdfEditor:
         line break in ``new_text`` starts a new line.
         """
         with self.lock:
-            act = self._replace_run if anchor.end_op is not None else self._replace_op
-            return act(anchor, new_text, layout, allow_overflow, dry_run, preferred_font, style)
+            before = after = ""
+            if not self.page_model(anchor.page).problem and (found := self.resolve(anchor)) is not None:
+                whole, before, after = self._whole_shapes(found)
+            if not before and not after:
+                act = self._replace_run if anchor.end_op is not None else self._replace_op
+                return act(anchor, new_text, layout, allow_overflow, dry_run, preferred_font, style)
+            # a part of a shape cannot be changed by itself: its other letters are written again
+            if style is not None and not style.plain:
+                return EditOutcome(EditStatus.UNSUPPORTED, PART_OF_SHAPE)
+            act = self._replace_run if whole.end_op is not None else self._replace_op
+            out = act(whole, before + new_text + after, layout, allow_overflow, dry_run, preferred_font, style)
+            if out.anchor is not None:
+                t = out.anchor.text
+                t = t[len(before):len(t) - len(after)] if t.endswith(after) else t[len(before):]
+                start = out.anchor.start + len(before)
+                out.anchor = replace(out.anchor, start=start, end=start + len(t), text=t)
+            return out
 
     def _replace_op(self, anchor: Anchor, new_text: str, layout: Layout, allow_overflow: bool, dry_run: bool,
                     preferred_font: str | None, style: TextStyle | None, model: PageModel | None = None) -> EditOutcome:
@@ -1215,8 +1379,7 @@ class PdfEditor:
             frame = turned or Frame()
 
             new_codes, missing = [], []
-            for ch in new_text:
-                c = codec.code_for(ch)
+            for ch, c in zip(new_text, self._codes_for(m, op, codec, sel, new_text)):
                 if c is None:
                     missing.append(ch)
                 else:
@@ -1228,7 +1391,15 @@ class PdfEditor:
             # as the layers of ReGlyph and of OCR programs often are all through
             unseen = (bool(sel) and not any(g.painted for g in sel) and not vertical and not styled
                       and op.operator in ("Tj", "TJ"))
-            if missing and not unseen:
+            own_face = None  # the word's own letters, when only the rest of a shape is missing
+            if missing and not unseen and not vertical and not preferred_font and op.operator in ("Tj", "TJ"):
+                own_face = self._own_face(m, op, codec, sel, set(missing), new_text)
+            if own_face is not None:
+                from ...fonts.embed import FallbackFonts
+
+                fb_face, fb_widths = own_face
+                self.fallback = self.fallback or FallbackFonts(self.doc, None)
+            elif missing and not unseen:
                 ps = SUBSET_TAG.sub("", codec.base_font)
                 uniq = list(dict.fromkeys(missing))
                 kind = "embedded font" if codec.program_kind else "font"
@@ -1252,17 +1423,22 @@ class PdfEditor:
                     for c in codec.codes(mem.value):
                         items.append(("g", c, mi))
             g_pos = [i for i, it in enumerate(items) if it[0] == "g"]
-            first, last = g_pos[a.start], g_pos[a.end - 1] if a.end > a.start else g_pos[a.start]
-            old_codes = [items[i][1] for i in g_pos[a.start:a.end]]
+            chars = m.by_op[a.op]  # (``a`` is of whole shapes: ``replace``)
+            s0 = self._shape_at(chars, a.start)
+            s1 = self._shape_at(chars, a.end - 1) if a.end > a.start else s0
+            first, last = g_pos[s0], g_pos[s1]
+            old_codes = [items[i][1] for i in g_pos[s0:s1 + 1]] if a.end > a.start else []
             inner_kerns = sum(it[1] for it in items[first:last + 1] if it[0] == "k")
 
             sign = -1 if vertical else 1  # of spacing, and of TJ numbers (which move the pen back)
             # glyphs the PDF gives no width (unused in the original subset): their
             # real advance from the program, written into the font when applied
-            fill = {c: codec.program_width(c) for c in set(new_codes) if codec.width_is_missing(c)}
+            fill = {c: codec.program_width(c) for c in set(new_codes) - {REST} if codec.width_is_missing(c)}
 
             def adv(code: int) -> float:  # TJ units (1/1000 of the font size, before Tz)
                 # (in vertical writing positive spacing brings glyphs together)
+                if code == REST:
+                    return 0.0
                 w = codec.vertical(code)[0] if vertical else fill.get(code) or codec.width(code)
                 w += sign * st.char_spacing * 1000 / st.size
                 if codec.is_word_space(code):
@@ -1283,6 +1459,8 @@ class PdfEditor:
                 for kd, v, _ in items[first:last + 1]:
                     n += kd == "g"
                     old_advs[n] -= sign * v if kd == "k" else 0.0
+            by_shape = iter(old_advs)
+            old_advs = [0.0 if g.part else next(by_shape) for g in sel]  # of each character
             new_w = sum(fb_adv(ch) for ch in new_text) if fb_face else sum(adv(c) for c in new_codes)
             # pt per TJ unit, measured from the drawn glyphs (includes Tz and the CTM)
             boxes = [frame.rect(g.bbox) for g in sel]
@@ -1298,8 +1476,7 @@ class PdfEditor:
                 unseen = bool(missing) or new_w > max(old_w, room) + 1
             if unseen:
                 extra = st.char_spacing * 1000 / st.size
-                fb_widths = _unseen_widths(new_text, [(g.char, adv(items[i][1])) for g, i in
-                                                      zip(m.by_op[a.op], g_pos)], room, extra)
+                fb_widths = _unseen_widths(new_text, [(g.char, adv(g.code) / g.of) for g in chars], room, extra)
                 new_w = sum(fb_adv(ch) for ch in new_text)
             delta = new_w - old_w
 
@@ -1307,16 +1484,19 @@ class PdfEditor:
                 if turned is None:
                     return EditOutcome(EditStatus.UNSUPPORTED, "text at a slant cannot be resized, wrapped or moved")
                 advs = [fb_adv(ch) for ch in new_text] if fb_face else [adv(c) for c in new_codes]
-                return self._replace_styled(
+                out = self._replace_styled(
                     pno, m, op, a, codec, items, first, last, new_text, paragraphs, new_codes, advs, fill,
                     frame, old_w, unit_pt, old_advs, style, layout, fb_face, fb_widths, match,
                     substituted, allow_overflow, dry_run)
+                if own_face is not None:
+                    out.fallback_font = ""  # not another font for whoever looks at it
+                return out
 
             if styled or vertical:
                 return write_styled()
             pre = post = 0.0
             gap = 0.0
-            n_new = len(new_text) if fb_widths else len(new_codes)
+            n_new = len(new_text) if fb_widths else sum(c != REST for c in new_codes)
             if layout == Layout.ALIGN_LEFT:
                 post = delta
             elif layout == Layout.ALIGN_RIGHT:
@@ -1368,7 +1548,7 @@ class PdfEditor:
                                    width_delta_pt=delta * unit_pt, overflow_pt=over, room_pt=room, in_cell=in_cell)
 
             needs_kerns = abs(pre) > 1e-6 or abs(post) > 1e-6 or gap > 1e-6
-            fb_name = fb_face.postscript_name if fb_face else ""
+            fb_name = fb_face.postscript_name if fb_face and own_face is None else ""
             changed = frame.page((min(sx0, sx0 - grow_left), min(b[1] for b in boxes),
                                   max(sx1, sx1 + grow_right), max(b[3] for b in boxes)))
             new_anchor = Anchor(pno, a.op, a.start, a.start + len(new_text), new_text)
@@ -1385,13 +1565,15 @@ class PdfEditor:
                                                    fb_widths,
                                                    pre, post, gap, delta * unit_pt, over, changed, match)
                 done.substituted = substituted and done.status == EditStatus.OK
+                done.fallback_font = done.fallback_font and fb_name
                 return done
 
             if fill:
                 self._fill_widths(codec, fill)
             as_array = needs_kerns or op.operator == "TJ"
             data = self.doc.xref_stream(m.stream_xrefs[op.stream_index]) or b""
-            operand = self._build_operand(data, op, codec, items, first, last, new_codes, pre, post, gap, as_array)
+            operand = self._build_operand(data, op, codec, items, first, last, [c for c in new_codes if c != REST],
+                                          pre, post, gap, as_array)
             self._write(pno, op, operand, "TJ" if as_array else op.operator)
             return EditOutcome(EditStatus.OK, width_delta_pt=delta * unit_pt, overflow_pt=over,
                                anchor=new_anchor, rect_mu=changed)
@@ -1427,6 +1609,9 @@ class PdfEditor:
         for par in paragraphs:
             lines += [(k + i, k + j) for i, j in wrap(par, widths[k:k + len(par)], box)]
             k += len(par)
+        for n in range(1, len(lines)):  # a shape is not cut at the end of a line
+            while face is None and lines[n][0] < lines[n][1] and codes[lines[n][0]] == REST:
+                lines[n - 1], lines[n] = (lines[n - 1][0], lines[n][0] + 1), (lines[n][0] + 1, lines[n][1])
 
         def inked(i: int, j: int) -> float:  # without the blanks at the end
             while j > i and text[j - 1].isspace():
@@ -1559,7 +1744,7 @@ class PdfEditor:
             """Glyphs ``i`` to ``j`` as one string operand."""
             if face is not None:
                 return b"<" + b"".join(fb.codes[c].to_bytes(2, "big").hex().encode() for c in text[i:j]) + b">"
-            return encode_string_token(like, codec.encode(codes[i:j]))
+            return encode_string_token(like, codec.encode([c for c in codes[i:j] if c != REST]))
 
         def kern(d: float) -> bytes:
             """Move the pen by ``d``: in the new size's units, TJ numbers move back."""
