@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.73
 
 - Fixed: on a page of PDF text, a number whose font lacks a new digit was set in Times New Roman whatever the font was, so that a price in Microsoft JhengHei came out with serifs. The number now takes an installed font of the same kind, and of a sans font the one whose strokes are about as thick. Ming, Kai and unknown fonts still take Times New Roman first, as before. DengXian, Segoe UI, Aptos, Trebuchet and other common fonts whose names do not say their kind are known too.
 - Fixed: some fonts in PDFs call their hyphen a soft hyphen (U+00AD). The minus sign of an amount was then missing from the edit box, the search list and the history, although the page shows it; searching for "-338" did not find it, and a typed hyphen came out in another font.
