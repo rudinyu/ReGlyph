@@ -2,6 +2,11 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Fixed: in a word with two or more shapes that stand for several letters each, changing a letter of one could set the whole word in another font, such as Times New Roman. All of them are now cut into their letters, so that the word keeps its look.
+- Letters cut out of such a shape that still stand side by side no longer show a hairline between them.
+
 ## 0.1.74
 
 - Fixed: in some PDFs made by scanning software, changing one letter of a word could change the shape of letters that were not touched, such as an I that became a T. They now keep their own shape.
