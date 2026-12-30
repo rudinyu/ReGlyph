@@ -1206,12 +1206,13 @@ class PdfEditor:
                   text: str):
         """A font of the letters of ``text`` as they are drawn now, and their widths, when those
         ``missing`` from the font by themselves stand in a shape of ``sel`` with others: they are cut
-        out of it. None when others are missing too."""
+        out of it. The word's other shapes of several letters are cut too, as the new font has none.
+        None when others are missing too."""
         from ...fonts.own_shapes import make_face, split
 
         cut: dict[str, tuple[list, float]] = {}
         for i, g in enumerate(sel):
-            if g.of == 1 or g.part or i + g.of > len(sel) or not any(h.char in missing for h in sel[i:i + g.of]):
+            if g.of == 1 or g.part or i + g.of > len(sel):
                 continue
             parts = split(codec.outline(g.code) or [], codec.width(g.code), "".join(h.char for h in sel[i:i + g.of]))
             for h, part in zip(sel[i:i + g.of], parts or ()):

@@ -290,6 +290,25 @@ def test_a_letter_that_is_only_in_such_a_shape_is_cut_out_of_it(tmp_path):
     assert not (_dark(pymupdf.open(str(tmp_path / "b.pdf"))) ^ before).any()
 
 
+@pytest.mark.parametrize("new", ["CORSTI", "HORSTI", "CHORTI", "CHORSI", "CHORST", "CHORSTIR"])
+def test_a_word_with_two_such_shapes_keeps_its_look_when_one_is_changed(tmp_path, new):
+    # neither the C and H of the first nor the S and T of the second have a shape by themselves
+    f = _traced_pdf(tmp_path / "a.pdf", [[("M", "CH")] + _same("OR") + [("W", "ST")] + _same("I")])
+    s = EditSession(f, tmp_path / "work")
+    try:
+        before, box = _dark(s.doc), s.editor.page_model(0).by_op[0][4].bbox
+        r, _report = s.commit(s.select(0, 50, 145), new, None, True)
+        assert r["status"] == "ok" and not r["fallback_font"] and not r["substituted"]
+        assert s.editor.op_text(0, 0) == new
+        if new.startswith("CHOR"):  # a first shape that was not changed looks as it did, cut or not
+            x = int(box[0] * 300 / 72) - 2
+            assert (before[:, :x] ^ _dark(s.doc)[:, :x]).sum() < 0.05 * before[:, :x].sum()
+        s.undo()
+        assert not (before ^ _dark(s.doc)).any()
+    finally:
+        s.close()
+
+
 def test_a_shape_is_cut_where_it_has_the_least_ink():
     from reglyph_core.fonts.own_shapes import make_face, split
 
@@ -298,7 +317,8 @@ def test_a_shape_is_cut_where_it_has_the_least_ink():
               (450, 340), (450, 700), (50, 700)]]
     (a, wa), (b, wb) = split(shape, 1000, "AB")
     assert 450 <= wa <= 530 and wa + wb == pytest.approx(1000)
-    assert max(x for c in a for x, _ in c) == pytest.approx(wa) and min(x for c in b for x, _ in c) == 0
+    assert max(x for c in a for x, _ in c) == pytest.approx(wa + 10)  # no white line at a cut
+    assert min(x for c in b for x, _ in c) == pytest.approx(-10)
     assert max(x for c in b for x, _ in c) == pytest.approx(900 - wa)
     assert split([], 500, "AB") is None and split([[(0, 0), (0, 5), (0, 9)]], 500, "AB") is None
     bar = [[(0, 0), (900, 0), (900, 700), (0, 700)]]  # the same ink all along: by how wide letters are

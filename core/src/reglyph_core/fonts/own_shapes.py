@@ -19,6 +19,7 @@ from .shape import Contour, bounds
 STEPS = 40  # places tried for a cut
 REACH = 0.25  # how far from where a letter should end a cut may be, as a part of the narrower letter beside it
 MADE = "made:"  # how the path of such a face starts: it is kept here, not in a file
+LAP = 10  # 1/1000 em each side of a cut keeps of the other, so that no white line shows where both stand together
 KEPT = 256
 _made: dict[str, bytes] = {}
 
@@ -69,9 +70,9 @@ def split(contours: list[Contour], width: float, text: str) -> list[tuple[list[C
     for n, x in enumerate(cuts):
         part = contours
         if n:
-            part = [_side(c, x, False) for c in part]
+            part = [_side(c, x - LAP, False) for c in part]
         if n + 1 < count:
-            part = [_side(c, cuts[n + 1], True) for c in part]
+            part = [_side(c, cuts[n + 1] + LAP, True) for c in part]
         end = cuts[n + 1] if n + 1 < count else max(width, cuts[n] + 1)
         out.append(([[(px - x, py) for px, py in c] for c in part if len(c) > 2], end - x))
     return out
