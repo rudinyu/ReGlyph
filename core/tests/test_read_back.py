@@ -3,6 +3,8 @@ marked for a look (``session.read_back``)."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import cv2
 import numpy as np
 import pytest
@@ -17,10 +19,11 @@ from reglyph_core.session.read_back import (
     reaching,
 )
 
-from .test_raster_phase6 import FONTS, client, ok, write_png  # noqa: F401  (client: fixture)
+from .test_raster_phase6 import client, ok, write_png  # noqa: F401  (client: fixture)
 from .test_raster_phase6 import pytestmark as needs_models
 from .test_raster_replay_cache import _page
 
+BUNDLED = Path(__file__).resolve().parents[2] / "fonts" / "bundled"  # there on every computer
 OLD, NEW = "PIER 7 HARBOR WEST", "PIER 7 HARDOR WEST"
 
 
@@ -102,7 +105,7 @@ def _printed(text: str, odd: int = -1, larger: float = 1.0, lower: float = 0.0):
     """A line of capitals and digits, one of them (``odd``) in another size or place."""
     from reglyph_core.render.text_renderer import FaceRef, RenderParams, composite, render
 
-    p = RenderParams(FaceRef(str(FONTS / "SourceHanSansTC-Regular.otf")), 30, color=(20, 20, 20), blur_sigma=0.8)
+    p = RenderParams(FaceRef(str(BUNDLED / "NotoSansCJKtc-Regular.otf")), 30, color=(20, 20, 20), blur_sigma=0.8)
     img, x, chars = np.full((120, 420, 3), 250, np.uint8), 40.0, []
     for i, c in enumerate(text):
         r = render(c, p)
