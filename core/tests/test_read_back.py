@@ -8,9 +8,16 @@ import numpy as np
 import pytest
 
 from reglyph_core.session.edit_session import EditSession
-from reglyph_core.session.read_back import check, close_around, doubtful, reaching
+from reglyph_core.session.read_back import (
+    check,
+    close_around,
+    doubtful,
+    hard_to_read,
+    out_of_place,
+    reaching,
+)
 
-from .test_raster_phase6 import client, ok, write_png  # noqa: F401  (client: fixture)
+from .test_raster_phase6 import FONTS, client, ok, write_png  # noqa: F401  (client: fixture)
 from .test_raster_phase6 import pytestmark as needs_models
 from .test_raster_replay_cache import _page
 
@@ -89,6 +96,43 @@ def test_an_edit_is_doubtful_when_neither_reading_says_it(far, near, doubt):
 
     s = type("Session", (), {"_doubts": {}})()
     assert EditSession._doubtful(s, "k", before, after, {"quad": quad}, "1250", "1480", (40, 10, 220, 110), read) is doubt
+
+
+def _printed(text: str, odd: int = -1, larger: float = 1.0, lower: float = 0.0):
+    """A line of capitals and digits, one of them (``odd``) in another size or place."""
+    from reglyph_core.render.text_renderer import FaceRef, RenderParams, composite, render
+
+    p = RenderParams(FaceRef(str(FONTS / "SourceHanSansTC-Regular.otf")), 30, color=(20, 20, 20), blur_sigma=0.8)
+    img, x, chars = np.full((120, 420, 3), 250, np.uint8), 40.0, []
+    for i, c in enumerate(text):
+        r = render(c, p)
+        q = p.with_(size_px=p.size_px * larger) if i == odd else p
+        img = composite(img, render(c, q), q, (x, 70.0 + (lower if i == odd else 0.0)))
+        chars.append((c, (x, 45.0, x + r.advance, 73.0), 0.98))
+        x += r.advance + 2
+    return img, {"quad": [[40, 42], [x, 42], [x, 76], [40, 76]], "chars": chars}
+
+
+@pytest.mark.parametrize("larger, lower, odd", [(1.0, 0.0, False), (1.1, 1.0, False), (1.8, 0.0, True), (0.45, 0.0, True),
+                                                (1.0, 14.0, True), (1.0, -14.0, True)])
+def test_a_new_character_of_another_size_or_off_the_line_is_told(larger, lower, odd):
+    old, new = "NO.23,5-FLOOR", "NO.23,8-FLOOR"
+    before, rec = _printed(old)
+    after, _ = _printed(new, 6, larger, lower)
+    after[:, :int(rec["chars"][5][1][2])] = before[:, :int(rec["chars"][5][1][2])]
+    assert out_of_place(before, after, rec, old, new, (20, 10, 400, 110)) is odd
+    assert not out_of_place(before, before, rec, old, old, (20, 10, 400, 110))
+    s = type("Session", (), {"_doubts": {}})()  # though a reading has it right
+    assert EditSession._doubtful(s, "k", before, after, rec, old, new, (20, 10, 400, 110), lambda png, at: new) is odd
+
+
+def test_nothing_vouches_for_a_line_that_can_hardly_be_read():
+    img, rec = _printed("NO.23")
+    assert not hard_to_read(rec) and not hard_to_read({"quad": rec["quad"]})
+    poor = dict(rec, chars=[(c, b, 0.6) for c, b, _ in rec["chars"]])
+    assert hard_to_read(poor)
+    s = type("Session", (), {"_doubts": {}})()
+    assert EditSession._doubtful(s, "k", img, img, poor, "NO.23", "NO.28", None, lambda png, at: "NO.28")
 
 
 def test_the_original_is_read_only_when_needed_and_a_failed_reading_says_nothing():

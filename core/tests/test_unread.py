@@ -179,6 +179,14 @@ def test_a_number_reads_as_typed():
         shows(out, new)
 
 
+def test_a_letter_doubled_beside_one_not_read_is_put_in():
+    """The other letters stand where they were read: what is there is not the one typed."""
+    text = "Order Balance Report"
+    o, out = edit(text, [text.index("l")], "Baance", "Baaance")
+    assert o.status == "ok"
+    shows(out, "Order Baalance Report")
+
+
 def test_where_it_belongs_must_be_known():
     """公告三 replaced, with 後 printed within: before or after 甲, or gone with them?"""
     for new in ("甲", ""):
@@ -282,6 +290,64 @@ def test_nothing_is_missing_in_what_the_user_typed():
     w = (x1 - x0) / len(text)
     chars = [(c, (x0 + w * i, b[1], x0 + w * (i + 1), b[3]), 1.0) for i, (c, b, _) in enumerate(geo.chars)]
     assert find(scan(text), geo.quad, chars, fit(46), range(len(text))) == []
+
+
+def test_the_boxes_that_fit_the_font_are_taken():
+    """The boxes of a number whose neighbours took the ink of a digit not read, and those that did not."""
+    from reglyph_core.render.unread import better_apart, find
+
+    text = "Total 1,080.50"
+    k = text.index("8")
+    _, apart = reading(text, [k])
+    chars = list(apart.chars)
+    c, b, conf = chars[k]  # the 0 after it stands as wide as both
+    r = render(text, fit(46))
+    chars[k] = (c, (AT[0] + r.char_x[k], *b[1:]), conf)
+    img, q = scan(text), apart.quad
+    gap = find(img, q, apart.chars, fit(46))
+    assert [u.at for u in gap] == [k]
+    assert better_apart(chars, [], apart.chars, gap, fit(46))
+    _, whole = reading(text)
+    assert not better_apart(whole.chars, [], whole.chars, gap, fit(46))
+
+
+def test_a_bracket_does_not_take_the_digit_beside_it():
+    """Its box is on its ink, at the side of its cell."""
+    from reglyph_core.render.unread import find
+
+    text = "申請事務（5202）"
+    img, k = scan(text), text.index("5")
+    _, geo = reading(text, [k])
+    i = text.index("（")
+    c, b, conf = geo.chars[i]
+    chars = list(geo.chars)
+    chars[i] = (c, (b[0] + 0.55 * 46, b[1], b[2], b[3]), conf)
+    got = find(img, geo.quad, chars, fit(46))
+    assert len(got) == 1 and got[0].at == k
+
+
+def test_what_may_be_a_character_is_told_only_on_asking():
+    from reglyph_core.render.unread import find
+    from reglyph_core.session.read_back import unread_touched
+
+    text = "Order Subtotal Report"
+    img = scan(text)
+    r = render(text, fit(46))
+    x0, x1 = AT[0] + r.char_x[2], AT[0] + r.char_x[3]
+    cut = int(x0 + 0.3 * (x1 - x0))
+    img[50:125, cut - 2:cut + 3] = 250  # a letter in two: broken, or two of them?
+    img[88:91, int(x1) - 5:int(x1) + 6] = 50
+    _, geo = reading(text)
+    assert find(img, geo.quad, geo.chars, fit(46)) == []
+    maybe = [u.plain() for u in find(img, geo.quad, geo.chars, fit(46), sure=False)]
+    rec = {"quad": geo.quad, "maybe_unread": maybe}
+    assert maybe and not unread_touched(img, img, rec)
+    after = img.copy()
+    after[60:110, 800:] = 250
+    assert not unread_touched(img, after, rec)  # somewhere else
+    after[60:110, int(maybe[0][0]):] = 250
+    assert unread_touched(img, after, rec)
+    assert not unread_touched(img, after, {"quad": geo.quad})
 
 
 def test_an_edit_made_before_it_was_looked_for_replays_as_it_was():

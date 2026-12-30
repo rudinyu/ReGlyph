@@ -26,6 +26,7 @@ from .inpaint import from_edges
 
 NO_COLOUR = "there is no coloured ink in the part: ink of one colour cannot be told from the text under it"
 MOSTLY_COLOUR = "the part is mostly coloured: it is a picture, not ink over print"
+PICTURE = "a piece of a picture is in the part: it would lose its colour or a corner"
 
 MIN_TINT = 0.12  # density one channel has over another: coloured ink (scanner and JPEG noise is about 0.05)
 TRACE = 0.05  # ... and what touches it with this much is its thin or pale end
@@ -52,7 +53,28 @@ BLACK_WET = 0.93  # ... has some this black, and
 PIECE_WET = 12  # ... this many pixels
 FAINT = 0.12  # ... and what touches it is its soft edge down to this
 BARE = 28  # gray levels from the sheet's own: still paper
+BROAD = (0.008, 0.05)  # of the page's and of the part's shorter side: wider than the strokes of print and of
+# stamps (the part's counts up to three times the page's: a small slip scanned finely)
+GREY = 0.15  # of the light: what a stamp taken off a place this wide does not leave there ...
+GREY_LEFT = 0.003  # ... on more of the part than this
+FILLED = 2  # times that width: not a stroke of a thick stamp either
+TINTED = 25  # gray levels, one channel over another: a coloured place
+TINTED_SHARE = 0.12  # of the part, in wide coloured places: a filled seal or a picture, which
+UNEVEN = (35, 20)  # ... is this much lighter and darker, or of this many hues (CIE Lab, 10th to 90th percentile)
+# A JPEG keeps colour at half the size, so what it says of a stroke and of the ink around it runs together
+# over a few pixels. Light and dark are kept finely: in a thick ink they tell the print (``_by_light``)
+LIGHT = np.array([0.114, 0.587, 0.299], np.float32)  # of B, G and R
+COARSE = 0.88  # of what light and dark lose at half the size: colour that loses no more has been there
+FINE_PRINT = 0.35  # of the print under such an ink: strokes less than three pixels wide
+THICK = 0.7  # of the light: an ink that lets no more than this through, all colours together
+CORE = 0.7  # of the ink's usual density: ink all over the pixel
+AROUND = 10  # pixels: an ink is as light and dark as it is this near (a stamp is never even)
+UNDER_THICK = 0.45  # of the light that comes through the ink: print takes it, a pressed spot does not ...
+SURE_THICK = 0.6  # ... and every piece of it has some of this
+AT_EDGE = 0.5  # ... and with this it goes on across the edge of the ink
 BLACK = 0.85  # the light black print takes, where the part shows none by itself
+
+LOOK = "the upper layer is off; fine print stood under thick ink: compare it with the original"
 
 
 class NoColour(Exception):
@@ -115,6 +137,49 @@ def _inks(density: np.ndarray, sure: np.ndarray) -> tuple[list[np.ndarray], np.n
     return inks, which
 
 
+def _coarse_colour(part: np.ndarray) -> bool:
+    """Whether the picture has its colour at half the size, as most JPEGs do: made so once more it
+    loses less than its light and dark do."""
+    img = part.astype(np.float32)
+    light = img @ LIGHT
+
+    def lost(plane: np.ndarray) -> float:
+        change = np.abs(np.diff(plane, axis=0)).sum() + np.abs(np.diff(plane, axis=1)).sum()
+        least = np.inf
+        for a in (0, 1):  # (where the picture's pairs of pixels begin is not known here)
+            for b in (0, 1):
+                v = plane[a:, b:]
+                v = v[:v.shape[0] // 2 * 2, :v.shape[1] // 2 * 2]
+                if not v.size:
+                    return 1.0
+                half = cv2.resize(v, (v.shape[1] // 2, v.shape[0] // 2), interpolation=cv2.INTER_AREA)
+                for how in (cv2.INTER_LINEAR, cv2.INTER_NEAREST):
+                    least = min(least, float(np.abs(v - cv2.resize(half, v.shape[::-1], interpolation=how)).mean()))
+        return least * v.size / max(float(change), 1e-6)
+
+    return lost(img[..., 2] - light) + lost(img[..., 0] - light) < 2 * COARSE * lost(light)
+
+
+def _by_light(crop: np.ndarray, paper: np.ndarray, cores: list[np.ndarray], heres: list[np.ndarray]
+              ) -> tuple[np.ndarray, np.ndarray]:
+    """What the print takes of the light that comes through the thick inks, and where that holds:
+    where the ink covers all of the paper (``cores``, one of each ink), and around it."""
+    light = ((crop.astype(np.float32) + 1) @ LIGHT) / ((paper + 1) @ LIGHT)
+    taken, solid = np.zeros(light.shape, np.float32), np.zeros(light.shape, bool)
+    for core, here in zip(cores, heres):
+        if core.sum() < MIN_PIXELS:
+            continue
+        through = float(np.median(light[core]))
+        through = float(np.median(light[core & (light > 0.75 * through)]))  # (without the print)
+        if through > THICK:
+            continue
+        w = (core & (light > 0.8 * through) & (light < 1.4 * through)).astype(np.float32)
+        near = (cv2.GaussianBlur(w * light, (0, 0), AROUND) + 0.02 * through) / (cv2.GaussianBlur(w, (0, 0), AROUND) + 0.02)
+        taken = np.where(here, np.maximum(taken, 1 - light / near), taken)
+        solid |= cv2.dilate(core.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    return np.where(solid, np.clip(taken, 0, 0.98), 0), solid
+
+
 def lift(img: np.ndarray, box, seed: int = 0, force: bool = False) -> tuple[np.ndarray, tuple[int, int, int, int]]:
     """``img`` (BGR) without the coloured ink inside ``box`` (x0, y0, x1, y1), and the box
     of what changed. Raises ``NoColour`` when the part has none that can be taken off, and
@@ -157,7 +222,7 @@ def lift(img: np.ndarray, box, seed: int = 0, force: bool = False) -> tuple[np.n
     held[0] = False
     reach = (cv2.dilate(held[labels].astype(np.uint8), np.ones((2 * REACH + 1,) * 2, np.uint8)) > 0) & part
     black = np.full(crop.shape[:2], np.inf, np.float32)  # density of black print, per channel
-    wet = []
+    wet, cores, heres = [], [], []
     near = [cv2.distanceTransform((which != i).astype(np.uint8), cv2.DIST_L2, 3) for i in range(len(inks))]
     nearest = np.min(near, axis=0)
     for i, ink in enumerate(inks):
@@ -170,7 +235,17 @@ def lift(img: np.ndarray, box, seed: int = 0, force: bool = False) -> tuple[np.n
         # black print darkens every channel: where two inks cross, the lower reading holds
         here = near[i] <= np.maximum(nearest, REACH)
         black[here] = np.minimum(black, left)[here]
+        cores.append((which == i) & (amount > CORE * most))
+        heres.append(here)
     black = np.maximum(black, 0)
+    fine = np.zeros(black.shape, np.float32)
+    if _coarse_colour(img[y0:y1, x0:x1]):
+        fine, solid = _by_light(crop, paper, cores, heres)
+        solid &= part
+        print_ = np.where(solid, fine > AT_EDGE, black > np.log(2)).astype(np.uint8)
+        # beside the print both count: there the ink may only cover a part of the pixel
+        solid &= ~((cv2.dilate(print_, np.ones((5, 5), np.uint8)) > 0) & (fine < AT_EDGE))
+        black = np.maximum(np.where(solid, 0, black), -np.log(1 - fine))
 
     # how dark the print is here (a share of the light taken: densities have no end near
     # black), from ink without colour, away from the coloured one
@@ -189,14 +264,17 @@ def lift(img: np.ndarray, box, seed: int = 0, force: bool = False) -> tuple[np.n
         mine = reach & (near[i] <= np.maximum(nearest, REACH))
         thick |= mine & wet[i]
         least[mine & (gap > NO_GAP)] = UNDER_WET if wet[i] else np.clip(DARKER * seems, UNDER, DENSE)
-    n, labels, stats, _ = cv2.connectedComponentsWithStats((share > least).astype(np.uint8), connectivity=8)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(
+        ((share > least) | (fine > UNDER_THICK * full)).astype(np.uint8), connectivity=8)
     size, peak = stats[:, cv2.CC_STAT_AREA], np.zeros(n)
     np.maximum.at(peak, labels.ravel(), share.ravel())
     clear, soaked = np.zeros(n, bool), np.zeros(n, bool)
     clear[labels[~reach]] = True  # it goes on outside the ink
     soaked[labels[thick]] = True
     alone = np.where(soaked, (peak > BLACK_WET) & (size >= PIECE_WET), (peak > DENSE) & (size >= DOT))
-    held = (clear & (size >= SPECK)) | alone
+    lit = np.zeros(n)
+    np.maximum.at(lit, labels.ravel(), fine.ravel())
+    held = ((clear | (lit > SURE_THICK * full)) & (size >= SPECK)) | alone
     held[0] = False
     sure = held[labels].astype(np.uint8)
     beside = cv2.dilate(sure, np.ones((5, 5), np.uint8)) > 0
@@ -228,6 +306,55 @@ def lift(img: np.ndarray, box, seed: int = 0, force: bool = False) -> tuple[np.n
     if not len(xs):
         raise NoColour(NO_COLOUR)
     return out, (cx0 + int(xs.min()), cy0 + int(ys.min()), cx0 + int(xs.max()) + 1, cy0 + int(ys.max()) + 1)
+
+
+def print_in_doubt(img: np.ndarray, out: np.ndarray, box) -> bool:
+    """Whether fine print stood under a thick ink in a picture that keeps its colour coarsely:
+    a stroke can be lost there, or broken where the ink ends. ``out`` is what ``lift`` made."""
+    x0, y0, x1, y1 = (int(v) for v in box)
+    was, now = (v[max(0, y0):y1, max(0, x0):x1].astype(np.float32) for v in (img, out))
+    if not was.size or was.ndim != 3 or not _coarse_colour(was):
+        return False
+    gone = np.abs(now - was).max(2) > BARE
+    paper = float(np.percentile(now @ LIGHT, 90))
+    left = now @ LIGHT < 0.6 * paper
+    bare = gone & (now @ LIGHT > 0.85 * paper)
+    if bare.sum() < MIN_PIXELS or np.median((was @ LIGHT)[bare]) > 0.9 * THICK * paper:
+        return False
+    fine = left & ~(cv2.morphologyEx(left.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0)
+    under = gone & left
+    return bool(under.sum() >= MIN_PIXELS and (under & fine).sum() > FINE_PRINT * under.sum())
+
+
+def over_picture(img: np.ndarray, out: np.ndarray, box) -> bool:
+    """Whether the part ``lift`` changed (``img`` into ``out``) holds a piece of a picture: a
+    wide place that stays grey without its colour, one the part's edge cuts through, or wide
+    places of uneven colour. A stamp leaves paper and thin strokes, and a filled one is of one
+    colour and wholly in the part. A guess: asked before the edit is made, never when it is
+    replayed."""
+    x0, y0, x1, y1 = (int(v) for v in box)
+    a, b = img[max(0, y0):y1, max(0, x0):x1], out[max(0, y0):y1, max(0, x0):x1]
+    if a.ndim != 3 or not a.size:
+        return False
+    k = max(7, round(min(img.shape[:2]) * BROAD[0]))
+    k = max(k, min(3 * k, round(min(a.shape[:2]) * BROAD[1])))
+
+    def wide(mask, k=k):
+        return cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, np.ones((k, k), np.uint8)) > 0
+
+    changed = np.abs(a.astype(np.int16) - b).max(2) > 0
+    sheet = max(float(np.percentile(b.reshape(-1, 3), 90, axis=0).mean()), 1.0)
+    if wide(changed & (b.mean(2) < (1 - GREY) * sheet)).mean() > GREY_LEFT:
+        return True
+    filled = wide(changed & (a.min(2) < (1 - GREY) * sheet), FILLED * k)
+    if any(e.any() for e in (filled[0], filled[-1], filled[:, 0], filled[:, -1])):
+        return True
+    tinted = wide(changed & (a.max(2).astype(np.int16) - a.min(2) > TINTED), FILLED * k)
+    if tinted.mean() <= TINTED_SHARE:
+        return False
+    lab = cv2.cvtColor(cv2.GaussianBlur(a, (0, 0), 1.5), cv2.COLOR_BGR2LAB)[tinted].astype(np.float32)
+    span = np.percentile(lab, 90, axis=0) - np.percentile(lab, 10, axis=0)
+    return bool(span[0] > UNEVEN[0] or np.hypot(span[1], span[2]) > UNEVEN[1])
 
 
 def looks_like_seal(img: np.ndarray, box) -> bool:

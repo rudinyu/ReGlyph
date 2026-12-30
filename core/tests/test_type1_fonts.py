@@ -342,6 +342,13 @@ def test_the_substitute_keeps_the_class_of_the_original(base, want):
     ("微軟正黑體", "3850", ["ArialMT", "TimesNewRomanPSMT"], "ArialMT"),
     ("CourierNewPSMT", "3850", ["ArialMT", "CourierNewPSMT", "TimesNewRomanPSMT"], "CourierNewPSMT"),
     ("Arial", "No. 1", ["ArialMT", "TimesNewRomanPSMT"], "ArialMT"),
+    # fonts whose names do not say sans, serif or typewriter
+    *[(name, "3850", ["ArialMT", "CourierNewPSMT", "TimesNewRomanPSMT"], want) for want, names in {
+        "ArialMT": ("DengXian", "等线", "DengXian-Bold", "SegoeUI", "TrebuchetMS", "Aptos", "Roboto-Regular",
+                    "Lato-Regular", "Frutiger-Roman", "YouYuan"),
+        "CourierNewPSMT": ("Menlo-Regular", "SourceCodePro-Regular"),
+        "TimesNewRomanPSMT": ("MS-PMincho", "BookAntiqua", "Baskerville", "PrinterSerif")}.items() for name in names],
+    ("DengXian", "体", ["SimHei", "SimSun"], "SimHei"),
 ])
 def test_substitute_preference_order(tmp_path, base, text, installed, want):
     from reglyph_core.fonts.substitute import substitute

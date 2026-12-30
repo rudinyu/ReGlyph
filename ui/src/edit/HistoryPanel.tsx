@@ -1,3 +1,4 @@
+import { shownText } from "./shownText";
 import { styleLabel } from "./textStyle";
 import type { History } from "../rpc/protocol.gen";
 import { t } from "../i18n";
@@ -39,11 +40,11 @@ export function HistoryPanel({ history, onToggle, onSeal, onUndo, onRedo, onGoTo
                 {t(SENT_BEHIND[e.kind as keyof typeof SENT_BEHIND] ?? "sentBehindShape")}
                 {e.colour && <span className="swatch" aria-hidden="true"
                   style={{ background: `rgb(${e.colour.map((v) => Math.round(v * 255)).join(", ")})` }} />}
-                {" · "}<q>{e.old_text}</q>
+                {" · "}<q>{shownText(e.old_text)}</q>
               </span>
             ) : e.lifted ? (
               <span className="change">
-                {t(e.enabled ? "lifted" : "liftedBack")}{e.old_text && <>{" · "}<q>{e.old_text}</q></>}
+                {t(e.enabled ? "lifted" : "liftedBack")}{e.old_text && <>{" · "}<q>{shownText(e.old_text)}</q></>}
                 <span className="row small lifted">
                   <button onClick={() => onToggle(e.id, !e.enabled)}
                     title={t(e.enabled ? "liftBackHint" : "liftAgainHint")}>{t(e.enabled ? "liftBack" : "liftAgain")}</button>
@@ -52,7 +53,7 @@ export function HistoryPanel({ history, onToggle, onSeal, onUndo, onRedo, onGoTo
                 </span>
               </span>
             ) : e.engine === "insert" ? (
-              <span className="change">{t("added")} <ins>{e.new_text}</ins></span>
+              <span className="change">{t("added")} <ins>{shownText(e.new_text)}</ins></span>
             ) : e.rebuilt ? (
               <span className="change">{t("rebuilt")}</span>
             ) : (e.engine === "raster" || e.engine === "paste") && !e.old_text && !e.new_text ? (
@@ -60,9 +61,9 @@ export function HistoryPanel({ history, onToggle, onSeal, onUndo, onRedo, onGoTo
             ) : e.engine === "drop" ? (
               <span className="change">{t("droppedObjects")}</span>
             ) : !e.new_text ? (
-              <span className="change">{t("deleted")} <del>{e.old_text}</del></span>
+              <span className="change">{t("deleted")} <del>{shownText(e.old_text)}</del></span>
             ) : (
-              <span className="change"><del>{e.old_text}</del> → <ins>{e.new_text}</ins></span>
+              <span className="change"><del>{shownText(e.old_text)}</del> → <ins>{shownText(e.new_text)}</ins></span>
             )}
             {e.enabled && e.status !== "ok" && <span className="badge" title={e.status}>{t("statusConflictShort")}</span>}
             {e.style && <span className="badge ok" title={t("sizedText")}>{styleLabel(e.style)}</span>}

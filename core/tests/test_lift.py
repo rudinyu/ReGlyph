@@ -116,6 +116,34 @@ def test_a_wet_stamps_dense_spots_are_no_print(through, dpi):
     assert gone < 0.05 and left < 0.04
 
 
+@pytest.mark.parametrize("colour", [RED, BLUE, (60, 30, 170), (200, 60, 120)])
+@pytest.mark.parametrize("dpi", [150, 200])
+@pytest.mark.parametrize("cover, quality, most", [(0.97, 30, 0.15), (0.7, 60, 0.04)])
+def test_print_under_thick_ink_in_a_strongly_compressed_scan(colour, dpi, cover, quality, most):
+    """The colour is kept at half the size there; light and dark still tell the strokes."""
+    ink = 1 - cover * (1 - np.array(colour, np.float32) / 255)
+    page, bare, where, box = small_print(dpi, lambda shape, k: ink, "clean")
+    page = cv2.imdecode(cv2.imencode(".jpg", cv2.GaussianBlur(page, (0, 0), 0.5), [1, quality])[1], 1)
+    out, _ = lift.lift(page, box)
+    gone, left = gone_and_left(out, bare, where)
+    assert gone < most and left < 0.035  # (by its colour alone up to 0.36 was gone)
+    if dpi == 150 and cover > 0.9:
+        assert lift.print_in_doubt(page, out, box)
+
+
+def test_only_colour_kept_at_half_the_size_is_coarse():
+    page, _, _, box = small_print(200, lambda shape, k: np.array(RED, np.float32) / 255, "clean")
+    part = page[box[1]:box[3], box[0]:box[2]]
+    assert not lift._coarse_colour(part)
+    assert not lift._coarse_colour(cv2.GaussianBlur(part, (0, 0), 1.0))
+    for quality in (30, 90):
+        got = cv2.imdecode(cv2.imencode(".jpg", page, [1, quality])[1], 1)
+        for d in (0, 1):  # wherever the frame begins
+            assert lift._coarse_colour(got[box[1] + d:box[3], box[0]:box[2]])
+    out, _ = lift.lift(page, box)
+    assert not lift.print_in_doubt(page, out, box)
+
+
 def test_ink_of_one_colour_is_not_told_apart(tmp_path):
     _, page, _ = scan(tmp_path, (40, 40, 40))
     with pytest.raises(lift.NoColour):
@@ -128,6 +156,14 @@ def test_a_picture_is_taken_off_only_when_forced():
     with pytest.raises(lift.MostlyColour):
         lift.lift(img, (0, 0, 200, 200))
     lift.lift(img, (0, 0, 200, 200), force=True)
+
+
+def photo(h, w, seed=5):
+    """Made up: soft shapes of many colours, light and dark."""
+    r = np.random.default_rng(seed)
+    out = sum(a * cv2.resize(r.normal(0, 1, (g, g, 3)).astype(np.float32), (w, h), interpolation=cv2.INTER_CUBIC)
+              for g, a in ((3, 60), (9, 25)))
+    return np.clip(120 + out, 0, 255).astype(np.uint8)
 
 
 def test_print_with_a_cast_away_from_the_stamp_is_not_touched(tmp_path):
@@ -208,6 +244,43 @@ def test_a_stamp_on_a_scan_goes_and_comes_back(tmp_path, make):
     assert (s.page_image(0).pixels == page).all()
     s.undo()
     assert tint(s.page_image(0).pixels) == 0
+
+
+def test_fine_print_under_thick_ink_is_to_be_compared(tmp_path, make):
+    """Once, with the lift that did it: not again with the next one."""
+    ink = 1 - 0.97 * (1 - np.array(RED, np.float32) / 255)
+    page, _, _, box = small_print(150, lambda shape, k: ink, "clean")
+    src = tmp_path / "thick.jpg"
+    cv2.imwrite(str(src), cv2.GaussianBlur(page, (0, 0), 0.5), [cv2.IMWRITE_JPEG_QUALITY, 40])
+    s = make(src)
+    b, part = Clipboard(s), list(s.px_rect_to_user(0, box))
+    res, _ = b.commit(0, 0, part, part, False, False, upper=True)
+    assert (res["status"], res["detail"]) == ("ok", lift.LOOK)
+    clear = list(s.px_rect_to_user(0, (0, 0, 12, 12)))
+    res, _ = b.commit(0, 0, clear, clear, False, True)
+    assert lift.LOOK not in res["detail"]
+
+
+def test_a_piece_of_a_photo_is_taken_off_only_when_the_user_insists(tmp_path, make):
+    src, page, _ = scan(tmp_path, RED)
+    page = page.copy()
+    page[250:430, 700:1000] = photo(180, 300)
+    cv2.imwrite(str(src), page)
+    s = make(src)
+    part = list(s.px_rect_to_user(0, (600, 200, 850, 400)))
+    b = Clipboard(s)
+    for call in (lambda: b.preview(0, 0, part, part, False, False, tmp_path, upper=True),
+                 lambda: b.commit(0, 0, part, part, False, False, upper=True)):
+        with pytest.raises(ClipError) as e:
+            call()
+        assert (e.value.code, str(e.value)) == ("complex_background", lift.PICTURE)
+    assert not s.history()["edits"]
+    lift_off(s, part, force=True)
+    now = s.page_image(0).pixels
+    assert (now != page).any()
+    s._replay({0})  # made, it stays made
+    assert (s.page_image(0).pixels == now).all()
+    lift_off(s)  # the stamp beside it goes unasked
 
 
 def erase(s, box):

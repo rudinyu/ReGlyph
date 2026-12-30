@@ -15,6 +15,10 @@ _ALIKE = str.maketrans("oOlIi|", "001111")  # which of them it is, a reading oft
 CLOSE_ENDS = 0.15  # of the line's height, the paper read with it at either end the second time
 CHANGED = 40  # difference of a pixel from which it was changed
 READ_AT_ALL = 0.8  # of a line's characters found again in a second reading of it, or nothing can be told
+HARD_TO_READ = 0.7  # mean confidence of a line's characters below which nothing vouches for its text
+OUT_OF_PLACE = 0.5  # of its height, a new character's head or foot from where the line's others have theirs
+_TALL = frozenset("ABCDEFGHIKLMNOPRSTUVWXYZ0123456789bdfhkl")  # as high as each other in most faces, on the baseline
+_LOW = frozenset("acemnorsuvwxz")
 
 Quad = list[list[float]]
 # a picture (PNG) and the line's corners in it (None: all there is) -> its text, or None when it cannot be told
@@ -129,6 +133,126 @@ def close_around(quad: Quad, before: np.ndarray, after: np.ndarray, bbox) -> Qua
     q[[0, 3]] -= more
     q[[1, 2]] += more
     return q.tolist()
+
+
+def unread_touched(before: np.ndarray, after: np.ndarray, rec: dict) -> bool:
+    """Whether the edit changed the picture where the line may have a character that was not
+    read (``maybe_unread``): it can be gone, and neither reading will tell."""
+    ys = [p[1] for p in rec["quad"]]
+    y0, y1 = max(0, int(min(ys))), int(max(ys)) + 1
+    for x0, x1, _ in rec.get("maybe_unread") or ():
+        a, b = (v[y0:y1, max(0, int(x0)):int(x1) + 1].astype(np.int16) for v in (before, after))
+        if a.shape == b.shape and a.size and np.abs(a - b).max() > CHANGED:
+            return True
+    return False
+
+
+def hard_to_read(rec: dict) -> bool:
+    """Whether the line was read with so little certainty that a second reading proves nothing."""
+    conf = [float(c[2]) for c in rec.get("chars") or ()]
+    return bool(conf) and sum(conf) / len(conf) < HARD_TO_READ
+
+
+def _height_kind(c: str) -> str:
+    return "tall" if c in _TALL else "low" if c in _LOW else ""
+
+
+def _heads_and_feet(gray: np.ndarray, quad: np.ndarray, spans: dict, paper: float, ink: float,
+                    lh: float) -> dict[int, np.ndarray]:
+    """The top and bottom row of each character's ink (``spans``: its columns), the line's
+    slope taken off: of its largest piece near the middle of the line, and what is close above
+    or below that (a broken stroke), not the pattern or the lines around it."""
+    import cv2
+
+    fall = (quad[1, 1] - quad[0, 1] + quad[2, 1] - quad[3, 1]) / 2 / max(1.0, quad[1, 0] - quad[0, 0])
+    out = {}
+    for i, (a, b) in spans.items():
+        down = ((a + b) / 2 - quad[0, 0]) * fall
+        mid = (quad[0, 1] + quad[3, 1]) / 2 + down
+        y0, x0 = max(0, int(mid - 0.95 * lh)), max(0, int(a))
+        cell = gray[y0:max(y0, int(mid + 0.95 * lh)), x0:int(np.ceil(b))]
+        if min(cell.shape) < 2:
+            continue
+        n, _, st, _ = cv2.connectedComponentsWithStats(((paper - cell) > 0.45 * (paper - ink)).astype(np.uint8), connectivity=8)
+        if n < 2:
+            continue
+        at = mid - y0
+        k = max(range(1, n), key=lambda j: st[j, 4] * (
+            1.0 if st[j, 1] <= at + 0.3 * lh and st[j, 1] + st[j, 3] >= at - 0.3 * lh else 0.1))
+        head, foot = int(st[k, 1]), int(st[k, 1] + st[k, 3])
+        for j in range(1, n):
+            over = min(st[j, 0] + st[j, 2], st[k, 0] + st[k, 2]) > max(st[j, 0], st[k, 0])
+            if st[j, 4] > 0.15 * st[k, 4] and over and max(st[j, 1] - foot, head - st[j, 1] - st[j, 3]) < 0.12 * lh:
+                head, foot = min(head, int(st[j, 1])), max(foot, int(st[j, 1] + st[j, 3]))
+        out[i] = np.array([y0 + head - down, y0 + foot - down])
+    return out
+
+
+def out_of_place(before: np.ndarray, after: np.ndarray, rec: dict, old: str, new: str, bbox) -> bool:
+    """Whether a character the edit drew is much larger or smaller than the line's others of its
+    kind, or stands above or below them: a reading may still have it right, a reader sees it at
+    once. Nothing is said of a line whose own letters and digits do not agree."""
+    import cv2
+
+    from ..render.recolor import char_spans
+
+    chars = [tuple(c) for c in rec.get("chars") or ()]
+    if bbox is None or len(chars) != len(old) or any(rec.get(k) for k in ("column", "reflow", "transform")):
+        return False
+    quad = np.array(rec["quad"], np.float64)
+    lh = float(quad[3, 1] - quad[0, 1] + quad[2, 1] - quad[1, 1]) / 2
+    if lh < 8:
+        return False
+    # the part of the picture that matters, with a line's height around it
+    H, W = before.shape[:2]
+    x0, y0 = max(0, int(min(quad[:, 0].min(), bbox[0]) - lh)), max(0, int(min(quad[:, 1].min(), bbox[1]) - lh))
+    x1, y1 = min(W, int(max(quad[:, 0].max(), bbox[2]) + lh)), min(H, int(max(quad[:, 1].max(), bbox[3]) + lh))
+    was, now = before[y0:y1, x0:x1], after[y0:y1, x0:x1]
+    drawn = (np.abs(was.astype(np.int16) - now).reshape(*was.shape[:2], -1) > CHANGED).any(axis=2)
+    changed = drawn.any(axis=0)
+    cols = np.flatnonzero(changed)
+    if not len(cols):
+        return False
+    quad -= (x0, y0)
+    chars = [(c, [b[0] - x0, b[1] - y0, b[2] - x0, b[3] - y0], conf) for c, b, conf in chars]
+    inverted = bool(rec.get("inverted"))
+    grays = [(cv2.cvtColor(v, cv2.COLOR_BGR2GRAY) if v.ndim == 3 else v).astype(np.float32) for v in (was, now)]
+    if inverted:
+        grays = [255 - g for g in grays]
+    line = grays[0][max(0, int(quad[:, 1].min())):int(quad[:, 1].max()) + 1,
+                    max(0, int(quad[:, 0].min())):int(quad[:, 0].max()) + 1]
+    paper, ink = float(np.percentile(line, 90)), float(np.percentile(line, 1))
+    if paper - ink < CHANGED:
+        return False
+    area = (int(cols[0]), 0, int(cols[-1]) + 1, was.shape[0])
+    spans = char_spans(now, quad, chars, old, new, area, inverted)
+    first = _heads_and_feet(grays[0], quad, char_spans(was, quad, chars, old, old, None, inverted), paper, ink, lh)
+    stands = _heads_and_feet(grays[1], quad, spans, paper, ink, lh)
+    # and by what the edit drew alone: the pattern behind a form, or a rule, may touch a character
+    alone = _heads_and_feet(np.where(drawn, grays[1], paper), quad, spans, paper, ink, lh)
+    usual = {}
+    for kind in ("tall", "low"):
+        rows = np.array([v for i, v in first.items() if _height_kind(old[i]) == kind])
+        if len(rows) >= 3:
+            usual[kind] = np.median(rows, axis=0), float(np.median(np.abs(rows - np.median(rows, axis=0)), axis=0).max())
+    for tag, i1, _, j1, j2 in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        for j in range(j1, j2):
+            kind = _height_kind(new[j])
+            if j not in stands or j not in alone or kind not in usual:  # (not in alone: a speck beside it)
+                continue
+            due, spread = usual[kind]
+            if tag == "equal":  # drawn again
+                i = i1 + j - j1
+                if not changed[int(spans[j][0]):int(spans[j][1]) + 1].any() or i not in first \
+                        or np.abs(first[i] - due).max() > 0.15 * lh:
+                    continue
+                due = first[i]
+            elif spread > 0.08 * lh:
+                continue
+            most = max(3.0, OUT_OF_PLACE * (due[1] - due[0]))
+            if all(np.abs(v[j] - due).max() > most for v in (stands, alone)):
+                return True
+    return False
 
 
 def line_png(pixels: np.ndarray, quad: Quad) -> tuple[bytes, Quad]:

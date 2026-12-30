@@ -48,9 +48,20 @@ from ..document.pdf.editor import (
 from ..document.pdf.page_space import to_mupdf
 from ..plugins import Plugins
 from ..render import locked
+from ..text.normalize import plain_hyphens
 from ..text.numbers import Seen, Style, decimal_at, find_number, formats, page_style, parse_format, reformat
 from .placing import Place
-from .read_back import Reader, ascii_word, close_around, line_png, reaching, read_marks
+from .read_back import (
+    Reader,
+    ascii_word,
+    close_around,
+    hard_to_read,
+    line_png,
+    out_of_place,
+    reaching,
+    read_marks,
+    unread_touched,
+)
 from .read_back import check as check_line
 from .xmp import add_edit_record
 
@@ -1086,8 +1097,11 @@ class EditSession:
                 self._doubts.clear()
             # read with what stands around it, a short line can come out wrong; read close, a blurry
             # one can: it is doubtful when neither reading is right
-            self._doubts[key] = all(check_line(read_back, before, after, old_text, new_text, q, whole)
-                                    for q in (quad, close) if q is not None)
+            self._doubts[key] = (
+                hard_to_read(rec_raster) or unread_touched(before, after, rec_raster)
+                or out_of_place(before, after, rec_raster, old_text, new_text, bbox)
+                or all(check_line(read_back, before, after, old_text, new_text, q, whole)
+                       for q in (quad, close) if q is not None))
         return self._doubts[key]
 
     def clip_preview(self, pno: int, clip: dict, out_dir: Path, xref: int = 0) -> dict:
@@ -2172,7 +2186,8 @@ class EditSession:
             # text they were chosen for, so that edit stays and this one goes on top of it.
             asked = TextStyle.of(style)
             prev = next((r for r in reversed(self.records) if r.enabled and r.page == sel.page and r.op == sel.op
-                         and sel.end_op is None and r.start == sel.start and r.new_text == sel.text), None)
+                         and sel.end_op is None and r.start == sel.start
+                         and plain_hyphens(r.new_text) == plain_hyphens(sel.text)), None)
             if prev is not None and ("\n" in prev.new_text + text or not TextStyle.of(prev.style).plain
                                      or not asked.plain):
                 prev = None

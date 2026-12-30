@@ -31,6 +31,8 @@ from pathlib import Path
 import numpy as np
 import pymupdf
 
+from ..text.normalize import plain_hyphens
+
 THRESHOLD = 12  # colour difference (0-255, any channel) that counts as a change
 LOSSY_THRESHOLD = 20  # ... of the mean of 3 x 3 pixels, where the copy was encoded as JPEG again: that
 # moves single pixels by up to 50 beside coloured strokes, now up and now down, and the mean by less than 10
@@ -273,7 +275,7 @@ def _open(path: Path) -> pymupdf.Document:
 
 
 def _squash(s: str) -> str:
-    return " ".join(s.split())
+    return plain_hyphens(" ".join(s.split()))
 
 
 def _count(page_text: str, s: str) -> int:

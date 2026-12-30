@@ -63,7 +63,7 @@ import numpy as np
 from . import char_boxes, columns, seals
 from .ppocr_onnx import CTC_STRIDE, PUNCT_CLASSES, PpOcrDetector, PpOcrRecognizer, RecChar, RecResult
 
-PIPELINE_VERSION = 18  # bump when the same image can give different text (OCR caches are keyed by it)
+PIPELINE_VERSION = 19  # bump when the same image can give different text (OCR caches are keyed by it)
 COLUMN_GAP = 0.7  # blank run / ink height at which one detected line is two cells
 # ... unless a full-width mark beside it explains the blank: up to this (marks
 # at the left of their cell left 0.70-0.95 in the phase 10 dataset; a cell gap
@@ -322,7 +322,8 @@ def apply_lexicon(chars: list[OcrChar]) -> list[OcrChar]:
             for k, (a, b) in enumerate(zip(wrong, right)):
                 if a != b:
                     c = out[start + k]
-                    out[start + k] = OcrChar(b, c.quad, min(c.confidence, FLAGGED_MAX_CONF), (*c.flags, FLAG_LEXICON), (a,))
+                    out[start + k] = OcrChar(b, c.quad, min(c.confidence, FLAGGED_MAX_CONF), (*c.flags, FLAG_LEXICON), (a,),
+                                             apart=c.apart)
             start = text.find(wrong, start + 1)
     return out
 
@@ -338,6 +339,7 @@ class OcrChar:
     flags: tuple[str, ...] = ()  # e.g. ("cross_script",)
     alternatives: tuple[str, ...] = ()
     rivals: tuple[tuple[str, float], ...] = ()  # what else the model saw there (``choose``)
+    apart: Quad | None = None  # where it stands if a character of the line was not read (``char_boxes.snap_apart``)
 
 
 @dataclass(frozen=True)
@@ -839,15 +841,19 @@ class OcrPipeline:
                 chars = []
                 read_chars = restore_commas(restore_punct(r, others), r, others)
                 w = crops[i].shape[1]
-                inked = char_boxes.snap(crops[i], [(c.char, c.x0 / width * w, c.x1 / width * w)
-                                                   for c, _ in read_chars])
+                spots = [(c.char, c.x0 / width * w, c.x1 / width * w) for c, _ in read_chars]
+                inked = char_boxes.snap(crops[i], spots)
+                apart = char_boxes.snap_apart(crops[i], spots, inked) if inked else None
                 for n, (c, alts) in enumerate(read_chars):
                     x0, x1 = c.x0 / width, c.x1 / width
                     if inked and not char_boxes.is_wide(c.char):  # (a Han character fills its cell: its frames say enough)
                         x0, x1 = (v / w for v in inked[n])
                     cq = sub_quad(q, max(lf, x0), min(rt, x1), tp, bt)
                     flags = () if alts is None else (FLAG_PUNCT,)
-                    chars.append(OcrChar(c.char, cq, round(c.confidence, 4), flags, alts or (), c.rivals))
+                    aq = None
+                    if apart and not char_boxes.is_wide(c.char):
+                        aq = sub_quad(q, max(lf, apart[n][0] / w), min(rt, apart[n][1] / w), tp, bt)
+                    chars.append(OcrChar(c.char, cq, round(c.confidence, 4), flags, alts or (), c.rivals, aq))
                 chars = apply_lexicon(chars)
                 text = "".join(c.char for c in chars)
                 lines[i] = OcrLine(text, sub_quad(q, lf, rt, tp, bt), round(r.confidence, 4), tuple(chars), 0, i)

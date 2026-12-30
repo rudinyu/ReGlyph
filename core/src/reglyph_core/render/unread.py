@@ -59,6 +59,8 @@ SPECK = 0.0015  # area: less is dust
 SMALLEST = (0.006, 0.12)  # area and length of the smallest mark (a point)
 OTHER_INK = 60  # gray levels: more colourful (or less) than the line's print by this: a stamp, a pen
 APART = 0.7  # farther than this from the first or last character: a sign beside the text, not of it
+BRACKET = 0.4  # of a cell: its ink is no wider
+NEARER, CLOSE = 0.85, 6  # characters set otherwise fit the font better by this much, so close to the piece
 BESIDE = 0.3  # beyond the line's box: not its print
 SKIP, NONE, SPLIT, JOINED = 1.5, 1.6, 0.35, 0.25  # costs of ``_align``
 # Telling characters by their shape (``like``)
@@ -159,11 +161,12 @@ def _align(runs: list[tuple[int, int]], chars: list[tuple[float, float, float]],
     return out[::-1]
 
 
-def find(pixels: np.ndarray, quad, chars, p: RenderParams, corrected=()) -> list[Piece]:
+def find(pixels: np.ndarray, quad, chars, p: RenderParams, corrected=(), sure: bool = True) -> list[Piece]:
     """The print of the line in ``quad`` that none of ``chars`` ((char, box, confidence))
     accounts for, left to right. ``pixels`` with dark ink; ``p`` reproduces the line.
     ``corrected``: the characters (indexes) whose reading the user typed. Nothing is missing
-    among those, and where each one is was only guessed."""
+    among those, and where each one is was only guessed. Not ``sure``: also what may be a broken
+    stroke, where the characters stand no further apart than they should."""
     q = np.array(quad, np.float32)
     lh = float(max(np.linalg.norm(q[0] - q[3]), np.linalg.norm(q[1] - q[2])))
     read = [(i, c, b) for i, (c, b, *_) in enumerate(chars) if not c.isspace()]
@@ -209,6 +212,16 @@ def find(pixels: np.ndarray, quad, chars, p: RenderParams, corrected=()) -> list
     full = [wide(c) for _, c, _ in read]
     steps = sorted(b - a for a, b, f, g in zip(mid, mid[1:], full, full[1:]) if f and g)
     pitch = float(np.clip(steps[(len(steps) - 1) // 3] if steps else em, 0.9 * em, 2.0 * em))
+
+    # a wide bracket's ink is all on one side of its cell, and its box is often on that ink: with
+    # the cell around it, the digit beside it would be the bracket's
+    for i, (_, c, _b) in enumerate(read):
+        side = 1 if c in "（「『【〔《〈" else -1 if c in "）」』】〕》〉" else 0
+        some = [r for r in runs if side and abs((r[0] + r[1]) / 2 - mid[i]) <= 0.5 * pitch
+                and r[1] - r[0] <= BRACKET * pitch]
+        if some:
+            a, b = min(some, key=lambda r: abs((r[0] + r[1]) / 2 - mid[i]))
+            mid[i] = (a + b) / 2 - side * 0.3 * pitch
 
     def owned(r: tuple[int, int]) -> bool:  # wide characters take the ink of their cells
         return any(2 * (min(r[1], c + pitch / 2) - max(r[0], c - pitch / 2)) >= r[1] - r[0]
@@ -274,7 +287,7 @@ def find(pixels: np.ndarray, quad, chars, p: RenderParams, corrected=()) -> list
 
     def apart(k: int, width: float) -> bool:
         """Is there a gap for a character before place ``k``, where print ``width`` wide stands?"""
-        if not 0 < k < len(read) or full[k - 1] and full[k]:  # (two wide ones have been measured)
+        if not sure or not 0 < k < len(read) or full[k - 1] and full[k]:  # (two wide ones have been measured)
             return True
         near = beyond(k - 1, k)
         return near >= GAP[0] and near - width / em / 2 >= GAP[2] \
@@ -290,6 +303,28 @@ def find(pixels: np.ndarray, quad, chars, p: RenderParams, corrected=()) -> list
         if not (0 < k < len(read) and read[k - 1][0] in known and read[k][0] in known) and apart(k, b - a):
             out.append(Piece(a + x0, b + x0, at))
     return out
+
+
+def _misfit(chars, pieces: list[Piece], where: list[Piece], p: RenderParams) -> float:
+    """How far the ``chars`` close to ``where`` stand from where the font sets them, on average
+    (parts of the size). Each stretch between ``pieces`` is moved as a whole, and so is one of
+    Chinese beside one of letters: the blank between them is often not read."""
+    r = render("".join(c for c, *_ in chars), p)
+    ends = [*r.char_x[1:], r.advance]
+    cuts = {0, len(chars), *(u.at for u in pieces),
+            *(i for i in range(1, len(chars)) if wide(chars[i][0]) != wide(chars[i - 1][0]))}
+    off: list[float] = []
+    for a, b in zip(sorted(cuts), sorted(cuts)[1:]):
+        some = [(chars[i][1][0] + chars[i][1][2] - r.char_x[i] - ends[i]) / 2 for i in range(a, b)
+                if not chars[i][0].isspace() and any(-CLOSE <= i - u.at < CLOSE for u in where)]
+        off += list(np.abs(np.array(some) - np.median(some))) if some else []
+    return float(np.mean(off)) / p.size_px if off else 0.0
+
+
+def better_apart(chars, pieces: list[Piece], moved, between: list[Piece], p: RenderParams) -> bool:
+    """Whether the line's characters stand as ``moved``, with unread print ``between`` them, rather
+    than as ``chars`` (with ``pieces``): when that is plainly nearer to how the font sets them."""
+    return _misfit(moved, between, between, p) < NEARER * _misfit(chars, pieces, between, p)
 
 
 def around(quad, pieces) -> list[list[float]]:
@@ -508,6 +543,8 @@ def settle(old: str, new: str, chars, pieces: list[Piece], look: _Look) -> Settl
                 if look.like(mine[0], mine[2], typed) < SAME:
                     continue
                 spots.remove(mine)
+                if any(look.like(b[0], b[2], chars[i][0]) < SAME - UNSURE for i, b in zip(range(lo, hi), spots)):
+                    continue  # the others are not those further along: it is one more of the letter there
                 for i, b in zip(range(lo, hi), spots):
                     chars[i] = (chars[i][0], b, chars[i][2])
                 added.append((i1, k, (typed, mine, 0.9)))

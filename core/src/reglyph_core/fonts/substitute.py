@@ -42,7 +42,18 @@ LATIN = {
 NUMERIC_HEI = XIHEI + ("simhei",) + LATIN["sans"]
 HEAVY = ("粗", "bold", "semibold", "demibold", "heavy", "black", "w6", "w7", "w8", "w9")
 # Chinese font names (楷体, 標楷體, 微軟正黑體, 仿宋, 新細明體): these characters say the class
-CHINESE_NAMES = (("楷", "kai"), ("黑圓圆蘋苹", "sans"), ("宋明", "serif"))
+CHINESE_NAMES = (("楷", "kai"), ("黑圓圆蘋苹等", "sans"), ("宋明", "serif"))
+# common fonts whose names do not say their class (keys as ``_key`` gives them; the short
+# ones only at the beginning, as they may stand inside another name)
+KNOWN = {
+    "sans": ("dengxian", "youyuan", "segoe", "trebuchet", "aptos", "roboto", "candara", "corbel", "futura", "avenir",
+             "myriad", "univers", "frutiger", "meiryo", "ubuntu", "sfpro", "lucidagrande", "geneva", "carlito", "arimo",
+             "dotum", "gulim", "montserrat", "poppins", "nunito", "raleway", "akzidenz", "swiss721", "nimbussan"),
+    "mono": ("menlo", "monaco", "sourcecode", "cousine"),
+    "serif": ("mincho", "batang", "antiqua", "baskerville", "didot", "bodoni", "constantia", "schoolbook", "tinos",
+              "caladea", "merriweather", "rockwell", "perpetua", "palatino", "nimbusrom"),
+}
+KNOWN_START = ("lato", "inter", "deng", "impact")  # sans
 STEM_RATIO = 1.15  # strokes this much thicker or thinner than the original's are told apart ...
 STEM_CLOSE = 10.0  # ... unless they differ by no more than this (1/1000 em)
 LIGHT = ("light", "thin", "ultralight", "extralight", "w0", "w1", "w2")
@@ -84,7 +95,7 @@ def _is_numeric(text: str) -> bool:
 def _region(k: str) -> str:
     """Chinese variant of the font with key ``k``."""
     return "SC" if any(s in k for s in ("simsun", "simhei", "yahei", "pingfangsc", "songtisc", "heitisc",
-                                        "kaitisc", "cjksc", "gb2312", *"体华软圆简苹仪")) else "TC"
+                                        "kaitisc", "cjksc", "gb2312", "dengxian", "youyuan", *"体华软圆简苹仪线")) else "TC"
 
 
 def _named_class(k: str, wide: bool) -> str | None:
@@ -94,8 +105,12 @@ def _named_class(k: str, wide: bool) -> str | None:
     chinese = next((cls for signs, cls in CHINESE_NAMES if any(c in k for c in signs)), None)
     if chinese:
         return chinese if wide or chinese != "kai" else "serif"
-    if any(s in k for s in ("courier", "mono", "consol")):
+    known = "sans" if k.startswith(KNOWN_START) else next(
+        (cls for cls, names in KNOWN.items() if any(s in k for s in names)), None)
+    if known == "mono" or not known and any(s in k for s in ("courier", "mono", "consol")):
         return "serif" if wide else "mono"
+    if known:
+        return known
     if any(s in k for s in ("hei", "gothic", "sans", "arial", "helvetica", "pingfang", "verdana", "calibri",
                             "tahoma")):
         return "sans"
@@ -117,7 +132,7 @@ def _for_digits(k: str, looks: str | None) -> tuple[str, ...]:
     """The preference list for digits and amounts set in the font with key ``k``."""
     cls = _named_class(k, False) or looks
     if cls == "sans":
-        chinese = any(s in k for s in ("hei", "gothic", "pingfang", "cjk", "hansans", *"黑圓圆蘋苹"))
+        chinese = any(s in k for s in ("hei", "gothic", "pingfang", "cjk", "hansans", "dengxian", "youyuan", *"黑圓圆蘋苹等"))
         return NUMERIC_HEI if chinese else LATIN["sans"] + NUMERIC_HEI
     return (LATIN["mono"] if cls == "mono" else ()) + NUMERIC + LATIN[cls or "sans"]
 

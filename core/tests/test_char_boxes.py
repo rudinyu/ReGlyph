@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from reglyph_core.fonts.index import bundled_font_dir
-from reglyph_core.ocr.char_boxes import snap
+from reglyph_core.ocr.char_boxes import snap, snap_apart
 from reglyph_core.render import raster_edit
 from reglyph_core.render.text_renderer import FaceRef, RenderParams, composite, render
 
@@ -55,6 +55,23 @@ def test_a_line_that_cannot_be_cut_keeps_its_boxes():
     ground = np.random.default_rng(1).integers(0, 255, (56, 400, 3)).astype(np.uint8)
     assert snap(cv2.GaussianBlur(ground, (0, 0), 1), [("A", 10, 20), ("B", 300, 310)]) is None
     assert snap(np.full((56, 400, 3), 240, np.uint8), [("A", 10, 20), ("B", 300, 310)]) is None
+
+
+@pytest.mark.parametrize("text, k", [("REF:8012-3065", 6), ("Total 1,080.50", 9), ("Order Balance", 8)])
+def test_ink_of_a_character_not_read_can_be_nobodys(text, k):
+    img, read, truth = line(text, SANS)
+    left = [r for i, r in enumerate(read) if i != k]
+    snapped = snap(img, left)
+    got = snap_apart(img, left, snapped)
+    assert got is not None
+    for (a, b), (x0, x1), c in zip(got, truth[:k] + truth[k + 1:], text[:k] + text[k + 1:]):
+        assert c.isspace() or abs((a + b) / 2 - (x0 + x1) / 2) < 5, c
+
+
+@pytest.mark.parametrize("text", ["REF:8012-3065", "Total 1,080.50", "Order Balance"])
+def test_a_line_read_whole_has_one_way_to_stand(text):
+    img, read, _ = line(text, SANS)
+    assert snap_apart(img, read, snap(img, read)) is None
 
 
 def _token(text: str, img, boxes, changed):

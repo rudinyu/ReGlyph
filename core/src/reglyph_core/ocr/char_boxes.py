@@ -8,6 +8,10 @@ of the digit after it. ``snap`` cuts the line at its blank columns (or thinnest
 ones, where characters touch) so that every character has a piece of ink as wide
 as it can be, near where it was read. A line that cannot be cut so (print over a
 screened ground, a misread) keeps the boxes it has.
+
+All the ink goes to some character that way, also that of one the reading left out.
+``snap_apart`` cuts the line once more with room for such ink; which of the two is right
+shows only against the font, when the line is edited (``render.unread``).
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-__all__ = ["is_wide", "snap"]
+__all__ = ["is_wide", "snap", "snap_apart"]
 
 _NARROW = set(".,:;'`|!·")
 _SLIM = set("1iIjltfr()[]{}/\\\"-*°")
@@ -29,6 +33,9 @@ DIGIT = 0.55  # the least ink width of a digit but 1, in usual characters
 OFF = 0.6  # how far (in characters) an ink may well lie from where it was read
 THROUGH = 0.12  # ink on a cut that costs as much, in line heights
 LEFT_OUT = 0.15  # ink outside the characters that costs as much, as a share of one's area
+UNREAD = 0.2  # cost of a piece of ink between two characters that is neither's ...
+UNREAD_WIDE = (0.1, 1.25)  # ... as wide as this, in usual characters
+APART = 0.1  # of the line's height: as far as this a character stands elsewhere without that piece
 WORST = 1.6  # a line whose characters fit no better on average is left alone
 
 
@@ -103,12 +110,29 @@ def snap(crop: np.ndarray, chars: list[tuple[str, float, float]]) -> list[tuple[
     """The columns of each character's ink in the rectified ``crop`` of a line, given
     ``chars`` (character, x0, x1 as read, pixels of the crop). A blank has the columns
     between its neighbours. None when the ink does not part into these characters."""
-    found = [r for pale in (False, True) if (r := _snap(_ink(crop, pale), chars)) is not None]
+    return _cheapest(crop, chars, False)
+
+
+def snap_apart(crop: np.ndarray, chars: list[tuple[str, float, float]],
+               snapped: list[tuple[float, float]]) -> list[tuple[float, float]] | None:
+    """As ``snap`` (which gave ``snapped``), with ink between two characters that is neither's:
+    one the reading left out. None when there is none, or every character stays where it is."""
+    out = _cheapest(crop, chars, True)
+    if out is None or not any(max(abs(a - c), abs(b - d)) > APART * crop.shape[0]
+                              for (ch, *_), (a, b), (c, d) in zip(chars, out, snapped)
+                              if not ch.isspace() and not is_wide(ch)):
+        return None
+    return out
+
+
+def _cheapest(crop: np.ndarray, chars: list[tuple[str, float, float]], unread: bool):
+    found = [r for pale in (False, True) if (r := _snap(_ink(crop, pale), chars, unread)) is not None]
     return min(found, key=lambda r: r[0])[1] if found else None
 
 
-def _snap(ink: np.ndarray, chars: list[tuple[str, float, float]]):
-    """``snap`` for one reading of the ink: (cost a character, columns)."""
+def _snap(ink: np.ndarray, chars: list[tuple[str, float, float]], unread: bool = False):
+    """``snap`` for one reading of the ink: (cost a character, columns). ``unread``: ink may
+    be left out between two characters."""
     if ink.shape[0] < 6:
         return None
     solid = [k for k, (c, *_) in enumerate(chars) if not c.isspace()]
@@ -142,7 +166,7 @@ def _snap(ink: np.ndarray, chars: list[tuple[str, float, float]]):
                  pitch, height)
     shift = np.zeros(n)
     for _ in range(3):
-        best = _best(text, parted, mids + shift, line)
+        best = _best(text, parted, mids + shift, line, unread)
         if best is None:
             return None
         found = [(after[cuts[a]] + before[cuts[b]]) / 2 - m for (a, b), m in zip(best[1], mids)]
@@ -188,7 +212,7 @@ def _misshapen(c: str, high: np.ndarray, low: np.ndarray) -> np.ndarray | float:
     return 0.0
 
 
-def _best(text, parted, mids, ln: _Line):
+def _best(text, parted, mids, ln: _Line, unread: bool = False):
     """The cheapest way to part the line: (cost, the two cuts of each character)."""
     cuts, pitch, height = ln.cuts, ln.pitch, ln.height
     m, w = len(cuts), len(ln.mass)
@@ -197,11 +221,24 @@ def _best(text, parted, mids, ln: _Line):
     # ink before the first character is somebody else's, or was left out
     cost = np.minimum(ln.total[cuts] / (LEFT_OUT * pitch * height), 6.0)
     came: list[np.ndarray] = []
+    passed: list[np.ndarray] = []  # before each character, the cut from which ink was left out up to every one
+    if unread:
+        across = ln.before[cuts][None, :] - ln.after[cuts][:, None]  # of the ink from one cut to another
+        piece = through[None, :] + np.where((across >= UNREAD_WIDE[0] * pitch) & (across <= UNREAD_WIDE[1] * pitch),
+                                            UNREAD, np.inf)
     for j, c in enumerate(text):
         size = height if is_wide(c) else pitch
         near = np.nonzero(np.abs(cuts - mids[j]) <= 2.2 * size)[0]
         if len(near) < 2:
             return None
+        without = np.full(m, -1)
+        if unread and j:
+            by = cost[:, None] + piece
+            k = np.argmin(by, axis=0)
+            least = by[k, np.arange(m)]
+            without = np.where(least < cost, k, -1)
+            cost = np.minimum(least, cost)
+        passed.append(without)
         a, b = ln.after[cuts[near]][:, None], ln.before[cuts[near]][None, :]
         width = (b - a).astype(np.float32)
         lo, hi = _widths(c) if not is_wide(c) else (0.08, 1.15)
@@ -229,9 +266,10 @@ def _best(text, parted, mids, ln: _Line):
     if not np.isfinite(cost[e]):
         return None
     found, parts = float(cost[e]), []
-    for back in reversed(came):
-        parts.append((int(back[e]), e))
-        e = int(back[e])
+    for back, without in zip(reversed(came), reversed(passed)):
+        a = int(back[e])
+        parts.append((a, e))
+        e = int(without[a]) if without[a] >= 0 else a
     return found, parts[::-1]
 
 
