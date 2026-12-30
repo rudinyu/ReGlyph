@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.1.74
 
 - Fixed: in some PDFs made by scanning software, changing one letter of a word could change the shape of letters that were not touched, such as an I that became a T. They now keep their own shape.
 - Text in which one shape of the font stands for several letters, such as "fi" in many typeset PDFs, or letters that touched when a page was scanned, can now be edited like any other text. A click on it used to say that it cannot be edited. Letters you do not change keep their shape; when you change one letter of such a shape, the others are cut out of it, so that the word keeps its look. Where the scanning software read such letters wrongly, the cut can be in the wrong place: check the preview.
