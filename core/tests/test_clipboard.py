@@ -629,3 +629,45 @@ def test_lines_in_the_part_go_with_a_cut_only_when_asked(tmp_path):
         assert v["ok"], v
     finally:
         c.close()
+
+
+@pytest.mark.parametrize("turn", [0, 90])
+def test_the_check_knows_the_text_a_pasted_part_brought(tmp_path, turn):
+    """A word cut and pasted on its page is still found there, and that is no old text left
+    over; when the word stays where it was cut, or an edit was not made, it is."""
+    from reglyph_core.session.edit_session import EditSession
+
+    d = pymupdf.open()
+    p = d.new_page(width=400, height=300)
+    p.set_cropbox(pymupdf.Rect(10, 20, 390, 290))
+    p.insert_text((50, 80), "Hello World", fontsize=16)
+    p.insert_text((50, 130), "Hallo line", fontsize=16)
+    p.set_rotation(turn)
+    src = tmp_path / "in.pdf"
+    d.save(str(src))
+
+    s = EditSession(src, tmp_path / "work")
+    try:
+        from reglyph_core.document.pdf.page_space import to_mupdf
+        from reglyph_core.session.clipboard import Clipboard
+
+        page = s.doc[0]
+        word = page.search_for("World")[0] + (-1, -1, 1, 1)
+        user = list((word * ~to_mupdf(page)).normalize())
+        down = [user[0], user[1] - 120, user[2], user[3] - 120]
+        res, _ = Clipboard(s).commit(0, 0, user, down, True, False)
+        assert res["status"] == "ok", res
+        moved = tmp_path / "moved.pdf"
+        s.save_as(moved)
+        with pymupdf.open(str(moved)) as out:
+            assert out[0].get_text().count("World") == 1
+        v = s.verify_saved(moved)
+        assert v["ok"], v
+
+        with pymupdf.open(str(moved)) as out:  # as if the word had not been taken off
+            out[0].insert_text((word.x0 + 1, 80), "World", fontsize=16)
+            out.save(str(tmp_path / "left.pdf"))
+        v = s.verify_saved(tmp_path / "left.pdf")
+        assert [t["issue"] for t in v["text"]] == ["old_remains"], v
+    finally:
+        s.close()

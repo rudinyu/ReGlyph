@@ -14,6 +14,8 @@ disk, never from ReGlyph's memory):
   extractable on that page fewer times than in the original (once fewer per
   edit), and the new text must be extractable at least as often as it was
   written. Spacing is compared loosely (runs of white space as one space).
+  A part pasted from the clipboard brings its text along: what it holds is
+  not left over from an edit (a word that was cut is found where it was pasted).
   Edits of image text have no text layer to check.
 
 Coordinates are MuPDF page space of the unrotated page (as glyph boxes are);
@@ -67,6 +69,13 @@ class TextCheck:
     old: str
     new: str
     in_lines: bool = False  # the new text is broken into lines, which extraction puts blanks between
+
+
+@dataclass
+class Brought:
+    """The text a pasted part put on a page."""
+    page: int
+    text: str
 
 
 @dataclass
@@ -284,8 +293,9 @@ def _count(page_text: str, s: str) -> int:
 
 
 def compare(original: Path, saved: Path, bands: list[Band] = (), texts: list[TextCheck] = (),
-            cancelled=None, password: str | None = None) -> Report:
-    """``password``: the saved copy was written with one (its original had it)."""
+            cancelled=None, password: str | None = None, brought: list[Brought] = ()) -> Report:
+    """``password``: the saved copy was written with one (its original had it).
+    ``brought``: the text of the pasted parts."""
     rep = Report()
     try:
         a = _open(original)
@@ -335,6 +345,7 @@ def compare(original: Path, saved: Path, bands: list[Band] = (), texts: list[Tex
             before, after = _count(text_of(a, page_a, pno), old), _count(text_of(b, page_b, pno), old)
             # a new text may contain the old one ("12" -> "120"): those do not count against it
             made = sum(_squash(t.new).count(_squash(old)) for t in texts if t.page == pno)
+            made += sum(_count(_squash(p.text), old) for p in brought if p.page == pno)
             if after > max(0, before - n) + made:
                 rep.text.append({"page": pno, "text": old, "issue": "old_remains"})
         for t in texts:
