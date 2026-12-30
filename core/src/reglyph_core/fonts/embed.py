@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 import pymupdf
 
 from .index import FontFace, FontIndex
+from .own_shapes import MADE, made_file
 from .shape import is_full_width, is_ideograph, outline, stem_runs, stem_width
 from .substitute import substitute
 
@@ -64,7 +65,7 @@ def _load_full(face: FontFace):
     from fontTools.ttLib import TTFont
 
     # on demand: reading all the glyphs of a large Chinese font took 6 s for each new character
-    return TTFont(face.path, fontNumber=face.index, lazy=True)
+    return TTFont(made_file(face.path), fontNumber=face.index, lazy=True)
 
 
 def _vertical_forms(font) -> dict[str, str]:
@@ -220,6 +221,9 @@ class FallbackFonts:
             fb = EmbeddedFallback(face, vertical=vertical)
             self._by_face[(face.id, vertical)] = fb
         need = {c for c in text if not c.isspace() or c == " "}
+        if face.path.startswith(MADE):  # small, and what is typed there next may ask for the others
+            with _load_full(face) as font:
+                need |= {chr(u) for u in font.getBestCmap()}
         if not need <= fb.chars:
             known = {c for c in self.ahead if not c.isspace() and measure(face, c) is not None}
             self._write(fb, fb.chars | need | known)

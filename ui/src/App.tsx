@@ -325,6 +325,11 @@ export function App() {
     if (r.native_at) {  // a click beside the page's own text
       const s = await call("edit.select", { doc_id: d.doc_id, page: pg, x: r.native_at[0], y: r.native_at[1], mode: "word" });
       if (s.selection?.editable) { setOcr(null); setCovers(null); setSelection(s.selection); setWholeText(false); return; }
+      if (s.selection) {
+        setOcr(null); setSelection(null); setCovers(null);
+        setBanner({ kind: "info", text: t("notEditable", { reason: coreText(s.selection.reason) }) });
+        return;
+      }
     }
     if (r.reason === "ok" && r.line) { setSelection(null); setCovers(null); setOcr({ page: pg, line: r.line, script: r.script, start }); }
     else {

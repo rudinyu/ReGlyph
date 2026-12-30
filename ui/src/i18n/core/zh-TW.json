@@ -90,6 +90,7 @@
  "the picture is no longer drawn once on this page": "這張圖片在本頁不再只畫一次",
  "the picture is not on this page": "這張圖片不在這一頁",
  "JPEG encoding failed": "JPEG 編碼失敗",
+ "the characters to change could not be found in the picture: nothing on the page would change": "圖上找不到要改的字：改了頁面也不會變",
  "the background has dark areas that cannot be told apart from the text": "背景有深色區域，無法和文字分開",
  "not enough background around the text to model it": "文字周圍的背景太少，無法推算",
  "the background is textured (spread {n}); only plain or gradient backgrounds can be repaired in this version": "背景有紋理（離散度 {n}）；這個版本只能修補單色或漸層背景",
@@ -192,5 +193,6 @@
  "there is nothing in the part that lies over the text": "框內沒有蓋在文字上面的東西",
  "the frame cuts what lies over the text: frame all of it": "框切到了蓋在文字上面的東西：請框住它的全部",
  "what lies over the text there is used by other pages too, and cannot be taken off this one": "這裡蓋在文字上面的東西也用在其他頁，不能只從這一頁移走",
- "a seal is not put back over text changed since it was taken off; undo those changes first, or say that it is not a seal": "移走印章之後下面的字改過了，印章不能放回去。請先復原那些修改；如果它不是印章，請取消勾選「這是印章」"
+ "a seal is not put back over text changed since it was taken off; undo those changes first, or say that it is not a seal": "移走印章之後下面的字改過了，印章不能放回去。請先復原那些修改；如果它不是印章，請取消勾選「這是印章」",
+ "one shape of this font stands for several letters: select all of them to change their size, place or colour": "這個字型用一個字形代表好幾個字：要改大小、位置或顏色，請把這幾個字一起選取"
 }

@@ -1201,11 +1201,12 @@ class RasterCommitParams(RasterEditParams):
 # a column would change; paragraph: the lines after it cannot be moved (detail says why); unread: a character
 # the reading left out is printed where the text changes, and cannot be placed in the new text;
 # security_pattern: the ground is a fine regular pattern, as on certificates and cheques; no_colour (clip,
-# upper): nothing lies over the text that can be told from it.
+# upper): nothing lies over the text that can be told from it; no_change: the print of the characters to change
+# was not found, and the page would stay as it is.
 # ``force`` ("edit anyway") goes past complex_background and unread. LOCKED: nothing goes past seal_text and
 # security_pattern (the reasons are in render/locked.py)
 RasterStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_text", "vertical", "paragraph", "unread",
-                       "security_pattern", "no_colour"]
+                       "security_pattern", "no_colour", "no_change"]
 
 
 class ImageReplaceMatch(Model):
@@ -1230,7 +1231,8 @@ class ImageReplaceParams(Model):
 # the line could not be fitted (unsupported: there is no image to edit); unreadable:
 # read back after the edit, the line does not show the new text (detail: what was read)
 ImageReplaceStatus = Literal["ok", "overflow", "complex_background", "stamp", "seal_text", "uncertain", "overlap",
-                             "shapes", "vertical", "unread", "security_pattern", "unsupported", "failed", "unreadable"]
+                             "shapes", "vertical", "unread", "security_pattern", "unsupported", "failed", "unreadable",
+                             "no_change"]
 
 
 class ImageReplaceOutcome(Model):

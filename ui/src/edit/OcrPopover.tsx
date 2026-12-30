@@ -519,6 +519,8 @@ export function OcrPopover({ info, page, line, script, zoom, onClose, onCommitte
             <div className="row small status overflow">{t("rasterVertical")}</div>}
           {typeof edit === "object" && edit && edit.status === "unread" &&
             <div className="row small status overflow">{t("rasterUnread")}</div>}
+          {typeof edit === "object" && edit && edit.status === "no_change" &&
+            <div className="row small status overflow">{t("rasterNoChange")}</div>}
           {!refusal && !force && typeof edit === "object" && edit && canForce(edit.status) &&
             <div className="row small"><button title={t("editAnywayHint")} onClick={() => setForce(true)}>{t("editAnyway")}</button></div>}
           {force && <div className="row small muted">{t("editedAnyway")}</div>}

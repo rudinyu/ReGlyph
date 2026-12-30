@@ -43,7 +43,9 @@ from ..document.pdf.editor import (
     Layout,
     PdfEditor,
     TextStyle,
+    covered_until,
     same_place,
+    span_painted,
 )
 from ..document.pdf.page_space import to_mupdf
 from ..plugins import Plugins
@@ -52,10 +54,12 @@ from ..text.normalize import plain_hyphens
 from ..text.numbers import Seen, Style, decimal_at, find_number, formats, page_style, parse_format, reformat
 from .placing import Place
 from .read_back import (
+    NOTHING_CHANGED,
     Reader,
     ascii_word,
     close_around,
     hard_to_read,
+    leaves_as_it_was,
     line_png,
     out_of_place,
     reaching,
@@ -651,9 +655,7 @@ class EditSession:
             # text the page draws over the picture is the page's own, not its pixels
             xs, ys = [p[0] for p in pts], [p[1] for p in pts]
             line = pymupdf.Rect(min(xs), min(ys), max(xs), max(ys))
-            # (Word puts blanks where a picture stands in the text: they show nothing)
-            if any(g.painted and not g.char.isspace() and line.contains(pymupdf.Point((g.bbox[0] + g.bbox[2]) / 2, (g.bbox[1] + g.bbox[3]) / 2))
-                   for g in self.editor.page_model(pno).glyphs):
+            if any(line.contains(c) for c, _ in self._own_text(pno)):
                 raise SessionError("unsupported", "the text there is the page's own text, drawn over the picture")
             self.page_image(pno, xref=xref)  # loads it, or says why it cannot be
         return xref
@@ -879,15 +881,20 @@ class EditSession:
         unless the user lets it go over. A paragraph and a column have their own sides."""
         from ..render import in_cell
 
+        def shows(o, pix):  # an edit that would leave the page as it is is not made (nor counted as done)
+            if o.status == "ok" and pix is not None and leaves_as_it_was(im.pixels, pix, old_text, new_text):
+                return replace(o, status="no_change", detail=NOTHING_CHANGED), None
+            return o, pix
+
         if allow_overflow or rec_raster.get("reflow") or rec_raster.get("column") or not rec_raster.get("quad"):
-            return self._raster_apply(im, rec_raster, old_text, new_text, layout, allow_overflow, dry_run)
+            return shows(*self._raster_apply(im, rec_raster, old_text, new_text, layout, allow_overflow, dry_run))
         with in_cell.scope(self._cells_in(pno, im, rec_raster.get("xref", 0))) as look:
             look.hit = False, False
             o, pix = self._raster_apply(im, rec_raster, old_text, new_text, layout, False, dry_run)
         left, right = look.hit
         if o.status == "overflow" and {"align_left": right, "align_right": left}.get(layout, left or right):
             o = replace(o, in_cell=True, detail=f"the new text goes {o.overflow_px:.0f} px over the side of its table cell")
-        return o, pix
+        return shows(o, pix)
 
     def _raster_edit(self, im, rec_raster: dict, old_text: str, new_text: str, layout: str,
                      allow_overflow: bool, dry_run: bool = False):
@@ -1306,10 +1313,13 @@ class EditSession:
                 if done is not None and done[1] == "ok":
                     layout, o = lay, None
                     break
-                # not previewed as it is now: check it first (nothing is kept on failure)
-                tried, _ = self._raster_try(pno, im, rec_raster, old_text, new_text, lay, allow_overflow, dry_run=True)
+                # not previewed as it is now: make it first (nothing is kept on failure)
+                tried, pix = self._raster_try(pno, im, rec_raster, old_text, new_text, lay, allow_overflow)
                 if o is None or tried.status == "ok":
                     o, layout = tried, lay
+                if tried.status == "ok" and pix is not None and (allow_overflow or tried.overflow_px <= 0):
+                    # what the replay below would work out again (as in ``raster_preview``)
+                    self.raster_cache.put(self._next_key(pno, rec_raster, old_text, new_text, lay), pix, "ok")
             key = self._next_key(pno, rec_raster, old_text, new_text, layout)
             if o is not None:
                 if o.status != "ok":
@@ -1371,7 +1381,12 @@ class EditSession:
                     outs.append({"status": o.status, "detail": o.detail})
                     continue
                 if read_back is not None:
-                    png, quad = self._edited_line_png(im, rec_raster, old_text, new_text, layout)
+                    pix = self._raster_apply(im, rec_raster, old_text, new_text, layout, False)[1]
+                    pix = im.pixels if pix is None else pix
+                    if leaves_as_it_was(im.pixels, pix, old_text, new_text):
+                        outs.append({"status": "no_change", "detail": NOTHING_CHANGED})
+                        continue
+                    png, quad = self._edited_line_png(pix, rec_raster, old_text, new_text)
                     # the line by itself; with its surroundings only when that is not enough
                     # (the new text is longer than the line was)
                     got = [read_back(png, quad)]
@@ -1407,12 +1422,10 @@ class EditSession:
                     o["status"] = report.statuses.get(o["edit_id"], "ok")
             return outs, report
 
-    def _edited_line_png(self, im, rec_raster: dict, old_text: str, new_text: str,
-                         layout: str) -> tuple[bytes, list[list[float]]]:
+    @staticmethod
+    def _edited_line_png(pix, rec_raster: dict, old_text: str, new_text: str) -> tuple[bytes, list[list[float]]]:
         """The line as the edit would leave it (a PNG of it and a line's height
-        around, and the line's corners in it), nothing kept."""
-        _o, pix = self._raster_apply(im, rec_raster, old_text, new_text, layout, False)
-        pix = im.pixels if pix is None else pix
+        around, and the line's corners in it)."""
         quad = rec_raster["quad"]
         if rec_raster.get("column"):
             from ..render.column_edit import new_quad
@@ -1834,25 +1847,38 @@ class EditSession:
                 best = d, i
         return best[1] if best else None
 
-    def native_in(self, pno: int, quad, x: float, y: float) -> tuple[float, float] | None:
+    def _own_text(self, pno: int) -> list[tuple[pymupdf.Point, bool]]:
+        """The middles (MuPDF page space) of the characters a page draws as text, and whether they
+        can be edited. (Word puts blanks where a picture stands in the text: they show nothing.)"""
+        m = self.editor.page_model(pno)
+        boxes = [(g.bbox, True) for g in m.glyphs if g.painted and not g.char.isspace()]
+        boxes += [(g.bbox, False) for g, *_ in m.locked if g.painted and not g.char.isspace()]
+        if m.problem:  # nothing was told apart: as it is drawn
+            page = self.doc[pno]
+            under = covered_until(page)
+            boxes = [(ch[3], False) for span in page.get_texttrace()
+                     if span_painted(span) and span.get("seqno", 0) >= under
+                     for ch in span["chars"] if ch[0] < 0 or not chr(ch[0]).isspace()]
+        # (the second letter of a shape that stands for two has no box of its own: a click cannot hit it)
+        return [(pymupdf.Point((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), can) for b, can in boxes
+                if b[2] > b[0] and b[3] > b[1]]
+
+    def native_in(self, pno: int, quad, x: float, y: float, own=None) -> tuple[float, float] | None:
         """A point (user space) on the page's own text inside a recognised line,
-        the nearest to (x, y): the line was read from text that is drawn, not
-        from a picture, and is edited there. None when there is none."""
+        the nearest to (x, y), on text that can be edited if there is any: the line
+        was read from text that is drawn, not from a picture, and is edited there.
+        None when there is none. ``own``: ``_own_text``, when several lines are asked for."""
         with self._open():
             pts = [self._to_mu(pno, *p) for p in quad]
             line = pymupdf.Rect(min(p[0] for p in pts), min(p[1] for p in pts),
                                 max(p[0] for p in pts), max(p[1] for p in pts))
             xm, ym = self._to_mu(pno, x, y)
-            best = None
-            for g in self.editor.page_model(pno).glyphs:
-                c = pymupdf.Point((g.bbox[0] + g.bbox[2]) / 2, (g.bbox[1] + g.bbox[3]) / 2)
-                if g.painted and not g.char.isspace() and line.contains(c):
-                    d = (c.x - xm) ** 2 + (c.y - ym) ** 2
-                    if best is None or d < best[0]:
-                        best = d, c
-            if best is None:
+            inside = [(not can, (c.x - xm) ** 2 + (c.y - ym) ** 2, c.x, c.y)
+                      for c, can in (self._own_text(pno) if own is None else own) if line.contains(c)]
+            if not inside:
                 return None
-            r = self._rect_to_user(pno, (best[1].x, best[1].y, best[1].x, best[1].y))
+            _, _, cx, cy = min(inside)
+            r = self._rect_to_user(pno, (cx, cy, cx, cy))
             return r[0], r[1]
 
     def picture_lines(self, pno: int, quads) -> list[int]:
@@ -1860,11 +1886,11 @@ class EditSession:
         are text of a picture: inside one, and not the page's own text."""
         with self._open():
             rects = [pymupdf.Rect(i["bbox"]) for i in self.doc[pno].get_image_info()]
-            out = []
+            own, out = self._own_text(pno), []
             for k, quad in enumerate(quads):
                 pts = [self._to_mu(pno, *p) for p in quad]
                 c = pymupdf.Point(sum(p[0] for p in pts) / 4, sum(p[1] for p in pts) / 4)
-                if any(r.contains(c) for r in rects) and self.native_in(pno, quad, 0, 0) is None:
+                if any(r.contains(c) for r in rects) and self.native_in(pno, quad, 0, 0, own) is None:
                     out.append(k)
             return out
 

@@ -197,6 +197,8 @@ When ReGlyph cannot do something well it says so, rather than giving a result th
 - With fewer than 5 Chinese characters, or a scan below 200 dpi, similar Hei or Song typefaces cannot be told apart reliably.
 - When the original font is not on the computer, a substitute Chinese font may visibly differ in stroke style.
 - Text on security patterns is refused; text on photographs needs "Edit anyway", and the repair may show. Very fine straight lines in colour are sometimes taken for a security pattern.
+- Very small or blurred print in photographs is often read wrongly. When the characters to change are not found in the picture you are told, and nothing is applied.
+- In some PDFs one shape stands for two or three letters, such as a joined "fi", or letters that touched in a scan. You can edit them like any other text. When you change only one of these letters, the others are cut out of that shape, so the word keeps its look. Where the scanning software read the letters wrongly, the cut can be in the wrong place: check the preview. To change their size, place or colour, select all the letters of the shape.
 - Vertical Chinese in images and scans can be edited within a column, but a column cannot be moved or resized, and one whose characters are not evenly spaced can only be read. Text is reflowed within one paragraph only: paragraphs below are not pushed down, and it does not go on to another column of text or page. Table structure is not supported yet (vertical and rotated PDF text can be edited).
 - A black stamp on black print cannot be told apart from it. Two stamps of different colours over the same text leave smudges when taken off.
 - Editing a digitally signed PDF always invalidates the signature.
