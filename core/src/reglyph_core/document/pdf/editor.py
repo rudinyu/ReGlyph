@@ -65,6 +65,7 @@ from .content_stream import TextOp, encode_string_token, text_ops, tokenize
 from .forms import inline_forms
 from .font_codec import FontCodec, UnsupportedFont, descendant_font, load_codec
 from .page_space import to_mupdf
+from .spacing import ALIKE, letter_gaps, respace, tracking
 
 SUBSET_TAG = re.compile(r"^[A-Z]{6}\+")
 MAX_REFERENCE_GLYPHS = 80  # of the original font, for matching a substitute to it
@@ -775,6 +776,21 @@ class PdfEditor:
         """Which shape of its operator the character ``index`` is drawn with."""
         return sum(g.part == 0 for g in glyphs[:index + 1]) - 1
 
+    @staticmethod
+    def _gaps(glyphs: list[GlyphInfo], items, sign: int) -> list[float]:
+        """What the numbers of an operand (its ``items``) add after each character, in
+        TJ units along the text: after the last letter of the shape before the number."""
+        after, n = Counter(), -1
+        for kind, v, _ in items:
+            n += kind == "g"
+            if kind == "k":
+                after[n] -= sign * v
+        out, n = [], -1
+        for g in glyphs:
+            n += g.part == 0
+            out.append(float(after[n]) if g.part + 1 >= g.of else 0.0)
+        return out
+
     def _whole_shapes(self, a: Anchor) -> tuple[Anchor, str, str]:
         """``a`` made longer to whole shapes, and the characters that adds before and after it."""
         run = self.run_of(a.page, a.op)
@@ -1352,9 +1368,11 @@ class PdfEditor:
             return out
 
     def _replace_op(self, anchor: Anchor, new_text: str, layout: Layout, allow_overflow: bool, dry_run: bool,
-                    preferred_font: str | None, style: TextStyle | None, model: PageModel | None = None) -> EditOutcome:
+                    preferred_font: str | None, style: TextStyle | None, model: PageModel | None = None,
+                    squeeze: float = 0.0) -> EditOutcome:
         """``replace`` for text in one operator. ``model``: the page with the
-        parts of the text joined (``_merge``)."""
+        parts of the text joined (``_merge``). ``squeeze``: the share of the
+        spacing between the letters that is given up."""
         style = style or TextStyle()
         # line breaks are not characters of the font: kept apart from the text
         paragraphs = new_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
@@ -1454,15 +1472,31 @@ class PdfEditor:
                 return fb_widths[ch] * k + st.char_spacing * 1000 / st.size
 
             old_w = sum(adv(c) for c in old_codes) - sign * inner_kerns
-            old_advs = [adv(c) for c in old_codes]
-            if model:  # joined parts may stand well apart: count what is between them
-                n = -1
-                for kd, v, _ in items[first:last + 1]:
-                    n += kd == "g"
-                    old_advs[n] -= sign * v if kd == "k" else 0.0
-            by_shape = iter(old_advs)
+            by_shape = iter(adv(c) for c in old_codes)
             old_advs = [0.0 if g.part else next(by_shape) for g in sel]  # of each character
-            new_w = sum(fb_adv(ch) for ch in new_text) if fb_face else sum(adv(c) for c in new_codes)
+            # what the numbers between the glyphs add after each character (``spacing``)
+            op_gaps = self._gaps(chars, items, sign)
+            old_gaps = op_gaps[a.start:a.end]
+            old_advs = [w + g for w, g in zip(old_advs, [*old_gaps[:-1], 0.0])]
+            new_gaps, slack = [0.0] * len(new_text), 0.0
+            if any(op_gaps) and (fb_face or not missing):
+                def between(glyphs, gaps):
+                    return letter_gaps([g.char for g in glyphs], gaps, [g.part + 1 < g.of for g in glyphs])
+
+                own = between(sel, old_gaps)
+                common = tracking(own if len(own) > 1 else between(chars, op_gaps))
+                joined = [False] * len(new_text) if fb_face else [c == REST for c in [*new_codes[1:], None]]
+                new_gaps = respace([g.char for g in sel], old_gaps, new_text, joined, common,
+                                   exact=not fb_face or own_face is not None)
+                loose = [0 < g <= common + ALIKE for g in new_gaps]  # the letters' own spacing, not a blank
+                slack = sum(g for g, on in zip(new_gaps, loose) if on and common)
+                new_gaps = [g * (1 - squeeze) if on and common else g for g, on in zip(new_gaps, loose)]
+
+            def new_advs() -> list[float]:
+                advs = [fb_adv(ch) for ch in new_text] if fb_widths else [adv(c) for c in new_codes]
+                return [w + g for w, g in zip(advs, new_gaps)]
+
+            new_w = sum(new_advs())
             # pt per TJ unit, measured from the drawn glyphs (includes Tz and the CTM)
             boxes = [frame.rect(g.bbox) for g in sel]
             sx0, sx1 = min(b[0] for b in boxes), max(b[2] for b in boxes)
@@ -1478,16 +1512,16 @@ class PdfEditor:
             if unseen:
                 extra = st.char_spacing * 1000 / st.size
                 fb_widths = _unseen_widths(new_text, [(g.char, adv(g.code) / g.of) for g in chars], room, extra)
-                new_w = sum(fb_adv(ch) for ch in new_text)
+                new_gaps, slack = [0.0] * len(new_text), 0.0
+                new_w = sum(new_advs())
             delta = new_w - old_w
 
             def write_styled() -> EditOutcome:
                 if turned is None:
                     return EditOutcome(EditStatus.UNSUPPORTED, "text at a slant cannot be resized, wrapped or moved")
-                advs = [fb_adv(ch) for ch in new_text] if fb_face else [adv(c) for c in new_codes]
                 out = self._replace_styled(
-                    pno, m, op, a, codec, items, first, last, new_text, paragraphs, new_codes, advs, fill,
-                    frame, old_w, unit_pt, old_advs, style, layout, fb_face, fb_widths, match,
+                    pno, m, op, a, codec, items, first, last, new_text, paragraphs, new_codes, new_advs(), new_gaps,
+                    fill, frame, old_w, unit_pt, old_advs, style, layout, fb_face, fb_widths, match,
                     substituted, allow_overflow, dry_run)
                 if own_face is not None:
                     out.fallback_font = ""  # not another font for whoever looks at it
@@ -1507,9 +1541,7 @@ class PdfEditor:
             elif layout == Layout.ALIGN_DECIMAL:
                 def upto_dot(advs, text):
                     return sum(advs[:decimal_at(text)])
-                new_dot = upto_dot([fb_adv(ch) for ch in new_text] if fb_widths else [adv(c) for c in new_codes],
-                                   new_text)
-                pre = new_dot - upto_dot(old_advs, a.text)
+                pre = upto_dot(new_advs(), new_text) - upto_dot(old_advs, a.text)
                 post = delta - pre
             elif layout == Layout.FIT_BOX:
                 if delta > 0 and n_new >= 2:
@@ -1536,6 +1568,15 @@ class PdfEditor:
             if cell is not None:
                 free_left, free_right = _cell_room(cell, line, free_left, free_right)
             room = _room(layout, free_left, free_right)
+            need = max(over, past)
+            if need > OVERFLOW_TOLERANCE_PT and slack > 0 and not squeeze:
+                # letters set apart move together, as far as they must, before the text is said not to fit
+                part = need / (slack * unit_pt)
+                for part in sorted({min(1.0, part), min(1.0, 2 * part), 1.0}):  # (twice: grown to both sides)
+                    if self._replace_op(anchor, new_text, layout, False, True, preferred_font, style, model,
+                                        part).status == EditStatus.OK:
+                        return self._replace_op(anchor, new_text, layout, allow_overflow, dry_run, preferred_font,
+                                                style, model, part)
             if style.push and over > OVERFLOW_TOLERANCE_PT and turned is not None \
                     and op.operator in ("Tj", "TJ"):
                 pushed = write_styled()
@@ -1548,7 +1589,8 @@ class PdfEditor:
                                    f"the new text needs {over:.1f} pt more than the free space on the line",
                                    width_delta_pt=delta * unit_pt, overflow_pt=over, room_pt=room, in_cell=in_cell)
 
-            needs_kerns = abs(pre) > 1e-6 or abs(post) > 1e-6 or gap > 1e-6
+            kerns = [gap - g for g in new_gaps]  # the TJ number after each character but the last
+            needs_kerns = max(abs(pre), abs(post), *(abs(k) for k in kerns[:-1])) > 1e-6
             fb_name = fb_face.postscript_name if fb_face and own_face is None else ""
             changed = frame.page((min(sx0, sx0 - grow_left), min(b[1] for b in boxes),
                                   max(sx1, sx1 + grow_right), max(b[3] for b in boxes)))
@@ -1564,7 +1606,7 @@ class PdfEditor:
             if fb_widths is not None:
                 done = self._replace_with_fallback(pno, m, op, a, codec, items, first, last, new_text, fb_face,
                                                    fb_widths,
-                                                   pre, post, gap, delta * unit_pt, over, changed, match)
+                                                   pre, post, kerns, delta * unit_pt, over, changed, match)
                 done.substituted = substituted and done.status == EditStatus.OK
                 done.fallback_font = done.fallback_font and fb_name
                 return done
@@ -1573,19 +1615,19 @@ class PdfEditor:
                 self._fill_widths(codec, fill)
             as_array = needs_kerns or op.operator == "TJ"
             data = self.doc.xref_stream(m.stream_xrefs[op.stream_index]) or b""
-            operand = self._build_operand(data, op, codec, items, first, last, [c for c in new_codes if c != REST],
-                                          pre, post, gap, as_array)
+            operand = self._build_operand(data, op, codec, items, first, last, new_codes, pre, post, kerns, as_array)
             self._write(pno, op, operand, "TJ" if as_array else op.operator)
             return EditOutcome(EditStatus.OK, width_delta_pt=delta * unit_pt, overflow_pt=over,
                                anchor=new_anchor, rect_mu=changed)
 
     def _replace_styled(self, pno, m: PageModel, op: TextOp, a: Anchor, codec: FontCodec, items, first: int,
                         last: int, text: str, paragraphs: list[str], codes: list[int], advs: list[float],
-                        fill: dict[int, float], frame: Frame, old_w: float, unit_pt: float, old_advs: list[float],
-                        style: TextStyle, layout: Layout, face, fb_widths, match: SizeMatch, substituted: bool,
+                        gaps: list[float], fill: dict[int, float], frame: Frame, old_w: float, unit_pt: float,
+                        old_advs: list[float], style: TextStyle, layout: Layout, face, fb_widths, match: SizeMatch, substituted: bool,
                         allow_overflow: bool, dry_run: bool) -> EditOutcome:
         """The new text at another size, or in lines (see ``TextStyle``).
-        Lengths are in the old text's TJ units unless their name says pt."""
+        Lengths are in the old text's TJ units unless their name says pt. ``gaps``: the
+        spacing after each character, which its advance (``advs``) has in it."""
         st = op.state
         if op.operator not in ("Tj", "TJ"):
             return EditOutcome(EditStatus.UNSUPPORTED,
@@ -1617,7 +1659,7 @@ class PdfEditor:
         def inked(i: int, j: int) -> float:  # without the blanks at the end
             while j > i and text[j - 1].isspace():
                 j -= 1
-            return sum(widths[i:j])
+            return sum(widths[i:j]) - (gaps[j - 1] * along if j > i else 0.0)
 
         sizes = [inked(i, j) for i, j in lines]
         if len(lines) > 1 and layout == Layout.ALIGN_DECIMAL:
@@ -1806,6 +1848,12 @@ class PdfEditor:
                     arr += [kern(pad), show(c, c + 1), kern(pad)]
                     run = c + 1
                 pen += widths[c]
+                if gaps[c] and c == j - 1:  # (the pen goes to the next line, or to what follows, from here)
+                    pen -= gaps[c] * along
+                elif gaps[c]:
+                    arr += [show(run, c + 1)] if c + 1 > run else []
+                    arr.append(kern(gaps[c] * along))
+                    run = c + 1
             if j > run:
                 arr.append(show(run, j))
             if n == len(lines) - 1 and abs(old_w + tail_by - pen) > 1e-6:
@@ -2092,16 +2140,17 @@ class PdfEditor:
         return max(0.0, left), max(0.0, right)
 
     def _build_operand(self, data: bytes, op: TextOp, codec: FontCodec, items, first: int, last: int,
-                       new_codes: list[int], pre: float, post: float, gap: float, as_array: bool) -> bytes:
+                       new_codes: list[int], pre: float, post: float, kerns: list[float], as_array: bool) -> bytes:
         """New operand bytes. Members wholly before or after the selection keep
         their exact bytes; the strings where the selection starts and ends are
-        split; kerns inside the selection are dropped (they were part of the old width)."""
+        split; ``kerns`` are the numbers after each new code but the last."""
         members = op.members
         start_m, end_m = items[first][2], items[last][2]
         before = [int(v) for k, v, mi in items[:first] if mi == start_m and k == "g"]
         after = [int(v) for k, v, mi in items[last + 1:] if mi == end_m and k == "g"]
         if not as_array:  # same width in a Tj: keep one string operand
-            return encode_string_token(members[start_m], codec.encode(before + new_codes + after))
+            return encode_string_token(members[start_m], codec.encode(
+                before + [c for c in new_codes if c != REST] + after))
 
         def raw(tok) -> bytes:
             return data[tok.start:tok.end]
@@ -2113,21 +2162,23 @@ class PdfEditor:
         out += string(before, members[start_m])
         if abs(pre) > 1e-6:
             out.append(_fmt_num(pre))
-        if gap > 1e-6 and len(new_codes) > 1:
-            for i, c in enumerate(new_codes):
-                out += string([c], members[start_m])
-                if i < len(new_codes) - 1:
-                    out.append(_fmt_num(gap))
-        else:
-            out += string(new_codes, members[start_m])
+        run: list[int] = []  # codes with no number between them
+        for i, c in enumerate(new_codes):
+            if c != REST:
+                run.append(c)
+            shape_ends = i + 1 < len(new_codes) and new_codes[i + 1] != REST
+            if shape_ends and abs(kerns[i]) > 1e-6:
+                out += [*string(run, members[start_m]), _fmt_num(kerns[i])]
+                run = []
+        out += string(run, members[start_m])
         if abs(post) > 1e-6:
             out.append(_fmt_num(post))
         out += string(after, members[end_m])
         out += [raw(members[mi]) for mi in range(end_m + 1, len(members))]
         return b"[" + b" ".join(out) + b"]"
 
-    def _replace_with_fallback(self, pno, m, op, a, codec, items, first, last, new_text, face, widths, pre, post, gap,
-                               delta_pt, over, changed, match: SizeMatch) -> EditOutcome:
+    def _replace_with_fallback(self, pno, m, op, a, codec, items, first, last, new_text, face, widths, pre, post,
+                               kerns, delta_pt, over, changed, match: SizeMatch) -> EditOutcome:
         """Split the operator: text before | switch to the fallback font, new text | switch back | text after.
         Consecutive show operators continue from the same text position, so nothing moves."""
         from ...fonts.embed import FallbackError
@@ -2150,7 +2201,7 @@ class PdfEditor:
         size = _fmt_num(op.state.size)
         fb_size = _fmt_num(op.state.size * match.scale)
         # TJ numbers are thousandths of the current size: rescale them to the substitute's
-        pre, post, gap = pre / match.scale, post / match.scale, gap / match.scale
+        pre, post, kerns = pre / match.scale, post / match.scale, [k / match.scale for k in kerns]
         new_items: list[bytes] = []
         codes = [fb_codes[ch] for ch in new_text]
         run = b""  # hex digits of codes with no adjustment between them
@@ -2165,7 +2216,7 @@ class PdfEditor:
                     run = b""
                 new_items.append(_fmt_num(pending))
             run += c.to_bytes(2, "big").hex().encode()
-            pending = -pad + (gap if gap > 1e-6 and i < len(codes) - 1 else 0.0)
+            pending = -pad + (kerns[i] if i < len(codes) - 1 else 0.0)
         if run:
             new_items.append(b"<" + run + b">")
         if abs(pending + post) > 1e-6:

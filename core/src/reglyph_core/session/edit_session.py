@@ -545,7 +545,7 @@ class EditSession:
         self._added_plain: dict[str, str | None] = {}  # added text: what can be found of it in the file
         # what a saved copy should show, taken when it was written (path -> plan),
         # so an edit or undo after the save does not change the check
-        self._save_plans: dict[str, tuple[list, list, int]] = {}
+        self._save_plans: dict[str, tuple[list, list, int, list]] = {}
         self._undo: list[_Cmd] = []
         self._redo: list[_Cmd] = []
         self._tick = None  # called for each text edit made, while a batch is applied
@@ -3550,10 +3550,10 @@ class EditSession:
         return {"encryption": pymupdf.PDF_ENCRYPT_AES_256, "user_pw": self.password, "owner_pw": self.password,
                 "permissions": self.permissions if self.permissions >= 0 else -1}
 
-    def _verify_plan(self) -> tuple[list, list, int]:
+    def _verify_plan(self) -> tuple[list, list, int, list]:
         """What a copy written now should show (call with the document lock held):
-        the areas of the applied edits, the text checks of PDF text edits, and
-        how many edits were applied."""
+        the areas of the applied edits, the text checks of PDF text edits, how
+        many edits were applied, and the text the pasted parts brought."""
         from .clipboard import unpng
         from .verify import Band, TextCheck
 
@@ -3670,7 +3670,27 @@ class EditSession:
                 elif r.engine not in ("send_behind", "outline", "paste", "drop"):  # they hold no characters to check
                     boxed = "\n" in r.new_text or TextStyle.of(r.style).box_width_pt is not None
                     texts.append(TextCheck(r.page, r.old_text, r.new_text, boxed))
-        return bands, texts, len(applied)
+        return bands, texts, len(applied), self._brought(applied)
+
+    def _brought(self, applied) -> list:
+        """The text in the PDF parts pasted by the edits ``applied``."""
+        import base64
+
+        from .verify import Brought
+
+        out = []
+        for r in applied:
+            data = r.raster or {} if r.engine in ("paste", "raster") else {}
+            for part in (data, data.get("hidden"), data.get("over")):
+                if not part or "pdf" not in part:
+                    continue
+                try:
+                    with pymupdf.open("pdf", base64.b64decode(part["pdf"])) as d:
+                        clip = (pymupdf.Rect(part["clip"]) * to_mupdf(d[0])).normalize()
+                        out.append(Brought(r.page, d[0].get_text(clip=clip)))
+                except (KeyError, IndexError, TypeError, ValueError, RuntimeError):
+                    continue  # a part that cannot be read is not drawn either
+        return out
 
     def verify_saved(self, saved: Path, cancelled=None) -> dict:
         """Compare a file written by ``save_as`` with the original (``session.verify``):
@@ -3686,8 +3706,8 @@ class EditSession:
         target = Path(saved).expanduser().resolve()
         with self._open():
             plan = self._save_plans.get(str(target)) or self._verify_plan()
-        bands, texts, n = plan
-        rep = compare(self.source, target, bands, texts, cancelled, self.password)
+        bands, texts, n, brought = plan
+        rep = compare(self.source, target, bands, texts, cancelled, self.password, brought)
         with self._open():
             outside = [{"page": o["page"], "rect": self._rect_to_user(o["page"], o["rect"])} for o in rep.outside]
         return {"ok": rep.ok, "pages": rep.pages, "changed_pages": rep.changed_pages, "outside": outside,
