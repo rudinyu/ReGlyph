@@ -186,6 +186,8 @@
  "the part could not be kept": "无法保存这一块",
  "a pasted part that cannot be read": "粘贴的这一块无法读取",
  "there is no coloured ink in the part: ink of one colour cannot be told from the text under it": "框内没有彩色的墨：同一种颜色的墨和下面的字分不开",
+ "the upper layer is off; fine print stood under thick ink: compare it with the original": "已移走上层。浓章下有很细的字，笔画可能会少，请放大和原稿对照；不对的话可以撤销。",
+  "a piece of a picture is in the part: it would lose its colour or a corner": "框内有照片的一部分，移走后照片会变灰或缺一块",
  "the part is mostly coloured: it is a picture, not ink over print": "框内大部分是彩色，看起来是图片，不是盖在字上的墨",
  "there is nothing in the part that lies over the text": "框内没有盖在文字上面的东西",
  "the frame cuts what lies over the text: frame all of it": "框切到了盖在文字上面的东西：请框住它的全部",

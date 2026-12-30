@@ -637,6 +637,7 @@ class Clipboard:
 
     def __init__(self, session):
         self.s = session
+        self._look = False  # what was just taken off stood over fine print: to be compared
 
     # ------------------------------------------------------------ the pages
 
@@ -1218,7 +1219,8 @@ class Clipboard:
         recs, cut = ([], False) if s.is_image else self._upper_objects(pno, mu, rec)
         if recs:
             return recs
-        from ..render.lift import looks_like_seal
+        from ..render.lift import PICTURE, looks_like_seal, over_picture, print_in_doubt
+        from ..render.raster_edit import RasterOutcome
 
         refused = None
         for xref in [0] if self.scanned(pno) else [i["xref"] for i in s.doc[pno].get_image_info(xrefs=True)
@@ -1229,9 +1231,12 @@ class Clipboard:
             im = s.page_image(pno, xref=xref)
             raster = {"clip": {"src": box, "dst": box[:2], "cut": True, "erase": True, "upper": True}, "ground": 1,
                       **({"force": 1} if force else {}), **({"xref": xref} if xref else {})}
-            o, _ = s._raster_apply(im, raster, "", "", "align_left", True, dry_run=True)
+            o, out = s._raster_apply(im, raster, "", "", "align_left", True)
+            if o.status == "ok" and not force and over_picture(im.pixels, out, box):
+                o = RasterOutcome("complex_background", PICTURE)
             if o.status == "ok":
                 recs.append(rec("raster", {**raster, "seal": looks_like_seal(im.pixels, box)}))
+                self._look = self._look or print_in_doubt(im.pixels, out, box)
             else:
                 refused = o
         if recs:
@@ -1671,10 +1676,12 @@ class Clipboard:
     def commit(self, page: int, src_page: int, src_user, dst_user, cut: bool, erase: bool, lines: bool = False,
                upper: bool = False, force: bool = False):
         """Add the edits as one step. (result dict, ApplyReport)."""
+        from ..render.lift import LOOK
         from .edit_session import _Cmd
 
         s = self.s
         with s._open():
+            self._look = False
             recs, _, (locked, pictures) = self._plan(page, src_page, src_user, dst_user, cut, erase, lines, upper, force)
             cmd = _Cmd("batch", None, None, recs)
             s._do(cmd)
@@ -1687,5 +1694,5 @@ class Clipboard:
             elif locked or pictures:
                 note = f"{locked} characters and {pictures} pictures there cannot be edited and stay"
             else:
-                note = ""
+                note = LOOK if self._look else ""
             return {"status": "ok", "detail": note, "edit_id": recs[0].id, "overflow_px": 0.0}, report

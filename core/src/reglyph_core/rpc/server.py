@@ -1188,7 +1188,7 @@ class Server:
         from ..fonts.substitute import monospaced, typewriter_faces, usual_faces
         from ..render.inverse import NoInk, light_text, rerank
         from ..render.raster_edit import digit_aspect_error, params_to_dict
-        from ..render.unread import around, find
+        from ..render.unread import around, better_apart, find
 
         _d, s = self._session(d.doc_id, write=False)
         xref = 0
@@ -1283,17 +1283,33 @@ class Server:
         # print the reading left out: the font is fitted to the longest stretch without any,
         # since a fit of the whole line would be spread over one cell too many
         fixed = [i for i, c in enumerate(line.chars) if "corrected" in c.flags]
-        if len(geo["chars"]) == len(line.text) and (left_out := find(pixels, whole, geo["chars"], best.params, fixed)):
-            fit = self._stretch_fit(pixels, geo["chars"], left_out, faces, chosen, ctx)
-            if fit is not None:
-                again, start = fit
-                left_out = find(pixels, whole, geo["chars"], again[0].result.params, fixed)
+        if len(geo["chars"]) == len(line.text):
+            def left_out_of(chars) -> tuple[list, tuple | None]:
+                found = find(pixels, whole, chars, best.params, fixed)
+                fit = self._stretch_fit(pixels, chars, found, faces, chosen, ctx) if found else None
+                return (find(pixels, whole, chars, fit[0][0].result.params, fixed), fit) if fit else (found, None)
+
+            left_out, fit = left_out_of(geo["chars"])
+            ways = [geo["chars"]]
+            if not fixed and any(c.apart for c in line.chars):
+                # the characters may stand elsewhere, with one between them that was not read
+                moved = s.raster_geometry(page, line.quad, [(c.char, c.apart or c.quad, c.confidence)
+                                                            for c in line.chars], xref)["chars"]
+                moved = [m if c.apart else own for m, own, c in zip(moved, geo["chars"], line.chars)]
+                ways.append(moved)
+                other, fit2 = left_out_of(moved)
+                p2 = fit2[0][0].result.params if fit2 else best.params
+                if other and better_apart(geo["chars"], left_out, moved, other, p2):
+                    geo["chars"], left_out, fit = moved, other, fit2
+                    base["chars"] = moved
             if fit is not None and left_out:  # (with the better font there may be nothing left out)
-                ranked = again
+                ranked, start = fit
                 best = ranked[0].result
                 base.update(params=params_to_dict(best.params), origin=start)
             if left_out:
                 base.update(quad=around(geo["quad"], left_out), unread=[u.plain() for u in left_out])
+            elif maybe := [u.plain() for w in ways for u in find(pixels, whole, w, best.params, fixed, sure=False)]:
+                base["maybe_unread"] = maybe  # too little to go by, but the user is told (``_doubtful``)
         if inverted:
             base["inverted"] = True
         if not chosen:  # the line is fitted as a whole; its digits may be nearer to another candidate
@@ -3035,7 +3051,7 @@ class Server:
                 if conf < 0.8:
                     flags.insert(0, "low_confidence")
                 chars.append(P.OcrChar(char=c["char"], quad=c["quad"], confidence=round(conf, 4),
-                                       flags=flags, alternatives=alts))
+                                       flags=flags, alternatives=alts, apart=c.get("apart")))
             out.append(P.OcrLine(text=ln["text"], quad=ln["quad"], confidence=ln["confidence"], chars=chars,
                                  orientation=ln["orientation"], reading_order=ln["reading_order"]))
         return out, "und" if page == "ja" else page

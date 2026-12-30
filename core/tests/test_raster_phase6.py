@@ -1038,3 +1038,92 @@ def test_amount_at_the_right_edge_grows_left(client, tmp_path):
     (a0, a1), (b0, b1) = ends(img), ends(cv2.imread(str(out)))
     assert abs(a1 - b1) <= 1 and 12 <= a0 - b0 <= 22
     assert "2222.10" in norm(ocr_line(client, doc)["text"])
+
+
+def _on_a_pattern(text: str, spoilt: str, size: int = 34):
+    """A line of a faxed form: rows of dashes, the pattern behind it, run through some characters
+    and past their heads and feet. (picture, geometry, where each character is)"""
+    p = RenderParams(FaceRef(str(FONTS / "SourceHanSansTC-Medium.otf")), size, color=(20, 20, 20), blur_sigma=0.7)
+    img, x, chars, at = np.full((110, 700, 3), 250, np.uint8), 40.0, [], []
+    for c in text:
+        r = render(c, p)
+        img = composite(img, r, p, (x, 70.0))
+        chars.append((c, (x, 40.0, x + r.advance, 74.0), 0.97))
+        at.append((x, x + r.advance))
+        x += r.advance + 2
+    for i, c in enumerate(text):
+        if c in spoilt:
+            for y in range(36, 80, 4):
+                img[y:y + 2, int(at[i][0]) + 1:int(at[i][1]) - 1] = 40
+    quad = ((40, 32), (x, 32), (x, 82), (40, 82))
+    return img, _geometry(quad, tuple(chars)), at, p
+
+
+def _rows(img, x0, x1):
+    on = np.nonzero((img[20:100, int(x0) + 2:int(x1) - 2].min(axis=2) < 130).any(axis=1))[0]
+    return 20 + int(on[0]), 20 + int(on[-1])
+
+
+def test_a_digit_beside_a_pattern_is_as_large_as_the_letters():
+    """On a faxed form the pattern behind some digits was counted into their height, and the new
+    digit came out half as tall again as the rest of the line."""
+    from reglyph_core.render.raster_edit import apply
+
+    old, new = "ROAD NO.5 FL 24", "ROAD NO.8 FL 24"
+    img, geo, at, p = _on_a_pattern(old, "5")
+    fit = p.with_(size_px=50, face=FaceRef(str(FONTS / "SourceHanSansTC-Light.otf")))  # fitted to the box, too large
+    o, out = apply(img, geo, old, new, fit, (40.0, 74.0), "align_left", span=True)
+    assert o.status == "ok", o
+    top, foot = _rows(out, *at[8])
+    head, base = _rows(img, *at[6])
+    assert abs(top - head) <= 4 and abs(foot - base) <= 4, ((top, foot), (head, base))
+
+
+def test_a_character_is_changed_in_place_though_others_of_its_word_run_together():
+    """NON-NEGOTIABLE on a fax: some letters could not be told apart, and the whole rest of the word
+    was drawn again in the fitted font."""
+    from reglyph_core.render.raster_edit import _slot_boxes
+
+    ink = np.zeros((60, 300), np.uint8)
+    ink[10:50, 20:44] = ink[10:50, 60:82] = ink[10:50, 82:104] = ink[10:50, 104:150] = 255
+    boxes = [(20, 8, 44, 52), (60, 8, 75, 52), (75, 8, 96, 52), (96, 8, 122, 52), (122, 8, 150, 52)]
+    assert _slot_boxes(ink, boxes, "ONMWN", [0], (5, 55), 45.0) == {0: (20.0, 44.0)}
+    assert _slot_boxes(ink, boxes, "ONMWN", [0, 2], (5, 55), 45.0) is None  # that one is cut through a stroke
+
+
+def test_a_letter_cut_with_a_piece_of_another_line_is_not_copied():
+    from reglyph_core.render.raster_edit import apply
+
+    old, new = "NEGOTIABLE", "NEGETIABLE"
+    img, geo, at, p = _on_a_pattern(old, "")
+    for i in (1, 9):  # the foot of the line above reaches the heads of both E
+        img[33:47, int(at[i][0]) + 4:int(at[i][0]) + 9] = 20
+    fit = p.with_(size_px=45, face=FaceRef(str(FONTS / "TW-Sung-98_1.ttf")))
+    o, out = apply(img, geo, old, new, fit, (40.0, 70.0), "align_left", span=True)
+    assert o.status == "ok", o
+    cell = out[20:100, int(at[3][0]) + 2:int(at[3][1]) - 2].min(axis=2) < 130
+    bars = 20 + np.nonzero(cell.sum(axis=1) >= 0.7 * cell.any(axis=0).sum())[0]  # of the new E
+    head, base = _rows(img, *at[0])
+    assert abs(bars[0] - head) <= 4 and abs(bars[-1] - base) <= 4, (bars, (head, base))
+
+
+@pytest.mark.parametrize("new, i", [("TERMS NO.31.396", 14), ("TERES NO.31.392", 3)])
+def test_a_rule_below_the_line_does_not_move_the_new_character(new, i):
+    """The box of a line in a faxed form took in the rule printed below it: the line was fitted
+    twice too large, and the new character stood on the rule or above the line."""
+    from reglyph_core.render.raster_edit import apply
+
+    old = "TERMS NO.31.392"
+    img, geo, at, p = _on_a_pattern(old, "", 26)
+    img[84:87, 30:int(at[-1][1]) + 10] = 30
+    x1 = at[-1][1]
+    quad = ((40, 44), (x1, 44), (x1, 92), (40, 92))
+    geo = _geometry(quad, tuple((c, (b[0], 44.0, b[2], 92.0), 0.97) for c, b, _ in geo.chars))
+    fit = p.with_(size_px=56, h_scale=0.5)
+    for foot in (86.0, 60.0):  # the fitted line too low, or too high
+        o, out = apply(img, geo, old, new, fit, (40.0, foot), "align_left", span=True)
+        assert o.status == "ok", o
+        cell = slice(int(at[i][0]) + 2, int(at[i][1]) - 2)
+        on = np.nonzero((out[30:82, cell].min(axis=2) < 130).any(axis=1))[0] + 30
+        head, base = _rows(img[:84], *at[0])
+        assert abs(on[0] - head) <= 4 and abs(on[-1] - base) <= 4, ((on[0], on[-1]), (head, base))

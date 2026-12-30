@@ -9,6 +9,7 @@ import { useInView, userRectToCss } from "./geometry";
 import { clampPercent, isVertical, MAX_PERCENT, MIN_PERCENT, objectOnScreen, runsTo, scaledPercent, textStyle, type Move } from "./textStyle";
 import { AlignControl, boxAlign, boxLength, GrowControl, type Align, type Grow } from "./GrowControl";
 import { AllowOver, useAllowOver } from "./AllowOver";
+import { shownText } from "./shownText";
 import { MoveRow } from "./MoveRow";
 import { TextObject, useOtherText } from "./TextObject";
 import { FallbackFontSelect } from "./FallbackFontSelect";
@@ -40,7 +41,8 @@ const hexColour = (c: number[]) => "#" + c.map((v) => Math.round(v * 255).toStri
 const rgbColour = (h: string) => [1, 3, 5].map((i) => Math.round(parseInt(h.slice(i, i + 2), 16) / 255 * 1000) / 1000);
 
 export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole, onCommitted, onClose, onError }: Props) {
-  const [text, setText] = useState(selection.text);
+  const was = shownText(selection.text);
+  const [text, setText] = useState(was);
   const [grow, setGrow] = useState<Grow>(null); // which way the box gets longer; null: the side with room
   const [align, setAlign] = useState<Align>(null); // where the text stands in a box wider than it
   const [dragging, setDragging] = useState(false);
@@ -71,7 +73,7 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
     setWidthPct(scaledPercent(sizeAtDrag.current.width, factor));
     setHeightPct(scaledPercent(sizeAtDrag.current.height, factor));
   };
-  const changed = text !== selection.text || style !== null;
+  const changed = text !== was || style !== null;
 
   useEffect(() => { input.current?.focus({ preventScroll: true }); input.current?.select(); }, []);
 
@@ -151,7 +153,7 @@ export function EditPopover({ info, selection, covers = [], zoom, scale, onWhole
     const items: MenuItem[] = [
       ...colourItems(setColor, () => colourInput.current?.click(), color !== null), "-",
       ...(f && input.current ? fieldItems(input.current, setText, onError)
-        : [{ label: t("copy"), onSelect: () => void navigator.clipboard.writeText(text || selection.text) }]),
+        : [{ label: t("copy"), onSelect: () => void navigator.clipboard.writeText(text || was) }]),
       "-",
       { label: t("deleteLine"), disabled: text === "", onSelect: () => { setText(""); input.current?.focus(); } },
     ];

@@ -4,6 +4,7 @@ import { call, ErrorCode, RpcError, type DocumentInfo } from "../rpc/client";
 import type { Changes, FindMatch, OcrFindMatch, ReplaceOutcome } from "../rpc/protocol.gen";
 import { coreText, errorText, t } from "../i18n";
 import { FallbackFontSelect } from "./FallbackFontSelect";
+import { shownText } from "./shownText";
 import { BatchProgress, ImageMatches, toggled, useImageSearch, type ConversionName, type Progress } from "./ImageMatches";
 import { setPreferredFallbackFont, usePreferredFallbackFont } from "./fallbackFontPreference";
 
@@ -233,6 +234,7 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
             {matches.map((m, i) => {
               const s = m.selection;
               const at = m.context_start ?? 0;
+              const context = shownText(m.context);
               const to = at + s.end - s.start;
               const c = checks?.[i];
               return (
@@ -240,8 +242,8 @@ export function SearchPanel({ info, page, revs, onMatches, onImageMatches, onOpe
                   {converting && <input type="checkbox" checked={!skipped.has(i)} aria-label={t("convertThis")}
                     title={t("convertThis")} onChange={() => setSkipped(toggled(skipped, i))} />}
                   <button className="link" onClick={() => onGoTo(s.page)}>{t("pageN", { n: s.page + 1 })}</button>
-                  <span className="ctx">{m.context.slice(Math.max(0, at - around), at)}
-                    <mark>{m.context.slice(at, to)}</mark>{m.context.slice(to, to + around)}</span>
+                  <span className="ctx">{context.slice(Math.max(0, at - around), at)}
+                    <mark>{context.slice(at, to)}</mark>{context.slice(to, to + around)}</span>
                   {perMatch && m.replacement != null && <span className="ctx new">→ {m.replacement}</span>}
                   {c && <span className={`badge ${c.status === "ok" ? "ok" : "warn"}`}
                     title={coreText(c.detail)}>{t(`status_${c.status}` as const)}</span>}

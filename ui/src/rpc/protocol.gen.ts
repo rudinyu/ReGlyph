@@ -764,6 +764,8 @@ export interface OcrCharInput {
   flags?: ("low_confidence" | "cross_script" | "lexicon" | "restored_punctuation" | "other_reading" | "corrected")[];
   /** candidates, e.g. the other script's form */
   alternatives?: string[];
+  /** where it stands if a character of the line was not read; passed back as it is with the line */
+  apart?: number[][] | null;
 }
 
 export interface OcrCharOutput {
@@ -773,6 +775,8 @@ export interface OcrCharOutput {
   flags: ("low_confidence" | "cross_script" | "lexicon" | "restored_punctuation" | "other_reading" | "corrected")[];
   /** candidates, e.g. the other script's form */
   alternatives: string[];
+  /** where it stands if a character of the line was not read; passed back as it is with the line */
+  apart: number[][] | null;
 }
 
 export type OcrChar = OcrCharOutput;

@@ -15,6 +15,7 @@ from reglyph_core.text.normalize import for_matching
 def test_normalisation_is_one_to_one_and_matching_only():
     s = "NT$ 12,345‑０９ＡＢ　Ｃ"
     n = for_matching(s)
+    assert for_matching("\u00ad338") == "-338"  # what some fonts call their hyphen
     assert len(n) == len(s)
     assert n == "nt$ 12,345-09ab c"
     assert for_matching("AbC", case_sensitive=True) == "AbC"
@@ -40,6 +41,40 @@ def test_find_across_pages_case_insensitive(sess):
     pages = {m.selection.page for m in sess.find("NT$")[0]}
     assert 0 in pages
     assert sess.find("no such text")[0] == []
+
+
+def test_a_hyphen_the_font_calls_a_soft_one_is_found_and_typed(tmp_path):
+    from reglyph_core.fonts.index import bundled_font_dir
+
+    font = bundled_font_dir() / "LiberationSans-Regular.ttf"
+    if not font.exists():
+        pytest.skip("bundled fonts not fetched")
+    doc = pymupdf.open()
+    page = doc.new_page(width=300, height=120)
+    page.insert_font(fontname="F0", fontfile=str(font))
+    page.insert_text((30, 50), "-338,993.10", fontname="F0", fontsize=14)
+    doc.subset_fonts()
+    glyph = pymupdf.Font(fontfile=str(font)).has_glyph
+    names = "\n".join(f"<{glyph(ord(c)):04x}> <{0xAD if c == '-' else ord(c):04x}>" for c in "-389,.10")
+    doc.update_stream(int(doc.xref_get_key(doc[0].get_fonts()[0][0], "ToUnicode")[1].split()[0]),
+                      f"begincmap\n1 begincodespacerange\n<0000> <ffff>\nendcodespacerange\n8 beginbfchar\n{names}\n"
+                      "endbfchar\nendcmap".encode())
+    doc.save(tmp_path / "a.pdf")
+    assert pymupdf.open(tmp_path / "a.pdf")[0].get_text().strip() == "\u00ad338,993.10"
+    s = EditSession(tmp_path / "a.pdf", tmp_path / "work")
+    try:
+        (m,), _ = s.find("-338")
+        whole = s.select(0, *[(a + b) / 2 for a, b in zip(m.selection.rect[:2], m.selection.rect[2:])], mode="line")
+        r, _ = s.commit(whole, "-331,993.10")
+        assert r["status"] == "ok" and not r.get("fallback_font")  # drawn with the page's own hyphen
+        (m,), _ = s.find("-331,993.10")
+        r, _ = s.commit(m.selection, "-331,993.80")
+        assert r["status"] == "ok" and len(s.history()["edits"]) == 1  # the same edit, changed
+        s.save_as(tmp_path / "b.pdf")
+        report = s.verify_saved(tmp_path / "b.pdf")
+        assert report["ok"], report
+    finally:
+        s.close()
 
 
 def test_replace_all_previews_then_applies_as_one_undo_step(sess, tmp_path):

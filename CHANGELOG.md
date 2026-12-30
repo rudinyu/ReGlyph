@@ -4,8 +4,15 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## Unreleased
 
-- Fixed: on a page of PDF text, a number whose font lacks a new digit was set in Times New Roman whatever the font was, so that a price in Microsoft JhengHei came out with serifs. The number now takes an installed font of the same kind, and of a sans font the one whose strokes are about as thick. Ming, Kai and unknown fonts still take Times New Roman first, as before.
+- Fixed: on a page of PDF text, a number whose font lacks a new digit was set in Times New Roman whatever the font was, so that a price in Microsoft JhengHei came out with serifs. The number now takes an installed font of the same kind, and of a sans font the one whose strokes are about as thick. Ming, Kai and unknown fonts still take Times New Roman first, as before. DengXian, Segoe UI, Aptos, Trebuchet and other common fonts whose names do not say their kind are known too.
+- Fixed: some fonts in PDFs call their hyphen a soft hyphen (U+00AD). The minus sign of an amount was then missing from the edit box, the search list and the history, although the page shows it; searching for "-338" did not find it, and a typed hyphen came out in another font.
+- "Take off the upper layer" on a scan now says so before a piece of a photo in the frame would turn grey or lose a corner. "Take it off anyway" takes it off all the same.
 - Fixed: the panel of "Copy part" covered what was framed near the top middle of the page, and could not be moved. It now steps aside, also for the place where a copy is pasted or text is replaced.
+- Fixed: in a compressed colour scan, taking off a stamp in thick ink could take strokes of the print under it, or leave grey marks where the ink ended. The print now stays far more complete, and where fine print stood under thick ink ReGlyph asks to compare it with the original.
+- Fixed: in a scan, a digit, letter or mark that was not read was often not noticed either, because the characters beside it were taken to be wider, so that an edit of the line could wipe it out without a warning. Most are now noticed and kept, and where it is not certain ReGlyph asks to check the preview. Scanned pages read before are read once more.
+- Fixed: doubling a letter beside one that was not read said it was done and changed nothing.
+- Fixed: on faxes and poor scans, a new digit or letter could come out much too large, too small, on the rule below the line or above it, when a pattern, a rule or a neighbouring line was in the line's box, and where letters run together the rest of the word could be drawn again in another font. Size and place now come from the letters of the line that agree with each other.
+- ReGlyph now also asks to check the preview when a new character stands clearly off the line or in another size, and always when the line could hardly be read.
 
 ## 0.1.72
 

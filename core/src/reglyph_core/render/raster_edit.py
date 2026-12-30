@@ -1233,6 +1233,21 @@ def glyph_from_box(pixels: np.ndarray, box, line_h: float) -> dict | None:
             "ink_h": int(rows[-1] - rows[0] + 1), "picked": True}
 
 
+def _with_stroke(coverage: np.ndarray, width: float) -> np.ndarray:
+    """A drawn glyph with strokes ``width`` pixels wide, to a fraction of one."""
+    more = (width - _stroke_width(coverage > 0.5 * float(coverage.max(initial=0.0)))) / 2
+    if abs(more) < 0.25:
+        return coverage
+    h, w = coverage.shape
+    big = cv2.resize(coverage.astype(np.float32), (4 * w, 4 * h), interpolation=cv2.INTER_LINEAR)
+    n = min(int(round(4 * abs(more))), 12)
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * n + 1, 2 * n + 1))
+    big = cv2.dilate(big, k) if more > 0 else cv2.erode(big, k)
+    out = cv2.resize(big, (w, h), interpolation=cv2.INTER_AREA)
+    peak = float(out.max(initial=0.0))
+    return np.clip(out / peak, 0, 1) if peak > 0.1 else coverage
+
+
 def _stroke_width(mask: np.ndarray) -> float:
     """Typical stroke width of a binary glyph image: ink pixels' mean distance
     to the edge is about a quarter of the width for long strokes."""
@@ -1252,6 +1267,7 @@ CELL_SIDE = 1.8  # line heights: an upright stroke at least this long is the sid
 SPACING_ERASED = 0.1  # of the line height: letter spacing erased with a character, on each side
 HAN_DRIFT = 0.04  # of the line height: Han characters fitted further than this from their boxes are moved onto them
 DIGIT_MISFIT_MAX = 0.45  # squared difference, as a share of the digits' own: above it nothing was learnt from them
+ONE_HEIGHT = 1.2  # of the usual height of a line's digits: one taller has something else in its box
 DIGIT_GAIN_MAX = 1.8  # a new digit is darkened at most this much to match the line's own
 
 
@@ -1830,6 +1846,17 @@ def _token_boxes(ink: np.ndarray, boxes, text: str, changed: list[int], band: tu
     return out
 
 
+def _slot_boxes(ink: np.ndarray, boxes, text: str, changed: list[int], band: tuple[int, int],
+                line_h: float) -> dict[int, tuple[float, float]] | None:
+    """``_token_boxes`` where a word cannot be cut into all its letters (they run together on
+    a fax): the changed characters alone, when each one's own box is on its ink."""
+    clean = cv2.bitwise_and(ink, cv2.bitwise_not(inpaint.rules(ink, line_h)))[band[0]:band[1]] > 0
+    inked = _inked_boxes(clean.sum(axis=0), boxes, text, line_h)
+    if any(k not in inked for k in changed):
+        return None
+    return {k: inked[k] for k in changed}
+
+
 def _touching_points(ink: np.ndarray, boxes, text: str, changed: set[int], band: tuple[int, int], line_h: float):
     """Arguments for ``_ownership`` after ``ink``. A comma or point that goes
     away may touch a digit that stays: as one piece of ink it would be kept
@@ -2039,7 +2066,8 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
     H, W = crop.shape[:2]
     ys = np.nonzero(line_region.any(axis=1))[0]
     band = (int(ys.min()), int(ys.max()) + 1) if len(ys) else (0, H)
-    seg = _token_boxes(ink, boxes, old_text, slots, band, line_h)
+    seg = _token_boxes(ink, boxes, old_text, slots, band, line_h) \
+        or _slot_boxes(ink, boxes, old_text, slots, band, line_h)
     if seg is None:
         return None  # cannot tell the glyphs apart: the caller places by the fitted line instead
     if not _slot_segments_reliable(old_text, boxes, slots, seg):
@@ -2344,9 +2372,11 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         lines[0] = drawn, (lambda x: at0 + lean * x), q_, on_grid
         return lines[0]
 
-    def own_copy(out: np.ndarray, i: int, at_x: float, want: float | None) -> np.ndarray | None:
+    def own_copy(out: np.ndarray, i: int, at_x: float, want: float | None,
+                 lean: float | None = None) -> np.ndarray | None:
         """The new digit copied from where this line already has it: its own
-        pixels, moved along the line, whatever font was fitted."""
+        pixels, moved along the line, whatever font was fitted. ``lean``: the
+        line's own fall, where its digits do not tell."""
         have = [k for k in bottoms if old_text[k] == new_text[i]]
         if not smooth or not have or i not in bottoms or len(bottoms) < 3:
             return None
@@ -2375,10 +2405,12 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         if not len(cols_) or not _right_size(alpha > 0.3, want, line_h):
             return None
         ax = int(round(at_x - (cols_[0] + cols_[-1] + 1) / 2))
-        ay = r0 + int(round(slope * (bottoms[i][0] - bottoms[k][0])))
+        ay = r0 + int(round((slope if lean is None else lean) * (bottoms[i][0] - bottoms[k][0])))
         return inkpen.draw_alpha(out, alpha, ax, ay, color, copied=True)
 
     letters: list = []
+    figures_: list = []  # the heights of its digits against the fitted font's, measured as the letters' are
+    looks: list = []  # (stroke width, how wide against the fitted font) of the line's letters
 
     def by_letters():
         """(scale, baseline at x = 0): how the line's own letters and digits stand
@@ -2389,27 +2421,54 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             return letters[0]
         letters.append(None)
         clean = ink[band[0]:band[1]] > 0
-        found = []
+        cells = []
         for k, (a_, b_) in {**_inked_boxes(clean.sum(axis=0), boxes, old_text, line_h), **seg}.items():
-            if not _latin(old_text[k]):
-                continue
-            cell = clean[:, int(a_):int(math.ceil(b_))] & (line_region[band[0]:band[1], int(a_):int(math.ceil(b_))] > 0)
-            own = _body_rows(cell)
-            r_ = render(old_text[k], p)
-            tall = _drawn_height(r_.coverage)
-            if own is not None and tall:
+            if _latin(old_text[k]):
+                at = slice(int(a_), int(math.ceil(b_)))
+                r_ = render(old_text[k], p)
+                cells.append((k, a_, b_, clean[:, at] & (line_region[band[0]:band[1], at] > 0), r_, _drawn_height(r_.coverage)))
+
+        def agreed(broken: bool):
+            """(how many letters agree, scale, baseline, digits, looks), strokes in pieces
+            taken together (a pale print) or not (a pattern of dashes behind the line)."""
+            found, digits, look = [], [], []
+            for k, a_, b_, cell, r_, tall in cells:
+                own = _body_rows(cell, int(round(0.1 * line_h)) if broken else 0)
+                if own is None or not tall:
+                    continue
                 found.append(((own[1] - own[0]) / tall, (a_ + b_) / 2, band[0] + own[1], ink_bottom(r_)))
-        if len(found) < 4:
-            return None
-        ratio = np.array([f[0] for f in found])
-        scale = float(np.median(ratio))
-        close = [f for f in found if abs(f[0] - scale) <= 0.12 * scale]
-        if len(close) < 4 or len(close) < 0.6 * len(found) or not 0.5 < scale < 2.0:
-            return None
-        at0 = np.array([y + x * tan - scale * down for _, x, y, down in close])
-        if float(np.median(np.abs(at0 - np.median(at0)))) > 0.06 * line_h:
-            return None
-        letters[0] = scale, float(np.median(at0))
+                if old_text[k].isdigit():
+                    digits.append(found[-1][0])
+                wide = _drawn_height(r_.coverage.T)
+                if wide >= 0.35 * tall:
+                    look.append((_stroke_width(cell[own[0]:own[1]]), (b_ - a_) / wide))
+            if len(found) < 4:
+                return None
+            # the size most of them have: of a letter in broken strokes only a piece was measured
+            ratio = np.array([f[0] for f in found])
+
+            def like(v: float) -> np.ndarray:
+                return np.abs(ratio - v) <= 0.12 * v
+
+            most = max(ratio, key=lambda v: (int(like(v).sum()), -v))
+            scale = max((float(np.median(ratio)), float(np.median(ratio[like(most)]))), key=lambda v: int(like(v).sum()))
+            close = [f for f, near in zip(found, like(scale)) if near]
+            # (a size fitted more than twice too large is believed only when nearly all say so)
+            far = 1.0 if len(close) < 0.75 * len(found) else 1.5
+            if len(close) < 4 or len(close) < 0.6 * len(found) or not 0.5 / far < scale < 2.0 * far:
+                return None
+            at0 = np.array([y + x * tan - scale * down for _, x, y, down in close])
+            if float(np.median(np.abs(at0 - np.median(at0)))) > 0.06 * line_h:
+                return None
+            return len(close), scale, float(np.median(at0)), digits, look
+
+        one, other = agreed(False), agreed(True)
+        best = other if one is None or (other is not None and other[0] > 1.5 * one[0]) else one
+        if best is not None:
+            _n, scale, at0, digits, look = best
+            figures_.extend(digits)
+            looks.extend(look)
+            letters[0] = scale, at0
         return letters[0]
 
     for i in slots:
@@ -2434,34 +2493,49 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
         rows = np.nonzero(ink[band[0]:band[1], bx0:bx1].any(axis=1))[0]
         if len(rows) and _kind(old_text[i]):  # digits and Han: the old glyph's ink bottom says where the baseline is
             from_ink = band[0] + rows[-1] + 1 - ink_bottom(old_r)
+            line_ = by_letters() if _latin(ch) and _latin(old_text[i]) else None
+            even_y = line_[1] - old_cx * tan if line_ is not None else None
             if abs(from_ink - base_y) <= 0.25 * line_h:  # else the ink is not that glyph's: keep the fitted line
                 base_y = from_ink
-                line_ = by_letters() if _latin(ch) and _latin(old_text[i]) else None
-                if line_ is not None:  # ... nor when all the others stand elsewhere (the heads of the line below)
-                    even_y = line_[1] - old_cx * tan
-                    if from_ink - even_y > 0.08 * line_h:
-                        base_y = even_y
+                # ... nor when all the others stand elsewhere (the heads of the line below)
+                if even_y is not None and from_ink - even_y > 0.08 * line_h:
+                    base_y = even_y
+            elif even_y is not None and abs(base_y - even_y) > 0.12 * line_h:
+                # the fit is what is off: the line's box took in the rule printed below it
+                base_y = from_ink if abs(from_ink - even_y) <= 0.08 * line_h else even_y
         # how tall the new glyph must come out: as the one it replaces, in the
         # fitted font's proportion between the two. Whatever its source, a
         # glyph that would not is not drawn.
-        want = None
+        want, by_line = None, False
         if _kind(ch) == "digit" and _kind(old_text[i]) == "digit":  # one solid body, one common height
             # inside the line's own outline: on close or tilted lines the rows
             # of the box also hold the neighbours' ink
             own_ink = (ink[band[0]:band[1], bx0:bx1] > 0) & (line_region[band[0]:band[1], bx0:bx1] > 0)
             old_h = float(_body_height(own_ink, line_h))
             hs = kind_h.get(_kind(ch), [])
-            if len(hs) >= 3 and old_h < 0.8 * np.median(hs):  # the box caught only part of the old glyph
-                old_h = float(np.median(hs))
+            if len(hs) >= 3 and not 0.8 <= old_h / np.median(hs) <= ONE_HEIGHT:
+                old_h = float(np.median(hs))  # the box caught a part of the old glyph, or a pattern behind it
             was, will = (_drawn_height(render(c, p).coverage) for c in (old_text[i], ch))
             if 0.3 * line_h <= old_h <= line_h and was and will:  # else not a measure of one glyph
                 want = old_h * will / was
+            # digits that are not one height have something else in their boxes (the pattern
+            # behind a form): the letters of the line say how large it is printed
+            if hs and will and by_letters() is not None:
+                even = by_letters()[0] * will
+                # ... or the pattern, a rule below, is in all of them
+                all_ = float(np.median(hs)) > ONE_HEIGHT * even and np.median(figures_ or [9.0]) <= ONE_HEIGHT * by_letters()[0]
+                if not all_ and max(hs) <= ONE_HEIGHT * min(hs):
+                    pass
+                elif want is None or not 1 / ONE_HEIGHT <= want / even <= ONE_HEIGHT:
+                    want, by_line = even, True
+                    base_y = by_letters()[1] - old_cx * tan
         stands = by_letters() if _latin(ch) and not ch.isdigit() else None
         if stands is not None:
             scale, at0 = stands
             want = scale * _drawn_height(render(ch, p).coverage)
             base_y = at0 - old_cx * tan
-        copy = own_copy(out, i, centre if centre is not None else old_cx, want) if ch.isdigit() else None
+        copy = own_copy(out, i, centre if centre is not None else old_cx, want,
+                        -tan if by_line else None) if ch.isdigit() else None
         if copy is not None:
             out = copy
             banked += 1
@@ -2507,14 +2581,15 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             at = (centre if centre is not None else old_cx) - ink_cx(r)
             base_y = band[0] + rows[-1] + 1 - ink_bottom(r)
         drawn = _drawn_height(r.coverage)
-        if want is not None and drawn and abs(drawn - want) > max(2.0, SIZE_TOLERANCE * want) and 0.5 < want / drawn < 2.0:
+        if want is not None and drawn and abs(drawn - want) > max(2.0, SIZE_TOLERANCE * want) \
+                and (0.5 < want / drawn < 2.0 or stands is not None or by_line):
             # the font too: scaled to the height wanted, standing where the old glyph stood
             q = q.with_(size_px=q.size_px * want / drawn)
             r = render(ch, q)
             at = (centre if centre is not None else old_cx) - ink_cx(r)
-            if len(rows) and stands is None:
+            if len(rows) and stands is None and not by_line:
                 base_y = band[0] + rows[-1] + 1 - ink_bottom(r)
-        row = figures() if _kind(ch) == "digit" and _kind(old_text[i]) == "digit" else None
+        row = figures() if _kind(ch) == "digit" and _kind(old_text[i]) == "digit" and not by_line else None
         if row is not None:
             drawn_digit, baseline, q, on_grid = row
             r = drawn_digit(ch)
@@ -2523,7 +2598,13 @@ def _apply_slots(pixels, crop, ink, line_region, geo: LineGeometry, old_text: st
             at = x_ - ((w_[0] + w_[1]) / 2 - r.origin[0] if w_ is not None else ink_cx(r))
             out = inkpen.draw(out, r, q, (at, baseline(x_)))
             continue
-        weight = weights.get(_kind(old_text[i]))
+        weight = weights.get(_kind(old_text[i])) if not by_line else None
+        if by_line and len(looks) >= 3:  # the digits do not tell how they are printed: as the letters are
+            stroke, wide = (float(np.median(v)) for v in zip(*looks))
+            q = q.with_(h_scale=q.h_scale * float(np.clip(wide * p.size_px / q.size_px, 0.6, 1.6)))
+            r = render(ch, q)
+            r = replace(r, coverage=_with_stroke(r.coverage, stroke))
+            at = (centre if centre is not None else old_cx) - ink_cx(r)
         if weight is not None:
             # thin or light print: the new glyph takes the line's stroke width and density
             # (the rendering already carries the print's blur: a second one
@@ -2545,18 +2626,20 @@ def _latin(ch: str) -> bool:
     return ch.isascii() and ch.isalnum()
 
 
-def _body_rows(cell: np.ndarray) -> tuple[int, int] | None:
-    """First row and end of a letter's ink in its columns, less specks and what
-    the lines above and below leave there (parted from it by blank rows)."""
+def _body_rows(cell: np.ndarray, gap: int = 0) -> tuple[int, int] | None:
+    """First row and end of a letter's ink in its columns, less specks and
+    what the lines above and below leave there (parted from it by more than ``gap`` blank rows)."""
     rows = cell.sum(axis=1)
-    on, runs, start = rows > 0, [], None
-    for y in range(len(rows) + 1):
-        if y < len(rows) and on[y]:
-            start = y if start is None else start
-        elif start is not None:
-            runs.append((start, y))
-            start = None
-    return max(runs, key=lambda r: int(rows[r[0]:r[1]].sum())) if runs else None
+    runs: list[list[int]] = []
+    for y in np.flatnonzero(rows):
+        if runs and y - runs[-1][1] <= gap:
+            runs[-1][1] = int(y) + 1
+        else:
+            runs.append([int(y), int(y) + 1])
+    if not runs:
+        return None
+    top, end = max(runs, key=lambda r: int(rows[r[0]:r[1]].sum()))
+    return top, end
 
 
 def _figure(ch: str) -> bool:
@@ -3254,6 +3337,12 @@ def _apply(pixels: np.ndarray, geo: LineGeometry, old_text: str, new_text: str, 
     if len(geo.chars) == len(old_text) and line_h >= WEIGHT_MIN_LINE_PX:  # small text: cuts too coarse
         same = {c for c in new_text if not c.isspace()} & {c for c in old_text if not c.isspace()}
         own = donor_glyphs(pixels, [(geo.quad, geo.chars)], same, LINE_DONOR_MIN_CONF) if same else {}
+        # a capital or digit cut much taller than the line's others has a piece of the line
+        # above or below with it (a fax, lines close together)
+        usual = [g["ink_h"] for c, g in own.items() if c.isascii() and (c.isupper() or c.isdigit())]
+        if len(usual) >= 4:
+            most = ONE_HEIGHT * float(np.median(usual))
+            own = {c: g for c, g in own.items() if g["ink_h"] <= most or not c.isascii() or not (c.isupper() or c.isdigit())}
         if own:  # ahead of other lines' glyphs, not of those the user picked
             donors = {**(donors or {}), **{c: g for c, g in own.items() if not (donors or {}).get(c, {}).get("picked")}}
     if span:

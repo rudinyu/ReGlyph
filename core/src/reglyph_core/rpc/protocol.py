@@ -748,6 +748,8 @@ class OcrChar(Model):
                         "corrected"]] = Field(
         default_factory=list)
     alternatives: list[str] = Field(default_factory=list, description="candidates, e.g. the other script's form")
+    apart: UserQuad | None = Field(None, description="where it stands if a character of the line was not read; "
+                                                     "passed back as it is with the line")
 
 
 class OcrLine(Model):

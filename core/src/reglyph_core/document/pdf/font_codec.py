@@ -47,6 +47,7 @@ from fontTools.ttLib import TTFont
 
 from ...fonts.shape import outline
 from ...fonts.substitute import readable_name
+from ...text.normalize import SAME_GLYPH
 from .content_stream import tokenize
 
 
@@ -475,13 +476,15 @@ class FontCodec:
 
     def code_for(self, ch: str) -> int | None:
         """Return a code that maps to ``ch`` *and* has a non-empty glyph in the
-        embedded program (for non-space characters)."""
-        candidates = sorted(c for c, u in self.to_unicode.items() if u == ch)
-        if self._cmap is not None:
-            candidates += [c for c in self._cmap_codes(ch) if c not in candidates]
-        for c in candidates:
-            if ch.isspace() or self.glyph_has_outline(c):
-                return c
+        embedded program (for non-space characters). A font may call its hyphen
+        U+00AD and its space U+00A0: those are taken when it has no other."""
+        for same in ch + SAME_GLYPH.get(ch, ""):
+            candidates = sorted(c for c, u in self.to_unicode.items() if u == same)
+            if self._cmap is not None:
+                candidates += [c for c in self._cmap_codes(same) if c not in candidates]
+            for c in candidates:
+                if ch.isspace() or self.glyph_has_outline(c):
+                    return c
         return None
 
     # ---------------------------------------------------------------- program
