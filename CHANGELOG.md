@@ -2,6 +2,11 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.1.76
+
+- Fixed: some PDFs set their letters apart one by one. Changing one character of such a word drew the whole word together, and letters that were not changed moved. They now keep their spacing, and a new letter takes the spacing of the word. When the new text would not fit, the letters move together only as far as they must.
+- Fixed: after text of a PDF was cut and pasted, the check after saving could say that the old text was still there, although the file was right. Text that really stayed behind is still reported.
+
 ## 0.1.75
 
 - Fixed: in a word with two or more shapes that stand for several letters each, changing a letter of one could set the whole word in another font, such as Times New Roman. All of them are now cut into their letters, so that the word keeps its look.
